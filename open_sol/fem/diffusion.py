@@ -1129,7 +1129,13 @@ class DiffusionWords:
     """What a diffusion physics' solve method says, in its user's words: field ('the temperature'), equations
     (completes '... links each unknown to its neighbours': 'The heat balance of each cell'), sources_title / sources
     (the right-hand side step), capacity (what a transient step adds to the matrix), solution (what one solve gives the
-    model) and fields (the write-back step's text)."""
+    model) and fields (the write-back step's text).
+    Teaching fields (core.solve_method TeX subset): equation / symbols (the governing equations, SolveMethod.equation);
+    unknown / coefficient / source (TeX of one symbol each, subscripts are appended: 'T', 'k', 'Q') and their meanings
+    (*_text: 'temperature', ...) build the discrete cell / element equations; capacity_density (TeX, '\\rho c_{p}')
+    and capacity_text the transient storage; robin (TeX of a surface transfer coefficient, 'h') and robin_text when the
+    physics has a convective (Robin) face; flux_text ('heat') what crosses a face; fields_equation / fields_symbols the
+    write-back's derived fields."""
     field: str
     equations: str
     sources_title: str
@@ -1137,6 +1143,109 @@ class DiffusionWords:
     solution: str
     fields: str
     capacity: str = ''
+    equation: str = ''
+    symbols: tuple = ()
+    unknown: str = 'u'
+    unknown_text: str = 'unknown'
+    coefficient: str = 'c'
+    coefficient_text: str = 'coefficient'
+    source: str = 's'
+    source_text: str = 'source per volume'
+    capacity_density: str = ''
+    capacity_text: str = ''
+    robin: str = ''
+    robin_text: str = ''
+    flux_text: str = 'flux'
+    fields_equation: str = ''
+    fields_symbols: tuple = ()
+
+
+def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
+    """Teaching fields (equation, symbols, diagram) per step key of a diffusion solve method: the finite-volume cell
+    balance with series (harmonic-mean) face conductances of core.fv_diffusion_3d (fem_order 0), or the Galerkin
+    stiffness of the Lagrange elements here (fem_order 1 / 2; dimensions 3: tetrahedra)."""
+    u, c, s = words.unknown, words.coefficient, words.source
+    measure = r'\, dV' if dimensions == 3 else r'\, dA'
+    storing = transient and words.capacity_density
+    if not fem_order:
+        storage = (rf'\frac{{C_{{P}}}}{{\Delta t}} \left( {u}_{{P}} - {u}_{{P}}^{{n}} \right) + ' if storing else '')
+        assemble = (rf'{storage}\sum_{{f}} g_{{f}} \left( {u}_{{P}} - {u}_{{N}} \right) &= {s}_{{P}} V_{{P}} \\ '
+                    rf'g_{{f}} &= \frac{{S_{{f}}}}{{\frac{{w_{{P}}}}{{2 {c}_{{P}}}} + '
+                    rf'\frac{{w_{{N}}}}{{2 {c}_{{N}}}}}}')
+        depth = '' if dimensions == 3 else ' (in 2D per metre of depth, or the whole ring around an axis)'
+        assemble_symbols = (
+            (f'{u}_{{P}}', f'{words.unknown_text} of cell P (the unknown of its row)'),
+            (f'{u}_{{N}}', f'{words.unknown_text} of the neighbour N across face f'),
+            ('g_{f}', 'conductance of face f: the two half cells in series, so the smaller coefficient governs (a '
+                      'harmonic mean)'),
+            ('S_{f}', f'area of face f{depth}'),
+            ('w_{P}', 'width of cell P across the face'),
+            (f'{c}_{{P}}', f'{words.coefficient_text} of cell P'),
+            (f'{s}_{{P}}', f'{words.source_text} in cell P'),
+            ('V_{P}', f'volume of cell P{depth}'))
+        if storing:
+            assemble_symbols += (('C_{P}', words.capacity_text), (f'{u}_{{P}}^{{n}}', f'{words.unknown_text} of cell P '
+                                                                                      'at the last time step'),
+                                 (r'\Delta t', 'time step'))
+        sources = rf'b_{{P}} &= {s}_{{P}} V_{{P}} + \sum_{{b}} g_{{b}} {u}_{{b}}'
+        sources_symbols = (
+            ('b_{P}', 'right-hand side of the row of cell P'),
+            (f'{u}_{{b}}', f'the {words.unknown_text} across face b: a held value'
+                           + (', a fixed boundary value or the outside value of a convective face' if words.robin
+                              else ' or a fixed boundary value')),
+            ('g_{b}', 'conductance between the centre of cell P and that value'))
+        if words.flux_text:
+            sources += r' + \sum_{b} q_{b} S_{b}'
+            sources_symbols += (('q_{b}', f'a set inward {words.flux_text} flux density on an outer face'),
+                                ('S_{b}', 'area of that face'))
+        if words.robin:
+            sources += (rf' \\ g_{{b}} &= \frac{{S_{{b}}}}{{\frac{{w_{{P}}}}{{2 {c}_{{P}}}} + '
+                        rf'\frac{{1}}{{{words.robin}}}}}')
+            sources_symbols += ((words.robin, f'{words.robin_text} (a fixed value: 1 / {words.robin} = 0)'),)
+        return {'assemble': dict(equation=assemble, symbols=assemble_symbols,
+                                 diagram=f'balance_cell:u={_plain(u)},c={_plain(c)}'
+                                         + (',storage=1' if storing else '')),
+                'sources': dict(equation=sources, symbols=sources_symbols,
+                                diagram=f'balance_cell:u={_plain(u)},c={_plain(c)},boundary=1')}
+    domain = r'\int_{\Omega}'
+    assemble = rf'\sum_{{j}} K_{{ij}} {u}_{{j}} &= b_{{i}} \\ K_{{ij}} &= {domain} {c} \, \nabla \varphi_{{i}} \cdot ' \
+               rf'\nabla \varphi_{{j}} {measure}'
+    if words.robin:
+        assemble += rf' + \int_{{\Gamma}} {words.robin} \, \varphi_{{i}} \varphi_{{j}} \, ds'
+    if storing:
+        assemble += rf' \\ M_{{ij}} &= {domain} {words.capacity_density} \, \varphi_{{i}} \varphi_{{j}} {measure}'
+    shape = {1: 'linear', 2: 'quadratic'}[int(fem_order)]
+    cell = 'tetrahedron' if dimensions == 3 else 'triangle'
+    assemble_symbols = (
+        (f'{u}_{{j}}', f'{words.unknown_text} at node j (the unknowns)'),
+        (r'\varphi_{i}', f'the {shape} shape function of node i: 1 at node i, 0 at every other node, {shape} across '
+                         f'each {cell}'),
+        ('K_{ij}', 'stiffness matrix: nonzero only when nodes i and j share an element'),
+        (c, f'{words.coefficient_text} (a tensor for an anisotropic material)'),
+        (r'\Omega', 'the elements that ' + ('conduct' if not storing else 'conduct or store')),
+        ('b_{i}', 'right-hand side (next step)'))
+    if words.robin:
+        assemble_symbols += ((words.robin, f'{words.robin_text} on the boundary edges'),
+                             (r'\Gamma', 'the convective boundary'))
+    if storing:
+        assemble_symbols += (('M_{ij}', f'capacity (mass) matrix: {words.capacity_text}, spread over the shape '
+                                        'functions'),)
+    flux = r' + \int_{\Gamma} q \, \varphi_{i} \, ds' if words.flux_text else ''
+    sources = rf'b_{{i}} = {domain} {s} \, \varphi_{{i}} {measure}{flux} - \sum_{{j \text{{ held}}}} K_{{ij}} {u}_{{j}}'
+    sources_symbols = ((s, words.source_text),)
+    if flux:
+        sources_symbols += (('q', f'inward {words.flux_text} flux density set on a boundary'
+                                  + (f', or {words.robin} times the outside value' if words.robin else '')),)
+    sources_symbols += ((f'{u}_{{j}}', f'the held {words.unknown_text} values: their columns move to the right-hand '
+                                       'side'),)
+    diagram = 'fem_tet' if dimensions == 3 else f'fem_p{int(fem_order)}'
+    return {'assemble': dict(equation=assemble, symbols=assemble_symbols, diagram=diagram),
+            'sources': dict(equation=sources, symbols=sources_symbols)}
+
+
+def _plain(tex) -> str:
+    """A one-symbol TeX name as plain diagram text ('\\sigma' -> 'sigma')."""
+    return str(tex).replace('\\', '').replace('{', '').replace('}', '').replace(' ', '')
 
 
 def diffusion_item_groups(estimate, role='linear') -> dict:
@@ -1208,15 +1317,18 @@ def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), s
 
 
 def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknowns_text, row_entries, transient=False,
-                           refactorizes=False, repeat=None, probes=0, face_values=0, sources_work=(), solve_text=''):
+                           refactorizes=False, repeat=None, probes=0, face_values=0, sources_work=(), solve_text='',
+                           fem_order=0, dimensions=2):
     """SolveMethod of a DiffusionSystem / FEM diffusion physics' solve in a stationary or time_dependent study (None
     without a resolved 'linear' solver), mirroring its step(): the build assembles and prepares the solver (finalize),
     the study adds the sources, solves and writes the fields; estimate = the physics' MemoryEstimate (its items placed
     by diffusion_item_groups); words: DiffusionWords; unknowns_text completes '<field> is ...'; row_entries: matrix
     entries per row; transient: implicit-Euler steps; refactorizes: the matrix follows the solved state; repeat (title,
-    text): the step saying what repeats (time steps, fixed point), None without; probes / face_values: the recipe's
-    probe and face-value items; sources_work: run-time labels of the physics' own work per solve (FEM host work);
-    solve_text: replaces words.solution in the solve step (driven bases)."""
+    text[, teaching]): the step saying what repeats (time steps, fixed point; teaching: its equation / symbols /
+    diagram keywords), None without; probes / face_values: the recipe's probe and face-value items; sources_work:
+    run-time labels of the physics' own work per solve (FEM host work); solve_text: replaces words.solution in the
+    solve step (driven bases); fem_order: 0 = finite-volume cells (DiffusionSystem), 1 / 2 = Lagrange elements;
+    dimensions: 2 or 3 (the teaching equations' measure)."""
     from ..core.solve_method import MethodStep, SolveMethod
     from ..core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_FACE_VALUES_ITEM, DIFFUSION_PROBES_ITEM,
                                       DIFFUSION_RHS_ITEM, DIFFUSION_UPDATE_ITEM)
@@ -1224,27 +1336,36 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
         return None
     groups = diffusion_item_groups(estimate)
     entries = round(float(row_entries))
+    teaching = diffusion_teaching(words, fem_order, dimensions, transient)
+    if fem_order:
+        title = 'Turn the equations into one matrix (finite elements)'
+        built = (f'The equations are averaged with the shape function of each node, one equation per node: each of '
+                 f'the {int(unknowns):,} unknowns is linked to the nodes of its elements, one large, mostly empty '
+                 f'matrix with about {entries} entries per row.')
+    else:
+        title = 'Balance each cell with its neighbours (finite volumes)'
+        built = (f'{words.equations} links each of the {int(unknowns):,} unknowns to its neighbours: what flows '
+                 f'through each face is set by the two cell values, one large, mostly empty matrix with about '
+                 f'{entries} entries per row.')
     assemble = MethodStep(
-        'assemble', 'Turn the equations into one matrix',
-        f'{words.equations} links each of the {int(unknowns):,} unknowns to its neighbours: one large, mostly empty '
-        f'matrix with about {entries} entries per row.'
-        + (f' {words.capacity}' if transient and words.capacity else ''),
+        'assemble', title, built + (f' {words.capacity}' if transient and words.capacity else ''),
         terms=('implicit_euler',) if transient else (), creates=_held_items(groups['assembly'], 'assemble'),
-        work=(DIFFUSION_ASSEMBLY_ITEM,))
+        work=(DIFFUSION_ASSEMBLY_ITEM,), **teaching['assemble'])
     prepare, solve = diffusion_solver_steps(
         linear, backend, unknowns=unknowns, solution=solve_text or words.solution,
         prepare=_held_items(groups['prepare'], 'prepare'), solve=_held_items(groups['solve'], 'solve'),
         refactorizes=refactorizes, transient=transient)
     sources = MethodStep('sources', words.sources_title, words.sources,
-                         work=(DIFFUSION_RHS_ITEM,) + tuple(sources_work))
+                         work=(DIFFUSION_RHS_ITEM,) + tuple(sources_work), **teaching['sources'])
     fields = MethodStep(
         'fields', 'Write the fields back to the mesh', words.fields, creates=_held_items(groups['fields'], 'fields'),
         work=(DIFFUSION_UPDATE_ITEM,) + ((DIFFUSION_PROBES_ITEM.format(probes=int(probes)),) if probes else ()),
-        also_work=(DIFFUSION_FACE_VALUES_ITEM.format(updates=int(face_values)),) if face_values else ())
+        also_work=(DIFFUSION_FACE_VALUES_ITEM.format(updates=int(face_values)),) if face_values else (),
+        equation=words.fields_equation, symbols=words.fields_symbols)
     steps = (assemble, prepare, sources, solve, fields)
     if repeat is not None:
-        steps += (MethodStep('repeat', repeat[0], repeat[1]),)
+        steps += (MethodStep('repeat', repeat[0], repeat[1], **(repeat[2] if len(repeat) > 2 else {})),)
     set_up = (f'{words.field[:1].upper()}{words.field[1:]} is {unknowns_text}: {int(unknowns):,} unknowns. The build '
               f"already does the first two steps ('{assemble.title}', '{prepare.title}'); the study starts with the "
               'sources.')
-    return SolveMethod(steps, set_up=set_up)
+    return SolveMethod(steps, set_up=set_up, equation=words.equation, symbols=words.symbols)

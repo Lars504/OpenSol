@@ -415,7 +415,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             int(mesh.n_edges) if order == 2 else 0),
         unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
         row_entries=lagrange_entries_per_dof(mesh, order), newton=False,
-        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],)))
+        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],), fem_order=order, dimensions=3))
 
 
 # what the magnetostatics_3d solve method says (reduced scalar potential; coils through their source field T)
@@ -425,7 +425,23 @@ _WORDS_3D = DiffusionWords(
     sources='The source field of the coils, magnet remanence and the applied field become the right-hand side.',
     solution='One solve gives the scalar potential everywhere; H follows from its gradient.',
     fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages and '
-           'inductances are summed.')
+           'inductances are summed.',
+    equation=(r'\nabla \cdot \mathbf{B} &= 0, \quad \mathbf{B} = \mu_{r} \left( \mathbf{w} - \nabla u \right) \\ '
+              r'u &= \mu_{0} \Omega, \quad \mathbf{w} = \mu_{0} \mathbf{T} + \frac{\mathbf{B}_{r}}{\mu_{r}}, \quad '
+              r'\nabla \times \mathbf{T} = \mathbf{J}'),
+    symbols=(('u', 'the unknown: the reduced magnetic scalar potential times the vacuum permeability'),
+             (r'\Omega', 'reduced magnetic scalar potential: H = T - grad Omega'),
+             (r'\mu_{r}', 'relative permeability per axis; for a saturating material it follows the local field'),
+             (r'\mu_{0}', 'vacuum permeability'), (r'\mathbf{B}', 'magnetic flux density'),
+             (r'\mathbf{T}', 'source field of the coils, whose curl is their current density J; 0 outside the '
+                             'windings and their holes'),
+             (r'\mathbf{B}_{r}', 'remanent flux density of a permanent magnet (0 elsewhere)')),
+    unknown='u', unknown_text='scalar potential', coefficient=r'\mu',
+    coefficient_text='relative permeability', source='d',
+    source_text='drive: what the coils, magnets and the applied field push through the faces, per volume',
+    flux_text='',
+    fields_equation=r'\mathbf{H} = \mathbf{T} - \nabla \Omega',
+    fields_symbols=((r'\mathbf{H}', 'magnetic field'),))
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -489,7 +505,7 @@ def _memory_estimate(settings_values, mesh, context):
     return with_solve_method(estimate, magnetostatics_solve_method(
         estimate, settings_values, context, words=_WORDS_3D, unknowns=window_cells,
         unknowns_text='one number in each window cell', row_entries=7, newton=False, sources=(drive_item[0],),
-        loop=(loop_item[0],)))
+        loop=(loop_item[0],), dimensions=3))
 
 
 # ---- type ----

@@ -14,8 +14,9 @@ from ...core.solve_method import HeldObject
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
 from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_item_groups, diffusion_solve_method, fem_diffusion_estimate,
-                              fem_solve_host_ops, fem_time_system, painted_fraction, pcg_linear_solver)
+                              diffusion_item_groups, diffusion_solve_method, diffusion_teaching,
+                              fem_diffusion_estimate, fem_solve_host_ops, fem_time_system, painted_fraction,
+                              pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -926,7 +927,7 @@ def _memory_estimate(settings_values, mesh, context):
         n_dofs, entries = fem_time_system(mesh, order)
         return _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
-                                 sources_work=(FEM_HOST_WORK_ITEM,))
+                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order)
     fields = MemoryEstimate.from_items((('T, Q, Q_ext (3 x float32)', 3 * FLOAT32_BYTES * int(mesh.n_cells)),))
     precision = linear_solver_precision(context)
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
@@ -971,6 +972,21 @@ _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
 # run-time item label of the FEM host work per solve (_time_estimate)
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
+# the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
+# lines are the conditions the features set
+_HEAT_BOUNDARIES = (r' \\ -k \frac{\partial T}{\partial n} &= h \left( T - T_{\infty} \right) + '
+                    r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \quad \text{or} \quad T = T_{0}')
+_HEAT_STEADY = r'-\nabla \cdot \left( k \nabla T \right) &= Q' + _HEAT_BOUNDARIES
+_HEAT_TRANSIENT = (r'\rho c_{p} \frac{\partial T}{\partial t} - \nabla \cdot \left( k \nabla T \right) &= Q'
+                   + _HEAT_BOUNDARIES)
+_HEAT_SYMBOLS = (
+    ('T', 'temperature'), ('k', 'thermal conductivity (a tensor for an anisotropic material)'),
+    ('Q', 'heat source per volume (heat sources, coupled losses such as Joule or optical heating)'),
+    (r'\frac{\partial T}{\partial n}', 'slope of the temperature along the outward normal of a boundary'),
+    ('h', 'heat transfer coefficient of a convective boundary'), (r'T_{\infty}', 'ambient temperature'),
+    (r'\varepsilon \sigma_{SB}', 'emissivity times the Stefan-Boltzmann constant (radiating boundaries)'),
+    ('T_{0}', 'a held temperature (Temperature boundaries, fixed-temperature domains)'))
+_HEAT_CAPACITY_SYMBOLS = (('\\rho', 'density'), ('c_{p}', 'specific heat capacity'), ('t', 'time'))
 _HEAT_WORDS = DiffusionWords(
     field='the temperature', equations='The heat balance of each cell',
     sources_title='Add the heat sources',
@@ -978,14 +994,22 @@ _HEAT_WORDS = DiffusionWords(
             'equations.',
     solution='One solve gives the temperature everywhere.',
     fields='The solution becomes the temperature of every cell (and the heat flux from it): the result you plot.',
-    capacity='Each cell also gets its heat capacity over the time step, so a step solves for the new temperature.')
+    capacity='Each cell also gets its heat capacity over the time step, so a step solves for the new temperature.',
+    equation=_HEAT_STEADY, symbols=_HEAT_SYMBOLS,
+    unknown='T', unknown_text='temperature', coefficient='k', coefficient_text='thermal conductivity', source='Q',
+    source_text='heat source per volume', capacity_density=r'\rho c_{p}',
+    capacity_text='heat capacity, density times specific heat times volume', robin='h',
+    robin_text='heat transfer coefficient', flux_text='heat',
+    fields_equation=r'\mathbf{q} = -k \nabla T',
+    fields_symbols=((r'\mathbf{q}', 'heat flux density [W/m^2], from the temperature differences across the faces'),))
 
 
 def _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, unknowns, unknowns_text,
-                      row_entries, sources_work=()):
+                      row_entries, sources_work=(), fem_order=0):
     """The estimate with heat's solve method (fem.diffusion.diffusion_solve_method) in a stationary / time_dependent
     study or as a background physics: what repeats is the time stepping, a k(T) or radiation fixed point, or a coupled
-    source. An optimization study (forward and adjoint solves per design) declares none yet."""
+    source. fem_order: the Lagrange order on an element mesh (0: the finite-volume cells). An optimization study
+    (forward and adjoint solves per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
@@ -993,32 +1017,58 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
     steady_radiation = radiation and not transient
     words = _HEAT_WORDS
     if transient:
+        words = replace(words, equation=_HEAT_TRANSIENT, symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS)
         time_step = float(settings_values['time_step'])
         study_settings = context.spec.study.settings if isinstance(context.spec.study.settings, dict) else {}
         duration = plain_number(study_settings.get('duration'), context.parameters)
         count = f' ({math.ceil(duration / time_step - 1e-9):,} time steps)' if duration and time_step > 0 else ''
-        repeat = (f'Step through time{count}',
+        capacity = r'\mathbf{M}' if fem_order else r'\mathbf{C}'
+        repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
                   + ('A material value that follows the temperature rebuilds the matrix and the solver set-up first.'
-                     if refactorizes else 'The matrix and the solver set-up are kept.'))
+                     if refactorizes else 'The matrix and the solver set-up are kept.')
+                  + (' Radiation is linearised at the temperature of the last step.' if radiation else ''),
+                  dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
+                                 rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
+                                 r'\mathbf{b}^{n+1}'),
+                       symbols=((r'\mathbf{T}^{n}', 'temperatures of every unknown at time step n'),
+                                (capacity, 'the heat capacities: ' + ('the capacity (mass) matrix of the elements'
+                                                                      if fem_order else
+                                                                      'one per cell, on the diagonal')),
+                                (r'\mathbf{K}', 'the conduction matrix of the first step'),
+                                (r'\mathbf{b}^{n+1}', 'the sources and boundary values at the end of the step'),
+                                (r'\Delta t', f'time step, {time_step:.3g} s')),
+                       diagram='time_steps:scheme=implicit_euler'))
     elif context.spec.study.type == TIME_DEPENDENT_STUDY:
         repeat = ('Solve again at every step of the study',
                   'The steady temperature is solved again at every step of the study, with the heat sources and '
                   'materials of that moment.')
     elif refactorizes:
-        repeat = ('Repeat until the temperature settles',
+        repeat = ('Repeat until the temperature settles (fixed point)',
                   'A material value follows the solved temperature: the matrix is rebuilt with the new values and '
-                  'the steps repeat until the temperature stops changing.')
+                  'the steps repeat until the temperature stops changing.',
+                  dict(equation=r'\mathbf{K}\left( \mathbf{T}_{m} \right) \mathbf{T}_{m+1} = \mathbf{b}',
+                       symbols=((r'\mathbf{T}_{m}', 'temperatures after round m'),
+                                (r'\mathbf{K}\left( \mathbf{T}_{m} \right)',
+                                 'the matrix with the conductivities of those temperatures')),
+                       diagram='iteration'))
     elif steady_radiation:
-        repeat = ('Repeat until the radiation settles',
+        repeat = ('Repeat until the radiation settles (Newton linearisation)',
                   'The radiated heat grows with the fourth power of the temperature: it is linearised at the new '
                   'temperature and the steps from the solver set-up on repeat until the radiating cells change by less '
-                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).')
+                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).',
+                  dict(equation=(r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \approx '
+                                 r'\varepsilon \sigma_{SB} \left( T_{m}^{4} - T_{\infty}^{4} \right) + '
+                                 r'4 \varepsilon \sigma_{SB} T_{m}^{3} \left( T - T_{m} \right)'),
+                       symbols=(('T_{m}', 'temperature of a radiating cell after round m'),
+                                (r'4 \varepsilon \sigma_{SB} T_{m}^{3}',
+                                 'the slope: a conductance to the surroundings added to the diagonal of the matrix')),
+                       diagram='newton'))
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix until the coupled fields stop changing.')
+                  'matrix until the coupled fields stop changing.', dict(diagram='coupling_exchange'))
     else:
         repeat = None
     method = diffusion_solve_method(
@@ -1027,7 +1077,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         refactorizes=refactorizes or steady_radiation, repeat=repeat,
         probes=diffusion_probe_count(context.physics_spec),
         face_values=time_following_values(context.physics_spec) if context.spec.study.type == TIME_DEPENDENT_STUDY
-        else 0, sources_work=sources_work)
+        else 0, sources_work=sources_work, fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
     return estimate if method is None else replace(estimate, methods=(method,))
 
 
@@ -1085,20 +1135,36 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
             factor_work=(f"{prefix}: {labels['factorisations']}",) if prefix else (),
             solve_work=(f"{prefix}: {labels['solves']}",) if prefix else (), keys=('factorise_shift', 'shifts'))
     steps = (
-        MethodStep('assemble', 'Turn the equations into one matrix',
+        MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
                    f'The heat balance of each of the {int(window_cells):,} cells links its temperature to its '
                    f'neighbours: one large, mostly empty matrix with {int(row_entries)} entries per row. The build '
                    'also prepares the steady solver, which this study does not use.',
-                   creates=built),
-        MethodStep('noise', 'Set up the noise equations',
+                   creates=built, **diffusion_teaching(_HEAT_WORDS, 0, 2, False)['assemble']),
+        MethodStep('noise', 'Set up the noise equations (fluctuation-dissipation)',
                    'At a frequency f the temperature fluctuations obey the same conduction matrix plus i 2 pi f times '
                    'the heat capacity of each cell (and the conduction along the waveguide per axial sample). Held '
-                   'cells do not fluctuate.'),
+                   'cells do not fluctuate.',
+                   equation=(r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2} - \nabla \cdot k \nabla \right) '
+                             r'\tilde{u} = w'),
+                   symbols=((r'\tilde{u}', 'temperature response of every cell to the readout weighting'),
+                            ('w', 'readout weighting: how strongly a temperature change in each cell moves the '
+                                  'measured signal'),
+                            ('f', 'frequency of the spectrum'),
+                            ('q', 'wavenumber along the waveguide (one solve per axial sample)'),
+                            ('k_{zz}', 'thermal conductivity along the waveguide'),
+                            (r'\rho c_{p}', 'density times specific heat'))),
         *solve_steps,
         MethodStep('spectra', 'Add up the noise spectra',
                    f'At each of the {n_frequencies:,} frequencies the response is weighed with the readout and '
                    'summed over the cells: one value of the spectrum per frequency and per material part.',
-                   work=(f'{prefix}: {_NOISE_SUMS_ITEM}',) if prefix else ()))
+                   work=(f'{prefix}: {_NOISE_SUMS_ITEM}',) if prefix else (),
+                   equation=(r'S_{X}(f) = 4 k_{B} T_{0}^{2} \int \frac{dq}{2 \pi} \left| \tilde{g}\left( q - q_{0} '
+                             r'\right) \right|^{2} \mathrm{Re} \sum_{P} \bar{w}_{P} \tilde{u}_{P} V_{P}'),
+                   symbols=(('S_{X}', 'one-sided noise spectrum of the read-out signal X'),
+                            ('k_{B}', 'Boltzmann constant'), ('T_{0}', 'mean temperature'),
+                            (r'\tilde{g}', 'profile of the readout along the waveguide, in wavenumbers'),
+                            (r'\bar{w}_{P}', 'complex conjugate of the weighting in cell P'),
+                            ('V_{P}', 'area of cell P (per metre along the waveguide)'))))
     return SolveMethod(steps, set_up=f'The temperature is one value per cell of the window: {int(window_cells):,} '
                                      'unknowns. The build assembles the steady matrix; the noise equations are built '
                                      'from it in the study.')

@@ -919,7 +919,8 @@ def _make_memory_estimate(kind):
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
             n_dofs, entries = fem_time_system(mesh, order)
             return _with_potential_method(fem_estimate, kind, settings_values, context, refactorizes,
-                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries)
+                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries,
+                                          fem_order=order)
         if context.spec.is_3d:
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
@@ -973,7 +974,20 @@ _POTENTIAL_WORDS = {
                 'the equations.',
         solution='One solve gives the potential everywhere.',
         fields='The solution becomes the potential of every cell, and from it the electric field, the current '
-               'density and the Joule heat: the result you plot.'),
+               'density and the Joule heat: the result you plot.',
+        equation=(r'-\nabla \cdot \left( \sigma \nabla V \right) &= s \\ V = V_{0} \quad \text{or} \quad '
+                  r'\sigma \frac{\partial V}{\partial n} &= J_{\text{in}}'),
+        symbols=(('V', 'electric potential'),
+                 (r'\sigma', 'electrical conductivity (a tensor for an anisotropic material)'),
+                 ('s', 'injected current per volume'), ('V_{0}', 'a held voltage (voltage faces, terminals)'),
+                 (r'\frac{\partial V}{\partial n}', 'slope of the potential along the outward normal of a boundary'),
+                 (r'J_{\text{in}}', 'a set inward current density (0 on an insulated face)')),
+        unknown='V', unknown_text='potential', coefficient=r'\sigma', coefficient_text='electrical conductivity',
+        source='s', source_text='injected current per volume', flux_text='current',
+        fields_equation=(r'\mathbf{E} = -\nabla V, \quad \mathbf{J} = \sigma \mathbf{E}, \quad '
+                         r'p = \mathbf{J} \cdot \mathbf{E}'),
+        fields_symbols=((r'\mathbf{E}', 'electric field'), (r'\mathbf{J}', 'current density'),
+                        ('p', 'Joule heat per volume'))),
     'electrostatics': DiffusionWords(
         field='the potential', equations="Gauss's law in each cell (the charge inside equals the flux of D out)",
         sources_title='Add the charges',
@@ -981,16 +995,41 @@ _POTENTIAL_WORDS = {
                 'equations.',
         solution='One solve gives the potential everywhere.',
         fields='The solution becomes the potential of every cell, and from it the electric field and the '
-               'displacement field D: the result you plot.'),
+               'displacement field D: the result you plot.',
+        equation=(r'-\nabla \cdot \left( \varepsilon \nabla V \right) &= \rho \\ V = V_{0} \quad \text{or} \quad '
+                  r'\varepsilon \frac{\partial V}{\partial n} &= \sigma_{s}'),
+        symbols=(('V', 'electric potential'),
+                 (r'\varepsilon', 'permittivity: the vacuum permittivity times the relative permittivity (a tensor '
+                                  'for an anisotropic material)'),
+                 (r'\rho', 'free charge per volume'), ('V_{0}', 'a held voltage (voltage faces, terminals)'),
+                 (r'\frac{\partial V}{\partial n}', 'slope of the potential along the outward normal of a boundary'),
+                 (r'\sigma_{s}', 'a set surface charge per area (0 on a face without one)')),
+        unknown='V', unknown_text='potential', coefficient=r'\varepsilon', coefficient_text='permittivity',
+        source=r'\rho', source_text='free charge per volume', flux_text='displacement',
+        fields_equation=r'\mathbf{E} = -\nabla V, \quad \mathbf{D} = \varepsilon \mathbf{E}',
+        fields_symbols=((r'\mathbf{E}', 'electric field'), (r'\mathbf{D}', 'displacement field'))),
+}
+# the ion charge of an electrolyte in electrostatics (rho_ion of the solver): Boltzmann ions (model 'nonlinear') or
+# their linearisation about the bulk potential (screening coefficient kappa)
+_ION_CHARGE = {
+    'nonlinear': (r'\rho_{\text{ion}} &= \sum_{i} z_{i} e n_{i} \, '
+                  r'\mathrm{e}^{-z_{i} \left( V - V_{b} \right) / V_{T}}',
+                  (('z_{i}', 'valence of ion species i'), ('e', 'elementary charge'),
+                   ('n_{i}', 'bulk number density of ion species i'), ('V_{b}', 'bulk potential of the electrolyte'),
+                   ('V_{T}', 'thermal voltage: Boltzmann constant times temperature over e'))),
+    'linear': (r'\rho_{\text{ion}} &= -\kappa \left( V - V_{b} \right)',
+               ((r'\kappa', 'screening coefficient of the electrolyte, from its ions, valences and temperature'),
+                ('V_{b}', 'bulk potential of the electrolyte'))),
 }
 
 
 def _with_potential_method(estimate, kind, settings_values, context, refactorizes, unknowns, unknowns_text,
-                           row_entries, driven_waveforms=0):
+                           row_entries, driven_waveforms=0, fem_order=0):
     """The estimate with the solve method of a potential physics (fem.diffusion.diffusion_solve_method) as
     PotentialPhysics.step runs it: one solve, re-done only when the operator or a source changed (a nonlinear
     electrolyte: damped Newton rounds; driven terminals: one basis solve per waveform and the DC one, superposed at
-    every step). An optimization study (forward and adjoint solves per design) declares none yet."""
+    every step); fem_order: the Lagrange order on an element mesh (0: the finite-volume cells). An optimization study
+    (forward and adjoint solves per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
@@ -999,6 +1038,13 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
     nonlinear = _has_nonlinear_electrolyte(context.physics_spec)
     coupled = any(coupling.enabled and coupling.target == context.physics_spec.name
                   for coupling in context.spec.couplings)
+    if kind == 'electrostatics' and any(feature.enabled and feature.type == _ELECTROLYTE_FEATURE
+                                        for feature in context.physics_spec.features):
+        ions, ion_symbols = _ION_CHARGE['nonlinear' if nonlinear else 'linear']
+        first, _, rest = words.equation.partition(r' \\ ')
+        words = replace(words, equation=rf'{first} + \rho_{{\text{{ion}}}} \\ {ions} \\ {rest}',
+                        symbols=words.symbols + ((r'\rho_{\text{ion}}', 'charge of the electrolyte ions, which follow '
+                                                                        'the potential'),) + ion_symbols)
     if driven_waveforms:
         solve_text = (f'One solve per driving waveform ({driven_waveforms}) and one for the fixed voltages and '
                       'sources give the basis fields; they are solved again only when the matrix changes.')
@@ -1010,21 +1056,28 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                   'The ion charge of the electrolyte depends on the potential: each round linearises it at the last '
                   'potential, rebuilds the diagonal of the matrix and solves again, until a round changes the '
                   f'potential by less than {tolerance:.3g} of the thermal voltage (at most '
-                  f"{int(settings_values['nonlinear_max_iterations'])} rounds).")
+                  f"{int(settings_values['nonlinear_max_iterations'])} rounds).",
+                  dict(equation=(r'\left( -\nabla \cdot \varepsilon \nabla + \kappa_{m} \right) V_{m+1} = \rho + '
+                                 r'\rho_{\text{ion}}\left( V_{m} \right) + \kappa_{m} V_{m}'),
+                       symbols=(('V_{m}', 'potential after round m'),
+                                (r'\kappa_{m}', 'how fast the ion charge falls as the potential rises, at V_m: it is '
+                                                'added to the diagonal of the matrix')),
+                       diagram='newton'))
     elif refactorizes:
         repeat = ('Repeat until the coupled fields settle',
                   'A material value follows the solved fields of another physics: the matrix is rebuilt with the new '
-                  'values and the steps repeat until the fields stop changing.')
+                  'values and the steps repeat until the fields stop changing.', dict(diagram='coupling_exchange'))
     elif coupled:
         repeat = ('Solve again when a coupled source changes',
                   "A coupling changes the sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix, only when the coupled physics change them.')
+                  'matrix, only when the coupled physics change them.', dict(diagram='coupling_exchange'))
     else:
         repeat = None
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes,
-        repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text)
+        repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text,
+        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
     if method is not None and nonlinear:   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
     return estimate if method is None else replace(estimate, methods=(method,))

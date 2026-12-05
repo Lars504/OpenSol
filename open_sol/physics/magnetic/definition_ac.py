@@ -324,21 +324,31 @@ def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -
                  'solve.',
         factor=(() if not triangles else tuple(labels['assembled'])) + tuple(labels['factor']),
         solve=labels['solve'])
-    steps = [] if triangles else [MethodStep('assemble', 'Turn the equations into one matrix', built,
-                                             creates=tuple(labels['assembled']), work=(_HOST_BUILD_ITEM,))]
+    teaching = _ac_teaching(is_axisymmetric(settings_values), triangles, frequency, rows)
+    steps = [] if triangles else [MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
+                                             built, creates=tuple(labels['assembled']), work=(_HOST_BUILD_ITEM,),
+                                             **teaching['assemble'])]
     steps += [factorise, solved]
     if rebuilds and not on_cudss:
         steps.append(MethodStep(
             'recycle', 'Re-solve after a material change (GMRES on the old factors)',
             'When a material follows another physics, the matrix is rebuilt and solved by a few iterations that use '
             'the old factors as a guide; only when those fail is it factorised again.',
-            role='linear', terms=('gmres',), work=() if triangles else (_REBUILD_ITEM, _RECYCLED_ITEM)))
+            role='linear', terms=('gmres',), work=() if triangles else (_REBUILD_ITEM, _RECYCLED_ITEM),
+            equation=(r"\left( \mathbf{L} \mathbf{U} \right)^{-1} \mathbf{K}' \mathbf{a} = \left( \mathbf{L} "
+                      r'\mathbf{U} \right)^{-1} \mathbf{b}'),
+            symbols=((r"\mathbf{K}'", 'the rebuilt matrix with the new material values'),
+                     (r'\mathbf{L} \mathbf{U}', 'the factors of the old matrix: close to the new one, so the '
+                                                'iterations need only a few rounds'),
+                     (r'\mathbf{a}', 'the complex potential of every unknown')),
+            diagram='iteration'))
     elif rebuilds and not triangles:
         steps[0] = replace(steps[0], also_work=(_REBUILD_ITEM,))
     steps.append(MethodStep('fields', 'Write the fields back to the mesh',
                             'B, H, the eddy currents and the losses become the fields on the mesh; the coil currents, '
                             'voltages and impedances are summed.',
-                            creates=tuple(labels['fields']), work=() if triangles else (_FIELD_UPDATE_ITEM,)))
+                            creates=tuple(labels['fields']), work=() if triangles else (_FIELD_UPDATE_ITEM,),
+                            **teaching['fields']))
     if triangles:
         set_up = (f'The vector potential is one complex unknown on each of the {int(count):,} {where}{circuit}. '
                   f'The build already turns the equations at {frequency:.6g} Hz into one complex matrix; it is '
@@ -347,7 +357,66 @@ def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -
         set_up = (f'The vector potential is one complex unknown in each of the {int(count):,} {where}. The build '
                   'checks the permeabilities and the held cells on a real copy of the equations; the complex matrix '
                   'is built in the study.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **teaching['method'])
+
+
+def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
+    """Teaching fields of the magnetic_fields_ac solve method ('method', 'assemble', 'fields'): the eddy-current
+    equation of the planar A_z or of the (r, z) potential around the axis (tensor: psi = r A_phi on the planar
+    operator with c = nu / r; triangles: A_phi), exp(+j omega t) peak phasors, the finite-volume cell row (tensor) and
+    the losses (solver_ac: q_eddy = sigma |E|^2 / 2, q_magnetic = omega Im(nu) |B|^2 / 2)."""
+    eddy = r'\mathrm{j} \omega \sigma'
+    if not axisymmetric:
+        governing = rf'-\nabla \cdot \left( \nu \nabla A \right) + {eddy} A &= J_{{s}} + \sigma v_{{k}}'
+        unknown = ('A', 'complex amplitude of the z component of the vector potential')
+        cell = (r'\sum_{f} g_{f} \left( A_{P} - A_{N} \right) + \mathrm{j} \omega \sigma_{P} V_{P} '
+                r'A_{P} &= J_{P} V_{P}')
+        cell_symbols = (('A_{P}', 'complex potential of cell P'),
+                        ('g_{f}', 'face conductance of the reluctivity: the two half cells in series'))
+        curl = r'\nabla \times \left( A \, \hat{\mathbf{z}} \right)'
+    elif triangles:
+        curl = r'\nabla \times \mathbf{A}'
+        governing = (rf'\nabla \times \left( \nu \nabla \times \mathbf{{A}} \right) + {eddy} \mathbf{{A}} &= '
+                     r'\mathbf{J}_{s} + \sigma \frac{v_{k}}{r} \hat{\varphi}')
+        unknown = (r'\mathbf{A}', 'complex amplitude of the vector potential, which points around the axis')
+        cell, cell_symbols = '', ()
+    else:
+        governing = (rf'-\nabla \cdot \left( \frac{{\nu}}{{r}} \nabla \psi \right) + \frac{{{eddy}}}{{r}} \psi &= '
+                     r'J_{s} + \sigma \frac{v_{k}}{r}, \quad \psi = r A_{\varphi}')
+        unknown = (r'\psi', 'complex flux function: the radius times the vector potential around the axis')
+        cell = (r'\sum_{f} g_{f} \left( \psi_{P} - \psi_{N} \right) + \frac{\mathrm{j} \omega \sigma_{P}}{r_{P}} '
+                r'V_{P} \psi_{P} &= J_{P} V_{P}')
+        cell_symbols = ((r'\psi_{P}', 'complex flux function of cell P'),
+                        ('g_{f}', 'face conductance of nu / r: the two half cells in series'),
+                        ('r_{P}', 'radius of the centre of cell P'))
+        curl = r'\nabla \times \left( A_{\varphi} \hat{\varphi} \right)'
+    symbols = (unknown,
+               (r'\nu', 'reluctivity, 1 / (vacuum permeability times relative permeability); complex with a magnetic '
+                        'loss'),
+               (r'\sigma', 'electrical conductivity'),
+               (r'\omega', f'angular frequency: 2 pi times {frequency:.6g} Hz'),
+               (r'\mathrm{j}', 'imaginary unit: the fields are complex amplitudes (peak values) of exp(j omega t)'),
+               ('J_{s}', 'current density of the stranded coils'),
+               ('v_{k}', 'applied voltage per length of solid conductor k (0 elsewhere)'
+                         + ('; a set current makes it one more unknown' if rows else '')))
+    method = dict(equation=governing + rf' \\ \mathbf{{B}} &= {curl}, \quad \delta = '
+                                       r'\sqrt{\frac{2}{\omega \mu \sigma}}',
+                  symbols=symbols + ((r'\mathbf{B}', 'magnetic flux density'),
+                                     (r'\delta', 'skin depth: the eddy currents push the field out of a conductor, '
+                                                 'which it reaches only about this deep'),
+                                     (r'\mu', 'permeability')),
+                  diagram=f'eddy_skin:f={frequency:.6g}')
+    assemble = {} if not cell else dict(
+        equation=cell, diagram='balance_cell:u=A,c=nu',
+        symbols=cell_symbols + (('V_{P}', 'area of cell P in the drawn plane (times 1 m of depth)'),
+                                ('J_{P}', 'coil current density in cell P')))
+    fields = dict(equation=(rf'\mathbf{{J}}_{{e}} = -{eddy} \mathbf{{A}} + \sigma v_{{k}}, \quad p = '
+                            r'\frac{\left| \mathbf{J}_{e} \right|^{2}}{2 \sigma} + \frac{\omega}{2} '
+                            r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}'),
+                  symbols=((r'\mathbf{J}_{e}', 'eddy current density (plus the applied part in solid conductors)'),
+                           ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
+                                 'heat physics receives')))
+    return {'method': method, 'assemble': assemble, 'fields': fields}
 
 
 def _host_factor_items(context, superlu_label, superlu_bytes, n_unknowns, entries) -> tuple:
