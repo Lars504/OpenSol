@@ -5,8 +5,29 @@ shows the texts and equations without pictures). Qt-free, pure Python.
 
 Contract of a diagram function (registered with @diagram(name, description)):
 - called as fn(params, context): params = the 'key=value' pairs of the spec (strings), context = the model's numbers
-  the solve flow knows (flow_view passes them: dimension, cell counts, cell sizes, unknowns, element order, time
-  step, ... ; a key it lacks is simply absent: draw the generic case).
+  the solve flow knows (model.solve_flow mesh_context / physics_context, SolveFlow.context_of: a physics' boxes get
+  its physics context, mesh and materials boxes their mesh's). A key it lacks is simply absent: draw the generic
+  case. Numbers only the physics knows (unknowns per field, element order, components) go in the spec's params,
+  which the estimator writes with the same resolved values as its texts ('sparsity:unknowns=12000,stencil=fem').
+  Context keys:
+    dimension      1 | 2 | 3 (the model)
+    mesh_kind      'tensor' (rectangular cells) | 'triangles' | 'tetrahedra'
+    nx ny nz       tensor: cells per axis inside the window (no padding; nz in 3D only)
+    dx dy dz       tensor: the smallest window cell size per axis [m]
+    x_widths ...   tensor: the first (up to 16) cell widths from the low corner per axis, padding included [m]
+    padding_x ...  tensor: padding / absorbing cells at the low side per axis
+    cells          tensor: every cell, padding included; element meshes: the element count
+    elements nodes edges faces   element meshes: counts (corner nodes; faces in 3D)
+    h_min h_max    element meshes: smallest / largest element size [m]
+    dt             tensor meshes of time-stepped physics: the grid's stable (Courant) time step [s]
+    backend        'gpu' | 'cpu'
+    study          the study type name ('stationary', 'time_dependent', 'frequency_domain', ...)
+    duration       time_dependent: the simulated time [s]; steps: duration / dt rounded up (with dt)
+    frequencies    frequency studies: the number of frequency / wavelength points
+    wanted         eigen studies: the eigenpairs asked for
+    iterations     optimization: the iteration limit
+    tolerance      the tolerance of the physics' first solver job that has one (or of its nonlinear solve)
+    residuals      after a run, when the summary records one: the residual of each round (nonlinear_solve)
 - returns one `<svg viewBox="0 0 W H" ...>` element, W <= 360, H <= 220, no width/height attributes (the page
   scales it), text >= 10 units, no scripts, no external references. Colours only through the page's CSS variables:
   var(--ink) var(--ink-2) var(--ink-3) var(--rule) var(--panel) var(--panel-2) var(--accent) and the four diagram

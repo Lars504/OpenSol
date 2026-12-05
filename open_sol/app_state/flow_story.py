@@ -1,0 +1,363 @@
+"""The reading path of the browser's solve flow (web.flow_api, static/flow.js): the run of a model told as numbered
+cards in run order, for a reader who knows the equations but not the names of the methods. Each card is one thing
+that happens (a model-level box, a physics' set-up with the equations it solves, a step of its solve method, a box
+without a method) with its equation (MathML, app_state.math_markup), what its symbols mean, a small picture
+(app_state.flow_diagrams, labelled with this model's numbers), the method's name as a small aside whose terms
+(core.solve_method.TERMS) unfold below, and what it costs: the graphics card and processor memory held during it,
+what it creates, its time, estimated and, after a run, measured. A card names the chart boxes it belongs to
+(clicking one shows the other). The chart and the bookkeeping details stay app_state.flow_view's.
+
+Live run (running_boxes): the run status (app_state.run_status.RunStatus.flow_stage: the job, its phase and the
+study's progress stage name) is mapped to the boxes at work: the build boxes while building, the boxes of the study
+stage running (PROGRESS_STAGES: progress stage name -> model.solve_flow FlowStage title); an unknown progress stage
+raises ValueError (a new study stage needs its entry here; the solve_flow_teaching selftest checks every stage
+constant of the study modules). Qt-free; every model text escaped here."""
+import html
+import re
+
+from ..core.gpu_memory import format_bytes
+from ..core.solve_method import TERMS
+from ..core.time_estimate import format_seconds
+from . import flow_diagrams
+from .math_markup import tex_to_mathml
+
+# progress stage name (model.study* _*_STAGE constants, Progress.stages) -> the FlowStage title it runs
+# (model.solve_flow._study_steps); BUILD: the build boxes; STUDY: every box of the study
+BUILD, STUDY = '<build>', '<study>'
+PROGRESS_STAGES = {
+    'Building': BUILD,
+    'Background solve': 'Background stage',
+    'FDTD pulse': 'Pulsed harmonic physics',
+    'Wavelength solves': 'Wavelength loop',
+    'Mode solve': 'Mode solve',
+    'Resonance solve': 'Eigen solve',
+    'Frequency solves': 'Frequency loop',
+    'Optical drives': 'Optical drives',
+    'Channel solves': 'Harmonic balance',
+    'Feedback rounds': 'Harmonic balance',
+    'Optical solve': 'Mechanical and optical solves',
+    'Mechanical modes': 'Mechanical and optical solves',
+    'Noise spectra': 'Thermal noise',
+    'Parameter estimation': STUDY,
+    'Stationary solve': 'Stationary solve',
+    'Time stepping': 'Time loop',
+    'Optimization': 'Optimization loop',
+}
+# progress stage names made at run time (model.study_adaptation._stage_name) -> FlowStage title
+PROGRESS_STAGE_PATTERNS = ((re.compile(r'^Mesh level \d+$'), STUDY),)
+_BUILD_KINDS = ('model', 'mesh', 'materials', 'setup', 'couplings')
+_STUDY_KINDS = ('physics_work', 'solver')
+KIND_WORDS = {'model': 'model', 'mesh': 'mesh', 'materials': 'materials', 'setup': 'set-up',
+              'physics_work': 'physics at work', 'solver': 'solver job', 'couplings': 'couplings',
+              'output': 'results', 'unplaced': 'unplaced'}
+INTRO = ('How this model is solved, step by step in run order: what each step does, the equation behind it, a small '
+         'picture of the method on a toy version of your mesh, and what it costs in memory and time. The name of '
+         'each method is the small label on the right of a card (open "What is ..." below a card for an '
+         'explanation). The chart beside it shows the same steps as boxes: click a card to find its box, a box to '
+         'find its card. During a run the step at work is marked, with the memory in use now.')
+_IDLE_BOX = ('None of the steps above is done in this box for this model; it is listed for what it holds and does '
+             'if the study uses it (its details in the chart).')
+_TITLE_BRACKET = re.compile(r'^(.*?)\s*\(([^()]*)\)\s*$')
+
+e = html.escape
+
+
+# ---- running steps --------------------------------------------------------------------------------------------------
+
+def running_boxes(flow, phase, stage) -> tuple:
+    """(box keys at work, status text) of the run status (RunStatus.flow_stage): phase 'build' / 'study' / '' (no
+    job), stage the study's progress stage name ('' : none named). ValueError for a stage PROGRESS_STAGES lacks."""
+    target = stage_target(stage) if stage else ''
+    if phase == 'build' or target == BUILD:
+        keys = tuple(step.key for step in flow.steps if step.kind in _BUILD_KINDS)
+        return keys, 'Running now: building the model (mesh, materials, set-up)'
+    if phase != 'study':
+        return (), ''
+    study_keys = tuple(step.key for step in flow.steps if step.kind in _STUDY_KINDS)
+    if target and target != STUDY:
+        stage_boxes = next((tuple(flow_stage.boxes) for flow_stage in flow.stages if flow_stage.title == target), None)
+        if stage_boxes is not None:
+            return stage_boxes, f'Running now: {target}'
+    with_boxes = [flow_stage for flow_stage in flow.stages if flow_stage.boxes]
+    if len(with_boxes) == 1 and not target:
+        return tuple(with_boxes[0].boxes), f'Running now: {with_boxes[0].title}'
+    return study_keys, 'Running now: ' + (stage or 'the study')
+
+
+def stage_target(stage) -> str:
+    """The FlowStage title (or BUILD / STUDY) a progress stage name runs; ValueError for an unknown one."""
+    if stage in PROGRESS_STAGES:
+        return PROGRESS_STAGES[stage]
+    for pattern, target in PROGRESS_STAGE_PATTERNS:
+        if pattern.match(stage):
+            return target
+    raise ValueError(f"solve flow: unknown run progress stage '{stage}' (add it to "
+                     'app_state.flow_story.PROGRESS_STAGES with the solve flow stage it runs)')
+
+
+# ---- pieces ---------------------------------------------------------------------------------------------------------
+
+def split_title(title) -> tuple:
+    """('Solve by iteration', 'conjugate gradients') of 'Solve by iteration (conjugate gradients)'; (title, '')
+    without a trailing bracket."""
+    match = _TITLE_BRACKET.match(title)
+    return (match.group(1), match.group(2)) if match and match.group(1) else (title, '')
+
+
+def equation_html(tex, small=False) -> str:
+    if not tex:
+        return ''
+    return f'<div class="eq{" small" if small else ""}">{tex_to_mathml(tex)}</div>'
+
+
+def symbols_html(symbols) -> str:
+    if not symbols:
+        return ''
+    rows = ''.join(f'<dt>{tex_to_mathml(symbol, display=False)}</dt><dd>{e(meaning)}</dd>'
+                   for symbol, meaning in symbols)
+    return f'<div class="symbols"><span class="where">where</span><dl>{rows}</dl></div>'
+
+
+def diagram_html(spec, context) -> str:
+    if not spec:
+        return ''
+    return f'<figure class="diagram">{flow_diagrams.render(spec, context)}</figure>'
+
+
+def terms_html(names, explained) -> str:
+    """'What is ...?' expanders of the terms (the first mention open-able like any other; explained: the keys
+    already shown in an earlier card, marked 'again')."""
+    parts = []
+    for name in names:
+        term = TERMS[name]
+        again = name in explained
+        explained.add(name)
+        parts.append(f'<details class="term{" again" if again else ""}"><summary>What is {e(term.name)}?</summary>'
+                     f'<p>{e(term.text)}</p>{equation_html(term.equation, small=True)}</details>')
+    return f'<div class="terms">{"".join(parts)}</div>' if parts else ''
+
+
+def _memory_words(flow):
+    """(graphics card word, processor word) of the flow's backend."""
+    return ('Main memory', 'Main memory') if flow.backend == 'cpu' else ('Graphics card', 'Processor')
+
+
+def _cost_html(rows) -> str:
+    """rows: (class, label, value HTML); an empty list: no footer."""
+    if not rows:
+        return ''
+    cells = ''.join(f'<div class="cost-row {cls}"><span class="label">{e(label)}</span><span class="value">{value}'
+                    '</span></div>' for cls, label, value in rows)
+    return f'<footer class="cost">{cells}<div class="live"></div></footer>'
+
+
+def _measured(text) -> str:
+    return f' <span class="measured">measured {text}</span>'
+
+
+def box_cost_rows(flow, step) -> list:
+    """Cost rows of a whole box: the memory it holds at its peak (card arrays + factors, processor), its time;
+    measured values beside them after a run."""
+    card_word, host_word = _memory_words(flow)
+    rows = []
+    if flow.backend == 'cpu':
+        if step.peak_bytes:
+            rows.append(('mem', card_word, f'<b>{format_bytes(step.peak_bytes)}</b> at its peak'))
+    else:
+        card = step.pool_bytes + step.factor_bytes
+        measured_parts = [value for value in (step.measured_pool_bytes, step.reported_factor_bytes)
+                          if value is not None]
+        if card or measured_parts:
+            value = f'<b>{format_bytes(card)}</b> at its peak'
+            if step.factor_bytes:
+                value += f' <span class="part">({format_bytes(step.factor_bytes)} of it the solver\'s factors)</span>'
+            if flow.measured and measured_parts:
+                value += _measured(format_bytes(sum(measured_parts)))
+            rows.append(('mem', card_word, value))
+        if step.host_bytes:
+            rows.append(('host', host_word, f'<b>{format_bytes(step.host_bytes)}</b>'))
+    if step.time or step.measured_seconds is not None:
+        value = f'≈ <b>{format_seconds(step.time_seconds)}</b>' if step.time else 'not estimated'
+        if flow.measured and step.measured_seconds is not None:
+            value += _measured(format_seconds(step.measured_seconds))
+        rows.append(('time', 'Time', value))
+    return rows
+
+
+def method_cost_rows(flow, method, index, first_of_box) -> list:
+    """Cost rows of a solve-method step: what is in memory during it (method.held_bytes), what it creates, its
+    run-time items; the box's measured values on the first card of each box."""
+    card_word, host_word = _memory_words(flow)
+    flow_step = method.steps[index]
+    arrays, factors, host = method.held_bytes(index)
+    created = sum(held.entry.bytes for held in flow_step.creates)
+    peak = index == method.peak_step() and len(method.steps) > 1 and (arrays + factors + host) > 0
+    rows = []
+    if flow.backend == 'cpu':
+        total = arrays + factors + host
+        if total:
+            rows.append(('mem', card_word, f'<b>{format_bytes(total)}</b> held during this step'
+                         + (f' <span class="part">(+{format_bytes(created)} created here)</span>' if created else '')
+                         + (' <span class="peak">the most of this solve</span>' if peak else '')))
+    else:
+        if arrays or factors:
+            value = f'<b>{format_bytes(arrays + factors)}</b> held during this step'
+            if factors:
+                value += f' <span class="part">({format_bytes(factors)} of it factors)</span>'
+            card_created = sum(held.entry.bytes for held in flow_step.creates if held.entry.group != 'host')
+            if card_created:
+                value += f' <span class="part">+{format_bytes(card_created)} created here</span>'
+            if peak:
+                value += ' <span class="peak">the most of this solve</span>'
+            rows.append(('mem', card_word, value))
+        if host:
+            rows.append(('host', host_word, f'<b>{format_bytes(host)}</b> held during this step'))
+    seconds = sum(entry.seconds for _box, entry in flow_step.time)
+    measured = [entry.measured_seconds for _box, entry in flow_step.time if entry.measured_seconds is not None]
+    if flow_step.time:
+        value = f'≈ <b>{format_seconds(seconds)}</b>'
+        if flow.measured and measured:
+            value += _measured(format_seconds(sum(measured)))
+        rows.append(('time', 'Time', value))
+    if first_of_box and flow.measured:
+        box = flow.step(flow_step.box)
+        measured_card = [value for value in (box.measured_pool_bytes, box.reported_factor_bytes) if value is not None]
+        if measured_card or box.measured_seconds is not None:
+            parts = ([f'{format_bytes(sum(measured_card))} on the card'] if measured_card else []) + (
+                [format_seconds(box.measured_seconds)] if box.measured_seconds is not None else [])
+            rows.append(('box', 'Whole box', f'<span class="measured">measured {e(" · ".join(parts))}</span> '
+                                             f'<span class="part">({e(box.title)}: memory and time are measured per '
+                                             'box, not per step)</span>'))
+    return rows
+
+
+def _card(number, boxes, kind, title, where, aside, aside_tip, body) -> dict:
+    head = (f'<header><span class="no">{number}</span><div class="titles"><h3>{e(title)}</h3>'
+            + (f'<div class="where">{e(where)}</div>' if where else '') + '</div>'
+            + (f'<span class="aside" title="{e(aside_tip)}">{e(aside)}</span>' if aside else '') + '</header>')
+    card_id = f'card-{number}'
+    data = e(' '.join(boxes))
+    return {'id': card_id, 'boxes': list(boxes),
+            'html': f'<article class="card kind-{kind}" id="{card_id}" data-boxes="{data}">{head}{body}</article>'}
+
+
+def _paragraph(text) -> str:
+    return f'<p>{e(text)}</p>' if text else ''
+
+
+def _teaching(equation, symbols, diagram, context) -> str:
+    return equation_html(equation) + symbols_html(symbols) + diagram_html(diagram, context)
+
+
+# ---- the story ------------------------------------------------------------------------------------------------------
+
+def story(flow, measured_note='') -> dict:
+    """JSON-ready reading path of a flow: {intro, summary (HTML), sections: [{title, text, cards: [{id, boxes,
+    html}]}], box_cards {box key: [card ids]}}."""
+    counter = [0]
+    explained = set()
+    sections = []
+
+    def number():
+        counter[0] += 1
+        return counter[0]
+
+    def box_card(step, title=None, text=None, teaching='', extra=''):
+        heading, aside = split_title(title or step.title)
+        where = KIND_WORDS.get(step.kind, step.kind) + (f' · {step.subtitle}' if step.subtitle else '')
+        body = (_paragraph(step.explanation if text is None else text) + teaching + extra
+                + _cost_html(box_cost_rows(flow, step)))
+        return _card(number(), (step.key,), step.kind, heading, where, aside, '', body)
+
+    # the build
+    build = []
+    methods = {method.physics: method for method in flow.methods}
+    for step in flow.steps:
+        if step.kind not in _BUILD_KINDS:
+            continue
+        context = flow.context_of(step.key)
+        if step.kind == 'setup':
+            physics = step.key.split(':', 1)[1]
+            method = methods.get(physics)
+            teaching = ''
+            if method is not None:
+                teaching = (_paragraph('The equations it solves:' if method.equation else '')
+                            + _teaching(method.equation, method.symbols, method.diagram, context)
+                            + _paragraph(method.set_up))
+            actions = ''.join(f'<li><b>{e(title)}</b>: {e(text)}</li>' for title, text in step.actions)
+            extra = f'<ol class="actions">{actions}</ol>' if actions else ''
+            build.append(box_card(step, f"Set up '{physics}'", '', teaching, extra))
+        else:
+            build.append(box_card(step, teaching=_teaching(step.equation, step.symbols, step.diagram, context)))
+    sections.append({'title': 'Before the run: build the model',
+                     'text': 'The model is turned into arrays of numbers on the mesh, ready for the solvers.',
+                     'cards': build})
+    # the study, stage by stage
+    told = set()
+    for flow_stage in flow.stages:
+        cards = []
+        for key in flow_stage.boxes:
+            step = flow.step(key)
+            method = flow.method_of(step)
+            if method is None:
+                cards.append(box_card(step))
+                continue
+            if method.physics in told:
+                continue
+            told.add(method.physics)
+            seen_boxes = set()
+            several = sum(1 for other in flow.steps if other.kind == 'setup') > 1
+            for index, flow_step in enumerate(method.steps):
+                method_step = flow_step.step
+                box = flow.step(flow_step.box)
+                context = flow.context_of(flow_step.box)
+                heading, aside = split_title(method_step.title)
+                where = (f'{method.physics} · ' if several else '') + (
+                    f'solver job: {box.title}' if box.kind == 'solver' else f"the physics '{method.physics}' at work")
+                tip = ' '.join(f'{TERMS[name].name}: {TERMS[name].text}' for name in method_step.terms)
+                body = (_paragraph(method_step.text)
+                        + _teaching(method_step.equation, method_step.symbols, method_step.diagram, context)
+                        + terms_html(method_step.terms, explained)
+                        + _cost_html(method_cost_rows(flow, method, index, flow_step.box not in seen_boxes)))
+                seen_boxes.add(flow_step.box)
+                cards.append(_card(number(), (flow_step.box,), box.kind, heading, where, aside, tip, body))
+            # a box of the physics no step of its method is done in (a solver job idle in this study): its own card,
+            # so every box of the chart has one
+            cards += [box_card(flow.step(key), text=_IDLE_BOX) for key in method.boxes if key not in seen_boxes]
+        if not cards:   # a stage this model does not run (no boxes)
+            continue
+        title = flow_stage.title + (f' ({flow_stage.subtitle})' if flow_stage.subtitle else '')
+        sections.append({'title': f'The run: {title}', 'text': flow_stage.explanation, 'cards': cards})
+    # results and anything unplaced
+    tail = [box_card(step) for step in flow.steps if step.kind in ('output', 'unplaced')]
+    sections.append({'title': 'After the run: results', 'text': '', 'cards': tail})
+    box_cards = {}
+    for section in sections:
+        for card in section['cards']:
+            for key in card['boxes']:
+                box_cards.setdefault(key, []).append(card['id'])
+    return {'intro': INTRO, 'summary': summary_html(flow, measured_note), 'sections': sections,
+            'box_cards': box_cards}
+
+
+def summary_html(flow, measured_note='') -> str:
+    """The run's totals as tiles (the top-level rows of SolveFlow.totals: estimate, measured, reported) and the
+    measured note."""
+    tiles = []
+    for name, estimate, measured, reported in flow.totals:
+        if name.startswith(' '):
+            continue
+        extra = ''
+        if measured:
+            extra += f'<div class="measured">measured {e(measured)}</div>'
+        if reported:
+            extra += f'<div class="reported">reported {e(reported)}</div>'
+        value, aside = split_title(estimate)
+        aside_html = f'<div class="reported">{e(aside)}</div>' if aside else ''
+        tiles.append(f'<div class="tile"><div class="name">{e(name)}</div><div class="value">{e(value)}</div>'
+                     f'{aside_html}{extra}</div>')
+    note = f'<p class="note">{e(measured_note)}</p>' if measured_note else ''
+    notes = (f'<details class="notes"><summary>{len(flow.notes)} note{"s" if len(flow.notes) != 1 else ""} on the '
+             'estimates</summary><ul>' + ''.join(f'<li>{e(text)}</li>' for text in flow.notes) + '</ul></details>'
+             if flow.notes else '')
+    return f'<div class="tiles">{"".join(tiles)}</div>{note}{notes}'

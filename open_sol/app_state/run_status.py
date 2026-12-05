@@ -197,6 +197,10 @@ class RunStatus:
         self.stage_fraction = 0.0
         self.bar_format = '%p%'
         self.label = self.label_tip = ''
+        # what the solve flow marks as running (app_state.flow_story.running_boxes): 'build' / 'study' / '' and the
+        # study's progress stage name ('' : none named)
+        self.phase = ''
+        self.stage_name = ''
         self.set_text('Idle')
 
     # ---- requests ----
@@ -208,6 +212,7 @@ class RunStatus:
         self.sweep_position = None
         self.sweep_text = ''
         self.reset(label)
+        self.phase, self.stage_name = 'build', ''
 
     def reset(self, label):
         """Empty bars and blank rows (the device memory row is kept); label becomes the status text."""
@@ -251,6 +256,9 @@ class RunStatus:
         stages = tuple(progress.stages or ())
         stage_index = progress.stage_index if 0 <= progress.stage_index < len(stages) else None
         stage_name = stages[stage_index] if stage_index is not None else ''
+        self.stage_name = stage_name
+        if stage_name == 'Building':   # model.study's build progress (a sweep value's build too)
+            self.phase = 'build'
         stage_fraction = fraction if progress.stage_fraction is None else unit_interval(progress.stage_fraction)
         stage_elapsed = progress.wall_elapsed if progress.stage_elapsed is None else progress.stage_elapsed
         several_stages = len(stages) > 1 and stage_index is not None   # 'Stage i/n' texts need a valid index
@@ -301,11 +309,13 @@ class RunStatus:
         return [('info', self.sweep_text)]
 
     def study_started(self):
+        self.phase, self.stage_name = 'study', ''
         self.set_text('Running')
 
     def study_finished(self, summary) -> tuple:
         """(status-bar text 'Study completed in 4.2 s', log lines)."""
         summary = summary or {}
+        self.phase = self.stage_name = ''
         status = summary.get('status', 'completed')
         duration = format_duration(summary.get('wall_time'))
         self.bar_format = '%p%'
@@ -326,6 +336,7 @@ class RunStatus:
         """Log lines of a failed study; [] when the job's single build failure was already reported (then the
         front end shows nothing more)."""
         in_sweep = self.sweep_position is not None
+        self.phase = self.stage_name = ''
         self.sweep_position = None
         self.bar_format = '%p%'           # drop the 'Stage i/n' of the failed run
         if self.build_failed_in_job and not in_sweep:
@@ -340,6 +351,7 @@ class RunStatus:
         self.build_memory = build_memory_rows(summary_build_record(summary))
         if self.job_kind == 'build':
             self.overall = 1.0
+            self.phase = self.stage_name = ''
             self.set_text('Built')
         return [('info', f'Built {summary.title!r}: {text}')]
 
@@ -347,6 +359,7 @@ class RunStatus:
         """Log lines of a failed build; the traceback only when no issues point at the nodes (Qt: Validation tab
         then, else Messages)."""
         self.build_failed_in_job = True
+        self.phase = self.stage_name = ''
         self.set_text('Build failed')
         self.build_memory = build_memory_rows(build_memory)
         lines = [('error', f'Build failed: {message}')]
@@ -379,4 +392,5 @@ class RunStatus:
                 'fields': [[key, label, self.fields[key]] for key, label in PROGRESS_FIELDS],
                 'build_memory': [list(row) for row in self.build_memory],
                 'memory': self.memory, 'memory_tip': '\n'.join(self.tooltip_lines),
-                'memory_legend': MEMORY_LEGEND if self.memory_status is not None else ''}
+                'memory_legend': MEMORY_LEGEND if self.memory_status is not None else '',
+                'flow_stage': {'phase': self.phase, 'stage': self.stage_name}}
