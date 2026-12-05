@@ -31,6 +31,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._highlight_request = highlight_request   # () -> (entities, fill): ModelCanvas._highlight_request
         self._field_source = field_source   # ResultsPanel (fetch_cut_planes, cut_plane_colors, field_view_changed)
         self._planes = []                   # FieldData cut planes drawn while 'Field cut planes' is on
+        self._planes_title = ''             # their title (canvas_texts.cut_planes_title)
         self._planes_stale = True           # the Results field / cut / session changed since the last fetch
         self._planes_pending = False        # a fetch_cut_planes call is on its way
         self._planes_note = ''              # why no planes are drawn ('' when they are or the box is off)
@@ -130,13 +131,15 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._ensure_canvas()
         if self._axes is not None:
             self._view = (self._axes.elev, self._axes.azim)
-        field_planes = self._field_planes()
+        field_planes, title = self._field_planes()
         cmap, symmetric = self._field_source.cut_plane_colors() if field_planes else (None, None)
         self._figure.clear()
         self._axes = new_scene_axes(self._figure)
         draw_scene_3d(scene, self._axes, material_colors=MATERIAL_COLORS, category_colors=CATEGORY_COLORS,
                       highlight_color=HIGHLIGHT_COLOR, z_stretch=self._z_stretch(scene.size), view=self._view,
                       field_planes=field_planes, cmap=cmap, symmetric=symmetric)
+        if field_planes and title:   # the canvas field title rule (canvas_texts.cut_planes_title), not draw_scene_3d's
+            self._axes.set_title(title, fontsize='medium')
         self._canvas.draw_idle()
         self._show_note(preview_note(scene.problems, self._planes_note if self._planes_check.isChecked() else ''),
                         canvas=True)
@@ -153,21 +156,23 @@ class Preview3DPanel(QtWidgets.QWidget):
         if self._planes_check.isChecked():
             self._schedule(0)
 
-    def _field_planes(self) -> list:
-        """Cut planes to draw: [] unless 'Field cut planes' is on; a stale set is refetched (redrawn on arrival)."""
+    def _field_planes(self) -> tuple:
+        """(cut planes, title) to draw: ([], '') unless 'Field cut planes' is on; a stale set is refetched (redrawn on
+        arrival)."""
         if self._field_source is None or not self._planes_check.isChecked():
-            return []
+            return [], ''
         if self._planes_stale and not self._planes_pending:
             self._planes_stale = False
             reason = self._field_source.fetch_cut_planes(self._on_planes_fetched, self._on_planes_failed,
                                                          PLANE_CELLS)
             self._planes_pending = not reason
             if reason:
-                self._planes, self._planes_note = [], reason
-        return self._planes
+                self._planes, self._planes_title, self._planes_note = [], '', reason
+        return self._planes, self._planes_title
 
-    def _on_planes_fetched(self, field_planes):
+    def _on_planes_fetched(self, titled):
         self._planes_pending = False
+        field_planes, self._planes_title = titled
         self._planes, self._planes_note = list(field_planes), ''
         self._schedule(0)
 

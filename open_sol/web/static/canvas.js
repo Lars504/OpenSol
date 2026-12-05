@@ -33,7 +33,8 @@
   const COLORBAR_GAP = 12, COLORBAR_W = 14;   // plot -> colour bar, its width [CSS px]
   const TICK_WIDTH_TEMPLATE = '-0000.00';     // fixed left tick label room (gui.canvas: zooming never resizes the frame)
   const COLORBAR_TEMPLATE = '-0.000e-00';     // colour bar tick label room: always kept (the plot never moves)
-  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES)
+  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES), its
+                                    // text's height up to style.info_max_fraction of the area (canvas_model)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
   const VIEW_DELAY_MS = 60;         // zoom / pan settle time before the view images (canvas_field.VIEW_DELAY_MS)
@@ -176,9 +177,9 @@
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       const shownMesh = meshDrawing && meshDrawing.view;
       meshDrawing = data.valid && data.mesh ? { ...data.mesh, view: data.mesh.viewed ? shownMesh : null } : null;
+      updateInfo();   // before the fit: the plot leaves the text its room (placePlot)
       applyFit(data.fit);
       syncControls();
-      updateInfo();
       if (applyNodeView()) return;   // switched view: that load draws
       if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
@@ -258,6 +259,10 @@
     ++fieldToken; fieldAgain = false;
     clearTimeout(imageTimer);
     field = null;
+    // its automatic colour limits and their invalid mark go with it (a New / Open keeps no old run's numbers)
+    for (const input of [ui.low, ui.high]) {
+      if (input) { input.placeholder = ''; input.style.borderColor = ''; }
+    }
   }
 
   function viewWindow() {
@@ -445,7 +450,14 @@
     // side at least min_frame_fraction of its largest (the whole area without a box); the text box takes the rest
     if (!area) return;
     const areaW = Math.max(Math.floor(area.clientWidth), 60), areaH = Math.max(Math.floor(area.clientHeight), 60);
-    const maxH = Math.max(areaH - INFO_MIN_PX - 2, 50);
+    // the text box: its text (laid out at the area's width) at a fit / resize; text changes in between scroll
+    let textH = INFO_MIN_PX;
+    if (style) {
+      let needed = 4;   // the box's padding
+      for (const child of ui.infoBox.children) needed += child.offsetHeight;   // hidden parts: 0
+      textH = Math.max(INFO_MIN_PX, Math.min(needed, Math.floor(style.info_max_fraction * areaH)));
+    }
+    const maxH = Math.max(areaH - textH - 2, 50);
     let width = areaW, height = maxH;
     if (boxAspect != null) {
       const m = margins(), extraW = m.left + m.right, extraH = m.top + m.bottom;
@@ -771,9 +783,8 @@
       strokeRun(object.lines, object.consumed ? consumedColor : color, object.consumed ? 1 : 1.5,
                 object.consumed ? DASHES.dash : null);
       for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 1.5);
-      if (object.box) {
-        const [u0, v0, u1, v1] = object.box;
-        drawText(object.name, 0.5 * (u0 + u1), 0.5 * (v0 + v1), isDark() ? labelColor : '#404040', 'center', 'middle');
+      if (object.label) {   // canvas_model.label_point: on the object (a shell's not in its hole)
+        drawText(object.name, object.label[0], object.label[1], isDark() ? labelColor : '#404040', 'center', 'middle');
       }
     }
   }

@@ -15,7 +15,7 @@ from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.canvas_field import (VIEW_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, INFO_BOX_MAX_FRACTION, MIN_FRAME_FRACTION,
                                       VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
                                       VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_position, cut_tolerance,
@@ -118,7 +118,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._node_view = None                 # view chosen by the selected Mesh / Results node (leaving it: geometry)
         self._tool = 'select'
         self._current_field = None
-        self._cells = None                     # canvas_scene.field_cells of the current field (view image, hover, profile)
+        self._cells = None                     # canvas_scene.field_cells of the field (view image, hover, profile)
         self._field_levels = (0.0, 1.0)        # colour levels of the shown field (view images)
         self._field_title = None               # the field title shown (set again only when it changes)
         self._field_log_floor = None           # log colour scale: smallest value shown (levels are log10), else None
@@ -1035,9 +1035,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             points.extend(markers)
             (consumed if name in model.consumed else main).extend(curves)
             if GEOMETRY_KINDS[kind].composite and self.mode == 'geometry' and name not in model.hidden:
-                u0, v0, u1, v1 = model.plane_box(name)
-                self._add_overlay(self._text_item(name, '#404040', (0.5 * (u0 + u1), 0.5 * (v0 + v1)),
-                                                  (0.5, 0.5)), 6)
+                u, v = model.label_point(name)   # on the object (a shell's not in its hole)
+                self._add_overlay(self._text_item(name, '#404040', (u, v), (0.5, 0.5)), 6)
         if main:
             self._add_overlay(self._polyline_item(main, pg.mkPen(main_color, width=1.5)), 5)
         if consumed:
@@ -1281,7 +1280,12 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         side at least MIN_FRAME_FRACTION of its largest (unequal scales then); the text box takes the rest below."""
         area_width, area_height = self._plot_area.width(), self._plot_area.height()
         spacing = 2
-        max_height = max(area_height - self._info_min_height - spacing, 1)
+        # the text box: its text at the area's width (INFO_BOX_MAX_FRACTION at most); text changes until the next fit /
+        # resize scroll instead of moving the plot
+        text = self._info_box.widget()
+        needed = text.heightForWidth(area_width) if text.hasHeightForWidth() else text.sizeHint().height()
+        info_height = max(self._info_min_height, min(needed, int(INFO_BOX_MAX_FRACTION * area_height)))
+        max_height = max(area_height - info_height - spacing, 1)
         width, height = area_width, max_height
         view_rect = self._view_box.sceneBoundingRect()
         if self._box_aspect is not None and view_rect.width() > 1 and view_rect.height() > 1:

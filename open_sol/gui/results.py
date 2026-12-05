@@ -10,7 +10,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from ..app_state.canvas_model import preview_cut_planes
-from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT
+from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, cut_planes_title
 from ..app_state.results_field import DERIVED_HEADERS, EXPORT_TABLE_TIP, curves_by_name as _curves_by_name
 from ..app_state.results_field import derived_definition as _derived_definition
 from ..app_state.results_field import (derived_export_table, derived_rows, labelled_field, raw_result_problem,
@@ -206,7 +206,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
 
     def fetch_cut_planes(self, on_result, on_error, max_pixels) -> str:
         """3D preview: fetch the selected field of the current session on the x, y and z cuts (the chosen cut on its
-        axis, the middle window cell on the others) -> on_result([FieldData]); '' when sent, else why not."""
+        axis, the middle window cell on the others) -> on_result(([FieldData], title)) labelled and titled as the
+        canvas names the field (canvas_texts.cut_planes_title); '' when sent, else why not."""
         selection, chosen = self._selected_field(), self._selected_plane()
         if self._summary is None or self._bridge.results_spec is None or selection is None or chosen is None:
             return CUT_PLANES_NO_FIELD_TEXT
@@ -216,7 +217,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         planes = preview_cut_planes(chosen, self._plane_centres)
         self._call(lambda session, physics=physics, component=component, planes=planes:
                    [session.display_field(component, physics, max_pixels=max_pixels, plane=plane) for plane in planes],
-                   on_result, on_error=on_error)
+                   lambda read: on_result(cut_planes_title(read, self._study_summary, self._document.spec)),
+                   on_error=on_error)
         return ''
 
     def cut_plane_colors(self) -> tuple:

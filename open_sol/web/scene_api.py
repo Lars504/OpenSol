@@ -65,7 +65,8 @@ from ..app_state.results_field import results_sweep_value
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       field_readout, field_title, shown_colormap, view_image, view_window)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION, SCALE_BAR_TOLERANCE,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, INFO_BOX_MAX_FRACTION, MIN_FRAME_FRACTION,
+                                      SCALE_BAR_TOLERANCE,
                                       VIEW_AXES,
                                       VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_control, cut_position, element_mesh_lines, element_window_extent,
@@ -407,7 +408,8 @@ def _css_rgba(rgba):
 _STYLE = {'cut_line': CUT_LINE_COLOR, 'layer_shade': _css_rgba(LAYER_SHADE_RGBA),
           'absorbing_fill': _css_rgba(ABSORBING_FILL_RGBA), 'highlight_fill_alpha': HIGHLIGHT_FILL_ALPHA,
           'grid_line_alpha': GRID_LINE_RGBA[3] / 255, 'grid_line_rgb': list(GRID_LINE_RGBA[:3]),
-          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION}
+          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION,
+          'info_max_fraction': INFO_BOX_MAX_FRACTION}
 
 
 class _Polylines:
@@ -582,7 +584,7 @@ def _objects_json(model, mode, lines):
                  'lines': lines.add(model.outlines.get(name, []))}
         if kind.composite and mode == 'geometry' and not hidden:
             try:
-                entry['box'] = [float(value) for value in model.plane_box(name)]   # u0, v0, u1, v1: the label
+                entry['label'] = [float(value) for value in model.label_point(name)]   # (u, v) of its name
             except (ValueError, KeyError):
                 pass
         objects.append(entry)

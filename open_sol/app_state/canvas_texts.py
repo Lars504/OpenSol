@@ -7,9 +7,13 @@ import math
 
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..viz.common import length_unit
+from .canvas_field import field_title
 from .canvas_model import MESH_LINE_MIN_PX, VIEW_CUT_AXIS, VIEW_NAMES
 from .form_text import face_cell_counts_text, format_quantity
-from .mesh_texts import coupling_mesh_text, mesh_badge_html, mesh_color, mesh_summary_text, several_meshes
+from .mesh_texts import (coupling_mesh_text, field_mesh_name, mesh_badge_html, mesh_color, mesh_summary_text,
+                         several_meshes)
+from .results_field import labelled_field
+from .results_study import convergence_report, results_level_text
 
 BANNER_PROBLEMS_MAX = 4
 SIDE_VIEW_EDIT_HINT = 'Front / Side views select and highlight only: draw and move shapes in the Top (xy) view.'
@@ -324,6 +328,19 @@ def preview_note(problems, planes_note=''):
     shown = list(problems[:PREVIEW_PROBLEMS_SHOWN]) + (['…'] if len(problems) > PREVIEW_PROBLEMS_SHOWN else [])
     notes = (['Not drawn: ' + '; '.join(shown)] if shown else []) + ([planes_note] if planes_note else [])
     return '\n'.join(notes)
+
+
+def cut_planes_title(field_planes, summary, spec):
+    """(planes, title) of the 3D preview's field cut planes (session state): each relabelled as the Field tab shows
+    the state (results_field.labelled_field, snapshot None) and the title by the canvas field title rule
+    (canvas_field.field_title with the results' refinement level; no pixel reduction: the planes are drawn as
+    quads), so preview, canvas and Results name the same moment; ([], '') without planes. summary: the last
+    StudyFinished.summary (None: none)."""
+    planes = [labelled_field(plane, summary, None) for plane in field_planes]
+    if not planes:
+        return [], ''
+    level = results_level_text(convergence_report(summary), field_mesh_name(planes[0], spec))
+    return planes, field_title(planes[0], spec, level, reduction=None)
 
 
 def cut_planes_failed_text(message):

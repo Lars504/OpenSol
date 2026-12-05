@@ -42,6 +42,8 @@ MESH_SHADE_PX = 2                  # shade pixel [screen px]
 MESH_SHADE_ALPHA_MAX = 0.85        # darkest shade (a field under 'Show mesh' stays visible)
 ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
 MIN_FRAME_FRACTION = 0.5          # fitted view frame: each side at least this fraction of the largest it can be
+INFO_BOX_MAX_FRACTION = 0.3       # text box below the plot: its text's height (placed at a fit / resize, so text
+#                                   never moves the plot in between) up to this fraction of the area, scrolled beyond
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
 
 
@@ -112,6 +114,7 @@ class EvaluatedModel:
                                                      # view: the shown field's z cut
     field_cut: bool = False                          # the layer is the shown field's (the edited one is kept)
     _preview_masks: dict = field(default_factory=dict)
+    _label_points: dict = field(default_factory=dict)   # label_point per composite name
     _preview_centres: tuple | None = None             # 1D (u, v) pixel centres of the preview
     domain_map: object = None                         # 2D polar / spherical domains: geometry.DomainMap, else None
 
@@ -247,6 +250,30 @@ class EvaluatedModel:
             except (ValueError, KeyError):
                 self._preview_masks[name] = None
         return self._preview_masks[name]
+
+    def label_point(self, name):
+        """(u, v) [m] of a composite object's name label: its box centre when that is inside it, else the preview pixel
+        inside it farthest from its edge (a shell's label sits on the shell, not in its hole over what the hole
+        holds); the box centre without a preview mask or when the object misses the preview."""
+        if name not in self._label_points:
+            self._label_points[name] = self._label_point(name)
+        return self._label_points[name]
+
+    def _label_point(self, name):
+        u0, v0, u1, v1 = self.plane_box(name)
+        centre = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+        mask = self.preview_mask(name)
+        if mask is None or not mask.any():
+            return centre
+        pixel_u, pixel_v = self.preview_centres()
+        i = min(max(int(np.searchsorted(pixel_u, centre[0])), 0), len(pixel_u) - 1)
+        j = min(max(int(np.searchsorted(pixel_v, centre[1])), 0), len(pixel_v) - 1)
+        if mask[i, j]:
+            return centre
+        from scipy.ndimage import distance_transform_edt
+        inside = np.pad(mask, 1)   # the preview's border counts as an edge
+        i, j = np.unravel_index(int(np.argmax(distance_transform_edt(inside)[1:-1, 1:-1])), mask.shape)
+        return float(pixel_u[i]), float(pixel_v[j])
 
     def domain_pixels(self):
         """Bool mask of the preview pixels inside the domain (a polar sector's pixels; all on a Cartesian plane)."""
@@ -605,7 +632,8 @@ def _tensor_view(lines, padded, pixel):
         return MeshView((), None, None)
     log_line = math.log1p(-GRID_LINE_RGBA[3] / 255.0)
     shade_axes, line_axes = [], []
-    for edges, low, high, step in ((u_edges, window[0], window[1], pixel[0]), (v_edges, window[2], window[3], pixel[1])):
+    axes = ((u_edges, window[0], window[1], pixel[0]), (v_edges, window[2], window[3], pixel[1]))
+    for edges, low, high, step in axes:
         fine = np.diff(edges) < MESH_LINE_MIN_PX * step
         wide_edge = ~np.r_[fine[0], fine[:-1] | fine[1:], fine[-1]]   # no fine cell on either side
         inside = (edges >= low) & (edges <= high)
