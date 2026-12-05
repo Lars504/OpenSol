@@ -325,9 +325,9 @@ def story(flow, measured_note='') -> dict:
             method = methods.get(physics)
             teaching = ''
             if method is not None:
+                # method.set_up is not repeated here: model.solve_flow puts it in the 'Place the physics' action
                 teaching = (_paragraph('The equations it solves:' if method.equation else '')
-                            + _teaching(method.equation, method.symbols, method.diagram, context)
-                            + _paragraph(method.set_up))
+                            + _teaching(method.equation, method.symbols, method.diagram, context))
             actions = ''.join(f'<li><b>{e(title)}</b>: {e(text)}</li>' for title, text in step.actions)
             extra = f'<ol class="actions">{actions}</ol>' if actions else ''
             build.append(box_card(step, f"Set up '{physics}'", '', teaching, extra))
