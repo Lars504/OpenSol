@@ -153,12 +153,11 @@ def detail_window(values, extent, native, view_range, screen_pixel):
 
 
 def time_text(seconds):
-    """'1.5 ns' of a time [s] (4 significant digits in the unit of viz.common.time_unit; zero is '0 s'): the ONE time
-    text of the GUIs' field moments (canvas / Results titles, snapshot labels, replay rates)."""
+    """'1.5 ns' of a time [s] (4 significant digits in the unit of viz.common.time_unit; zero is '0 fs', main's Qt
+    text, e.g. a stationary study's snapshot '1/1: t = 0 fs'): the ONE time text of the GUIs' field moments (canvas /
+    Results titles, snapshot labels, replay rates, the probes' iteration axis)."""
     seconds = float(seconds)
-    if seconds == 0.0:
-        return '0 s'
-    scale, unit = time_unit(abs(seconds))
+    scale, unit = time_unit(abs(seconds) or 1e-15)
     return f'{seconds / scale:.4g} {unit}'
 
 

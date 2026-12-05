@@ -142,9 +142,11 @@ def labelled_field(field_data, summary, index, kept=None):
     canvas and Results titles name what the snapshot slider names. index: the snapshot (None: the session state, the
     snapshot holding the live state, snapshot_start); kept: a kept sweep value's Snapshots (None: the session's). The
     field itself without snapshots (a Build, a live frame), when its label already says it, or when its own label is
-    not a time label (a frequency-domain field's 'λ = 1000 nm' / 'f = 5e+06 Hz, solve 7', a mode's own λ: the titles
-    name it as before the snapshot rule, even when the snapshot is unlabelled or labels it another way). Its exports
-    carry the shown label too."""
+    not a time label (a frequency-domain field's 'λ = 1000 nm' / 'f = 5e+06 Hz, solve 7', a mode's own λ, a stationary
+    field's 'solve 1': the titles name it as before the snapshot rule, even when the snapshot is unlabelled or labels
+    it another way), and a field without a label of its own on an unlabelled snapshot (a stationary or
+    frequency-domain field: its title names no moment, as main's Qt GUI; the snapshot slider still says 't = 0 fs').
+    Its exports carry the shown label too."""
     own = field_data.time_label
     if own and not str(own).startswith('t = '):
         return field_data
@@ -158,6 +160,8 @@ def labelled_field(field_data, summary, index, kept=None):
             return field_data
         index = snapshot_start(times, live)
     if not 0 <= index < len(times):
+        return field_data
+    if not own and not (labels[index] if index < len(labels) else None):
         return field_data
     moment = snapshot_moment(times, labels, index)
     if moment_text(field_data.time_label, field_data.time) == moment:
