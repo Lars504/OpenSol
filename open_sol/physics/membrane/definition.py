@@ -44,7 +44,7 @@ from ...solvers.solve_steps import frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
-from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE
+from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -1346,15 +1346,22 @@ def _membrane_teaching(mesh, plate) -> dict:
     """SolveMethod equation / symbols / diagram of the membrane on `mesh` (a plate: with bending)."""
     if mesh.kind == TRIANGLE_MESH:
         bending = r'D ' + _LOSSY + r' \nabla^{4} w - ' if plate else '-'
-        equation = (bending + r'\nabla \cdot \left( T ' + _LOSSY + r' \nabla w \right) - \rho_{s} \omega^{2} w = p')
-        symbols = _MEMBRANE_SYMBOLS + (_BENDING_SYMBOLS if plate else ())
-    else:
-        bending = r'D ' + _LOSSY + r' \frac{d^{4} w}{dx^{4}} - ' if plate else '-'
-        equation = (bending + r'\frac{d}{dx} \left( T ' + _LOSSY + r' \frac{dw}{dx} \right) - \rho_{s} \omega^{2} w '
-                              r'= p')
-        symbols = (_MEMBRANE_SYMBOLS + (_BENDING_SYMBOLS if plate else ())
-                   + (('x', 'position along the line: a strip uniform along y (a guide with an axial wavenumber k_y '
-                            'adds its k_y terms)'),))
+        equation = (bending + r'\nabla \cdot \left( \mathbf{T} ' + _LOSSY + r' \nabla w \right) - \rho_{s} \omega^{2} '
+                              r'w = p')
+        symbols = ((_MEMBRANE_SYMBOLS[0], (r'\mathbf{T}', 'tension of the film [N/m], a 2 x 2 tensor (T_xx, T_yy, '
+                                                         'T_xy: stress times thickness; a coupled solid can add to '
+                                                         'it)'))
+                   + _MEMBRANE_SYMBOLS[2:] + (_BENDING_SYMBOLS if plate else ()))
+    else:   # solver_line's header: a strip, or a guide along y with the axial wavenumber k_y
+        bending = (r'D ' + _LOSSY + r' \left( \frac{d^{4} w}{dx^{4}} - 2 k_{y}^{2} \frac{d^{2} w}{dx^{2}} + '
+                   r'k_{y}^{4} w \right) - ' if plate else '-')
+        equation = (bending + r'\frac{d}{dx} \left( T_{xx} ' + _LOSSY + r' \frac{dw}{dx} \right) + T_{yy} ' + _LOSSY
+                    + r' k_{y}^{2} w - \rho_{s} \omega^{2} w = p')
+        symbols = ((_MEMBRANE_SYMBOLS[0], (r'T_{xx}, T_{yy}', 'tension of the film along and across the line [N/m]'))
+                   + _MEMBRANE_SYMBOLS[2:] + (_BENDING_SYMBOLS if plate else ())
+                   + (('x', 'position along the line'),
+                      ('k_{y}', 'axial wavenumber of a guide along y, w ~ exp(-j k_y y) (the setting; 0 = a strip '
+                                'uniform along y)')))
     params = ','.join(item for item, wanted in (('bending=1', plate), ('line=1', mesh.kind != TRIANGLE_MESH))
                       if wanted)
     return dict(equation=equation, symbols=symbols, diagram='membrane_drum' + (f':{params}' if params else ''))
@@ -1363,7 +1370,8 @@ def _membrane_teaching(mesh, plate) -> dict:
 def _assemble_teaching(settings_values, mesh, plate) -> dict:
     """Teaching fields of the membrane's assemble step: the stiffness and mass matrices of its elements."""
     if mesh.kind == TRIANGLE_MESH:
-        tension = r'K_{ij} &= \int_{\Omega} T ' + _LOSSY + r' \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA'
+        tension = (r'K_{ij} &= \int_{\Omega} ' + _LOSSY + r' \nabla \varphi_{i} \cdot \mathbf{T} \nabla \varphi_{j} \, '
+                   r'dA')
         mass = r'M_{ij} &= \int_{\Omega} \rho_{s} \varphi_{i} \varphi_{j} \, dA'
         order = 2 if plate else element_order(settings_values)
         symbols = ((r'\varphi_{i}', 'shape function of node i: ' + ('quadratic on each triangle (corner and edge '
@@ -1381,22 +1389,32 @@ def _assemble_teaching(settings_values, mesh, plate) -> dict:
             symbols += ((r'\mathbf{H}', 'second derivatives (Hessian) of a shape function inside triangle K'),
                         (r'\mathbf{M}', 'bending moments, D (1 + j eta) [(1 - nu) H + nu (trace H) I]'),
                         (r'\left[ \frac{\partial \varphi}{\partial n} \right]', 'jump of the slope across edge e: '
-                                                                               'the quadratic triangles leave it free'),
+                                                                               'the quadratic triangles leave it '
+                                                                               'free. A clamped edge takes the same '
+                                                                               'terms with its one-sided slope, so '
+                                                                               'dw/dn = 0 holds weakly (Nitsche)'),
                         (r'\bar{M}_{nn}', 'mean bending moment across the edge'),
-                        (r'\sigma_{e}', 'penalty: a stiff spring against a slope jump, about D / (edge height)'))
+                        (r'\sigma_{e}', f'penalty: a stiff spring against a slope jump, {PLATE_PENALTY:g} D / '
+                                        '(height of the triangle at the edge)'))
             diagram = 'fem_p2'
         return dict(equation=tension + r' \\ ' + mass, symbols=symbols, diagram=diagram)
-    stiffness = r"K_{ij} &= \int T " + _LOSSY + r" \varphi_{i}' \varphi_{j}' \, dx"
-    if plate:
-        stiffness += r" + \int D " + _LOSSY + r" \varphi_{i}'' \varphi_{j}'' \, dx"
+    stiffness = (r"K_{ij} &= \int " + _LOSSY + r" \left( T_{xx} \varphi_{i}' \varphi_{j}' + T_{yy} k_{y}^{2} "
+                 r"\varphi_{i} \varphi_{j} \right) dx")
+    symbols = ()
+    if plate:   # solver_line's plate energy, its Poisson coupling kept
+        stiffness += (r" \\ &+ \int D " + _LOSSY + r" \left( \varphi_{i}'' \varphi_{j}'' + 2 \left( 1 - \nu \right) "
+                      r"k_{y}^{2} \varphi_{i}' \varphi_{j}' + k_{y}^{4} \varphi_{i} \varphi_{j} - \nu k_{y}^{2} \left( "
+                      r"\varphi_{i} \varphi_{j}'' + \varphi_{i}'' \varphi_{j} \right) \right) dx")
         shapes = 'cubic on each cell, with the displacement and the slope at each end (Hermite)'
+        symbols = ((r'\nu', "the plate's Poisson ratio"),)
     else:
         shapes = ('quadratic on each cell (ends and middle)' if element_order(settings_values) == 2
                   else 'linear on each cell')
     return dict(equation=stiffness + r' \\ M_{ij} &= \int \rho_{s} \varphi_{i} \varphi_{j} \, dx',
                 symbols=((r'\varphi_{i}', f'shape function i: {shapes}'),
                          (r"\varphi', \varphi''", 'first and second derivatives along the line'),
-                         ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for neighbouring cells')))
+                         ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for neighbouring cells'))
+                + symbols)
 
 
 def _pencil_teaching(asked) -> dict:
@@ -1427,6 +1445,37 @@ def _combine_teaching(ports) -> dict:
     return dict(equation=(r'\left( \mathbf{K} - \omega^{2} \mathbf{M}' + port + r' \right) \hat{\mathbf{w}} = '
                           r'\hat{\mathbf{p}}'),
                 symbols=symbols, diagram='frequency_sweep')
+
+
+def _port_teaching(plate_ports) -> dict:
+    """Teaching fields of the 'ports' step: the exact Dirichlet-to-Neumann term of ports.py's header (a plate face:
+    plate_ports.PlatePort finds the profiles and propagation constants on a strip of the plate instead)."""
+    symbols = ((r's, d', 'position along the port face from its first wall, and distance beyond the face'),
+               (r'\psi_{n}', 'profile of guide mode n across the face, between the clamped walls of width W (a '
+                             'mirror wall: cos / sin of (n - 1/2) pi s / W)'),
+               (r'\beta_{n}, k_{n}', 'propagation constant of mode n (outgoing or decaying) and its wavenumber across, '
+                                    'n pi / W'),
+               (r'T_{nn}, T_{ss}', 'tension (with the loss factor) across and along the face'),
+               (r'\mathbf{P}\left( \omega \right)', 'the guide outside, folded exactly into the matrix: an outgoing '
+                                                    'wave meets no reflection'),
+               (r'\mathbf{c}_{n}', 'overlap of mode n with the shape functions on the face'),
+               (r'A, m, \hat{\mathbf{p}}_{\text{in}}', 'amplitude and number of an incident mode, and the load it '
+                                                      'adds'),
+               (r'a_{n}, b_{n}, P_{n}', 'amplitude of mode n on the face, its outgoing part and power (the port '
+                                       'results)'))
+    if plate_ports:
+        symbols += ((r'\psi_{n}, \beta_{n}', 'with bending: found on a thin strip of the plate at each frequency, '
+                                            'the terms keep this form'),)
+    return dict(equation=(r'w &= \sum_{n} a_{n} \psi_{n}\left( s \right) \mathrm{e}^{-\mathrm{j} \beta_{n} d}, \quad '
+                          r'\psi_{n} = \mathrm{sin} \, k_{n} s, \quad \beta_{n}^{2} = \frac{\rho_{s} \omega^{2} - '
+                          r'T_{ss} k_{n}^{2}}{T_{nn}} \\ \mathbf{P}\left( \omega \right) &= \sum_{n} \mathrm{j} '
+                          r'\beta_{n} T_{nn} \frac{2}{W} \mathbf{c}_{n} \mathbf{c}_{n}^{T}, \quad \left( '
+                          r'\mathbf{c}_{n} \right)_{i} = \int \psi_{n} \varphi_{i} \, ds, \quad '
+                          r'\hat{\mathbf{p}}_{\text{in}} = 2 \mathrm{j} \beta_{m} T_{nn} A \mathbf{c}_{m} \\ P_{n} &= '
+                          r'\frac{W \omega}{4} '
+                          r'\mathrm{Re}\left( T_{nn} \beta_{n} \right) \left| b_{n} \right|^{2}, \quad b_{n} = a_{n} - '
+                          r'A \delta_{nm}'),
+                symbols=symbols)
 
 
 def _element_text(settings_values, mesh, context) -> str:
@@ -1478,7 +1527,7 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
             f'Each of the {ports} port(s) adds the outgoing guide modes of its face at that frequency'
             + (', found again on a thin strip of the plate' if plate_ports else '')
             + ', so waves leave there without reflecting; an incident mode is the load.',
-            work=(_PLATE_PORT_ITEM,) if plate_ports else ()))
+            work=(_PLATE_PORT_ITEM,) if plate_ports else (), **_port_teaching(plate_ports)))
     steps.append(MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
@@ -1555,7 +1604,11 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         'The chosen resonance becomes the displacement w on the elements, scaled to 1 m at its peak: the result you '
-        'plot. Choosing another resonance repeats only this step.', diagram='mode_shapes:kind=membrane'))
+        'plot. Choosing another resonance repeats only this step.', diagram='mode_shapes:kind=membrane',
+        equation=r'w_{i} \leftarrow \frac{w_{i}}{w_{p}} \times 1 \, \mathrm{m}',
+        symbols=((r'w_{i}', 'displacement of unknown i in the chosen resonance shape (any size: the eigenproblem '
+                            'fixes only its form)'),
+                 (r'w_{p}', 'its largest displacement: the shown shape is real and 1 m there'))))
     set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
               f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
               'are assembled when the study starts.')

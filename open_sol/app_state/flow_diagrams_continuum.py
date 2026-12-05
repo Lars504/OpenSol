@@ -115,6 +115,20 @@ def _count(context, key):
     return number if number > 0 else None
 
 
+def _param_count(params, key, name):
+    """A positive integer param (the physics' own numbers, e.g. unknowns=12000), None when absent; ValueError else."""
+    value = params.get(key)
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"flow diagram '{name}': {key}={value!r} is no integer") from None
+    if number <= 0:
+        raise ValueError(f"flow diagram '{name}': {key}={value!r} must be positive")
+    return number
+
+
 def _grid_caption(context) -> str:
     """'one cell of your 200 x 80 cells' from the context's nx / ny (/ nz), '' without them."""
     sizes = [_count(context, key) for key in ('nx', 'ny', 'nz')]
@@ -239,9 +253,10 @@ def _hertz(value) -> str:
 
 @diagram('drift_diffusion', 'A p-n junction: band edges bent by the built-in field, electrons and holes on either '
                             'side (bias=0: in equilibrium, one flat Fermi level); flux=1: the Scharfetter-Gummel '
-                            'flux between two neighbouring nodes.')
+                            'flux between two neighbouring nodes; unknowns=<count>: the model\'s unknowns in the '
+                            'caption.')
 def _drift_diffusion(params, context):
-    _known(params, ('bias', 'flux'), 'drift_diffusion')
+    _known(params, ('bias', 'flux', 'unknowns'), 'drift_diffusion')
     if params.get('bias', '0') != '0' and params.get('bias') is not None:
         raise ValueError(f"flow diagram 'drift_diffusion': bias={params['bias']!r} (only bias=0 is drawn)")
     if _flag(params, 'flux'):
@@ -274,7 +289,7 @@ def _drift_diffusion(params, context):
     body.append(_text(100, 200, 'p side', size=11, weight='bold'))
     body.append(_text(260, 200, 'n side', size=11, weight='bold'))
     body.append(_text(xj, 24, 'junction: the field bends the bands', size=10, colour='var(--ink-2)'))
-    unknowns = _count(context, 'unknowns')
+    unknowns = _param_count(params, 'unknowns', 'drift_diffusion')
     if unknowns is not None:
         body.append(_text(_W / 2, _H - 4, f'ψ, n, p at every node: {unknowns:,} unknowns', size=10,
                           colour='var(--ink-3)'))
@@ -438,9 +453,10 @@ _ELEMENT_WORDS = {
 
 
 @diagram('elastic_element', 'One element of the solid: its nodes, the displacement unknowns at each node and a '
-                            'deformed shape (param mesh: q1, brick, p1, p2, tet1 or tet2; absent: from the context).')
+                            'deformed shape (param mesh: q1, brick, p1, p2, tet1 or tet2; absent: from the context\'s '
+                            'mesh_kind; unknowns=<count>: the model\'s displacement unknowns in the caption).')
 def _elastic_element(params, context):
-    _known(params, ('mesh',), 'elastic_element')
+    _known(params, ('mesh', 'unknowns'), 'elastic_element')
     mesh = params.get('mesh') or _context_element(context)
     if mesh not in _ELEMENT_WORDS:
         raise ValueError(f"flow diagram 'elastic_element': mesh={mesh!r} (one of {', '.join(_ELEMENT_WORDS)})")
@@ -479,7 +495,7 @@ def _elastic_element(params, context):
         body += _element_3d(mesh)
     per_element = nodes * components
     body.append(_text(_W / 2, 18, f'{words}: {nodes} nodes x {components} = {per_element} unknowns', size=11))
-    unknowns = _count(context, 'unknowns')
+    unknowns = _param_count(params, 'unknowns', 'elastic_element')
     footer = (f'your model: {unknowns:,} displacement unknowns' if unknowns is not None
               else 'neighbouring elements share their nodes')
     body.append(_text(_W / 2, _H - 5, footer, size=10, colour='var(--ink-3)'))
@@ -487,12 +503,16 @@ def _elastic_element(params, context):
 
 
 def _context_element(context) -> str:
-    """The element of the context's dimension / element order (no mesh param): tensor cells without an order."""
-    dimension = _count(context, 'dimension') or 2
-    order = _count(context, 'element_order')
-    if dimension == 3:
-        return 'brick' if order is None else ('tet2' if order == 2 else 'tet1')
-    return 'q1' if order is None else ('p2' if order == 2 else 'p1')
+    """The linear element of the context's mesh_kind (no mesh param; flow_diagrams docstring): rectangular cells /
+    bricks by the dimension, triangles, tetrahedra; absent: rectangular cells."""
+    kind = context.get('mesh_kind') or 'tensor'
+    if kind == 'tensor':
+        return 'brick' if _count(context, 'dimension') == 3 else 'q1'
+    if kind == 'triangles':
+        return 'p1'
+    if kind == 'tetrahedra':
+        return 'tet1'
+    raise ValueError(f"flow diagram 'elastic_element': context mesh_kind={kind!r} (tensor, triangles or tetrahedra)")
 
 
 def _project(x, y, z) -> tuple:
@@ -588,10 +608,7 @@ def _mode_shapes(params, context):
                             'through a resonance (dots: the frequencies; the context\'s frequencies when known).')
 def _frequency_sweep(params, context):
     _known(params, (), 'frequency_sweep')
-    frequencies = context.get('frequencies')
-    count = len(frequencies) if isinstance(frequencies, (list, tuple)) and frequencies else None
-    if count is None:
-        count = _count(context, 'steps') or 25
+    count = _count(context, 'frequencies') or 25   # the context's number of frequency points
     gx, gy, gw, gh = 44, 22, 290, 150
     body = [_line(gx, gy + gh, gx + gw, gy + gh, 'var(--ink-2)'), _line(gx, gy, gx, gy + gh, 'var(--ink-2)')]
 

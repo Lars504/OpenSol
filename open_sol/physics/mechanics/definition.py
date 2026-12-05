@@ -68,8 +68,9 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
                                  PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
                                  STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, cg_steps, coupled_solid, direct_static_steps,
-                                 drive_step, item_labels, linear_back_end, modal_method, newton_steps, prestress_steps,
-                                 private_static_steps, response_method, static_method, unpriced, with_method)
+                                 drive_step, formulation_of, item_labels, linear_back_end, modal_method, newton_steps,
+                                 prestress_steps, private_static_steps, response_method, static_method, unpriced,
+                                 with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
@@ -1423,6 +1424,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     study = context.spec.study.type
     order = settings_values.get('discretization', 'quadratic')
     element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
+    ring = _azimuthal_order(settings_values) if is_axisymmetric(settings_values) else -1
+    formulation = formulation_of(ring=ring)
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
@@ -1435,7 +1438,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
                                  static=item_labels(parts['static']),
                                  static_work=(STATIC_UPLOAD_ITEM, STATIC_OUTPUTS_ITEM, TANGENT_ITEM),
                                  stiffened=item_labels(parts['stiffened']),
-                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM))
+                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring)
     if study == EIGENFREQUENCY_STUDY and eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
@@ -1459,7 +1462,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             before=before, factor=item_labels(host['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
             mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where,
-            element=element)
+            element=element, formulation=formulation)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1477,13 +1480,15 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             solve_also=(HARMONIC_RHS_ITEM,), reduced=item_labels(parts['reduced'][:3]),
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
+            formulation=formulation_of(ring=ring, viscoelastic=viscoelastic))
     follows = stiffness_follows_state(context)
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
                                    tangent=item_labels(parts['newton']), tangent_work=(TANGENT_ITEM,),
-                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']))
+                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
+                                   tangent_update=settings_values['tangent_update'])
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=follows)
@@ -1493,7 +1498,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
                          assembled=assembled, assembly_work=(STIFFNESS_ASSEMBLY_ITEM,),
                          coupled=coupled_solid(context), unit_solves=item_labels(parts['unit_solves']),
                          unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where,
-                         element=element)
+                         element=element, formulation=formulation)
 
 
 def _window_elements(mesh):
@@ -1699,6 +1704,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
     response; piezoelectric solves are not priced by the run-time estimate."""
     study = context.spec.study.type
     piezoelectric = bool(settings_values.get('piezoelectric'))
+    ring = 0 if is_axisymmetric(settings_values) else -1   # azimuthal orders m >= 1 need triangles
+    formulation = formulation_of(piezoelectric=piezoelectric, ring=ring)
     nodes = dofs // 2
     where = (f'The displacements sit on the {nodes:,} nodes of the rectangular cells: {dofs:,} unknowns, two per node'
              + (', plus the electric potential of every node' if piezoelectric else '') + '.')
@@ -1727,7 +1734,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
             mode_shapes=item_labels(host['modes'], parts['outputs']),
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
-                           'double-precision stiffness and mass on the processor.', element='q1')
+                           'double-precision stiffness and mass on the processor.', element='q1',
+            formulation=formulation_of(piezoelectric=piezoelectric and not guided, guided=guided, ring=ring))
         return unpriced(method) if piezoelectric else method
     if study == FREQUENCY_RESPONSE_STUDY:
         method = response_method(
@@ -1746,7 +1754,7 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             what='the displacement and the potential' if piezoelectric else 'the displacement',
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
                            'double-precision matrices on the processor, kept for the whole sweep.',
-            element='q1')
+            element='q1', formulation=formulation)
         return unpriced(method) if piezoelectric else method
     follows = stiffness_follows_state(context)
     if piezoelectric:
@@ -1773,7 +1781,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
         unit_terms=unit_terms, outputs=item_labels(parts['outputs']),
         outputs_work=() if piezoelectric else (LOAD_OUTPUTS_ITEM,),
         set_up=where + ' The build assembles the stiffness matrix'
-               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'), element='q1')
+               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'), element='q1',
+        formulation=formulation)
     return unpriced(method) if piezoelectric else method
 
 

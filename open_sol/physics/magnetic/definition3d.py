@@ -440,8 +440,11 @@ _WORDS_3D = DiffusionWords(
     coefficient_text='relative permeability', source='d',
     source_text='drive: what the coils, magnets and the applied field push through the faces, per volume',
     flux_text='',
-    fields_equation=r'\mathbf{H} = \mathbf{T} - \nabla \Omega',
-    fields_symbols=((r'\mathbf{H}', 'magnetic field'),))
+    fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
+                     r'\mu_{0} \mu_{r, c}}'),
+    fields_symbols=((r'\mathbf{H}', 'magnetic field'),
+                    ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
+                          'present value); summed over the cells it gives the field energy')))
 
 
 def _memory_estimate(settings_values, mesh, context):

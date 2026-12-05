@@ -589,8 +589,9 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
                        'velocity is compared with the last check. The march stops when the remaining change is below '
                        f"{float(settings_values['tolerance']):g} of the peak speed on two checks in a row." + repeat,
                        equation=(r'\Delta_{k} &= \left| \mathbf{u}^{\left( k \right)} - '
-                                 r'\mathbf{u}^{\left( k-1 \right)} \right|_{\mathrm{max}}, \quad q = \frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} '
-                                 r'\frac{q}{1 - q} &\le ' + f"{float(settings_values['tolerance']):g}"
+                                 r'\mathbf{u}^{\left( k-1 \right)} \right|_{\mathrm{max}}, \quad q = '
+                                 r'\frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} \frac{q}{1 - q} &\le '
+                                 + _tex_number(float(settings_values['tolerance']))
                                  + r' \left| \mathbf{u} \right|_{\mathrm{max}}'),
                        symbols=((r'\mathbf{u}^{\left( k \right)}', 'velocity at check k'),
                                 (r'\Delta_{k}', 'largest change of a velocity component since the last check'),
@@ -618,38 +619,51 @@ _FLOW_EQUATIONS = dict(
                              '(Ma: the flow speed over the lattice sound speed): nearly incompressible flow')),
     diagram='lbm_d2q9')
 _FIELDS_TEACHING = dict(
-    equation=(r'\mathbf{u} &= \frac{\Delta x}{\Delta t} \left( \sum_{q} \mathbf{c}_{q} f_{q} + \frac{1}{2} \mathbf{F} '
-              r'\right), \quad p = \frac{\rho_{\text{lat}} - 1}{3} \, \rho \left( \frac{\Delta x}{\Delta t} '
-              r'\right)^{2}, \quad \rho_{\text{lat}} = \sum_{q} f_{q}'),
-    symbols=((r'f_{q}, \mathbf{c}_{q}', 'population and lattice direction q'),
+    equation=(r'\mathbf{u} &= \frac{\Delta x}{\Delta t} \left( \sum_{q} \mathbf{c}_{q} g_{q} + \frac{1}{2} \mathbf{F} '
+              r'\right), \quad p = \frac{\delta \rho}{3} \, \rho \left( \frac{\Delta x}{\Delta t} \right)^{2}, \quad '
+              r'\delta \rho = \sum_{q} g_{q}'),
+    symbols=((r'g_{q}, \mathbf{c}_{q}', 'stored population (f_q - w_q) and lattice direction q'),
              (r'\mathbf{F}', 'body force in lattice units'),
-             (r'\rho_{\text{lat}}', 'lattice density: 1 plus the pressure deviation'),
+             (r'\delta \rho', 'lattice density minus 1: the pressure deviation'),
              (r'\frac{\Delta x}{\Delta t}', 'cell size over lattice step: one lattice velocity unit in m/s')))
 
 
+def _tex_number(value) -> str:
+    """`value` in the TeX subset: plain between 1e-3 and 1e4, else mantissa times a power of ten (1e-06 -> 10^{-6})."""
+    if value == 0.0 or 1e-3 <= abs(value) < 1e4:
+        return f'{value:g}'
+    mantissa, exponent = f'{value:.3g}'.split('e') if 'e' in f'{value:.3g}' else (f'{value:.3g}', '0')
+    power = rf'10^{{{int(exponent)}}}'
+    return power if float(mantissa) == 1.0 else rf'{mantissa} \times {power}'
+
+
 def _lattice_step_teaching(settings_values, plan) -> dict:
-    """Teaching fields of the lattice step (lattice.py): stream and collide, the equilibrium and the relaxation."""
+    """Teaching fields of the lattice step (lattice.py lbm_trt_step_host): stream and collide on the shifted
+    populations g = f - w, the He-Luo equilibrium, TRT relaxation and Guo forcing split into even and odd parts."""
     tau = float(settings_values['relaxation_time'])
     return dict(
-        equation=(r'f_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) &= f_{q} - \omega^{+} '
-                  r'\left( f_{q}^{+} - f_{q}^{\mathrm{eq}+} \right) - \omega^{-} \left( f_{q}^{-} - '
-                  r'f_{q}^{\mathrm{eq}-} \right) + S_{q} \\ f_{q}^{\mathrm{eq}} &= w_{q} \left( \rho + 3 \, '
-                  r'\mathbf{c}_{q} \cdot \mathbf{u} + \frac{9}{2} \left( \mathbf{c}_{q} \cdot \mathbf{u} \right)^{2} - \frac{3}{2} '
-                  r'\mathbf{u} \cdot \mathbf{u} \right) \\ \tau^{+} &= \frac{1}{2} + \frac{3 \nu \Delta t}{\Delta '
-                  r'x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( \tau^{-} - \frac{1}{2} \right) = '
-                  r'\frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
-        symbols=((r'f_{q}', f'population q: the share of the fluid in a cell moving along direction q '
-                            f'({N_DIRECTIONS} per cell)'),
+        equation=(r'g_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) &= g_{q} - \omega^{+} '
+                  r'\left( g_{q}^{+} - g_{q}^{\mathrm{eq}+} \right) - \omega^{-} \left( g_{q}^{-} - '
+                  r'g_{q}^{\mathrm{eq}-} \right) + \left( 1 - \frac{\omega^{+}}{2} \right) S_{q}^{+} + \left( 1 - '
+                  r'\frac{\omega^{-}}{2} \right) S_{q}^{-} \\ g_{q}^{\mathrm{eq}} &= w_{q} \left( \delta \rho + 3 \, '
+                  r'\mathbf{c}_{q} \cdot \mathbf{u} + \frac{9}{2} \left( \mathbf{c}_{q} \cdot \mathbf{u} \right)^{2} - '
+                  r'\frac{3}{2} \mathbf{u} \cdot \mathbf{u} \right) \\ S_{q} &= w_{q} \left( 3 \, \mathbf{c}_{q} '
+                  r'\cdot \mathbf{F} + 9 \left( \mathbf{c}_{q} \cdot \mathbf{u} \right) \left( \mathbf{c}_{q} \cdot '
+                  r'\mathbf{F} \right) - 3 \, \mathbf{u} \cdot \mathbf{F} \right) \\ \tau^{+} &= \frac{1}{2} + '
+                  r'\frac{3 \nu \Delta t}{\Delta x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( \tau^{-} '
+                  r'- \frac{1}{2} \right) = \frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
+        symbols=((r'g_{q}', f'population q minus its rest weight (f_q - w_q, kept small for float32 accuracy): the '
+                            f'share of the fluid in a cell moving along direction q ({N_DIRECTIONS} per cell)'),
                  (r'\mathbf{c}_{q}', 'direction q: rest, 4 neighbours, 4 diagonals (one cell per lattice step)'),
                  (r'w_{q}', 'weight of direction q: 4/9 at rest, 1/9 along the axes, 1/36 on the diagonals'),
-                 (r'f_{q}^{\pm}', 'even and odd part: (f_q +- f_q of the opposite direction) / 2'),
-                 (r'f_{q}^{\mathrm{eq}}', 'equilibrium the collision relaxes towards (in lattice units)'),
+                 (r'g_{q}^{\pm}, S_{q}^{\pm}', 'even and odd part: (value of q +- that of the opposite direction) / 2'),
+                 (r'\delta \rho, \mathbf{u}', 'density deviation and velocity of the cell (see the last step)'),
+                 (r'S_{q}', 'body force term (Guo forcing)'), (r'\mathbf{F}', 'body force in lattice units'),
                  (r'\tau^{+}', f'relaxation time of the most viscous fluid: {tau:g} (the setting); it fixes the '
                                f"lattice step, {plan['dt_lattice']:.3g} s"),
                  (r'\tau^{-}', 'second relaxation time: the 3/16 rule puts no-slip walls exactly halfway between '
                                'cells'),
-                 (r'\nu', 'kinematic viscosity'), (r'S_{q}', 'body force term (Guo forcing)'),
-                 (r'\Delta x, \Delta t', 'cell size and lattice step')),
+                 (r'\nu', 'kinematic viscosity'), (r'\Delta x, \Delta t', 'cell size and lattice step')),
         diagram='lbm_d2q9')
 
 

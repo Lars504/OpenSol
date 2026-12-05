@@ -496,13 +496,17 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    'The potential, the carrier densities and the currents become the fields on the mesh; the '
                    'contact currents and gate charges are summed over their contacts.',
                    work=(_INPUTS_OUTPUTS,) if priced else (),
-                   equation=r'\mathbf{J} = \mathbf{J}_{n} + \mathbf{J}_{p}',
-                   symbols=((r'\mathbf{J}', 'total current density; summed over the faces of a contact it gives the '
-                                            'contact current'),)))
+                   equation=(r'\mathbf{J} = \mathbf{J}_{n} + \mathbf{J}_{p}, \quad I_{c} = \int_{\partial c} '
+                             r'\mathbf{J} \cdot \mathbf{n}_{c} \, ds'),
+                   symbols=((r'\mathbf{J}', 'total current density'),
+                            (r'I_{c}', 'current of contact c, positive when it flows out of the contact into the '
+                                       'device (per metre of depth in 2D)'),
+                            (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))))
     set_up = (f'The potential and the electron and hole densities are {COMPONENTS} unknowns on each of the '
               f'{int(count):,} {where}: {unknowns:,} unknowns. The build places doping, contacts and gates; no matrix '
               'is built yet.')
-    return SolveMethod(steps, set_up=set_up, diagram='drift_diffusion', **_DRIFT_DIFFUSION_EQUATIONS)
+    return SolveMethod(steps, set_up=set_up, diagram=f'drift_diffusion:unknowns={int(unknowns)}',
+                       **_DRIFT_DIFFUSION_EQUATIONS)
 
 
 # the governing equations of the drift-diffusion solve (SolveMethod.equation, drift_diffusion.py header): steady
