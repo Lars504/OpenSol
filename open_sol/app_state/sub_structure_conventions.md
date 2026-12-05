@@ -108,3 +108,18 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   the injected clock (`RunStatus(clock=...)`), so tests can drive ETAs.
 - `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
   http(s) / mailto, a lone '~' stays a tilde.
+- Solve flow teaching (`math_markup`, `flow_diagrams*`, `flow_story`; content rules: model sub file "Solve flow
+  teaching"). `math_markup` renders only the TeX subset of the `core.solve_method` docstring and raises ValueError
+  naming the token and the equation; extend the subset there and in both renderers, never pass raw TeX through.
+  Chromium gotchas it works around (keep them when changing the output): `<mtd>` ignores text-align, so aligned
+  rows are a CSS grid of one `<math>` per cell; a single equation is not wrapped in `<mrow>` (an mrow of text and one
+  operator is an 'embellished operator' in MathML Core and loses the operator's spaces); `<mtext>` trims edge spaces,
+  so they become no-break spaces. Qt has no MathML: it shows `tex_to_plain` and no pictures (`flow_view`).
+- Diagrams (`flow_diagrams` docstring is the contract): colours only through the page's CSS variables, no ids or
+  `url(#...)` (many SVGs share one page), deterministic (the chart's cache), numbers from the context or the spec's
+  params, never guessed. The family modules (`flow_diagrams_general` / `_waves` / `_continuum`) are separate files so
+  agents do not collide; a name is registered once across them.
+- `flow_story` (the browser's reading path) and `flow_view` (chart, details, Qt) read the same `SolveFlow`; wording
+  of a step lives in the estimator / solve_steps / solve_flow, never in flow_story or flow.js. `running_boxes` maps
+  `RunStatus.flow_stage` to boxes through `PROGRESS_STAGES` and raises for an unknown progress stage: a new study
+  stage name needs its entry (the `solve_flow_teaching` selftest reads every stage constant of model/study*.py).

@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-91
-- open_sol/core/: lines 93-135
-- open_sol/coupling/: lines 137-164
-- open_sol/fem/: lines 166-241
-- open_sol/gui/: lines 243-278
-- open_sol/io/: lines 280-284
-- open_sol/materials/: lines 286-304
-- open_sol/mesh_study/: lines 306-316
-- open_sol/model/: lines 318-396
-- open_sol/physics/: lines 398-400
-- open_sol/physics/acoustics/: lines 402-420
-- open_sol/physics/em/: lines 422-547
-- open_sol/physics/em/solvers/: lines 549-573
-- open_sol/physics/em3d/: lines 575-627
-- open_sol/physics/eme/: lines 629-647
-- open_sol/physics/fluid/: lines 649-660
-- open_sol/physics/heat/: lines 662-687
-- open_sol/physics/magnetic/: lines 689-720
-- open_sol/physics/mechanics/: lines 722-818
-- open_sol/physics/membrane/: lines 820-838
-- open_sol/physics/nlfd/: lines 840-860
-- open_sol/physics/potential/: lines 862-879
-- open_sol/physics/semiconductor/: lines 881-894
-- open_sol/solvers/: lines 896-917
-- open_sol/viz/: lines 919-931
-- open_sol/web/: lines 933-959
+- open_sol/app_state/: lines 52-93
+- open_sol/core/: lines 95-137
+- open_sol/coupling/: lines 139-166
+- open_sol/fem/: lines 168-243
+- open_sol/gui/: lines 245-280
+- open_sol/io/: lines 282-286
+- open_sol/materials/: lines 288-306
+- open_sol/mesh_study/: lines 308-318
+- open_sol/model/: lines 320-399
+- open_sol/physics/: lines 401-403
+- open_sol/physics/acoustics/: lines 405-423
+- open_sol/physics/em/: lines 425-550
+- open_sol/physics/em/solvers/: lines 552-576
+- open_sol/physics/em3d/: lines 578-630
+- open_sol/physics/eme/: lines 632-650
+- open_sol/physics/fluid/: lines 652-663
+- open_sol/physics/heat/: lines 665-690
+- open_sol/physics/magnetic/: lines 692-723
+- open_sol/physics/mechanics/: lines 725-821
+- open_sol/physics/membrane/: lines 823-841
+- open_sol/physics/nlfd/: lines 843-863
+- open_sol/physics/potential/: lines 865-882
+- open_sol/physics/semiconductor/: lines 884-897
+- open_sol/solvers/: lines 899-920
+- open_sol/viz/: lines 922-934
+- open_sol/web/: lines 936-962
 
 ## open_sol/
 
@@ -64,13 +64,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `examples.py`: Examples menu catalog both GUIs share: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together); model files read only for title, description, domain and physics types (no load, no validation); thread safe ...
 - `file_rules.py`: File and folder rules both GUIs share (Qt gui.helpers / main_window / app, browser web.run_api / windows_api / app): the Save run folder (a new folder name in a 'Save in' folder; never silently into an existing non-empty folder: Overwrite ...
 - `flow_diagrams.py`: Small teaching pictures of the solve flow (MethodStep.diagram / SolveMethod.diagram): a toy mesh, a stencil, a matrix pattern, an iteration
-- `flow_diagrams_continuum.py`: Solve flow teaching pictures: continuum family (registered in app_state.flow_diagrams; its docstring is the contract).
-- `flow_diagrams_general.py`: Solve flow teaching pictures: general family (registered in app_state.flow_diagrams; its docstring is the contract).
+- `flow_diagrams_continuum.py`: Solve flow teaching pictures: continuum family (registered in app_state.flow_diagrams; its docstring is the contract)
+- `flow_diagrams_general.py`: Solve flow teaching pictures: general family (registered in app_state.flow_diagrams; its docstring is the contract and lists the context keys): meshes and stencils (fv_stencil, fd_grid, fem_p1, fem_p2, fem_tet, mesh_patch), matrices ...
 - `flow_diagrams_waves.py`: Solve flow teaching pictures: waves family (registered in app_state.flow_diagrams; its docstring is the contract).
+- `flow_story.py`: The reading path of the browser's solve flow (web.flow_api, static/flow.js): the run of a model told as numbered cards in run order, for a reader who knows the equations but not the names of the methods
 - `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
 - `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...
 - `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
+- `math_markup.py`: Equations of the solve flow (core.solve_method teaching fields) from the TeX subset its module docstring defines to MathML Core (`tex_to_mathml`: the browser renders it natively, no script library) and to one readable Unicode text ...
 - `mesh_form.py`: Qt-free rules of the mesh forms both GUIs share (gui.mesh_form aliases them, web.forms_schema describes its mesh forms with them): the refinement, axis, band, segment and memory override Params and tips, the Meshes overview, estimate and ...
 - `mesh_store.py`: Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron meshes and ...
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
@@ -365,6 +367,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
 - `selftests_progress.py`: CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates count running time ...
 - `selftests_snapshot_solutions.py`: Snapshot solutions self-test (GUI runs: RunControl.keep_solutions): the em_fdtd_3d dipole template with snapshots every 10 fs keeps a solution per snapshot, a restored snapshot renders its stored field bit for bit, an unstored field on a ...
+- `selftests_solve_flow_teaching.py`: Self-test of the solve flow's teaching content (no model run, no GPU): the gate the content of core.solve_method TERMS, the physics' SolveMethod / MethodStep teaching fields (equation, symbols, diagram) and app_state.flow_diagrams pass
 - `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry, the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, cpu vs gpu), and the translation invariance of a ...
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror)

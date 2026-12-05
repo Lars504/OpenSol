@@ -519,7 +519,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `brillouin_work_labels`), used by the recipes too, never a literal. Combined estimates attach the method by
   `with_method` (checks the labels as from_items does); MemoryContext has no `name`: `coupled_solid`, never
   `coupling_target`. 2D piezoelectric solves are unpriced (`unpriced`). Feature items (thermoelastic damping, squeeze
-  films, supports, mode shapes) are booked under the feature, outside the physics' method.
+  films, supports, mode shapes) are booked under the feature, outside the physics' method. Teaching fields (solve-flow
+  equations) live in definition_methods too: the builders add them (`_with_teaching` for the governing equations, the
+  `element=` keyword picks the elastic_element picture: q1 / brick / p1 / p2 / tet1 / tet2, ValueError otherwise).
+  They state plain elasticity: piezoelectric, viscoelastic (mixed u-p) and guided-mode variants are named only in the
+  step texts.
 - Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
   device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
   cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the

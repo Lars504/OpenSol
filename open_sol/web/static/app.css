@@ -16,6 +16,10 @@
   --warning: #d68a00;
   --info: #2f6fdf;
   --error-bg: #fdecec;
+  --dg-1: #2f6fdf;   /* solve flow diagrams (app_state.flow_diagrams): app-only, not in the viz pages */
+  --dg-2: #d9822b;
+  --dg-3: #2e9e6a;
+  --dg-4: #8a4fbf;
   --tree-w: 260px;
   --settings-w: 440px;
   --bottom-h: 180px;
@@ -39,6 +43,10 @@
     --warning: #f1a10d;
     --info: #6ea0ff;
     --error-bg: #3b1219;
+    --dg-1: #6ea0ff;
+    --dg-2: #f0a35a;
+    --dg-3: #4cc38a;
+    --dg-4: #b48ce6;
     color-scheme: dark;
   }
 }
@@ -59,6 +67,10 @@
   --warning: #f1a10d;
   --info: #6ea0ff;
   --error-bg: #3b1219;
+  --dg-1: #6ea0ff;
+  --dg-2: #f0a35a;
+  --dg-3: #4cc38a;
+  --dg-4: #b48ce6;
   color-scheme: dark;
 }
 

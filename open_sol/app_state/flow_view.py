@@ -10,6 +10,7 @@ from ..core.gpu_memory import format_bytes
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from ..model.solve_flow import MEMORY_GROUPS, TIME_SOURCES, op_text, solve_flow
+from .math_markup import tex_to_plain
 from .mesh_texts import mesh_color
 
 BOX_WIDTH = 280           # fits 'estimated 2.26 GiB + 3.42 GiB factor · 4.15 min' (the box tooltip has it in full)
@@ -342,6 +343,7 @@ td.grid { text-align: right; white-space: nowrap; font-size: small; border-left:
 td.list { text-align: right; }
 span.small { color: gray; font-size: small; }
 code { font-family: monospace; font-size: small; }
+span.eq { font-family: serif; font-style: italic; }
 '''
 
 
@@ -461,10 +463,22 @@ def _largest_html(flow, count=8, work_items=2) -> str:
             '<th>Largest work at that box</th></tr>' + ''.join(rows) + '</table>')
 
 
+def plain_equation_html(tex) -> str:
+    """An equation as escaped plain text lines (math_markup.tex_to_plain: the Qt details have no MathML), '' for
+    none."""
+    if not tex:
+        return ''
+    return '<br><span class="eq">' + html.escape(tex_to_plain(tex)).replace('\n', '<br>') + '</span>'
+
+
 def step_html(flow, step) -> str:
     parts = [f'<h3>{html.escape(step.title)}</h3>']
     if step.subtitle:
         parts.append(f'<p class="sub">{html.escape(step.subtitle)}</p>')
+    governing = next((method for method in flow.methods if step.key == f'physics:{method.physics}'), None)
+    equation = governing.equation if governing is not None else step.equation
+    if equation:
+        parts.append('<p>' + plain_equation_html(equation)[4:] + '</p>')
     method = flow.method_of(step)
     # first what the user looks for: what is done (a set-up box), how the physics is solved (its study boxes); the
     # box's bookkeeping below
@@ -517,7 +531,7 @@ def _method_steps_html(flow, step, method) -> str:
         who = ('this box' if flow_step.box == step.key else
                f'{doer.title} ({KIND_TAGS.get(doer.kind, doer.kind).lower()})')
         text = (f'<b>{html.escape(flow_step.step.title)}</b> <span class="small">{html.escape(who)}</span><br>'
-                + html.escape(flow_step.step.text))
+                + html.escape(flow_step.step.text) + plain_equation_html(flow_step.step.equation))
         for name in flow_step.step.terms:
             if name not in explained:
                 explained.add(name)

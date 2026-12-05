@@ -397,7 +397,8 @@ first bring the background physics (those without the study's hook) to a station
   in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
   (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
   at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
-  sub file "Solve methods"). Memory shown per part of a model outside the solve flow (validate's memory issues) is
+  sub file "Solve methods"); its equations, symbols and pictures (model sub file "Solve flow teaching") must pass
+  `python -m open_sol selftest solve_flow_teaching`. Memory shown per part of a model outside the solve flow (validate's memory issues) is
   one breakdown: `MemoryEstimate.peak_items()` (the device items alive at `device_peak`) and `host_items`, grouped by
   `meshing.memory_by_owner`; card and processor bytes are never added.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
@@ -566,10 +567,11 @@ first bring the background physics (those without the study's hook) to a station
   meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
+  estimation, run-time estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
-  spec and caches, signal order, node paths, node tables, shared front-end logic, model tree and its menus.
+  spec and caches, signal order, node paths, node tables, shared front-end logic, model tree and its menus, solve
+  flow teaching (MathML subset and Chromium quirks, diagram contract, reading path, running stages).
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,

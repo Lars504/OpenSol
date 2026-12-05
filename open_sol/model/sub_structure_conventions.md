@@ -620,6 +620,15 @@ templates, describe. Current state, no changelog.
   use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
   studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
   FDFD / BOR solves, the couplings.
+- Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
+  `equation` (TeX subset of the `core.solve_method` docstring), `symbols` ((TeX symbol, meaning) pairs: every symbol
+  of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
+  knows go in its params, written from the same resolved values as the texts). The model-level boxes get theirs in
+  solve_flow (`_MODEL_TEACHING`, `_mesh_teaching`, `_ELEMENT_MATERIALS_TEACHING`), a physics' governing equation is
+  its `SolveMethod.equation` (shown in its set-up card). A diagram draws with `SolveFlow.context_of(box)`
+  (`mesh_context` / `physics_context`; keys in the flow_diagrams docstring): add a key there and in the docstring,
+  never let a diagram reach into the spec. Gate: `python -m open_sol selftest solve_flow_teaching` (no GPU, ~15 s:
+  one example per kind of model, `_representatives`; a failure names example, physics, step and field).
 - Measured run phases: `study.measured_phase(session, physics, phase)` wraps a hook call (each phase_start returns
   the pool's cached blocks: keep it off per-step / per-solve loops) and records it under the phase name its estimator
   books, a `core.memory_estimate.*_PHASE` constant both sides import (eigen solve: the solve hooks of
