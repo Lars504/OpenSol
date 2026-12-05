@@ -1332,6 +1332,103 @@ def _memory_estimate(settings_values, mesh, context):
         **cudss_external(factors), methods=() if method is None else (method,))
 
 
+# ---- teaching fields of the solve flow (core.solve_method TeX subset): the equation of solver_common's header, the
+# Galerkin matrices of solver_fem / solver_line, the C0 interior penalty of bending_fem ----
+_LOSSY = r'\left( 1 + \mathrm{j} \eta \right)'
+_MEMBRANE_SYMBOLS = (('w', 'out-of-plane displacement (complex amplitude of exp(j omega t))'),
+                     ('T', 'tension of the film [N/m] (stress times thickness; a coupled solid can add to it)'),
+                     (r'\rho_{s}', 'mass per area [kg/m^2]'), (r'\eta', 'loss factor'),
+                     (r'\omega', 'angular frequency, 2 pi f'), ('p', 'pressure on the film [Pa]'))
+_BENDING_SYMBOLS = (('D', 'bending stiffness of a plate, E h^3 / 12 (1 - nu^2)'),)
+
+
+def _membrane_teaching(mesh, plate) -> dict:
+    """SolveMethod equation / symbols / diagram of the membrane on `mesh` (a plate: with bending)."""
+    if mesh.kind == TRIANGLE_MESH:
+        bending = r'D ' + _LOSSY + r' \nabla^{4} w - ' if plate else '-'
+        equation = (bending + r'\nabla \cdot \left( T ' + _LOSSY + r' \nabla w \right) - \rho_{s} \omega^{2} w = p')
+        symbols = _MEMBRANE_SYMBOLS + (_BENDING_SYMBOLS if plate else ())
+    else:
+        bending = r'D ' + _LOSSY + r' \frac{d^{4} w}{dx^{4}} - ' if plate else '-'
+        equation = (bending + r'\frac{d}{dx} \left( T ' + _LOSSY + r' \frac{dw}{dx} \right) - \rho_{s} \omega^{2} w '
+                              r'= p')
+        symbols = (_MEMBRANE_SYMBOLS + (_BENDING_SYMBOLS if plate else ())
+                   + (('x', 'position along the line: a strip uniform along y (a guide with an axial wavenumber k_y '
+                            'adds its k_y terms)'),))
+    params = ','.join(item for item, wanted in (('bending=1', plate), ('line=1', mesh.kind != TRIANGLE_MESH))
+                      if wanted)
+    return dict(equation=equation, symbols=symbols, diagram='membrane_drum' + (f':{params}' if params else ''))
+
+
+def _assemble_teaching(settings_values, mesh, plate) -> dict:
+    """Teaching fields of the membrane's assemble step: the stiffness and mass matrices of its elements."""
+    if mesh.kind == TRIANGLE_MESH:
+        tension = r'K_{ij} &= \int_{\Omega} T ' + _LOSSY + r' \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA'
+        mass = r'M_{ij} &= \int_{\Omega} \rho_{s} \varphi_{i} \varphi_{j} \, dA'
+        order = 2 if plate else element_order(settings_values)
+        symbols = ((r'\varphi_{i}', 'shape function of node i: ' + ('quadratic on each triangle (corner and edge '
+                                                                    'nodes)' if order == 2 else 'linear on each '
+                                                                    'triangle (corner nodes)')),
+                   ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for nodes of one triangle'))
+        diagram = 'fem_p2' if order == 2 else 'fem_p1'
+        if plate:
+            tension += (r' + \sum_{K} \int_{K} \mathbf{M}\left( \varphi_{j} \right) \cdot \mathbf{H}\left( \varphi_{i} '
+                        r'\right) dA \\ &- \sum_{e} \int_{e} \left( \bar{M}_{nn}\left( \varphi_{j} \right) \left[ '
+                        r'\frac{\partial \varphi_{i}}{\partial n} \right] + \bar{M}_{nn}\left( \varphi_{i} \right) '
+                        r'\left[ \frac{\partial \varphi_{j}}{\partial n} \right] \right) ds + \sum_{e} \sigma_{e} '
+                        r'\int_{e} \left[ \frac{\partial \varphi_{i}}{\partial n} \right] \left[ \frac{\partial '
+                        r'\varphi_{j}}{\partial n} \right] ds')
+            symbols += ((r'\mathbf{H}', 'second derivatives (Hessian) of a shape function inside triangle K'),
+                        (r'\mathbf{M}', 'bending moments, D (1 + j eta) [(1 - nu) H + nu (trace H) I]'),
+                        (r'\left[ \frac{\partial \varphi}{\partial n} \right]', 'jump of the slope across edge e: '
+                                                                               'the quadratic triangles leave it free'),
+                        (r'\bar{M}_{nn}', 'mean bending moment across the edge'),
+                        (r'\sigma_{e}', 'penalty: a stiff spring against a slope jump, about D / (edge height)'))
+            diagram = 'fem_p2'
+        return dict(equation=tension + r' \\ ' + mass, symbols=symbols, diagram=diagram)
+    stiffness = r"K_{ij} &= \int T " + _LOSSY + r" \varphi_{i}' \varphi_{j}' \, dx"
+    if plate:
+        stiffness += r" + \int D " + _LOSSY + r" \varphi_{i}'' \varphi_{j}'' \, dx"
+        shapes = 'cubic on each cell, with the displacement and the slope at each end (Hermite)'
+    else:
+        shapes = ('quadratic on each cell (ends and middle)' if element_order(settings_values) == 2
+                  else 'linear on each cell')
+    return dict(equation=stiffness + r' \\ M_{ij} &= \int \rho_{s} \varphi_{i} \varphi_{j} \, dx',
+                symbols=((r'\varphi_{i}', f'shape function i: {shapes}'),
+                         (r"\varphi', \varphi''", 'first and second derivatives along the line'),
+                         ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for neighbouring cells')))
+
+
+def _pencil_teaching(asked) -> dict:
+    """Teaching fields of the eigen 'transform' step (asked: the search in words)."""
+    return dict(equation=(r'\mathbf{K} \mathbf{w} &= \omega^{2} \mathbf{M} \mathbf{w} \\ \left( \mathbf{K} - s '
+                          r'\mathbf{M} \right)^{-1} \mathbf{M} \mathbf{w} &= \frac{1}{\omega^{2} - s} \mathbf{w}'),
+                symbols=((r'\mathbf{K}, \mathbf{M}', 'stiffness and mass matrices of the previous step'),
+                         (r'\mathbf{w}', 'resonance shape: the displacement of every node'),
+                         ('s', f'the shift, (2 pi f)^2 at a target frequency f, 0 for the lowest ({asked})'),
+                         (r'\frac{1}{\omega^{2} - s}', 'largest for the resonances nearest the shift: the iteration '
+                                                     'finds those first')),
+                diagram='eigen_spectrum')
+
+
+_HARMONIC_FIELD = r'w\left( t \right) = \mathrm{Re} \left[ \hat{w} \, \mathrm{e}^{\mathrm{j} \omega t} \right]'
+_HARMONIC_SYMBOLS = ((r'\hat{w}', 'the solved complex amplitude: its size and its phase against the drive'),
+                     (r'\omega', 'angular frequency, 2 pi f'))
+
+
+def _combine_teaching(ports) -> dict:
+    """Teaching fields of the frequency response's 'combine' step (ports: their frequency-dependent boundary terms)."""
+    port = r' + \mathbf{P}\left( \omega \right)' if ports else ''
+    symbols = ((r'\mathbf{K}, \mathbf{M}', 'stiffness (complex with a loss factor) and mass matrices'),
+               (r'\hat{\mathbf{w}}, \hat{\mathbf{p}}', 'complex amplitudes of the displacement and of the load'),
+               (r'\omega', 'angular frequency of the drive, 2 pi f'))
+    if ports:
+        symbols += ((r'\mathbf{P}\left( \omega \right)', 'the port terms: outgoing guide modes of each port face'),)
+    return dict(equation=(r'\left( \mathbf{K} - \omega^{2} \mathbf{M}' + port + r' \right) \hat{\mathbf{w}} = '
+                          r'\hat{\mathbf{p}}'),
+                symbols=symbols, diagram='frequency_sweep')
+
+
 def _element_text(settings_values, mesh, context) -> str:
     """The membrane's elements in the user's words ('quadratic triangles', 'line cells')."""
     if mesh.kind != TRIANGLE_MESH:
@@ -1346,14 +1443,16 @@ def _assemble_step(settings_values, mesh, context, names, when) -> MethodStep:
     periodic = bool(_periodic_axes(settings_values))
     stiffness = 'the tension and bending stiffness' if _plate(context) else 'the tension'
     return MethodStep(
-        'assemble', 'Turn the equations into matrices',
+        'assemble', 'Turn the equations into matrices (finite elements)',
         f'{when}, the {_element_text(settings_values, mesh, context)} link each of the {dofs:,} displacement unknowns '
         f'to its neighbours (about {entries / max(dofs, 1):.0f} entries per row): a stiffness matrix from {stiffness}, '
         'a mass matrix from the areal density.'
         + (' The periodic faces fold them onto one cell with the Bloch phase.' if periodic else ''),
-        terms=('bloch',) if periodic else (),
+        terms=('galerkin_elements',) + (('bloch',) if periodic else ())
+        + (('interior_penalty',) if _plate(context) and mesh.kind == TRIANGLE_MESH else ()),
         creates=(HeldObject(names['assembly'], until='assemble'), *names['assembled']),
-        work=tuple(item.label for item in _build_items(settings_values, mesh, context, float(entries))))
+        work=tuple(item.label for item in _build_items(settings_values, mesh, context, float(entries))),
+        **_assemble_teaching(settings_values, mesh, _plate(context)))
 
 
 def _response_method(settings_values, mesh, context, names) -> SolveMethod:
@@ -1385,7 +1484,7 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
          'for its frequency.' if cudss else
          'Each factorisation first combines stiffness and mass into the one matrix of its frequency.'),
-        creates=tuple(names['pencil']), work=tuple(frequency[len(bookkeeping):])))
+        creates=tuple(names['pencil']), work=tuple(frequency[len(bookkeeping):]), **_combine_teaching(ports)))
     frequencies = study_frequencies(study) if study else []
     steps += frequency_sweep_steps(
         'linear', back_end, study=study, symmetric=True,
@@ -1398,11 +1497,11 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
         'fields', 'Write the fields back to the mesh',
         'The displacement of a shown frequency becomes w on the elements: the result you plot. Probes, ports and mode '
         'projections record every frequency.',
-        creates=tuple(names['shown']), work=tuple(bookkeeping)))
+        creates=tuple(names['shown']), work=tuple(bookkeeping), equation=_HARMONIC_FIELD, symbols=_HARMONIC_SYMBOLS))
     set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
               f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
               'are assembled at the first frequency.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **_membrane_teaching(mesh, _plate(context)))
 
 
 def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
@@ -1441,7 +1540,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         factorise = replace(factorise, title=factorise.title.replace('once', 'at each target of the band', 1))
     steps = [_assemble_step(settings_values, mesh, context, names, 'At the start of the study'),
              MethodStep('transform', f'What is searched: {asked}', searched, role='eigen',
-                        terms=('eigenvector', 'shift_invert')),
+                        terms=('eigenvector', 'shift_invert'), **_pencil_teaching(asked)),
              factorise, iterate]
     if pml:
         steps.append(MethodStep('filter', 'Check the candidates',
@@ -1456,11 +1555,11 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         'The chosen resonance becomes the displacement w on the elements, scaled to 1 m at its peak: the result you '
-        'plot. Choosing another resonance repeats only this step.'))
+        'plot. Choosing another resonance repeats only this step.', diagram='mode_shapes:kind=membrane'))
     set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
               f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
               'are assembled when the study starts.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **_membrane_teaching(mesh, _plate(context)))
 
 
 def _build_items(settings_values, mesh, context, nnz) -> tuple:
