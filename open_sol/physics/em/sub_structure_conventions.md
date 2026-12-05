@@ -350,6 +350,11 @@ type's vocabulary and refusals are in its help texts and validation.
   Run-time labels the steps name are `solve_methods_fdfd` constants the recipes import. Only the em_fdfd_ez / _hz
   types get one (nlfd reuses `fdfd_memory_estimate` per channel); a line_block solver, the BOR eigen search (one per
   order) and the FEM resonance types (`_fem_resonance_memory_estimate`) declare none yet.
+- Solve-flow teaching fields (equation / symbols / diagram) state what the code discretises: `solve_methods_fdfd.
+  Formulation` per operator (`helmholtz_formulation`, `curl_curl_formulation`; mode_methods / eme / nlfd constants)
+  from the solver headers, `fdtd_solve_methods` constants from the Yee / CPML / pole updates. A change of an operator,
+  sign convention, PML profile or update rule changes its text there. Shared `solvers.solve_steps` steps get them only
+  through `with_teaching` (fills empty fields only); diagram specs name `app_state.flow_diagrams_waves` pictures.
 - cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
   a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
   `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place
