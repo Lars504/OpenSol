@@ -337,6 +337,28 @@ there and in `static/` together.
   stays marked RUN_HOLD_MS after the job's phase clears, so a short stage is seen; the bar shows the run status'
   memory gauge and elapsed time and jumps to the card.
 
+## Compare runs (`compare_api`, `static/compare.js`)
+
+- Every rule and text (which settings differ and how they read, cost rows and ratios, derived differences, curve
+  choices, common-grid differences and their notes) is `app_state.run_compare`; compare.js lays out and draws only.
+  The run set is the browser's (localStorage `open_sol.compare_runs`, shared with the `/?view=compare` tab through
+  the storage event), never the model's: every request carries `runs`, and a run that cannot be read is a column
+  with its problem text (`_Problem`), not an HTTP error.
+- Saved runs are cached per (path, summary.json mtime_ns and size), RUNS_KEPT of them; model.json and each
+  results.npz entry are read on first use through `io.results_io.ResultsArchive` (one entry per read, never the
+  whole archive) and kept per run up to FIELDS_KEPT_PER_RUN / RESULTS_KEPT_PER_RUN. 'This run' is read on the worker
+  (`api.run_pipeline.session_run_data`, the same objects Save run writes) once per finished run, keyed by identity
+  of the results bridge's spec / summaries; a busy job or no run is a refusal text, never a stale read.
+- Curves reuse the Results PlotView (`OS.ResultsPlotView` with `api: '/api/compare'`): the compare routes answer
+  `view` / `export_curves` in the results_views payload shape, so unit / series selectors, Compare data, curve
+  export and the plot style come for free. Series follow run order (missing runs get all-NaN series) so a run keeps
+  its colour; the run list colours are the overview's `runs[].color` (SERIES_COLORS), never chosen in JS.
+- Fields: one colour scale over every run (`shared_range`), one symmetric scale over every difference map; the
+  difference is direct on identical cells, else both runs are resampled onto a common grid over their overlap
+  (`common_grid`, at most COMMON_GRID_PIXELS) and the note says so. Images and colour bars follow the results image
+  rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
+  names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
+
 ## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
 
 - Every text of the run status line (beside the menus), Progress tab, memory gauge, build / study log lines and status messages is
@@ -407,6 +429,8 @@ there and in `static/` together.
   button swap `dataset.icon` with their text). `class="icon-only"` hides the text (keep `aria-label` / `title`). Tree
   rows get a `.ticon` from app.js `TREE_ICONS`, keyed by the first part of the node's path; a new node kind without
   an entry shows none.
+- Layers (z-index): full-window overlays (Solve flow / Compare runs Focus) 30, `.modal` dialogs 40, `.menu` 50,
+  What's this 60: an overlay above 40 hides the dialogs and menus opened from it.
 - Segmented controls: `.group` around buttons (toolbar groups, the canvas tools, the canvas view switch) joins their
   borders; `aria-pressed="true"` marks the chosen one. The tree's selection is a soft tint, solid while the tree holds
   the keyboard focus.

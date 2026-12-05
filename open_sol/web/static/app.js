@@ -4,7 +4,8 @@
    Self-contained: no external scripts, fonts or CDNs.
 
    PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, mesh.js, results.js,
-   flow.js (each guarded: a missing file shows in the error banner), then calls OS.start() on DOMContentLoaded.
+   flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
+   DOMContentLoaded.
    Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
      OS.apiBinary(path)      -> Promise<ArrayBuffer>  GET of binary data (e.g. '/array/<id>')
@@ -829,6 +830,9 @@ function viewMenu() {
       tip: 'Perspective picture of a 3D model (drag to turn it)' }),
     item('Solve flow', () => showPanel('flow'), { enabled: panels.has('flow'),
       tip: 'The steps of a run of this model with their estimated memory and time' }),
+    // Compare runs (compare.js)
+    item('Compare runs', () => showPanel('compare'), { enabled: panels.has('compare'),
+      tip: 'Saved runs side by side: what differs, what each cost and what each gave' }),
   ];
 }
 

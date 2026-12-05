@@ -2232,6 +2232,7 @@ def _selftest_cases():
     from .selftests_mesh import MESH_SELFTEST_CASES
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
+    from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
     from .selftests_solve_flow_teaching import SOLVE_FLOW_TEACHING_SELFTEST_CASES   # solve flow equations / pictures
     from .selftests_subpixel import SUBPIXEL_SELFTEST_CASES
@@ -2245,7 +2246,8 @@ def _selftest_cases():
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
-            *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES)
+            *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
+            *RUN_COMPARE_SELFTEST_CASES)
 
 
 def register(registry):

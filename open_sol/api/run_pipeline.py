@@ -515,6 +515,20 @@ def export_session_html(path, what, spec, session, build_summary, study_summary,
                                    fields=fields, max_bytes=max_bytes)
 
 
+def session_run_data(spec, session, build_summary, study_summary, log_entries, model_file=None):
+    """ResultsData (io.results_io) of what save_session_run would write, kept in memory (no file, no meshes): the
+    summary.json dict, the stored fields, feature / sweep / sector results, snapshots and spec of a live session its
+    caller built and ran (the GUI worker, on its thread: the browser's Compare runs 'This run'); the session stays
+    open. Arguments as save_session_run."""
+    from ..io.results_io import ResultsData
+    with _session_results(spec, session, build_summary, study_summary, log_entries, model_file, False) as results:
+        data = results._data
+        return ResultsData(summary=data.summary, fields=dict(data.fields), results=dict(data.results),
+                           sweep_results=list(data.sweep_results), sector_results=list(data.sector_results),
+                           sector_combined_results=dict(data.sector_combined_results),
+                           snapshots=list(data.snapshots), log_lines=list(data.log_lines), spec=spec)
+
+
 @contextlib.contextmanager
 def _session_results(spec, session, build_summary, study_summary, log_entries, model_file, stack_dft):
     """Results around a caller's live session with its summary (host cache: fields, results, sweep results,

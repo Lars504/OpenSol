@@ -102,11 +102,11 @@
   const TABLE_SUFFIXES = ['.npz', '.csv'], PLOT_SUFFIXES = ['.pdf', '.svg', '.eps', '.png'];
 
   /* POST an export; its {available, message} goes to the message line */
-  async function postExport(route, body) {
+  async function postExport(route, body, api = '/api/results', say = setMessage) {
     let reply;
-    try { reply = await OS.post(`/api/results/${route}`, body); }
-    catch (e) { setMessage(e.message, true); return null; }
-    setMessage(reply.message, !reply.available);
+    try { reply = await OS.post(`${api}/${route}`, body); }
+    catch (e) { say(e.message, true); return null; }
+    say(reply.message, !reply.available);
     return reply;
   }
 
@@ -178,10 +178,15 @@
 
   /* ============================================================================================== PlotView */
   class PlotView {
-    /* request(): the view request ({view, ...choices}) or null; onPayload(reply): the owner's extra data */
-    constructor(host, { request, leading = [], onPayload = null, plotTip = '', seriesTip = '' }) {
+    /* request(): the view request ({view, ...choices}) or null; onPayload(reply): the owner's extra data; api: the
+       route prefix of its view / export_curves (OS.ResultsPlotView users: '/api/compare'), say(text, bad): its
+       message line */
+    constructor(host, { request, leading = [], onPayload = null, plotTip = '', seriesTip = '', api = '/api/results',
+                        say = null }) {
       this.request = request;
       this.onPayload = onPayload;
+      this.api = api;
+      this.say = say || setMessage;
       this.compared = [];           // [{kind: 'file' | 'run', tag, path?, plot}]
       this.payload = null;
       this.arrays = new Map();      // array id -> Promise<Float64Array> of this payload
@@ -233,7 +238,7 @@
       if (!request) { this.payload = null; this.fill(); return; }
       let reply;
       this.inflight = true;
-      try { reply = await OS.post('/api/results/view', { ...request, compared: this.compared }); }
+      try { reply = await OS.post(`${this.api}/view`, { ...request, compared: this.compared }); }
       catch (e) { if (token === this.token) { this.error.textContent = e.message; } return; }
       finally {
         this.inflight = false;
@@ -347,18 +352,18 @@
 
     async exportCurves(all) {
       const request = this.request(), plot = this.shownPlot();
-      if (!request) { setMessage('No curve data to export yet: compute first.', true); return; }
+      if (!request) { this.say('No curve data to export yet: compute first.', true); return; }
       const stem = all ? this.payload.all_stem : plot ? plot.export_stem : 'curves';
       const path = await saveDialog('Export curve data', `${stem}.npz`, all ? ['.npz'] : TABLE_SUFFIXES);
       if (!path) return;
-      await postExport('export_curves', { request, all, plot: plot ? plot.name : null, path });
+      await postExport('export_curves', { request, all, plot: plot ? plot.name : null, path }, this.api, this.say);
     }
 
     async exportRaw(raw) {   // Raw result… (export_result {key}) / Raw profile… (export_profile of the same request)
       const path = await saveDialog('Export result', raw.name, raw.name.endsWith('.csv') ? ['.csv', '.npz'] : TABLE_SUFFIXES);
       if (!path) return;
       const body = raw.route === 'export_profile' ? { request: this.request() } : raw.body;
-      await postExport(raw.route, { ...body, path });
+      await postExport(raw.route, { ...body, path }, this.api, this.say);
     }
 
     compareItems() {
@@ -391,17 +396,17 @@
         }
         this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
       }
-      if (failures.length) setMessage(`Compare data: ${failures.join('; ')}`, true);
-      else if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
+      if (failures.length) this.say(`Compare data: ${failures.join('; ')}`, true);
+      else if (!this.shownPlot() || this.shownPlot().empty) this.say(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
       this.refresh();
     }
 
     async exportPlot() {   // the Exports tab's file when set (overwritten without asking), else a dialog
       const holder = this.holder, plot = this.shownPlot();
-      if (!holder.plot || !holder.series) { setMessage(`No plot to export yet: ${this.payload ? this.payload.empty_text : 'compute first'}.`, true); return; }
+      if (!holder.plot || !holder.series) { this.say(`No plot to export yet: ${this.payload ? this.payload.empty_text : 'compute first'}.`, true); return; }
       const path = this.controls.exportPath()
         || await saveDialog('Export plot', `${plot ? plot.export_stem : 'plot'}.pdf`, PLOT_SUFFIXES);
-      if (path) exportOSPlot(holder, path);
+      if (path) exportOSPlot(holder, path, this.say);
     }
   }
 
@@ -424,14 +429,14 @@
     else holder.plot.setSeries(series);
   }
 
-  async function exportOSPlot(holder, path) {
+  async function exportOSPlot(holder, path, say = setMessage) {
     // the data of the view_state series in their order (plot_export matches them by position), binary
     const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: OSPlot.encodeArray(s.x),
                                                y: OSPlot.encodeArray(s.y) }));
     let reply;
     try { reply = await OS.post('/api/plot/export', { view_state: holder.plot.viewState(), series, path }); }
-    catch (e) { setMessage(`Export failed: ${e.message}`, true); return; }
-    setMessage(`Plot written to ${reply.path}`);
+    catch (e) { say(`Export failed: ${e.message}`, true); return; }
+    say(`Plot written to ${reply.path}`);
   }
 
   /* ------------------------------------------------------------------------------------------------- mount */
@@ -1645,4 +1650,7 @@
       if (R.root && R.views) scheduleReload(300, false);
     },
   });
+
+  /* ---- shared with other panels (compare.js): the curve view over another route prefix ({api, say} options) ---- */
+  OS.ResultsPlotView = PlotView;
 })();

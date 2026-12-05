@@ -34,6 +34,9 @@ Built-in protocol (the front end in static/ is written against it):
   GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
 Arrays inside any JSON payload are {'$array': id, 'shape', 'dtype'} references (jsonify.ArrayStore), never lists.
+Each extension's routes are listed in its module docstring; Compare runs (saved run folders and This run side by
+side, `/?view=compare` alone in a tab): compare_api, GET /api/compare and POST /api/compare/{runs, overview, view,
+export_curves, field}.
 
 Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imported at start-up and given
 `register(app)`; any failure, a missing module included, stops the start):
@@ -102,7 +105,8 @@ from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api',
-              'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api')
+              'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api',
+              'compare_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped

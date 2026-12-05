@@ -52,7 +52,7 @@
 
   const STYLE = `
 .flow-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--panel); }
-.flow-overlay { position: fixed; inset: 0; z-index: 900; background: var(--bg); display: flex; flex-direction: column; }
+.flow-overlay { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: flex; flex-direction: column; }
 .flow-overlay > .flow-panel { flex: 1; min-height: 0; }
 .flow-panel .flow-bar { display: flex; gap: 6px; align-items: center; padding: 4px 6px; flex-wrap: wrap; }
 .flow-panel .flow-bar .sep { flex: 1; }
