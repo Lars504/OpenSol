@@ -395,8 +395,8 @@ def fem_tet(params, context):
     return _svg(340, 208 if mesh else 186, parts, f'tetrahedral element, {nodes} nodes')
 
 
-@diagram('mesh_patch', "A corner of this model's mesh: on a grid the first cells with their real widths (the "
-                       'absorbing / padding layer shaded), on an element mesh a patch of triangles; with the cell or '
+@diagram('mesh_patch', "A corner of this model's mesh: on a grid the first cells with their real widths (the whole "
+                       'absorbing / padding layer shaded, then cells of the region), on an element mesh a patch of triangles; with the cell or '
                        'element counts (context mesh_kind nx ny nz cells padding dx dy x_widths y_widths elements '
                        'nodes). No params.')
 def mesh_patch(params, context):
@@ -404,11 +404,17 @@ def mesh_patch(params, context):
     kind = context.get('mesh_kind', 'tensor')
     parts = []
     if kind == 'tensor':
-        x_widths = [float(value) for value in context.get('x_widths') or ()][:14] or [1.0] * 12
-        y_widths = [float(value) for value in context.get('y_widths') or ()][:8] or [1.0] * 7
+        # the whole low-side layer (padding_<axis> cells, to scale) and up to 14 / 8 cells of the region after it
         pad_x, pad_y = int(context.get('padding_x') or 0), int(context.get('padding_y') or 0)
+        x_all = [float(value) for value in context.get('x_widths') or ()]
+        y_all = [float(value) for value in context.get('y_widths') or ()]
+        if len(x_all) < pad_x or len(y_all) < pad_y:
+            raise ValueError(f"flow diagram 'mesh_patch': {len(x_all)} x / {len(y_all)} y widths do not cover the "
+                             f'{pad_x} / {pad_y} layer cells')
+        x_widths = x_all[:pad_x + 14] if x_all else [1.0] * 12
+        y_widths = y_all[:pad_y + 8] if y_all else [1.0] * 7
         if _dimension_of(context) == 1:
-            y_widths = [max(x_widths) * 1.5]
+            y_widths = [max(x_widths[pad_x:] or x_widths) * 1.5]
             pad_y = 0
         scale = min(300.0 / sum(x_widths), 130.0 / sum(y_widths))
         xs = [16.0]
@@ -417,14 +423,30 @@ def mesh_patch(params, context):
         ys = [150.0]
         for width in y_widths:
             ys.append(ys[-1] - width * scale)
-        for j in range(len(y_widths)):
-            for i in range(len(x_widths)):
-                padded = i < pad_x or j < pad_y
-                parts.append(_rect(xs[i], ys[j + 1], xs[i + 1] - xs[i], ys[j] - ys[j + 1],
-                                   DG4 if padded else DG1, INK3, 0.16 if padded else 0.06, 0.7))
-        if pad_x or pad_y:
-            parts.append(_text(xs[0] + 2, ys[-1] - 6, 'shaded: absorbing / padding cells', SMALL, INK3))
-        caption = 'the corner of your grid, cells drawn to scale'
+        # a tensor grid: every column shares its width, every row its height; fills first, then the grid lines
+        parts.append(_rect(xs[pad_x], ys[-1], xs[-1] - xs[pad_x], ys[pad_y] - ys[-1], DG1, 'none', 0.06))
+        if pad_x:
+            parts.append(_rect(xs[0], ys[-1], xs[pad_x] - xs[0], ys[0] - ys[-1], DG4, 'none', 0.18))
+        if pad_y:
+            parts.append(_rect(xs[pad_x], ys[pad_y], xs[-1] - xs[pad_x], ys[0] - ys[pad_y], DG4, 'none', 0.18))
+
+        def visible(edges, index, layer):   # inner layer lines closer than 2.5 px are left out (the band reads)
+            return (index in (0, layer, len(edges) - 1) or index > layer
+                    or abs(edges[1] - edges[0]) >= 2.5)
+        for index, x in enumerate(xs):
+            if visible(xs, index, pad_x):
+                parts.append(_line(x, ys[0], x, ys[-1], INK3, 1.1 if index == pad_x and pad_x else 0.7))
+        for index, y in enumerate(ys):
+            if visible(ys, index, pad_y):
+                parts.append(_line(xs[0], y, xs[-1], y, INK3, 1.1 if index == pad_y and pad_y else 0.7))
+        layers = {axis: f'{count} cells = {_length(sum(widths[:count]))}'
+                  for axis, count, widths in (('x', pad_x, x_widths), ('y', pad_y, y_widths)) if count}
+        if layers:
+            same = len(layers) == 2 and layers['x'] == layers['y']
+            text = layers['x'] if same else ', '.join(f'{axis}: {value}' for axis, value in layers.items())
+            parts.append(_text(xs[0] + 2, ys[-1] - 6, f'shaded: absorbing / padding layer, {text}', SMALL, INK3))
+        caption = ('the corner of your grid' + (' with its whole layer' if layers else '')
+                   + ', cells drawn to scale')
         parts.append(_text(16, 170, caption, SMALL, INK2))
     else:
         parts += _triangle_patch(100, 82, 44, 1)[: -2]
@@ -830,18 +852,28 @@ def newton(params, context):
 
 
 _SPECTRUM = (0.07, 0.16, 0.22, 0.31, 0.37, 0.405, 0.44, 0.48, 0.535, 0.57, 0.63, 0.69, 0.74, 0.79, 0.86, 0.93)
+SPECTRUM_DRAWN_MAX = 8           # wanted eigenvalues drawn at most (the title says how many are wanted)
+# symbols=: how the step's equations write the shift and the eigenvalue (shift_invert_steps' PencilNotation)
+_SPECTRUM_SYMBOLS = {'sigma': ('σ', 'λ'), 'stiffness_mass': ('s', 'ω²')}
 
 
-@diagram('eigen_spectrum', 'Eigenvalues of the matrix on an axis (many, most not wanted), the target (shift) σ and '
-                           'the few nearest it that the solver finds; below, the same after shift-invert, 1 / (λ − σ): '
-                           'the wanted ones become the largest. Params: count=<wanted, default context wanted or 4>, '
-                           'axis=<name of the axis, default frequency>.')
+@diagram('eigen_spectrum', 'Eigenvalues of the matrix on an axis (many, most not wanted), the target (shift) and '
+                           'the few nearest it that the solver finds; below, the same after shift-invert, '
+                           '1 / (eigenvalue − shift): the wanted ones become the largest. Params: count=<wanted, '
+                           f'default context wanted or 4; at most {SPECTRUM_DRAWN_MAX} drawn>, axis=<name of the axis, '
+                           'default frequency>, target=middle|lowest (lowest: the shift at 0, the lowest wanted), '
+                           'symbols=sigma|stiffness_mass (σ and λ, or s and ω²; default sigma).')
 def eigen_spectrum(params, context):
-    p = _params('eigen_spectrum', params, {'count': (_positive_int, None), 'axis': (str, 'frequency')})
-    wanted = min(p['count'] or _ctx_int(context, 'wanted') or 4, 8)
+    p = _params('eigen_spectrum', params, {'count': (_positive_int, None), 'axis': (str, 'frequency'),
+                                           'target': (_choice('middle', 'lowest'), 'middle'),
+                                           'symbols': (_choice(*_SPECTRUM_SYMBOLS), 'sigma')})
+    wanted = p['count'] or _ctx_int(context, 'wanted') or 4
+    drawn = min(wanted, SPECTRUM_DRAWN_MAX)
+    shift, value_name = _SPECTRUM_SYMBOLS[p['symbols']]
     axis_name = p['axis'].replace('_', ' ')
-    target = 0.5
-    nearest = sorted(_SPECTRUM, key=lambda value: abs(value - target))[:wanted]
+    lowest = p['target'] == 'lowest'
+    target = 0.0 if lowest else 0.5
+    nearest = sorted(_SPECTRUM, key=lambda value: abs(value - target))[:drawn]
     x0, width = 20.0, 300.0
     top = 44.0
     parts = [_line(x0, top, x0 + width, top, INK3, 1.0), _text(x0 + width, top + 26, axis_name, SMALL, INK2, 'end')]
@@ -851,9 +883,12 @@ def eigen_spectrum(params, context):
                            top + (9 if chosen else 6), DG1 if chosen else INK3, 2.4 if chosen else 1.2))
     tx = x0 + target * width
     parts.append(_polygon(((tx, top + 12), (tx - 5, top + 21), (tx + 5, top + 21)), DG2))
-    parts.append(_text(tx, top + 33, 'target σ', SMALL, DG2, 'middle'))
-    parts.append(_text(x0, 16, f'eigenvalues λ: the {wanted} nearest the target are wanted', SMALL, INK, weight='600'))
-    # shift-invert: 1 / (lambda - sigma), drawn on a symmetric axis around 0
+    parts.append(_text(tx, top + 33, f'shift {shift} = 0' if lowest else f'target {shift}', SMALL, DG2,
+                       'start' if lowest else 'middle'))
+    which = 'lowest' if lowest else 'nearest the target'
+    count_text = f'the {wanted} {which} are wanted' + (f' ({drawn} drawn)' if drawn < wanted else '')
+    parts.append(_text(x0, 16, f'eigenvalues {value_name}: {count_text}', SMALL, INK, weight='600'))
+    # shift-invert: 1 / (value - shift), on a symmetric axis around 0 (all positive for the shift at 0)
     base = 130.0
     parts.append(_line(x0, base, x0 + width, base, INK3, 1.0))
     parts.append(_line(x0 + width / 2, base - 4, x0 + width / 2, base + 4, INK3, 1.0))
@@ -865,10 +900,10 @@ def eigen_spectrum(params, context):
         x = x0 + width / 2 + mapped * width / 2 * 0.96
         parts.append(_line(x, base - (9 if chosen else 6), x, base + (9 if chosen else 6), DG1 if chosen else INK3,
                            2.4 if chosen else 1.2))
-    parts.append(_text(x0, base - 22, 'after shift-invert, 1 / (λ − σ): the wanted ones are the largest', SMALL,
-                       INK, weight='600'))
+    parts.append(_text(x0, base - 22, f'after shift-invert, 1 / ({value_name} − {shift}): the wanted ones are the '
+                                      'largest', SMALL, INK, weight='600'))
     parts.append(_text(x0, base + 30, 'and an iteration finds the largest first', SMALL, INK2))
-    return _svg(340, 170, parts, 'eigenvalues, the target and shift-invert')
+    return _svg(340, 170, parts, 'eigenvalues, the shift and shift-invert')
 
 
 # ---- time stepping --------------------------------------------------------------------------------------------------

@@ -80,6 +80,16 @@ MEMORY_GROUPS = {
     'external_transient': "Graphics card, direct-solver factors during phase '{phase}' only",
     'host': 'Processor memory',
 }
+_DEVICE_WORD = 'Graphics card'
+
+
+def memory_group_heading(group, phase, backend) -> str:
+    """The MEMORY_GROUPS heading of a group (its phase filled in) as a run on `backend` reads it: on the cpu backend
+    the 'device' arrays live in processor memory too, so no heading names the graphics card."""
+    heading = MEMORY_GROUPS.get(group, group).format(phase=phase)
+    if backend == 'cpu' and heading.startswith(_DEVICE_WORD):
+        heading = 'Processor memory' + heading[len(_DEVICE_WORD):]
+    return heading
 # work counters of cuDSS's permanent device bytes (its plan figure of the kept factor): sparse_direct runtimes, the
 # eigen solvers' private runtime (arpack_shift_invert _EIGEN_CUDSS_COUNTERS)
 _CUDSS_PERMANENT_COUNTERS = ('cudss_permanent_bytes', 'eigen_permanent_bytes')
@@ -1683,7 +1693,7 @@ def mesh_context(estimate, dimensions) -> dict:
             window = cells[low:len(cells) - int(sides.get(f'{axis}_hi', 0))]
             if len(window):
                 context[f'd{axis}'] = float(min(window))
-            context[f'{axis}_widths'] = tuple(float(width) for width in cells[:16])
+            context[f'{axis}_widths'] = tuple(float(width) for width in cells[:low + 16])
             context[f'padding_{axis}'] = low
         context['cells'] = int(estimate.n_cells)
         if estimate.dt is not None:

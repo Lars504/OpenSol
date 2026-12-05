@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ..core.gpu_memory import format_bytes
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
-from ..model.solve_flow import MEMORY_GROUPS, TIME_SOURCES, op_text, solve_flow
+from ..model.solve_flow import MEMORY_GROUPS, TIME_SOURCES, memory_group_heading, op_text, solve_flow
 from .math_markup import tex_to_plain
 from .mesh_texts import mesh_color
 
@@ -487,7 +487,7 @@ def _largest_html(flow, count=8, work_items=2) -> str:
         where = (step.title + (f' · {step.subtitle}' if step.kind == 'solver' and step.subtitle else '')
                  + f' ({KIND_TAGS.get(step.kind, step.kind).lower()})')
         rows.append(f'<tr><td>{html.escape(entry.label)}<br><span class="small">'
-                    f'{html.escape(MEMORY_GROUPS.get(entry.group, entry.group).format(phase=entry.phase))}</span></td>'
+                    f'{html.escape(memory_group_heading(entry.group, entry.phase, flow.backend))}</span></td>'
                     f'<td>{html.escape(where)}</td><td class="number">{format_bytes(entry.bytes)}</td>'
                     f'<td>{work_text}</td></tr>')
     return ('<h4>Largest memory items</h4><p class="note">The big arrays of the run, when they are held, the box they '
@@ -547,7 +547,7 @@ def _measured_cell(text, number=True) -> str:
 def _held_where(flow, entry) -> str:
     """Where a memory entry lives, in a few words."""
     if flow.backend == 'cpu':
-        return 'main memory'
+        return 'processor memory'
     return {'host': 'processor', 'external': 'graphics card, factor',
             'external_transient': 'graphics card, factor'}.get(entry.group, 'graphics card')
 
@@ -622,7 +622,7 @@ def _method_grid_html(flow, method) -> str:
                     f'<td class="number">{format_bytes(held.entry.bytes)}</td>{cells}</tr>')
     sizes = [method.held_bytes(index) for index in range(count)]
     if cpu:
-        sums = [('Main memory', [sum(size) for size in sizes])]
+        sums = [('Processor memory', [sum(size) for size in sizes])]
     else:
         sums = [('Graphics card arrays', [size[0] for size in sizes])]
         if any(size[1] for size in sizes):
@@ -696,14 +696,14 @@ def _memory_html(flow, step) -> str:
                       + f'<td class="number">{format_bytes(reported) if reported is not None else ""}</td>')
         rows.append(f'<tr>{cells}</tr>')
 
-    for group, heading in MEMORY_GROUPS.items():
+    for group in MEMORY_GROUPS:
         entries = [entry for entry in step.memory if entry.group == group]
         phases = {}
         for entry in entries:
             phases.setdefault(entry.phase, []).append(entry)
         for phase, block in sorted(phases.items(), key=lambda item: -sum(entry.bytes for entry in item[1])):
             rows.append(f'<tr><td colspan="{columns}" style="background-color:#f3f5f8"><span class="small">'
-                        f'{html.escape(heading.format(phase=phase))}</span></td></tr>')
+                        f'{html.escape(memory_group_heading(group, phase, flow.backend))}</span></td></tr>')
             # whole-run factors: cuDSS's permanent bytes per solver of this physics (phase-bound ones also report
             # there, so only when the step books none of those); one factor and one figure: on the item itself
             factors = (step.reported_factors if group == 'external' and flow.measured

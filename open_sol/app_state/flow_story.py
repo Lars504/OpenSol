@@ -146,7 +146,12 @@ def terms_html(names, explained) -> str:
 
 def _memory_words(flow):
     """(graphics card word, processor word) of the flow's backend."""
-    return ('Main memory', 'Main memory') if flow.backend == 'cpu' else ('Graphics card', 'Processor')
+    return ('Processor memory', 'Processor memory') if flow.backend == 'cpu' else ('Graphics card', 'Processor')
+
+
+# badge of the step of a solve that holds the most memory (FlowMethod.peak_step)
+_PEAK_BADGE = (' <span class="peak" title="No other step of this solve holds more memory">memory peak of this solve'
+               '</span>')
 
 
 def _cost_html(rows) -> str:
@@ -216,7 +221,7 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
         if total:
             rows.append(('mem', card_word, f'<b>{format_bytes(total)}</b> held during this step'
                          + (f' <span class="part">(+{format_bytes(created)} created here)</span>' if created else '')
-                         + (' <span class="peak">the most of this solve</span>' if peak else '')))
+                         + (_PEAK_BADGE if peak else '')))
     else:
         if arrays or factors:
             value = f'<b>{format_bytes(arrays + factors)}</b> held during this step'
@@ -226,7 +231,7 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
             if card_created:
                 value += f' <span class="part">+{format_bytes(card_created)} created here</span>'
             if peak:
-                value += ' <span class="peak">the most of this solve</span>'
+                value += _PEAK_BADGE
             rows.append(('mem', card_word, value))
         if host:
             rows.append(('host', host_word, f'<b>{format_bytes(host)}</b> held during this step'))
@@ -242,7 +247,8 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
         measured_card = [value for value in (box.measured_pool_bytes, box.reported_factor_bytes) if value is not None]
         if measured_card:
             estimate = box.pool_bytes + box.factor_bytes
-            rows.append(('box', 'Whole box', f'{format_bytes(estimate)} on the card'
+            where = 'in processor memory' if flow.backend == 'cpu' else 'on the card'
+            rows.append(('box', 'Whole box', f'{format_bytes(estimate)} {where}'
                          + _measured(format_bytes(sum(measured_card))) + _pair(estimate, sum(measured_card))))
         if box.measured_seconds is not None:
             rows.append(('box', 'Whole box', (f'≈ {format_seconds(box.time_seconds)}' if box.time else 'time')

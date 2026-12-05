@@ -14,7 +14,7 @@ Contract of a diagram function (registered with @diagram(name, description)):
     mesh_kind      'tensor' (rectangular cells) | 'triangles' | 'tetrahedra'
     nx ny nz       tensor: cells per axis inside the window (no padding; nz in 3D only)
     dx dy dz       tensor: the smallest window cell size per axis [m]
-    x_widths ...   tensor: the first (up to 16) cell widths from the low corner per axis, padding included [m]
+    x_widths ...   tensor: the cell widths from the low corner per axis: the padding_<axis> layer cells, then up to 16 [m]
     padding_x ...  tensor: padding / absorbing cells at the low side per axis
     cells          tensor: every cell, padding included; element meshes: the element count
     elements nodes edges faces   element meshes: counts (corner nodes; faces in 3D)
