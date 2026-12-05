@@ -52,16 +52,23 @@ _MATERIAL = (
                              'conductivity sigma and its dispersive terms chi_p (Drude, Lorentz)'),
     (r'\mu', 'relative permeability (complex with a magnetic conductivity)'),
     (r'k_{0}', 'wavenumber in vacuum, 2 pi / wavelength'),
-    (r's_{x}', 'complex stretch of the coordinate in the absorbing layers (1 elsewhere): outgoing waves decay there'))
+    (r's_{x}', 'complex stretch of the coordinate in the absorbing layers (1 elsewhere): outgoing waves decay there'),
+    (r'\sigma_{x}, \kappa, \alpha', 'absorption [S/m], real stretch and frequency shift [S/m] of the layer, graded '
+                                   'with depth; kappa = 1 and alpha = 0 give the textbook layer'))
 _EIGEN_SYMBOLS = (
     (r'k', 'the unknown complex wavenumber of a resonance; its frequency is omega = c_0 k'),
     (r'\mathbf{u}', 'the field of the resonance, one number per unknown'))
-_H_FROM_E = (r'\mathbf{H} &= -\frac{1}{j \omega \mu_{0} \mu} \nabla \times \mathbf{E}, \qquad p_{\mathrm{abs}} = '
-             r'\frac{\omega \varepsilon_{0}}{2} \left( -\mathrm{Im} \, \varepsilon \right) |\mathbf{E}|^{2}')
-_E_FROM_H = (r'\mathbf{E} &= \frac{1}{j \omega \varepsilon_{0} \varepsilon} \nabla \times \mathbf{H}, \qquad '
-             r'p_{\mathrm{abs}} = \frac{\omega \varepsilon_{0}}{2} \left( -\mathrm{Im} \, \varepsilon \right) '
-             r'|\mathbf{E}|^{2}')
-_FIELDS_SYMBOLS = ((r'p_{\mathrm{abs}}', 'absorbed power per volume [W/m^3]; -Im epsilon > 0 in a lossy material'),)
+# harmonic.absorbed_power_ez / _hz: the absorbed-power map is the electric loss; fdfd_power_balance counts the
+# magnetic loss of a complex mu as its own term
+_LOSSES = (r'p_{\mathrm{abs}} &= \frac{\omega \varepsilon_{0}}{2} \left( -\mathrm{Im} \, \varepsilon \right) '
+           r'|\mathbf{E}|^{2}, \qquad p_{\mathrm{mag}} = \frac{\omega \mu_{0}}{2} \left( -\mathrm{Im} \, \mu '
+           r'\right) |\mathbf{H}|^{2}')
+_H_FROM_E = r'\mathbf{H} &= -\frac{1}{j \omega \mu_{0} \mu} \nabla \times \mathbf{E} \\ ' + _LOSSES
+_E_FROM_H = r'\mathbf{E} &= \frac{1}{j \omega \varepsilon_{0} \varepsilon} \nabla \times \mathbf{H} \\ ' + _LOSSES
+_FIELDS_SYMBOLS = (
+    (r'p_{\mathrm{abs}}', 'absorbed power per volume [W/m^3], the map the solver writes; -Im epsilon > 0 in a lossy '
+                         'material'),
+    (r'p_{\mathrm{mag}}', 'magnetic loss of a complex mu: not in that map (the 2D power balance counts it on its own)'))
 
 
 def helmholtz_formulation(polarization, *, eigen=False, element_order=0) -> Formulation:
@@ -119,16 +126,18 @@ def helmholtz_formulation(polarization, *, eigen=False, element_order=0) -> Form
         matrix = rf'{stencil} \\ {system}'
         matrix_symbols = (
             (r'u_{i,j}', f'{"E_z" if ez else "H_z"} in cell (i, j): one unknown per cell'),
-            (r'W', f'{"1 / mu" if ez else "1 / epsilon"} on the face between two cells'),
+            (r'W', '1 / mu on the face between two cells' if ez else
+             '1 / epsilon_yy on the faces between neighbours along x (where E_y sits), 1 / epsilon_xx on those '
+             'along y (where E_x sits)'),
             (r'c', f'{"epsilon" if ez else "mu"} of the cell'),
             (r'D^{h}, D^{e}', 'differences from the cell centres to the faces between them and back (divided by the '
                               'stretched width s dx in the absorbing layers)'),
             (r'\mathbf{b}' if not eigen else 'K, M', 'the sources of each cell' if not eigen
              else 'the derivative part and the material part of the matrix'))
-        diagram = 'fd_grid'
-    return Formulation(equation=equation, symbols=symbols, diagram=f'yee_cell:pol={polarization}' if not
-                       element_order else diagram, matrix=matrix, matrix_symbols=matrix_symbols,
-                       matrix_diagram=diagram, fields=_H_FROM_E if ez else _E_FROM_H, fields_symbols=_FIELDS_SYMBOLS)
+        diagram = f'yee_cell:pol={polarization},time=no'   # one unknown per cell centre, the faces between
+    return Formulation(equation=equation, symbols=symbols, diagram=diagram, matrix=matrix,
+                       matrix_symbols=matrix_symbols, matrix_diagram=diagram, fields=_H_FROM_E if ez else _E_FROM_H,
+                       fields_symbols=_FIELDS_SYMBOLS)
 
 
 _CURL_CURL = r'\nabla \times \left( \frac{1}{\mu} \nabla \times \mathbf{E} \right) - '
@@ -506,24 +515,31 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
 
 
 # ---- the resonance search (eigenfrequency.solve_resonances; memory_estimates.resonance_search_method) ----------------
-# eigenfrequency.py header: A = -K + k_t^2 M at the target, B = -M, so A^-1 B = (K - k_t^2 M)^-1 M; 'shift_invert'
-# theta = 1 / (k^2 - k_t^2), 'squared_cayley' theta = k_t^2 k^2 / (k^2 - k_t^2)^2 (two solves per application)
-_SHIFT_INVERT_EQUATION = (r'K \mathbf{u} &= k^{2} M \mathbf{u} \quad \Rightarrow \quad \left( K - k_{t}^{2} M '
+# eigenfrequency.py header: A = -K + k_t^2 M at the target, B = -M; an own factor (eigenfrequency, eigs_shifted /
+# eigsh_shifted of the sphere and FEM searches) is of K - sigma M, sigma = k_t^2 (1 + 10^SHIFT_OFFSET_EXPONENT)
+# (memory_estimates checks the exponent against SHIFT_RELATIVE_OFFSET and EIGSH_SHIFT_RELATIVE_OFFSET), so
+# 'shift_invert' theta = 1 / (k^2 - sigma), 'squared_cayley' theta = sigma k^2 / (k^2 - sigma)^2 (two solves each)
+SHIFT_OFFSET_EXPONENT = -4
+_SIGMA = rf'\sigma = k_{{t}}^{{2}} \left( 1 + 10^{{{SHIFT_OFFSET_EXPONENT}}} \right)'
+_SHIFT_INVERT_EQUATION = (r'K \mathbf{u} &= k^{2} M \mathbf{u} \quad \Rightarrow \quad \left( K - \sigma M '
                           r'\right)^{-1} M \, \mathbf{u} = \theta \, \mathbf{u}, \qquad \theta = \frac{1}{k^{2} - '
-                          r'k_{t}^{2}}')
+                          rf'\sigma}}, \qquad {_SIGMA}')
 _SHIFT_INVERT_SYMBOLS = (
     (r'k_{t}', 'wavenumber of the target wavelength, 2 pi / wavelength'),
+    (r'\sigma', f'the shift: k_t^2 moved a relative 1e{SHIFT_OFFSET_EXPONENT} off the target, so a resonance exactly '
+                'at the target cannot make K - sigma M singular'),
     (r'\theta', 'what the iteration sees: largest for the resonances nearest the target'),
     (r'K, M', 'the derivative part and the material part of the matrix'))
-SQUARED_CAYLEY_EQUATION = (r'\theta &= \frac{k_{t}^{2} k^{2}}{\left( k^{2} - k_{t}^{2} \right)^{2}} \qquad \text{(0 '
+SQUARED_CAYLEY_EQUATION = (r'\theta &= \frac{\sigma k^{2}}{\left( k^{2} - \sigma \right)^{2}} \qquad \text{(0 '
                            r'for the static solutions } k = 0 \text{)}')
 _APPLICATION_EQUATION = {
-    'shift_invert': r'\mathbf{w} &= \left( K - k_{t}^{2} M \right)^{-1} M \, \mathbf{v}',
-    'squared_cayley': (r'\mathbf{w} &= k_{t}^{2} S \left( \mathbf{v} + k_{t}^{2} S \mathbf{v} \right), \qquad '
-                       r'S = \left( K - k_{t}^{2} M \right)^{-1} M')}
+    'shift_invert': r'\mathbf{w} &= \left( K - \sigma M \right)^{-1} M \, \mathbf{v}',
+    'squared_cayley': (r'\mathbf{w} &= \sigma S \left( \mathbf{v} + \sigma S \mathbf{v} \right), \qquad '
+                       r'S = \left( K - \sigma M \right)^{-1} M')}
 _APPLICATION_SYMBOLS = (
     (r'\mathbf{v}', 'the newest field of the basis'),
-    (r'\mathbf{w}', 'the next field: solves with the factors of K - k_t^2 M, then made orthogonal to the basis'))
+    (r'\mathbf{w}', 'the next field: solves with the factors of K - sigma M, then made orthogonal to the basis'),
+    (r'\sigma', 'the shift, just off the target k_t^2 (see what is searched)'))
 _FILTER_EQUATION = (r'\omega &= c_{0} k, \qquad Q = \frac{\mathrm{Re} \, \omega}{2 \, \mathrm{Im} \, \omega}, \qquad '
                     r'\frac{\sum_{\mathrm{layers}} w_{i} |u_{i}|^{2}}{\sum_{i} w_{i} |u_{i}|^{2}} \le \frac{1}{2}')
 _FILTER_SYMBOLS = (

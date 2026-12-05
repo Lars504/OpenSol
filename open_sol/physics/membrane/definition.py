@@ -40,7 +40,7 @@ from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes,
 from ...solvers.host_direct import (double_of, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
-from ...solvers.solve_steps import frequency_sweep_steps, shift_invert_steps
+from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
@@ -1580,7 +1580,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         lanczos=not complex_pencil, basis_on_device=search['basis_on_device'],
         krylov_schur=search['basis_on_device'], tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0,
         shifts=shifts, factor=tuple(names['factor']), applied=tuple(names['solve']), basis=tuple(names['basis']),
-        until=last)
+        until=last, notation=STIFFNESS_MASS_PENCIL, lowest=kind not in ('targets', 'band') and target <= 0.0)
     searched = (f'A resonance is a vibration the matrices only rescale. Asked for: {asked}. The solver looks for '
                 f"{search['n_wanted']} candidates.")
     if kind == 'band':

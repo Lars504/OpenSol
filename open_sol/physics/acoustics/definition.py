@@ -1286,8 +1286,11 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
     if dt:
         count = (f'The {_seconds_text(duration)} are covered in {math.ceil(duration / dt - 1e-9):,} steps of '
                  f'{_seconds_text(dt)}' if duration else f'Steps of {_seconds_text(dt)}')
-        limit = (f'the longest step for which the fastest wave ({speed:.4g} m/s) does not cross the smallest cell '
-                 f'({_metres_text(dx_min)}) in one step' + (f', times {courant:.3g}' if courant < 1.0 else ''))
+        # solver._update_time_step: dt = S / (c_max sqrt(1/dx^2 + 1/dy^2)), c_max dt = S dx / sqrt(2) on squares
+        limit = ('the longest stable step' + (f', times {courant:.3g}' if courant < 1.0 else '')
+                 + f': the fastest wave ({speed:.4g} m/s) moves {speed * dt / dx_min:.2f} of the smallest cell '
+                 f'({_metres_text(dx_min)}) per step, since the stable limit is 1/√2 of a square cell per step'
+                 + (', lowered by the radial factor F' if axisymmetric else ''))
     else:
         count, limit = 'Steps', 'set in the build by the fastest wave of the materials and the smallest cell'
     steps = [MethodStep(
