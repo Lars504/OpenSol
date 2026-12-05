@@ -307,8 +307,11 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
         polished = symmetric and (mixed or float(tolerance_floor) > 0.0)
     cayley = spectral_map == 'squared_cayley'
     quotients = cayley or polished
-    tolerance = (max(float(tolerance_setting), MIXED_ARPACK_TOLERANCE if polished else float(tolerance_floor))
-                 or 2.220446049250313e-16)
+    tolerance = max(float(tolerance_setting), MIXED_ARPACK_TOLERANCE if polished else float(tolerance_floor))
+    # tolerance 0: ARPACK's residual test at machine precision (as solve_steps' iterate text)
+    stops = (f'pass the residual test at the relative tolerance {tolerance:.3g}' if tolerance > 0.0 else
+             'pass the residual test at machine precision')
+    tolerance = tolerance or 2.220446049250313e-16
     on_device = factorization in CUDSS_FACTORIZATIONS
     library = factor_label(factorization)
     where = 'on the graphics card' if on_device else 'on the processor'
@@ -360,7 +363,7 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    'Start from a random field and solve with the factors, again and again '
                    f"({'two solves' if cayley else 'one solve'} per round): each round brings the resonances out more "
                    f'clearly. Up to {n_basis} fields are kept {basis_where} as the basis. It stops when the '
-                   f'{n_wanted} candidates are accurate to {tolerance:.3g}.',
+                   f'{n_wanted} candidates {stops}.',
                    role=EIGEN_ROLE, terms=('krylov_schur' if krylov_schur else 'arnoldi',),
                    creates=tuple(HeldObject(label, until=last) for label in (*applied, search['basis'][0])),
                    work=(APPLICATIONS_ITEM,), **teaching['iterate']),
