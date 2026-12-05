@@ -974,10 +974,10 @@ def _write(write, path):
 
 def _live_field_data(app, payload):
     """FieldData of a live_frame event payload (jsonify.field_payload) from its stored arrays; an evicted array is
-    refused (the next frame is shown)."""
+    refused (the next frame is shown). Nested dataclasses (info, reduction, a display image) are rebuilt as such."""
     from ..core.renderer import FieldInfo
     from ..model.field_data import FieldData
-    meta = payload['meta']
+    from ..viz.display_reduce import DisplayReduction
 
     def array(reference):
         stored = app.arrays.get(reference[ARRAY_KEY])
@@ -991,12 +991,20 @@ def _live_field_data(app, payload):
         if isinstance(item, list):
             return tuple(value(part) for part in item)
         return item
-    values = {'values': array({ARRAY_KEY: payload['id']})}
-    for item in dataclasses.fields(FieldData):
-        if item.name == 'values':
-            continue
-        if item.name == 'info':
-            values['info'] = FieldInfo(**{key: value(part) for key, part in meta['info'].items()})
-        elif item.name in meta:
-            values[item.name] = value(meta[item.name])
-    return FieldData(**values)
+
+    def field_data(values, meta):
+        built = {'values': values}
+        for item in dataclasses.fields(FieldData):
+            if item.name == 'values' or item.name not in meta:
+                continue
+            part = meta[item.name]
+            if item.name == 'info':
+                built['info'] = FieldInfo(**{key: value(entry) for key, entry in part.items()})
+            elif item.name == 'reduction' and part is not None:
+                built['reduction'] = DisplayReduction(**{key: value(entry) for key, entry in part.items()})
+            elif item.name == 'display' and part is not None:   # to_jsonable sent its values as an array reference
+                built['display'] = field_data(array(part['values']), part)
+            else:
+                built[item.name] = value(part)
+        return FieldData(**built)
+    return field_data(array({ARRAY_KEY: payload['id']}), payload['meta'])
