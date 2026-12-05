@@ -3,7 +3,7 @@ time_dependent study and the pulse of a frequency_domain (harmonic FDTD) study, 
 the item labels they book. Pure Python (GUI-thread safe)."""
 import math
 
-from ...core.constants import FACE_LABELS, FACE_LABELS_3D
+from ...core.constants import C0, FACE_LABELS, FACE_LABELS_3D
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...core.time_estimate import explicit_step_label
 from ...model.definition_resonance import FEATURE_NAME as RESONANCE_FEATURE
@@ -102,6 +102,13 @@ _COMMON_UPDATE_SYMBOLS = (
     (r'\Delta t, S', 'time step and the time step factor setting (at most 1)'),
     (r'c_{0}', 'speed of light in vacuum'),
     (r'\Delta x_{\mathrm{min}}', 'smallest cell width along each axis'))
+# core/sources.py inject (soft: +=) after update_e at t_half; harmonic.py header: every source adds +c J s(t)
+_SOURCE_EQUATION = r'E^{n+1} &\leftarrow E^{n+1} + c_{b} \, J \, s(t^{n+1/2})'
+_SOURCE_SYMBOLS = (
+    (r'J', "the source's current density in the cell (spread over a few cells for a line, mode or off-grid source); "
+           'a magnetic source adds to H the same way after the H update'),
+    (r's(t)', 'its time signal: a short pulse or a steady wave'),
+    (r'c_{b}', 'the update factor of the cell (dt / epsilon without loss), so the value acts as a current'))
 _POLES_EQUATION = (r'\frac{\partial J}{\partial t} + \gamma J &= \varepsilon_{0} \omega_{p}^{2} E '
                    r'\qquad \text{(Drude)} \\'
                    r' \frac{\partial^{2} P}{\partial t^{2}} + \gamma \frac{\partial P}{\partial t} + \omega_{0}^{2} P '
@@ -136,8 +143,8 @@ _NONLINEAR_SYMBOLS = (
     (r'E^{n+1}', 'the unknown: a cubic equation per cell, solved by three Newton steps from the old value'))
 # hz: fdtd_nonlinear / fdtd_gain correct each in-plane E component from its own value on its own faces, with the face
 # weight w = face_average of the region's cell mask
-_HZ_MEDIA_SYMBOL = (r'E', 'with H_z out of the plane, each in-plane component is corrected on its own faces from its own '
-                          'value (E_x^2 on the E_x faces, not E_x^2 + E_y^2): exact for a field along one axis, an '
+_HZ_MEDIA_SYMBOL = (r'E', 'with H_z out of the plane, each in-plane component is corrected on its own faces from its '
+                          'own value (E_x^2 on the E_x faces, not E_x^2 + E_y^2): exact for a field along one axis, an '
                           'approximation dropping the cross terms when both components are present. A face half '
                           'inside the medium gets half its response')
 # solvers/fdtd_gain (its notes above _polarization_update): four-level two-electron gain medium, the Lorentz pole form
@@ -166,7 +173,8 @@ _GAIN_SYMBOLS = (
 CPML_EQUATION = (r'\frac{\partial F}{\partial x} &\to \frac{1}{\kappa} \frac{\partial F}{\partial x} + \psi, '
                  r'\qquad \psi^{n+1} = b \psi^{n} + a \frac{\partial F}{\partial x} \\'
                  r' \sigma &= \sigma_{\mathrm{max}} d^{m}, \quad \kappa = 1 + (\kappa_{\mathrm{max}} - 1) d^{m}, \quad '
-                 r'\sigma_{\mathrm{max}} = s \frac{m + 1}{150 \pi \Delta} \\'
+                 r'\alpha = \alpha_{\mathrm{max}} (1 - d), \quad \sigma_{\mathrm{max}} = s \frac{m + 1}{150 \pi '
+                 r'\Delta} \\'
                  r' b &= e^{-(\sigma / \kappa + \alpha) \Delta t / \varepsilon_{0}}, \quad '
                  r'a = \frac{\sigma (b - 1)}{\kappa (\sigma + \kappa \alpha)}')
 CPML_SYMBOLS = (
@@ -175,7 +183,9 @@ CPML_SYMBOLS = (
     (r'd', 'depth into the layer: 0 at its inner edge, 1 at the outer edge'),
     (r'm', 'grading order: how steeply the absorption rises with depth'),
     (r'\sigma, \kappa, \alpha', 'absorption, stretch and low-frequency shift of the layer at that depth'),
-    (r'\kappa_{\mathrm{max}}, s', 'the largest stretch and the absorption scale (settings)'),
+    (r'\kappa_{\mathrm{max}}, \alpha_{\mathrm{max}}, s', 'the largest stretch, the shift at the inner edge (it '
+                                                          'fades to 0 at the outer one) and the absorption scale '
+                                                          '(settings)'),
     (r'\Delta', 'cell width in the layer'))
 DFT_EQUATION = (r'\tilde{F}(\omega_{k}) &= \sum_{n} F^{n} \, e^{-j \omega_{k} t_{n}} \, m \Delta t '
                 r'\qquad \text{(every } m \text{-th step)}')
@@ -244,9 +254,11 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     if sources:
         steps.append(MethodStep(
             'sources', 'Add the sources',
-            f'Every step each source adds its current to the field it drives, right after that field is updated, at '
-            f'the middle time of that update: {sources}.'
-            + (' They all send the same short pulse.' if pulsed else '')))
+            f'Every step each source adds a value to the field it drives, right after that field is updated, taken '
+            f'at the middle time of that update: {sources}. The field there stays free (a soft source), so waves '
+            'pass through the source. The build sets the value from the current asked for.'
+            + (' They all send the same short pulse.' if pulsed else ''),
+            equation=_SOURCE_EQUATION, symbols=_SOURCE_SYMBOLS))
     if poles or media:
         corrected = ' and '.join(media + ['dispersive'] * bool(poles))
         steps.append(MethodStep(
@@ -321,8 +333,13 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
 def _fields_step(pulsed, study_values, step_item, cells, dt, dx_min, courant_factor, bloch, polarisation) -> MethodStep:
     """The Yee update step: how many steps of what size and why that size; the pulse's stop rule in a frequency_domain
     study."""
-    limit = (f'the longest step for which light does not cross the smallest cell ({_length_text(dx_min)}) in one step'
-             + (f', times {courant_factor:.3g}' if 0.0 < courant_factor < 1.0 else ''))
+    # core/grid.courant_time_step: dt = S / (c0 sqrt(1/dx^2 + 1/dy^2 (+ 1/dz^2))), c0 dt = S dx / sqrt(2) on squares
+    times = f', times {courant_factor:.3g}' if 0.0 < courant_factor < 1.0 else ''
+    square = '1/√3 of a cube' if polarisation == '3d' else '1/√2 of a square cell'
+    limit = (f'the longest stable step{times}: light moves {C0 * dt / dx_min:.2f} of the smallest cell '
+             f'({_length_text(dx_min)}) per step, since the stable limit is {square} per step' if dt and dx_min else
+             f'the longest stable step on the smallest cells ({_length_text(dx_min)}){times}: light moves at most '
+             f'{square} per step')
     update = ('Each step updates the magnetic field from the electric field around it, then the electric field from '
               f'the magnetic field, in all {cells:,} cells: each new value needs only its neighbours.')
     if bloch:

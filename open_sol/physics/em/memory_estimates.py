@@ -15,9 +15,10 @@ from ...model.definition_helpers import (eigen_factorization, eigen_subspace_siz
                                          spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
-from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
-                                            LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
-                                            arnoldi_basis_bytes, arnoldi_basis_size, device_arnoldi_fits)
+from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, EIGSH_SHIFT_RELATIVE_OFFSET,
+                                            FACTORISATIONS_ITEM, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
+                                            MIXED_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size,
+                                            device_arnoldi_fits)
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
@@ -42,8 +43,8 @@ from .placement import PERMITTIVITY_ARRAYS
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
-                                 CELL_AREAS, FEM_BOR_ASSEMBLY_ITEM, bor_formulation, symmetrized_text,
-                                 symmetrizer_symbol)
+                                 CELL_AREAS, FEM_BOR_ASSEMBLY_ITEM, SHIFT_OFFSET_EXPONENT, bor_formulation,
+                                 symmetrized_text, symmetrizer_symbol)
 
 # FDFD kept Helmholtz term plan (operators._HelmholtzPlan): per cell 9 terms (4 per x / y product + the cell term) into
 # 5 operator entries; int32: 3 per product term, the first term of each entry, (entry, term) of the other terms (the
@@ -387,9 +388,13 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
 
 # eigenfrequency._solve_resonances: an own factor is of A + (sigma - k_t^2) M, sigma = k_t^2 (1 + SHIFT_RELATIVE_OFFSET)
 # (-(K - sigma M): the same factorisation up to the sign of D), of D_s times it for a symmetrized LDL^T
-_SHIFT_EXPONENT = round(math.log10(SHIFT_RELATIVE_OFFSET))
-if not math.isclose(10.0 ** _SHIFT_EXPONENT, SHIFT_RELATIVE_OFFSET):
-    raise ValueError(f'the factorise equation writes the shift offset as a power of ten, got {SHIFT_RELATIVE_OFFSET}')
+# (the sphere's and FEM searches' eigs_shifted / eigsh_shifted: EIGSH_SHIFT_RELATIVE_OFFSET); the teaching writes
+# sigma = k_t^2 (1 + 10^SHIFT_OFFSET_EXPONENT)
+_SHIFT_EXPONENT = SHIFT_OFFSET_EXPONENT
+for _offset in (SHIFT_RELATIVE_OFFSET, EIGSH_SHIFT_RELATIVE_OFFSET):
+    if not math.isclose(10.0 ** _SHIFT_EXPONENT, _offset):
+        raise ValueError(f'the resonance-search equations write the shift offset as 1e{_SHIFT_EXPONENT}, the solver '
+                         f'uses {_offset}')
 
 
 def _shifted_factor_teaching(symmetric, symmetrizer) -> dict:
@@ -398,8 +403,8 @@ def _shifted_factor_teaching(symmetric, symmetrizer) -> dict:
     shifted = r'\left( K - \sigma M \right)' if symmetrizer else r'K - \sigma M'
     equation = ((r'D_{s} ' if symmetrizer else '') + shifted + ' &= ' + (r'L D L^{T}' if symmetric else r'L U')
                 + rf', \qquad \sigma = k_{{t}}^{{2}} \left( 1 + 10^{{{_SHIFT_EXPONENT}}} \right)')
-    symbols = ((r'L, U', 'lower and upper triangular factors'),) + (
-        ((r'D', 'diagonal (or small 2 x 2 blocks)'),) if symmetric else ()) + (
+    symbols = (((r'L', 'lower triangular factor with a unit diagonal'), (r'D', 'diagonal (or small 2 x 2 blocks)'))
+               if symmetric else ((r'L, U', 'lower and upper triangular factors'),)) + (
         (r'\sigma', 'the target k_t^2, moved by a relative 1e' + str(_SHIFT_EXPONENT) + ': the same resonances'),) + (
         (symmetrizer_symbol(symmetrizer),) if symmetrizer else ())
     return dict(equation=equation, symbols=symbols)

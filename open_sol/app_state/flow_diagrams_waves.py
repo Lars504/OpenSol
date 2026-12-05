@@ -151,7 +151,7 @@ def _cell_grid(x0, y0, size, count=2):
     return body
 
 
-def _yee_2d(pol, context):
+def _yee_2d(pol, stepped, context):
     x0, y0, size = 22, 30, 72
     body = _cell_grid(x0, y0, size)
     centre_colour, face_colour = (_E_COLOUR, _H_COLOUR) if pol == 'ez' else (_H_COLOUR, _E_COLOUR)
@@ -174,12 +174,19 @@ def _yee_2d(pol, context):
              _text(lx + 16, 52, f'{centre}z at the cell centres', 11, 'var(--ink)'),
              _arrow(lx - 2, 74, lx + 14, 74, face_colour, 2.0),
              _text(lx + 20, 78, f'{face}x, {face}y on the cell faces', 11, 'var(--ink)'),
-             _text(lx, 104, 'Each value is updated from its', 11),
-             _text(lx, 118, 'nearest neighbours of the other', 11),
-             _text(lx, 132, 'field, half a cell away.', 11),
-             _text(lx, 156, 'E is updated at whole steps,', 11),
-             _text(lx, 170, 'H half a step later.', 11),
              _text(22, 205, _grid_caption(context), 11, 'var(--ink-3)')]
+    if stepped:   # FDTD: both fields are stepped in time
+        body += [_text(lx, 104, 'Each value is updated from its', 11),
+                 _text(lx, 118, 'nearest neighbours of the other', 11),
+                 _text(lx, 132, 'field, half a cell away.', 11),
+                 _text(lx, 156, 'E is updated at whole steps,', 11),
+                 _text(lx, 170, 'H half a step later.', 11)]
+    else:         # FDFD: the centre field is the unknown, the face field its differences
+        body += [_text(lx, 104, f'{centre}z at the cell centres is', 11),
+                 _text(lx, 118, 'the unknown, one per cell;', 11),
+                 _text(lx, 142, f'{face} on the faces follows from', 11),
+                 _text(lx, 156, f'the differences of {centre}z', 11),
+                 _text(lx, 170, 'between neighbouring cells.', 11)]
     return _svg(body)
 
 
@@ -223,11 +230,14 @@ def _yee_3d(context):
     return _svg(body)
 
 
-@diagram('yee_cell', 'Yee cell: where the electric and magnetic field components sit (pol = ez, hz or 3d)')
+@diagram('yee_cell', 'Yee cell: where the electric and magnetic field components sit (pol = ez, hz or 3d; time = '
+                     'yes: both stepped in time (FDTD), no: the centre field is the unknown of a frequency-domain '
+                     'solve)')
 def yee_cell(params, context):
-    _check_keys('yee_cell', params, ('pol',))
+    _check_keys('yee_cell', params, ('pol', 'time'))
     pol = _choice('yee_cell', params, 'pol', ('ez', 'hz', '3d'))
-    return _yee_3d(context) if pol == '3d' else _yee_2d(pol, context)
+    stepped = _choice('yee_cell', params, 'time', ('yes', 'no')) == 'yes'
+    return _yee_3d(context) if pol == '3d' else _yee_2d(pol, stepped, context)
 
 
 @diagram('velocity_stress_grid', 'Staggered elastic grid: normal stresses at the centres, velocities on the faces, '

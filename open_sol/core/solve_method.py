@@ -87,9 +87,12 @@ TERMS = {
                               r'\frac{\mathbf{x}^{T}\mathbf{A}\mathbf{x}}{\mathbf{x}^{T}\mathbf{x}}'),
     'pml': Term('Perfectly matched layer',
                 'The absorbing layer around the model. Inside it the coordinate across the layer is stretched by a '
-                'complex factor, so outgoing waves die away there without reflecting at its edge.',
-                r'\frac{\partial}{\partial x} \to \frac{1}{s(x)} \frac{\partial}{\partial x}, \qquad s(x) = 1 + '
-                r'\frac{\sigma(x)}{j \omega}'),
+                'complex factor, so outgoing waves die away there without reflecting at its edge. The textbook layer '
+                'has kappa = 1 and alpha = 0, s = 1 + sigma / (j omega eps0); the electromagnetic solvers add the '
+                'real stretch kappa and the shift alpha (which damps slow, nearly static fields less), the acoustic '
+                'layers use the textbook form with a damping rate in place of sigma / eps0.',
+                r'\frac{\partial}{\partial x} \to \frac{1}{s(x)} \frac{\partial}{\partial x}, \qquad s(x) = \kappa(x) '
+                r'+ \frac{\sigma(x)}{\alpha(x) + j \omega \varepsilon_{0}}'),
     'qr': Term('QR factorisation',
                'The matrix A written as an orthogonal matrix Q (its columns at right angles, Qᵀ is '
                'its inverse) times an upper triangular R. A solve is then one product and one '
@@ -103,9 +106,11 @@ TERMS = {
                 r'\mathbf{H}^{n+1/2}, \qquad \mu \frac{\mathbf{H}^{n+1/2} - \mathbf{H}^{n-1/2}}{\Delta t} = '
                 r'-\nabla_{h} \times \mathbf{E}^{n}'),
     'courant': Term('Courant limit',
-                    'The longest time step an explicit update stays stable with: a wave may not cross a cell in one '
-                    'step, so the smallest cells and the fastest wave set it.',
-                    r'\Delta t \le \frac{1}{c \sqrt{1 / \Delta x^{2} + 1 / \Delta y^{2}}}'),
+                    'The longest time step an explicit update stays stable with, set by the fastest wave and the '
+                    'smallest cells. It is shorter than the time the wave takes to cross one cell: on square cells '
+                    'the wave moves at most 1/√2 of a cell per step (1/√3 on cubes). The solvers take the fraction S '
+                    'of it (the courant setting).',
+                    r'\Delta t = \frac{S}{c \sqrt{1 / \Delta x^{2} + 1 / \Delta y^{2}}}, \qquad S \le 1'),
     'drude_lorentz': Term('Drude and Lorentz poles',
                           'The permittivity of metals (Drude) and of resonant materials (Lorentz) as a sum of simple '
                           'frequency responses. In time, each one is a current that follows the field.',
