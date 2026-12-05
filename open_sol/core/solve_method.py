@@ -29,7 +29,11 @@ class Term:
 # key -> Term: one explanation per name, shared by every step text (a step lists the keys it uses). Keep them short:
 # what it does to the model's matrix or fields, never how the code does it
 TERMS = {
-    'curl_curl': Term('Curl-curl operator', "The matrix form of Maxwell's equations for the electric field alone."),
+    'curl_curl': Term('Curl-curl operator',
+                      "Maxwell's two curl equations combined into one equation for the electric field alone, "
+                      'H eliminated. Its matrix links each number of the field to its neighbours.',
+                      r'\nabla \times \left( \frac{1}{\mu} \nabla \times \mathbf{E} \right) - k_{0}^{2} \varepsilon '
+                      r'\mathbf{E} = -j \omega \mu_{0} \mathbf{J}'),
     'eigenvector': Term('Eigenvector, eigenvalue',
                         'A field the matrix only rescales, and the factor it is rescaled by. Here: a resonance and '
                         'its frequency.'),
@@ -38,7 +42,8 @@ TERMS = {
                          'nearest the target become the largest ones, which iterative solvers find first.'),
     'squared_cayley': Term('Squared Cayley map',
                            'A variant of shift-invert with two solves per round. It sends the static (zero-frequency) '
-                           'solutions to zero, so they do not compete with the resonances.'),
+                           'solutions to zero, so they do not compete with the resonances near the target k_t.',
+                           r'\theta = \frac{k_{t}^{2} k^{2}}{\left( k^{2} - k_{t}^{2} \right)^{2}}'),
     'nested_dissection': Term('Nested dissection',
                               'An ordering of the unknowns that cuts the mesh into pieces by thin layers, again and '
                               'again. It keeps the factors small.'),
@@ -60,40 +65,62 @@ TERMS = {
                               'The eigenvalue computed from a field and the matrix. It is far more accurate than the '
                               'field it is computed from.'),
     'pml': Term('Perfectly matched layer',
-                'The absorbing layer around the model that lets outgoing waves leave without reflection.'),
+                'The absorbing layer around the model. Inside it the coordinate across the layer is stretched by a '
+                'complex factor, so outgoing waves die away there without reflecting at its edge.',
+                r'\frac{\partial}{\partial x} \to \frac{1}{s(x)} \frac{\partial}{\partial x}, \qquad s(x) = 1 + '
+                r'\frac{\sigma(x)}{j \omega}'),
     'qr': Term('QR factorisation',
                'The matrix written as an orthogonal matrix times a triangular one. A solve is then one product and '
                'one substitution.'),
     'yee': Term('Yee grid, leap-frog',
                 'The electric and magnetic field components sit half a cell apart and are updated in turn, half a '
-                'time step apart. Each update reads only neighbouring values: no matrix is solved.'),
+                'time step apart. Each update reads only neighbouring values: no matrix is solved.',
+                r'\varepsilon \frac{\mathbf{E}^{n+1} - \mathbf{E}^{n}}{\Delta t} = \nabla_{h} \times '
+                r'\mathbf{H}^{n+1/2}, \qquad \mu \frac{\mathbf{H}^{n+1/2} - \mathbf{H}^{n-1/2}}{\Delta t} = '
+                r'-\nabla_{h} \times \mathbf{E}^{n}'),
     'courant': Term('Courant limit',
                     'The longest time step an explicit update stays stable with: a wave may not cross a cell in one '
-                    'step, so the smallest cells set it.'),
+                    'step, so the smallest cells and the fastest wave set it.',
+                    r'\Delta t \le \frac{1}{c \sqrt{1 / \Delta x^{2} + 1 / \Delta y^{2}}}'),
     'drude_lorentz': Term('Drude and Lorentz poles',
                           'The permittivity of metals (Drude) and of resonant materials (Lorentz) as a sum of simple '
-                          'frequency responses. In time, each one is a current that follows the field.'),
+                          'frequency responses. In time, each one is a current that follows the field.',
+                          r'\varepsilon(\omega) = \varepsilon_{\infty} - \frac{\omega_{p}^{2}}{\omega^{2} - j '
+                          r'\gamma \omega} + \sum \frac{\Delta\varepsilon \, \omega_{0}^{2}}{\omega_{0}^{2} - '
+                          r'\omega^{2} + j \gamma \omega}'),
     'dft': Term('Running Fourier transform',
                 'Each new field value is multiplied by a rotating phase of one frequency and added up over the run. '
-                'This gives the field at that frequency without storing the time series.'),
+                'This gives the field at that frequency without storing the time series.',
+                r'\tilde{F}(\omega) = \sum_{n} F^{n} e^{-j \omega t_{n}} \Delta t'),
     'harmonic_inversion': Term('Harmonic inversion',
                                'A fit of a recorded signal by a few decaying oscillations: their frequencies and decay '
-                               'rates give the resonances and their Q factors.'),
+                               'rates give the resonances and their Q factors.',
+                               r's(t) \approx \sum_{k} \mathrm{Re}\left( c_{k} e^{(j \omega_{k} - \gamma_{k}) t} '
+                               r'\right), \qquad Q_{k} = \frac{\omega_{k}}{2 \gamma_{k}}'),
     'bloch': Term('Bloch phase',
                   'A periodic face that shifts the phase of the field from one period to the next: a wave crossing a '
-                  'periodic structure at an angle.'),
+                  'periodic structure at an angle, or one point of a band diagram.',
+                  r'u(\mathbf{r} + \mathbf{a}) = u(\mathbf{r}) \, e^{-j \mathbf{k} \cdot \mathbf{a}}'),
     'reduced_basis': Term('Reduced basis',
                           'The field at a new wavelength is tried as the best mix of the fields already solved. A '
-                          'mix that meets the tolerance replaces a full solve.'),
+                          'mix that meets the tolerance replaces a full solve.',
+                          r'\mathbf{u} \approx V \mathbf{y}, \qquad \mathbf{y} \text{ makes } | A V \mathbf{y} - '
+                          r'\mathbf{b} | \text{ smallest}'),
     'adjoint': Term('Adjoint method',
                     'One extra solve, with the transposed matrix, gives how the result changes with the material of '
-                    'every cell at once, instead of one solve per cell.'),
+                    'every cell at once, instead of one solve per cell.',
+                    r'A^{T} \lambda = \frac{\partial F}{\partial \mathbf{u}}, \qquad \frac{dF}{dp} = -2 \, '
+                    r'\mathrm{Re}\left( \lambda^{T} \frac{\partial A}{\partial p} \mathbf{u} \right)'),
     'azimuthal_order': Term('Azimuthal order',
                             'How often the field repeats around the axis of the rotationally symmetric model. Each '
-                            'order is solved on the drawn (r, z) half-plane alone.'),
+                            'order is solved on the drawn (r, z) half-plane alone.',
+                            r'\mathbf{F}(r, \varphi, z) = \mathbf{F}_{m}(r, z) \, e^{-j m \varphi}, \qquad '
+                            r'\frac{\partial}{\partial \varphi} \to -j m'),
     'multipole': Term('Multipole terms',
                       'The field of a sphere is a sum of terms, one per order (dipole, quadrupole, ...) and kind '
-                      '(electric, magnetic). Each term varies only along the radius.'),
+                      '(electric, magnetic). Each term varies only along the radius.',
+                      r'\mathbf{E} = \sum_{l} \sum_{m} \left( a_{lm}(r) \, \mathbf{M}_{lm} + b_{lm}(r) \, '
+                      r'\mathbf{N}_{lm} \right)'),
     'cg': Term('Conjugate gradients (CG)',
                'The standard iteration for a symmetric matrix with positive energy, such as conduction. Each round '
                'improves every unknown at once from one product with the matrix; it never stores factors.'),
@@ -142,13 +169,19 @@ TERMS = {
     'velocity_stress': Term('Staggered velocity-stress grid, leap-frog',
                             'Velocities sit on the cell faces and stresses at the cell centres; they are updated in '
                             'turn, half a time step apart. Each update reads only neighbouring values: no matrix is '
-                            'solved.'),
+                            'solved.',
+                            r'\rho \frac{\mathbf{v}^{n+1/2} - \mathbf{v}^{n-1/2}}{\Delta t} = \nabla_{h} \cdot '
+                            r'\sigma^{n}, \qquad \frac{\sigma^{n+1} - \sigma^{n}}{\Delta t} = C \, \nabla_{h} '
+                            r'\mathbf{v}^{n+1/2}'),
     'scattering_matrix': Term('Scattering matrix',
                               'For each mode arriving at a piece of the device, how much leaves it in each mode, '
-                              'forward and backward.'),
+                              'forward and backward.',
+                              r'b_{1} = S_{11} a_{1} + S_{12} a_{2}, \qquad b_{2} = S_{21} a_{1} + '
+                              r'S_{22} a_{2}'),
     'star_product': Term('Redheffer star product',
-                         'Combines the scattering matrices of two pieces into that of both together. It stays accurate '
-                         'when modes fade along the device.'),
+                         'Combines the scattering matrices of two pieces into that of both together, adding up all '
+                         'the bounces between them. It stays accurate when modes fade along the device.',
+                         r'S_{21} = B_{21} \left( I - A_{22} B_{11} \right)^{-1} A_{21}'),
     'lattice_boltzmann': Term('Lattice Boltzmann method',
                               'The fluid is held as 9 populations per cell moving in fixed directions. Each step they '
                               'move to the neighbouring cells and relax towards the local flow: no matrix is solved.'),
