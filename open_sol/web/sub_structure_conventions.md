@@ -141,7 +141,8 @@ there and in `static/` together.
   and badge lines arrive as escaped rich text, banner lines as plain text), colour scale / ticks / view window
   (`canvas_field`), sweep sliders (`canvas_sweep`), colours, glyphs, highlight and hit tests (`canvas_scene`); the Qt
   canvas imports the same. canvas.js keeps only the view choices (mode, view, layer, cuts, last side view, sweep
-  choice: sent with every scene GET), pan / zoom, drawing and the node-view switch state. Still mirrored from
+  choice: sent with every scene GET; a reply's normalised sweep choice is adopted only while the choice is still the
+  one it was sent with), pan / zoom, drawing and the node-view switch state. Still mirrored from
   gui.canvas (change both): the `_draw_entities` highlight split; the plot frame rule (`placePlot` = `_place_plot`:
   tight to the fitted box aspect, each side at least MIN_FRAME_FRACTION of its largest, the text box below, the colour
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
@@ -165,7 +166,8 @@ there and in `static/` together.
   `app.read_results_field`; SSE `scene_field` switches every page to the field view. A later colour change is
   `os:field-style` -> `/api/scene/field_style` (no re-read; SSE `scene_field_style`). Posts go one at a time in
   dispatch order (a style after a waiting field joins it). The server keeps ONE shown field + style per process
-  (`app.scene_field`, cleared on document replace). The evaluated model is cached per shown field plane and display
+  (`app.scene_field`, cleared on document replace; a read that a New / Open overtook is refused, checked by
+  `document_generation` under doc_lock, and SSE `scene_field` goes through `setMode`). The evaluated model is cached per shown field plane and display
   extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
   field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
   last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
@@ -180,8 +182,10 @@ there and in `static/` together.
   px), the wheel zooms 1.02 per 1/8 notch; over the left / bottom axis margin (Axes shown) each acts on that axis
   alone. The browser context menu is suppressed over the plot (no ViewBox menu: Fit and Export plot are buttons).
   Polygon ROI (pg.PolyLineROI): a click on an edge inserts a vertex, a vertex's right click offers 'Remove handle'
-  (off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded press arrives
-  as `pointermove` with `button` 2, not as `pointerdown`.
+  (`OS.menu`, off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded
+  press arrives as `pointermove` with `button` 2, not as `pointerdown`. Pointer events carry no click count
+  (`detail` 0): the canvas' `mousedown` writes it into `pointer.clicks`, and the second click of a double click is no
+  click (Qt: no second toggle; `dblclick` closes the polygon / picks the layer / fits).
 - Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
   compares strings (another sweep value keeps the zoom).
 - Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
@@ -206,7 +210,8 @@ there and in `static/` together.
   request; they refuse (`{ok: false}` / a hint, never 400) when `model.revision` no longer is the document's. Pixel
   sizes are metres per CSS pixel per axis (`px`, `py`: they differ with 'Stretch z'); canvas_edit wants scene units
   (divide by `model.scale`). canvas.js drags ROI handles / rubber bands / the profile line locally and commits ONCE on
-  release; the rubber band preview is one request in flight (latest position next).
+  release, then re-reads the selection whatever the reply (an edit that changes nothing sends no state event); the
+  rubber band preview is one request in flight (latest position next).
 - Mesh "Colour by" quality (`app_state.mesh_quality`, `&quality=<measure>` on the mesh view GET, mesh mode only):
   per-element values are cached per mesh object (`app.mesh_quality`, keyed by identity: a new evaluation is a new
   mesh), the view block follows the mesh view rules (visible range + VIEW_MARGIN, elements at least
@@ -311,8 +316,14 @@ there and in `static/` together.
 - Build mesh (element mesh forms) uses `app.mesh_store` (mesh_api's one ElementMeshStore, as `POST /api/mesh/build`
   / `GET /api/mesh/status`): the button starts `request_preview(log=True)` (a refusal: 400), the status note is
   `form_status`. Setters run under doc_lock: never `worker_call` from one, start worker jobs through the store / pump.
-- forms.js refetches on a `state.version` change (and, for the open mesh form's mesh, on the `mesh_store` event,
-  through `OS.refresh()`: that event can precede the state of a replaced document) and touches the DOM only when
+- Form edits carry no revision and many setters are index-keyed (Remove pole, estimation items, axis bands): a
+  button's accepted commit holds every button of the form until a description fetched after it lands
+  (`S.buttonHold`, `nextFetch`); text / value edits are never held. Check lists commit their own checked keys
+  (`list._checked`, Qt CheckList order), never the description's stale value; `patch` leaves a list with toggles in
+  flight alone and refetches after the last.
+- forms.js refetches on a `state.version` change, on `issues` (element counts / memory budgets move issues and
+  estimates without a revision) and, for the open mesh form's mesh, on the `mesh_store` event (through
+  `OS.refresh()`: that event can precede the state of a replaced document), and touches the DOM only when
   the description changed (same keys / kinds / choices / sections / buttons: patched in place, notes and read-only
   texts included); a focused or uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
   first; a lone '~' is never struck through): never render model text as HTML in JS.
