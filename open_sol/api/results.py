@@ -23,7 +23,7 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, buil
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
-from ..model.session import VOLUME_MAX_BYTES
+from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
 from ..model.study import LogEvent, release_session
 from ..model.study_sectors import ordered_sector_specs
 from ..viz.common import line_profile
@@ -231,7 +231,8 @@ class Results(ResultsPages):
 
     def snapshot_field(self, index, name, physics=None, plane=None):
         """FieldData of snapshot index (as in snapshots(); negative counts from the end), name as in field(): native
-        window cells with x_centers / y_centers up to 250,000 cells, else nearest-cell resampled (x_centers None).
+        window cells with x_centers / y_centers up to 250,000 cells, else the cell under each pixel centre (x_centers
+        None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only).
         3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest
         position (FieldData.plane says where), an int = that stored cut."""
         stored = self._stored_snapshots()
@@ -495,7 +496,7 @@ class Results(ResultsPages):
         for cut in stored[-1].cuts if same_state else ():
             matches = self._field_matches(name, physics, list(cut))
             if len(matches) == 1:
-                field_planes.append(cut[matches[0]])
+                field_planes.append(display_data(cut[matches[0]]))   # a figure of what is shown
         field_planes = [field_data for field_data in field_planes if field_data.plane is not None]
         if not field_planes:
             raise ValueError(f'no saved cut plane of field {name!r} (an older run directory without plane records)')
@@ -738,6 +739,7 @@ class Results(ResultsPages):
             fields = [self.field(key, plane=plane, native=native) for key in keys]
         else:
             fields = [self.snapshot_field(index, key) for key in keys]
+        fields = [analysis_data(field_data, f"line curve '{curve.name}'") for field_data in fields]
         field_data, info = fields[0], fields[0].info
         if curve.interface:   # one-sided samples at the line points themselves (igor 1.8)
             distance, samples, (centre_x, centre_y) = interface_line_profile(

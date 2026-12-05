@@ -2,14 +2,13 @@
 physics, then the thermorefractive noise spectra of every heat physics (thermorefractive_noise features) on a
 log- or linearly spaced frequency list."""
 import math
-import time
 
 from .definition_helpers import study_frequencies
 from .schema import STATIONARY_STUDY, THERMAL_NOISE_STUDY, Param, StudyType
 from .solver_hooks import ModeSolver, ThermalNoiseSolver
 from .study import (_MODE_STAGE, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _frequency_range_issues, _physics_text,
-                    _refuse_stepping_background, _scipy_issues, _solve_mode_snapshots)
+                    _refuse_stepping_background, _scipy_issues, _solve_mode_snapshots, run_clock)
 
 STUDY_NAME = THERMAL_NOISE_STUDY
 _NOISE_STAGE = 'Noise spectra'
@@ -58,7 +57,7 @@ def _solve_noise(session, noise, frequencies, emit, control, service):
     cancel checks; logs each feature's summary -> number of factorisations."""
     runner = session.runner
     n_monitors = max(sum(len(runner.physics[name].noise_monitors) for name in noise), 1)
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     done = [0]
     monitor = {'index': -1, 'last_count': math.inf, 'physics': ''}   # progress restarts its count per monitor
 

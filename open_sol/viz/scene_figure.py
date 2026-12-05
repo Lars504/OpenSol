@@ -1,14 +1,13 @@
 """Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent
 material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally
 field cut planes (FieldData-like, duck-typed) in one colour scale with the objects as edges only."""
-import math
-
 import numpy as np
 
 from .common import color_limits, edges_from_centers, length_unit
+from .display_reduce import default_reduction, display_plans, reduce_to_pixels
 
 DEFAULT_VIEW = (25.0, -60.0)       # (elevation, azimuth) [deg]
-PLANE_CELLS = 4096                 # cells per cut plane above which every k-th cell is drawn (each cell is one quad)
+PLANE_CELLS = 4096                 # quads per cut plane: larger planes are reduced onto this many pixels (peak)
 _NO_MATERIAL_COLOR = '#b0b0b0'
 _GLYPH_COLOR = '#555555'
 _DOMAIN_EDGE_COLOR = '#7f7f7f'
@@ -150,8 +149,9 @@ def _field_plane_faces(axes, field_planes, scale, cmap, symmetric, plane_cells):
 
 
 def _plane_quads(plane, scale, plane_cells):
-    """((N, 4, 3) quads in scene units, (N,) values) of the finite cells of one cut plane; above plane_cells cells
-    every k-th cell (first value of each k x k block) over the exact edges of its native or uniform cells."""
+    """((N, 4, 3) quads in scene units, (N,) values) of the finite cells of one cut plane over the exact edges of its
+    native or uniform cells; above plane_cells cells the display_reduce reduction onto at most plane_cells uniform
+    pixels (the field's default_reduction: a one-cell peak survives)."""
     axis, position = plane.plane
     values = np.asarray(plane.values, dtype=np.float64)
     u_low, u_high, v_low, v_high = (float(edge) for edge in plane.extent)
@@ -159,11 +159,11 @@ def _plane_quads(plane, scale, plane_cells):
                else np.linspace(u_low, u_high, values.shape[0] + 1))
     v_edges = (edges_from_centers(plane.y_centers, v_low, v_high) if plane.y_centers is not None
                else np.linspace(v_low, v_high, values.shape[1] + 1))
-    stride = max(1, math.ceil(math.sqrt(values.size / plane_cells)))
-    if stride > 1:
-        values = values[::stride, ::stride]
-        u_edges = np.append(u_edges[:-1:stride], u_edges[-1])
-        v_edges = np.append(v_edges[:-1:stride], v_edges[-1])
+    if values.size > plane_cells:
+        u_plan, v_plan = display_plans(u_edges, v_edges, plane_cells)
+        values = reduce_to_pixels(values, u_plan, v_plan, default_reduction(plane.info), bool(plane.info.signed))
+        u_edges = np.linspace(u_edges[0], u_edges[-1], u_plan.n_pixels + 1)
+        v_edges = np.linspace(v_edges[0], v_edges[-1], v_plan.n_pixels + 1)
     u_lo, v_lo = np.meshgrid(u_edges[:-1], v_edges[:-1], indexing='ij')
     u_hi, v_hi = np.meshgrid(u_edges[1:], v_edges[1:], indexing='ij')
     u_index, v_index = (_FACE_AXES[name] for name in plane.axes)

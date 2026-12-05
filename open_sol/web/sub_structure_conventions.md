@@ -56,11 +56,12 @@ there and in `static/` together.
 - Never hold `app.doc_lock` across `worker_call`: deep-copy the document's definitions under the lock, then call.
 - Post-processing (derived values, derived curves, references) comes from the document's current definitions, never
   the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
-- Field images reach the browser on uniform cells through the Qt canvas' rule (`app_state.canvas_scene.display_grid`):
+- Results Field tab images reach the browser on uniform cells through `app_state.canvas_scene.display_grid`:
   native non-uniform cells (graded snapshots) and fields above DISPLAY_PIXELS_MAX are reduced server-side per pixel
-  (model.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
+  (viz.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
   centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`); `resampled` says
-  whether the image is not the field's cells (hover and colour levels then read the native cells).
+  whether the image is not the field's cells (hover and colour levels then read the native cells). The model canvas
+  instead asks for view images (Model canvas below).
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
   texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
@@ -114,7 +115,7 @@ there and in `static/` together.
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
 - Every canvas rule is Python: evaluation and view rules (`app_state.canvas_model`), texts (`canvas_texts`: legend
-  and badge lines arrive as escaped rich text, banner lines as plain text), colour scale / ticks / detail window
+  and badge lines arrive as escaped rich text, banner lines as plain text), colour scale / ticks / view window
   (`canvas_field`), sweep sliders (`canvas_sweep`), colours, glyphs, highlight and hit tests (`canvas_scene`); the Qt
   canvas imports the same. canvas.js keeps only the view choices (mode, view, layer, cuts, last side view, sweep
   choice: sent with every scene GET), pan / zoom, drawing and the node-view switch state. Still mirrored from
@@ -134,7 +135,7 @@ there and in `static/` together.
   fraction) live in `app_state.canvas_scene` / `canvas_model` and reach canvas.js as the scene's `style`; never
   retype a gui.canvas colour in JS (only the dark theme's own colours are JS).
 - Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
-  colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
+  colormap copies; the field view's style (colour limits, log) is a query of the field image GET.
 - The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown` with its
   whole GET /api/results/field query (snapshot, kept, live, dft included) plus its colours (colormap, symmetric, the
   fixed replay range as color_range), canvas.js posts it to `/api/scene/field`, read again by
@@ -164,8 +165,13 @@ there and in `static/` together.
   models cache per (generation, revision, estimate_inputs_version, mesh, sweep value, field, view, layer, cuts):
   set_element_counts changes estimates without a revision, so the key holds `estimate_inputs_version` and canvas.js
   reloads on `issues` / `mesh_store`.
-- The hover readout is one request in flight (the latest point next); the detail image waits DETAIL_DELAY_MS after the
-  last pan / zoom.
+- The hover readout is one request in flight (the latest point next). Field and mesh views are per view: canvas.js
+  sends the visible range and the plot's pixels (`/api/scene/field_image` at backing-store pixels, dpr included;
+  `/api/scene/mesh_view` at CSS pixels) VIEW_DELAY_MS after the last pan / zoom / resize, one request each in flight
+  (the latest view next), and draws the last image until the new one lands (field: the previous image of the same
+  colours under it). The window rule is `canvas_field.view_window` (the visible range + VIEW_MARGIN at the view's
+  pixel size, snapped to uniform cells wider than a pixel; the server keeps the field's NativeCells per field key);
+  the mesh rule `canvas_model.mesh_view` (lines at least MESH_LINE_MIN_PX apart, a density shade for closer ones).
 - Arrays are stored again per response (ArrayStore keeps views): never cache JSON holding array ids.
 - Geometry in metres; all polylines of a response are one `lines` table (points + starts), items refer to runs
   `[first, count]`, a one-vertex run is a marker.
@@ -251,7 +257,9 @@ there and in `static/` together.
 - Mesh kinds reach JS as `element` (bool), never a kind string. Mesh-view segments arrive as float32 `(2k, 2)` end
   points already normalised by the scene's `mesh.frame` ((p - origin) / length): the canvas strokes one Path2D per
   set in that frame (canvas transforms are float32 in some browsers: metre coordinates x a large scale lose
-  precision), added to a device-pixel path through a DOMMatrix (see Stretch z above). Triangles above `MESH_LINES_MAX_EDGES` arrive thinned.
+  precision), added to a device-pixel path through a DOMMatrix (see Stretch z above). Tensor and element meshes come per view from `/api/scene/mesh_view` (`mesh.viewed`; triangles above
+  `MESH_LINES_MAX_EDGES` are still thinned before, by viz.common.triangle_mesh_lines); polar / spherical meshes
+  still arrive whole in the scene reply (`mesh.polylines`, thinned by GRID_LINES_MAX).
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
 

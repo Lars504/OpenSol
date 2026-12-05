@@ -1,6 +1,6 @@
 """Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the
 document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh
-badge, titles, readouts; canvas_field: colour scale, detail image, colour bar ticks; canvas_sweep: sweep sliders;
+badge, titles, readouts; canvas_field: colour scale, view image, colour bar ticks; canvas_sweep: sweep sliders;
 canvas_scene: colours, glyphs, highlight, hit tests). canvas.js only draws, pans / zooms and keeps the view choices.
 
 Routes (view query of every GET: mode=geometry|mesh|field, view=xy|xz|yz, layer=<z_lo>,<z_hi> (absent: all layers),
@@ -28,10 +28,15 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              Results panel's colours of the shown field changed (gui.canvas set_colormap /
                              set_symmetric, show_field's color_range: a replay's fixed limits), no re-read -> {key};
                              SSE scene_field_style {key}
-  GET  /api/scene/field_image ?low=&high=&log=1 (the Figure colour limits): uint8 colour indices (255 = not finite) +
-                             lookup table, levels, colour bar ticks, title of the shown field
-  GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
-                             detail image of native non-uniform cells, {window: null} when none is needed
+  GET  /api/scene/field_image ?u0=&u1=&v0=&v1= [m] (the visible range) &nu=&nv= (the plot's backing-store pixels
+                             over it) &low=&high=&log=1 (the Figure colour limits): the view image of the shown field
+                             (canvas_field.view_window / view_image: the ONE image of the canvas, fit and zoom alike)
+                             as uint8 colour indices (255 = not finite) over `window` [m] (null: nothing visible) +
+                             lookup table, levels, colour bar ticks, the field's `extent` and the title of this image
+                             (its reduction)
+  GET  /api/scene/mesh_view  (view query) ?u0=&u1=&v0=&v1= [m] &nu=&nv= (the plot's CSS pixels): the scene mesh's lines
+                             in this view (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a density
+                             shade for the closer ones; the scene's `mesh.viewed` says whether to ask)
   GET  /api/scene/figure_style the Figure style (app_settings 'canvas_plot_style', the Figure box edits it): {style:
                              every PlotStyle field, scale_bar: the bar's style and layout constants (_scale_bar_style)}
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
@@ -59,19 +64,20 @@ from ..app_state.canvas_edit import (DRAW_COLOR, PROFILE_COLOR, ROI_COLOR, defau
 from ..app_state.results_field import results_sweep_value
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
-                                      detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION, SCALE_BAR_TOLERANCE,
+                                      field_readout, field_title, shown_colormap, view_image, view_window)
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, INFO_BOX_MAX_FRACTION, MIN_FRAME_FRACTION,
+                                      SCALE_BAR_TOLERANCE,
                                       VIEW_AXES,
                                       VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
-                                      cut_control, cut_position, element_window_extent,
-                                      evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
+                                      cut_control, cut_position, element_mesh_lines, element_window_extent,
+                                      evaluate, evaluation_inputs, fit_box, fit_state, mesh_view,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
-                                      split_markers, tensor_grid_lines, tetrahedron_cut_plane)
+                                      split_markers, tensor_mesh_lines, tetrahedron_cut_plane)
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
                                       LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
                                       FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
-                                      display_grid, enabled_features, face_texts, glyph_color, glyph_geometry,
+                                      enabled_features, field_cells, face_texts, glyph_color, glyph_geometry,
                                       glyph_symbol, highlight_request, material_color)
 from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
                                       shown_sweep_value, slider_rows, sweep_axes, sweep_status, valid_choice,
@@ -104,7 +110,7 @@ def register(app):
     app.route('POST', '/api/scene/field', _post_field, exact=True)
     app.route('POST', '/api/scene/field_style', _post_field_style, exact=True)
     app.route('GET', '/api/scene/field_image', _get_field_image, exact=True)
-    app.route('GET', '/api/scene/field_detail', _get_field_detail, exact=True)
+    app.route('GET', '/api/scene/mesh_view', _get_mesh_view, exact=True)
     app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
     app.route('GET', '/api/scene/figure_style', _get_figure_style, exact=True)
     with app.doc_lock:
@@ -158,22 +164,22 @@ def _field_style(body) -> FieldStyle:
 
 
 class _FieldState:
-    """The shown field (a CPU FieldData read on the worker), its display grid and colours; replaced as a whole under
+    """The shown field (a CPU FieldData read on the worker), its cells and colours; replaced as a whole under
     its lock."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.key = 0                  # bumped per shown field (canvas.js refetches the image on a new key)
         self.field = None
-        self.display = None           # (values, extent, native) of canvas_scene.display_grid
+        self.cells = None             # canvas_scene.field_cells of the field: view images, hover, colour limits
         self.style = FieldStyle()
         self.sweep_value = None       # (parameter, value) of the shown results (a finished sweep's), None = the model
 
     def set(self, field, style, sweep_value=None):
-        display = display_grid(field)
+        cells = field_cells(field)
         with self.lock:
             self.key += 1
-            self.field, self.display, self.style, self.sweep_value = field, display, style, sweep_value
+            self.field, self.cells, self.style, self.sweep_value = field, cells, style, sweep_value
             return self.key
 
     def set_style(self, style):
@@ -185,12 +191,12 @@ class _FieldState:
     def clear(self, *args):
         with self.lock:
             self.key += 1
-            self.field, self.display, self.style, self.sweep_value = None, None, FieldStyle(), None
+            self.field, self.cells, self.style, self.sweep_value = None, None, FieldStyle(), None
 
     def snapshot(self):
-        """(key, field, display, style, sweep value)."""
+        """(key, field, cells, style, sweep value)."""
         with self.lock:
-            return self.key, self.field, self.display, self.style, self.sweep_value
+            return self.key, self.field, self.cells, self.style, self.sweep_value
 
 
 class _RunningSweep:
@@ -317,7 +323,7 @@ class _Shown:
     field_key: int
     has_field: bool              # a field is shown (in any mode: the Results node switches to it)
     field: object                # FieldData shown in the field view (None otherwise)
-    display: tuple | None
+    cells: object                # canvas_scene.NativeCells of the field (None otherwise)
     colormap: str | None
     axes: tuple                  # sweep_axes
     choice: dict                 # valid sweep choice
@@ -335,11 +341,11 @@ class _Shown:
 def _shown(app, view) -> _Shown:
     """Evaluate the document in the canvas view: inputs read under doc_lock (spec copied), evaluated outside it,
     cached (EvaluatedModel caches preview masks: the same cached model serves concurrent requests)."""
-    field_key, field, display, style, results_value = app.scene_field.snapshot()
+    field_key, field, cells, style, results_value = app.scene_field.snapshot()
     running = app.scene_running.get()
     has_field = field is not None
     if view.mode != 'field':
-        field = display = None
+        field = cells = None
     field_mesh = view.mode == 'field' and view.field_mesh and field is not None
     store = getattr(app, 'mesh_store', None)
     with app.doc_lock:
@@ -357,7 +363,7 @@ def _shown(app, view) -> _Shown:
         estimates = value_estimates(document, sweep_value)
         # the evaluation reads the shown field's plane (view, cut, layer) and display extent only: a new frame of the
         # same plane (live fields, replay) reuses the model
-        field_inputs = None if field is None else (None if field.plane is None else tuple(field.plane), display[1])
+        field_inputs = None if field is None else (None if field.plane is None else tuple(field.plane), cells.extent)
         key = (app.document_generation, document.revision, document.estimate_inputs_version, mesh_name, sweep_value,
                view.mode == 'field', field_inputs, view.view, view.layer, tuple(sorted(view.cuts.items())))
         cached = app.scene_cache.get(key)
@@ -383,11 +389,11 @@ def _shown(app, view) -> _Shown:
     adapted = adapted_meshes.get(mesh_name)
     if cached is None:
         model = evaluate(inputs, view.mode, view.view, view.layer, view.cuts, field,
-                         None if display is None else display[1])
+                         None if cells is None else cells.extent)
         cached = (model, inputs.spec)
         app.scene_cache.put(key, cached)
     model, spec = cached
-    return _Shown(model, view, spec, registry, node, node_view(node), field_key, has_field, field, display,
+    return _Shown(model, view, spec, registry, node, node_view(node), field_key, has_field, field, cells,
                   style.colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
                   adapted, level_text if adapted is not None else '', generation)
 
@@ -402,7 +408,8 @@ def _css_rgba(rgba):
 _STYLE = {'cut_line': CUT_LINE_COLOR, 'layer_shade': _css_rgba(LAYER_SHADE_RGBA),
           'absorbing_fill': _css_rgba(ABSORBING_FILL_RGBA), 'highlight_fill_alpha': HIGHLIGHT_FILL_ALPHA,
           'grid_line_alpha': GRID_LINE_RGBA[3] / 255, 'grid_line_rgb': list(GRID_LINE_RGBA[:3]),
-          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION}
+          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION,
+          'info_max_fraction': INFO_BOX_MAX_FRACTION}
 
 
 class _Polylines:
@@ -463,7 +470,7 @@ def _scene_json(app, shown):
     if not valid:
         return base
     lines = _Polylines()
-    plane_key, detail, boxes = fit_state(model, mode, None if shown.display is None else shown.display[1],
+    plane_key, detail, boxes = fit_state(model, mode, None if shown.cells is None else shown.cells.extent,
                                          view.stretch)
     base['stretched'] = bool(plane_key[3])
     if mode == 'field' and model.size_z is not None:   # the cut each view choice requests (gui.canvas._on_view_changed)
@@ -494,14 +501,14 @@ def _scene_json(app, shown):
         base['absorbing'] = {'rings': [list(ring) for ring in rings]} if rings else None
         if text:
             legend.append(html.escape(text))
-    elif mode == 'mesh':
+    if mode == 'mesh':
         base['title'] = canvas_texts.mesh_title(spec, model)
-        base['mesh'], mesh_lines = _mesh_json(app, shown, lines)
-        legend.extend(html.escape(line) for line in mesh_lines)
-    elif field is not None and view.field_mesh and (u_axis, v_axis) == tuple(model.scene_axes):
-        # 'Show mesh' over the field (not over a side cut of an earlier 3D build): one legend line
-        base['mesh'], mesh_lines = _field_mesh_json(app, shown, lines)
-        legend.extend(html.escape(line) for line in mesh_lines[:1])
+    found = _shown_mesh_source(app, shown)
+    if found is not None:
+        source, polylines, mesh_lines = found
+        base['mesh'] = _mesh_json(shown, source, polylines, lines)
+        # 'Show mesh' over the field: one legend line
+        legend.extend(html.escape(line) for line in (mesh_lines if mode == 'mesh' else mesh_lines[:1]))
     if mode != 'field' and model.size_z is not None:
         text = canvas_texts.view_links_text(model, view.last_side)
         if text:
@@ -577,7 +584,7 @@ def _objects_json(model, mode, lines):
                  'lines': lines.add(model.outlines.get(name, []))}
         if kind.composite and mode == 'geometry' and not hidden:
             try:
-                entry['box'] = [float(value) for value in model.plane_box(name)]   # u0, v0, u1, v1: the label
+                entry['label'] = [float(value) for value in model.label_point(name)]   # (u, v) of its name
             except (ValueError, KeyError):
                 pass
         objects.append(entry)
@@ -641,61 +648,102 @@ def _materials_json(app, model, spec):
 
 
 # ---- mesh view ----
-def _field_mesh_json(app, shown, lines):
+def _shows_mesh(shown):
+    """'mesh' (mesh view), 'field' (field view 'Show mesh' over the field, not over a side cut of an earlier 3D build)
+    or None: which mesh drawing the view has."""
+    model, view, field = shown.model, shown.view, shown.field
+    if model.size_x is None:
+        return None
+    if view.mode == 'mesh':
+        return 'mesh'
+    if (view.mode == 'field' and field is not None and view.field_mesh
+            and tuple(shown_axes(model, 'field', field)) == tuple(model.scene_axes)):
+        return 'field'
+    return None
+
+
+def _field_mesh_source(app, shown):
     """Field view 'Show mesh' (gui.canvas._draw_field_mesh): the worker session's elements of the field's mesh, else
     the tensor cells of the results' last mesh refinement level (legend prefixed by it), else the model's mesh."""
     if shown.field_drawing is not None:
-        return _mesh_json(app, shown, lines, shown.field_drawing)
+        return _mesh_source(app, shown, shown.field_drawing)
     adapted = shown.adapted
     if adapted is not None and adapted.kind == TENSOR_MESH:
         model = replace(shown.model, mesh=adapted, cells=adapted_cells(adapted))
-        result, texts = _mesh_json(app, replace(shown, model=model), lines)
-        return result, [f'{shown.level_text.capitalize()}: {text}' for text in texts]
-    return _mesh_json(app, shown, lines)
+        source, polylines, texts = _mesh_source(app, replace(shown, model=model))
+        return source, polylines, [f'{shown.level_text.capitalize()}: {text}' for text in texts]
+    return _mesh_source(app, shown)
 
 
-def _mesh_json(app, shown, lines, drawing=None):
-    """Mesh view drawing ({frame: {origin, length}, sets: [{segments (float32 (2k, 2) end points normalised: (p -
-    origin) / length), alpha}], polylines: run, window: [u0, u1, v0, v1] dashed}) and its legend lines (plain);
-    drawing: a MeshDrawing to draw instead of the shown one (the field's built mesh)."""
+def _mesh_source(app, shown, drawing=None):
+    """(canvas_model.MeshLines or None, polylines [m] of a polar / spherical mesh or None, legend lines (plain)) of the
+    shown mesh; drawing: a MeshDrawing to draw instead of the shown one (the field's built mesh)."""
     model = shown.model
     mesh = model.mesh
-    u0, u1, v0, v1 = model.plane_extent()
-    frame = {'origin': [0.5 * (u0 + u1), 0.5 * (v0 + v1)], 'length': max(u1 - u0, v1 - v0, 1e-300)}
-    result = {'frame': frame, 'sets': [], 'polylines': None, 'window': None}
-
-    def add_set(segments, alpha):
-        segments = np.asarray(segments, dtype=np.float64).reshape(-1, 2)
-        if len(segments):
-            normalised = ((segments - frame['origin']) / frame['length']).astype(np.float32)
-            result['sets'].append({'segments': _array_ref(app, normalised), 'alpha': alpha})
-
     if drawing is not None or (mesh is not None and mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH)):
         drawing = drawing if drawing is not None else shown.drawing
         if drawing is None:
-            return result, [canvas_texts.element_estimate_text(mesh), shown.element_status]
+            return None, None, [canvas_texts.element_estimate_text(mesh), shown.element_status]
         if drawing.kind == TETRAHEDRON_MESH:
             axis, position = tetrahedron_cut_plane(model, shown.view.mode, shown.field)
             segments, shell = app.tetrahedron_cuts.cut(drawing.lines, axis, position, model.scene_axes)
-            add_set(shell, ELEMENT_RING_ALPHA)
-            add_set(segments, ELEMENT_EDGE_ALPHA)
+            sets = ((shell, ELEMENT_RING_ALPHA), (segments, ELEMENT_EDGE_ALPHA))
             texts = canvas_texts.tetrahedron_cut_texts(drawing, axis, position)
         else:
-            add_set(drawing.lines.ring_segments, ELEMENT_RING_ALPHA)
-            add_set(drawing.lines.segments, ELEMENT_EDGE_ALPHA)
+            sets = ((drawing.lines.ring_segments, ELEMENT_RING_ALPHA), (drawing.lines.segments, ELEMENT_EDGE_ALPHA))
             texts = canvas_texts.triangle_drawing_texts(drawing)
-        result['window'] = [float(value) for value in element_window_extent(drawing, model.scene_axes)]
-        return result, texts
+        return element_mesh_lines(sets, element_window_extent(drawing, model.scene_axes)), None, texts
     if mesh is not None and model.domain_map is not None:
         polylines, r_step, angle_step = mapped_mesh_polylines(model)
-        result['polylines'] = lines.add(polylines)
-        return result, canvas_texts.mapped_mesh_texts(mesh, model.domain_map, r_step, angle_step)
-    grid = tensor_grid_lines(model)
-    if grid is None:
-        return result, [canvas_texts.MESH_UNAVAILABLE_TEXT]
-    add_set(grid_line_segments(grid), GRID_LINE_RGBA[3])
-    result['window'] = list(grid['window'])
-    return result, canvas_texts.tensor_mesh_texts(model, mesh, grid)
+        return None, polylines, canvas_texts.mapped_mesh_texts(mesh, model.domain_map, r_step, angle_step)
+    source = tensor_mesh_lines(model)
+    if source is None:
+        return None, None, [canvas_texts.MESH_UNAVAILABLE_TEXT]
+    return source, None, canvas_texts.tensor_mesh_texts(model, mesh)
+
+
+def _shown_mesh_source(app, shown):
+    """_mesh_source of what the view draws (_shows_mesh), None without a mesh drawing."""
+    kind = _shows_mesh(shown)
+    if kind is None:
+        return None
+    return _mesh_source(app, shown) if kind == 'mesh' else _field_mesh_source(app, shown)
+
+
+def _mesh_frame(model):
+    """{origin, length} [m]: mesh segments travel normalised, (p - origin) / length, as float32."""
+    u0, u1, v0, v1 = model.plane_extent()
+    return {'origin': [0.5 * (u0 + u1), 0.5 * (v0 + v1)], 'length': max(u1 - u0, v1 - v0, 1e-300)}
+
+
+def _mesh_json(shown, source, polylines, lines):
+    """The scene's mesh drawing: {frame, window: [u0, u1, v0, v1] dashed | null, polylines: run (polar / spherical
+    meshes) | null, viewed: GET /api/scene/mesh_view draws the lines per view}."""
+    return {'frame': _mesh_frame(shown.model), 'viewed': source is not None,
+            'window': None if source is None else [float(value) for value in source.window],
+            'polylines': None if polylines is None else lines.add(polylines)}
+
+
+def _get_mesh_view(app, req):
+    """The view's mesh lines (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a shade for the rest) at
+    the query's view (u0..v1 [m], nu / nv: the plot's CSS pixels) -> {frame, sets: [{segments (float32 (2k, 2)
+    normalised: (p - origin) / length), alpha}], shade: {image uint8 alpha (n_u, n_v), extent} | null}."""
+    view_range, pixels = _view_pixels(req)
+    shown = _shown(app, _view_query(req))
+    found = _shown_mesh_source(app, shown)
+    frame = _mesh_frame(shown.model)
+    result = {'frame': frame, 'sets': [], 'shade': None}
+    if found is None or found[0] is None:
+        return result
+    drawn = mesh_view(found[0], view_range, pixels)
+    origin, length = np.asarray(frame['origin']), frame['length']
+    for segments, alpha in drawn.sets:
+        normalised = ((segments - origin) / length).astype(np.float32)
+        result['sets'].append({'segments': _array_ref(app, normalised), 'alpha': alpha})
+    if drawn.shade is not None:
+        result['shade'] = {'image': _array_ref(app, drawn.shade),
+                           'extent': [float(value) for value in drawn.shade_extent]}
+    return result
 
 
 # ---- selection highlight ----
@@ -817,9 +865,9 @@ def _get_readout(app, req):
     u_axis, v_axis = shown_axes(model, mode, shown.field)
     text = canvas_texts.position_text(u_axis, v_axis, x, y, model.scale, model.unit)
     detail = ''
-    if mode == 'field' and shown.display is not None:
-        values, extent, native = shown.display
-        detail = field_readout(shown.field, values, extent, native, x, y)
+    if mode == 'field' and shown.cells is not None:
+        cells = shown.cells
+        detail = field_readout(shown.field, cells.values, cells.extent, cells, x, y)
     elif mode == 'mesh' and model.cells is not None:
         detail = canvas_texts.mesh_readout(model, x, y)
     elif mode == 'geometry' and model.preview is not None:
@@ -876,19 +924,19 @@ def _post_field_style(app, req):
     return {'key': key}
 
 
-def _color_query(req, field, display, style):
-    """canvas_field.ColorScale of the shown field in its FieldStyle with the client's Figure colour limits (low / high
-    / log)."""
-    values, _, native = display
-    return color_scale(field, values, native, color_range=style.color_range, symmetric=style.symmetric,
+def _color_query(req, field, cells, style):
+    """canvas_field.ColorScale of the shown field (every one of its cells counts) in its FieldStyle with the client's
+    Figure colour limits (low / high / log)."""
+    return color_scale(field, cells.values, None, color_range=style.color_range, symmetric=style.symmetric,
                        fixed_low=_float_query(req, 'low', required=False),
                        fixed_high=_float_query(req, 'high', required=False),
                        color_log=(req.query or {}).get('log') in ('1', 'true'))
 
 
-def _field_image_title(app, field):
-    """The scene reply's field title of this field (its mesh's refinement level text included): canvas.js shows the
-    image's own, so title and image are one frame of a live run. Reads mesh names only: no spec copy."""
+def _field_image_title(app, field, reduction):
+    """The scene reply's field title of this field (its mesh's refinement level text included) with the reduction of
+    the view image: canvas.js shows the image's own, so title and image are one frame of a live run. Reads mesh names
+    only: no spec copy."""
     with app.doc_lock:
         bridge = app.results_bridge()
         registry = app.document.registry
@@ -896,43 +944,40 @@ def _field_image_title(app, field):
     with app.doc_lock:
         spec = app.document.spec
         shown = level_text if field_mesh_name(field, spec) in adapted_meshes else ''
-        return field_title(field, spec, shown)
+        return field_title(field, spec, shown, reduction)
+
+
+def _view_pixels(req):
+    """((u0, u1, v0, v1) [m], (nu, nv)) of a view query: the visible range and the view's pixels over it."""
+    view_range = tuple(_float_query(req, name) for name in ('u0', 'u1', 'v0', 'v1'))
+    pixels = tuple(_float_query(req, name) for name in ('nu', 'nv'))
+    if not (1.0 <= pixels[0] <= 65536.0 and 1.0 <= pixels[1] <= 65536.0):
+        raise ValueError(f'nu / nv (view pixels) must be within 1 .. 65536, got {pixels}')
+    return view_range, pixels
 
 
 def _get_field_image(app, req):
-    key, field, display, style, _ = app.scene_field.snapshot()
+    key, field, cells, style, _ = app.scene_field.snapshot()
     if field is None:
         return {'key': key, 'available': False, 'message': canvas_texts.NO_FIELD_TEXT}
-    values, extent, native = display
-    scale = _color_query(req, field, display, style)
-    indices = color_indices(values, scale)
-    title = _field_image_title(app, field)
+    view_range, pixels = _view_pixels(req)
+    scale = _color_query(req, field, cells, style)
+    window = view_window(cells, view_range, pixels)
+    image, reduction = None, getattr(field, 'reduction', None)
+    if window is not None:
+        values, reduction = view_image(field, cells, window)
+        image = _array_ref(app, color_indices(values, scale))
     name = shown_colormap(field, style.colormap)
-    return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
+    return {'key': key, 'available': True, 'image': image,
+            'window': None if window is None else [float(v) for v in window.extent],
+            'extent': [float(v) for v in cells.extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
             'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # the Qt placeholders
             'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
-            'title': title, 'native': native is not None, 'axes': list(field.axes),
+            'title': _field_image_title(app, field, reduction), 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
-            'profile_default': [list(point) for point in default_profile_line(extent)]}
-
-
-def _get_field_detail(app, req):
-    key, field, display, style, _ = app.scene_field.snapshot()
-    if field is None:
-        return {'key': key, 'window': None}
-    values, extent, native = display
-    view_range = tuple(_float_query(req, name) for name in ('u0', 'u1', 'v0', 'v1'))
-    screen_pixel = (_float_query(req, 'px'), _float_query(req, 'py'))
-    if not (screen_pixel[0] > 0.0 and screen_pixel[1] > 0.0):
-        raise ValueError('px / py (metres per physical pixel) must be > 0')
-    window = detail_window(values, extent, native, view_range, screen_pixel)
-    if window is None:
-        return {'key': key, 'window': None}
-    lo_x, hi_x, lo_y, hi_y, n_x, n_y = window
-    indices = color_indices(native.resample(lo_x, hi_x, lo_y, hi_y, n_x, n_y), _color_query(req, field, display, style))
-    return {'key': key, 'window': [lo_x, hi_x, lo_y, hi_y], 'image': _array_ref(app, indices)}
+            'profile_default': [list(point) for point in default_profile_line(cells.extent)]}
 
 
 def _post_build_mesh(app, req):

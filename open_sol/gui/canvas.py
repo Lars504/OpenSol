@@ -13,19 +13,19 @@ from ..app_state import canvas_texts
 from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
-from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
+from ..app_state.canvas_field import (VIEW_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, INFO_BOX_MAX_FRACTION, MIN_FRAME_FRACTION,
                                       VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
                                       VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_position, cut_tolerance,
-                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
-                                      grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
-                                      mapped_mesh_polylines, node_view, picked_layer, section_glyph, shows_interface,
-                                      spin_axis, split_markers as _split_markers, tensor_grid_lines,
+                                      element_mesh_lines, element_window_extent, evaluate, evaluation_inputs,
+                                      fit_box, fit_state, highlighted_interface, interface_highlight, layer_choices,
+                                      mapped_mesh_polylines, mesh_view, node_view, picked_layer, section_glyph,
+                                      shows_interface, spin_axis, split_markers as _split_markers, tensor_mesh_lines,
                                       tetrahedron_cut_plane, view_is_stale)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
-from ..app_state.canvas_scene import display_grid as _display_grid
+from ..app_state.canvas_scene import field_cells as _field_cells
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
                                       LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
                                       FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR,
@@ -118,9 +118,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._node_view = None                 # view chosen by the selected Mesh / Results node (leaving it: geometry)
         self._tool = 'select'
         self._current_field = None
-        self._display = None                   # (values, extent [m]) of the current field on a uniform grid
-        self._native = None                    # canvas_scene.NativeCells of a non-uniform current field (detail, hover, profile)
-        self._field_levels = (0.0, 1.0)        # colour levels of the shown field (the detail image uses them too)
+        self._cells = None                     # canvas_scene.field_cells of the field (view image, hover, profile)
+        self._field_levels = (0.0, 1.0)        # colour levels of the shown field (view images)
+        self._field_title = None               # the field title shown (set again only when it changes)
         self._field_log_floor = None           # log colour scale: smallest value shown (levels are log10), else None
         self._colormap_name = None             # None -> FieldInfo.cmap
         self._symmetric = None                 # None -> FieldInfo.signed
@@ -234,23 +234,23 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
 
         title_label.updateMin = fit_title_height_only
         self._material_image = pg.ImageItem(axisOrder='col-major')
-        self._field_image = pg.ImageItem(axisOrder='col-major')
+        self._field_bounds = pg.ImageItem(np.zeros((1, 1, 4), dtype=np.uint8), axisOrder='col-major')
         self._highlight_image = pg.ImageItem(axisOrder='col-major')
         self._hover_image = pg.ImageItem(axisOrder='col-major')
-        for item, z_value in ((self._material_image, -20), (self._field_image, -10), (self._hover_image, 13),
+        for item, z_value in ((self._material_image, -20), (self._field_bounds, -11), (self._hover_image, 13),
                               (self._highlight_image, 14)):
             item.setZValue(z_value)
             item.hide()
             self._plot.addItem(item)
-        # native cells of a graded field resampled to the zoomed range, over the whole-window image (no view bounds:
-        # the A button still fits the whole field)
-        self._detail_image = pg.ImageItem(axisOrder='col-major')
-        self._detail_image.setZValue(-9)
-        self._detail_image.hide()
-        self._plot.addItem(self._detail_image, ignoreBounds=True)
+        # the field's view image (canvas_field.view_window: the visible window at the view's pixels; no view bounds:
+        # _field_bounds, a transparent pixel over the field's extent, gives the A button and the scale bar the field)
+        self._field_image = pg.ImageItem(axisOrder='col-major')
+        self._field_image.setZValue(-10)
+        self._field_image.hide()
+        self._plot.addItem(self._field_image, ignoreBounds=True)
         self._colorbar = pg.ColorBarItem(values=(0.0, 1.0), colorMap=self._colormap('viridis'),
                                          interactive=False, width=16)
-        self._colorbar.setImageItem([self._field_image, self._detail_image])
+        self._colorbar.setImageItem(self._field_image)
         # always in the layout (transparent without a field), so showing it never resizes or shifts the plot
         self._colorbar.axis.setWidth(_COLORBAR_AXIS_WIDTH)
         colorbar_axis = self._colorbar.axis   # log colour scale: levels are log10 values, labels 10ⁿ
@@ -267,11 +267,15 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self.plot_panel.axis_controls.color_changed.connect(self._update_field_image)
         metrics = self.fontMetrics()   # fixed tick-label width: zooming never resizes the frame
         self._plot.getAxis('left').setWidth(metrics.horizontalAdvance('-0000.00') + metrics.height() + 14)
-        self._detail_timer = QtCore.QTimer(self)
-        self._detail_timer.setSingleShot(True)
-        self._detail_timer.setInterval(DETAIL_DELAY_MS)
-        self._detail_timer.timeout.connect(self._update_field_detail)
-        self._view_box.sigRangeChanged.connect(self._schedule_field_detail)
+        self._view_timer = QtCore.QTimer(self)   # view images once a zoom / pan / resize settles
+        self._view_timer.setSingleShot(True)
+        self._view_timer.setInterval(VIEW_DELAY_MS)
+        self._view_timer.timeout.connect(self._update_field_view)
+        self._view_timer.timeout.connect(self._update_mesh_view)
+        self._view_box.sigRangeChanged.connect(self._schedule_view)
+        self._view_box.sigResized.connect(self._schedule_view)
+        self._mesh_lines = None                # canvas_model.MeshLines of the drawn mesh (drawn per view: mesh_view)
+        self._mesh_items = []                  # its items of the current view (in the overlay list too)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -378,14 +382,13 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         """Show field_data (a CPU FieldData) in the field view; None re-shows the current field. color_range (e.g.
         [min, max] over every replay frame) fixes the colour limits for this field_data."""
         if field_data is not None:
-            values, extent, self._native = _display_grid(field_data)
-            self._display = (values, extent)
+            self._cells = _field_cells(field_data)
             self._current_field = field_data
             self._color_range = None if color_range is None else np.asarray(color_range)
         if self._current_field is None:
             self._set_edit_message(canvas_texts.NO_FIELD_TEXT)
             return
-        if (self.mode != 'field' or not self._field_image.isVisible() or self._outlines_dark != self._dark_field()
+        if (self.mode != 'field' or not self._field_bounds.isVisible() or self._outlines_dark != self._dark_field()
                 or self._view_is_stale()):
             self._set_mode('field')      # full redraw: image visibility, colour bar, outline colour, cut view
         else:
@@ -456,9 +459,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
     def _on_document_replaced(self):
         """New / opened model: drop the old model's field, view fit and shape in progress (changed('all') redraws)."""
         self._current_field = None
-        self._display = None
-        self._native = None
-        self._detail_image.hide()
+        self._cells = None
+        self._field_image.hide()
         self._color_range = None
         self._view_key = None
         self._running_sweep_value = None
@@ -589,7 +591,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         sweep_value = self._shown_sweep_value()
         inputs = evaluation_inputs(self._document, self._active_mesh_name(), sweep_value, self._value_estimates())
         model = evaluate(inputs, self.mode, self._view, self._layer, self._cuts, self._current_field,
-                         None if self._display is None else self._display[1])
+                         None if self._cells is None else self._cells.extent)
         if model.size_z is None:
             self._view = 'xy'
         if not model.field_cut:   # the field's layer is shown, the edited one kept
@@ -711,15 +713,16 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         model = self._model
         self._full_redraw_needed = False
         self._clear_overlay()
+        self._mesh_lines, self._mesh_items = None, []
         self._update_banner()
         self._outlines_dark = self.mode == 'field' and self._dark_field()
         legend = []
         valid = model.size_x is not None
         self._material_image.setVisible(valid and self.mode == 'geometry' and model.preview is not None)
         field_visible = self.mode == 'field' and self._current_field is not None
-        self._field_image.setVisible(field_visible)
+        self._field_bounds.setVisible(field_visible)
         if not field_visible:
-            self._detail_image.hide()
+            self._field_image.hide()
         self._set_colorbar_visible(field_visible)
         self._highlight_image.hide()
         self._hover_image.hide()
@@ -1032,9 +1035,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             points.extend(markers)
             (consumed if name in model.consumed else main).extend(curves)
             if GEOMETRY_KINDS[kind].composite and self.mode == 'geometry' and name not in model.hidden:
-                u0, v0, u1, v1 = model.plane_box(name)
-                self._add_overlay(self._text_item(name, '#404040', (0.5 * (u0 + u1), 0.5 * (v0 + v1)),
-                                                  (0.5, 0.5)), 6)
+                u, v = model.label_point(name)   # on the object (a shell's not in its hole)
+                self._add_overlay(self._text_item(name, '#404040', (u, v), (0.5, 0.5)), 6)
         if main:
             self._add_overlay(self._polyline_item(main, pg.mkPen(main_color, width=1.5)), 5)
         if consumed:
@@ -1164,14 +1166,11 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             return self._draw_tetrahedron_mesh(model)
         if mesh is not None and model.domain_map is not None:
             return self._draw_mapped_mesh(model)
-        grid = tensor_grid_lines(model)
-        if grid is None:
+        lines = tensor_mesh_lines(model)
+        if lines is None:
             return [html.escape(canvas_texts.MESH_UNAVAILABLE_TEXT)]
-        ends = grid_line_segments(grid) / model.scale
-        self._add_overlay(pg.PlotCurveItem(x=ends[:, 0], y=ends[:, 1], connect='pairs', pen=pg.mkPen(GRID_LINE_RGBA)),
-                          -4)
-        self._add_window_outline(*grid['window'])
-        return _plain_html(canvas_texts.tensor_mesh_texts(model, mesh, grid))
+        self._show_mesh_lines(lines)
+        return _plain_html(canvas_texts.tensor_mesh_texts(model, mesh))
 
     def _draw_triangle_mesh(self, model):
         """Triangle mesh view: the built mesh while the model still gives it, else a preview of the same inputs (the
@@ -1188,14 +1187,43 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
                                                                   style=QtCore.Qt.PenStyle.DashLine)), -3)
 
     def _draw_element_edges(self, model, drawing, edge_sets):
-        """Element edge pairs of a MeshDrawing (edge_sets: (pairs, alpha), drawn in order) and the dashed outline of
-        its window."""
-        inverse_scale = 1.0 / model.scale
-        for pairs, alpha in edge_sets:
-            if len(pairs):
-                self._add_overlay(pg.PlotCurveItem(x=pairs[:, 0] * inverse_scale, y=pairs[:, 1] * inverse_scale,
-                                                   connect='pairs', pen=pg.mkPen((0, 0, 0, alpha))), -4)
-        self._add_window_outline(*element_window_extent(drawing, model.scene_axes))
+        """Element edge pairs of a MeshDrawing (edge_sets: (pairs, alpha), drawn in order) per view and the dashed
+        outline of its window."""
+        self._show_mesh_lines(element_mesh_lines(edge_sets, element_window_extent(drawing, model.scene_axes)))
+
+    def _show_mesh_lines(self, lines):
+        """Draw canvas_model.MeshLines: the dashed window now, the lines and shade of this view (again after every
+        zoom / pan: _update_mesh_view)."""
+        self._add_window_outline(*lines.window)
+        self._mesh_lines = lines
+        self._update_mesh_view()
+
+    def _update_mesh_view(self):
+        """The drawn mesh's lines at least MESH_LINE_MIN_PX apart and the density shade of the closer ones in the
+        current view (canvas_model.mesh_view, the browser canvas' rule; logical pixels: 1-pixel lines)."""
+        for item in self._mesh_items:
+            self._plot.removeItem(item)
+            self._overlay_items.remove(item)
+        self._mesh_items = []
+        lines = self._mesh_lines
+        if lines is None:
+            return
+        scale = self._model.scale
+        (u_lo, u_hi), (v_lo, v_hi) = ((lo * scale, hi * scale) for lo, hi in self._view_box.viewRange())
+        rect = self._view_box.boundingRect()
+        drawn = mesh_view(lines, (u_lo, u_hi, v_lo, v_hi), (max(1.0, rect.width()), max(1.0, rect.height())))
+        if drawn.shade is not None:
+            rgba = np.zeros((*drawn.shade.shape, 4), dtype=np.uint8)
+            rgba[..., :3] = GRID_LINE_RGBA[:3]
+            rgba[..., 3] = drawn.shade
+            image = pg.ImageItem(rgba, axisOrder='col-major')
+            image.setRect(self._scene_rect(drawn.shade_extent))
+            self._mesh_items.append(self._add_overlay(image, -4))
+        inverse_scale = 1.0 / scale
+        for pairs, alpha in drawn.sets:
+            self._mesh_items.append(self._add_overlay(pg.PlotCurveItem(
+                x=pairs[:, 0] * inverse_scale, y=pairs[:, 1] * inverse_scale, connect='pairs',
+                pen=pg.mkPen((*GRID_LINE_RGBA[:3], alpha))), -4))
 
     def _draw_triangle_lines(self, model, drawing):
         """Element edges of a MeshDrawing (absorbing-ring edges fainter) and the dashed window outline; legend lines."""
@@ -1215,7 +1243,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         """Fit the view when the view plane, domain size, scale or stretch changed, or the geometry / mesh view's PML
         cell counts / triangle ring changed since its last draw; a mode switch, a new field or another sweep value
         (sliders, running sweep) keeps the user's zoom (the A button fits)."""
-        field_extent = self._display[1] if self.mode == 'field' and self._display is not None else None
+        field_extent = self._cells.extent if self.mode == 'field' and self._cells is not None else None
         plane_key, mode_detail, boxes = fit_state(model, self.mode, field_extent, self._stretch_z)
         stretched = plane_key[3]
         fitted_plane_key, fitted_detail = self._view_key or (None, None)
@@ -1252,7 +1280,12 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         side at least MIN_FRAME_FRACTION of its largest (unequal scales then); the text box takes the rest below."""
         area_width, area_height = self._plot_area.width(), self._plot_area.height()
         spacing = 2
-        max_height = max(area_height - self._info_min_height - spacing, 1)
+        # the text box: its text at the area's width (INFO_BOX_MAX_FRACTION at most); text changes until the next fit /
+        # resize scroll instead of moving the plot
+        text = self._info_box.widget()
+        needed = text.heightForWidth(area_width) if text.hasHeightForWidth() else text.sizeHint().height()
+        info_height = max(self._info_min_height, min(needed, int(INFO_BOX_MAX_FRACTION * area_height)))
+        max_height = max(area_height - info_height - spacing, 1)
         width, height = area_width, max_height
         view_rect = self._view_box.sceneBoundingRect()
         if self._box_aspect is not None and view_rect.width() > 1 and view_rect.height() > 1:
@@ -1292,9 +1325,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         u_axis, v_axis = self._shown_axes(model)
         text = canvas_texts.position_text(u_axis, v_axis, x, y, model.scale, model.unit)
         detail = ''
-        if self.mode == 'field' and self._display is not None:
-            values, extent = self._display
-            detail = field_readout(self._current_field, values, extent, self._native, x, y)
+        if self.mode == 'field' and self._cells is not None:
+            cells = self._cells
+            detail = field_readout(self._current_field, cells.values, cells.extent, cells, x, y)
         elif self.mode == 'mesh' and model.cells is not None:
             detail = canvas_texts.mesh_readout(model, x, y)
         elif self.mode == 'geometry' and model.preview is not None:

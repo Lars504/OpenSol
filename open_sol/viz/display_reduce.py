@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.backend import array_module_of
-from ..viz.common import containing_cells
+from .common import containing_cells
 
 # 'peak': the block maximum; on a signed field (FieldInfo.signed) the value of largest magnitude with its sign, so a
 # one-cell hot spot, null or thin layer survives any reduction. 'mean': the area mean of the native cells (overlap
@@ -159,7 +159,7 @@ def axis_plan(edges, n_pixels, span=None) -> AxisPlan:
     covered = widths[first.min():stop.max()]
     identity = bool(n_pixels == n_cells and (counts == 1).all() and (first == np.arange(n_cells)).all())
     return AxisPlan(n_pixels, n_cells, nearest, tuple(groups), pixel / float(covered.min()),
-                    bool(np.ptp(covered) <= 1e-6 * covered.max()), identity)
+                    _uniform(covered), identity)
 
 
 def display_plans(u_edges, v_edges, max_pixels):
@@ -168,13 +168,40 @@ def display_plans(u_edges, v_edges, max_pixels):
     return axis_plan(u_edges, n_u), axis_plan(v_edges, n_v)
 
 
+def reduction_temporaries(u_edges, v_edges, max_pixels):
+    """Upper bound of the elements reduce_to_pixels holds at once besides its input, for cells with these edges
+    reduced to display_shape(u_edges, v_edges, max_pixels) by 'peak' on a signed field (the worst default; 'nearest'
+    holds one pixel image; 'mean' 3-4 x the input, only on request): the first pass (the axis that shrinks more)
+    keeps F = its pixels x the other axis' cells in 5 arrays (max, min, the gathered offset, the two scatter
+    targets), the second the two first-pass results + 5 arrays of the n_u x n_v pixels; 0 when both plans are
+    identities. F <= sqrt(cells x pixels): with cells >> pixels the total stays below ~5 x sqrt(cells x pixels)."""
+    n_cells = (len(u_edges) - 1, len(v_edges) - 1)
+    n_pixels = display_shape(u_edges, v_edges, max_pixels)
+    widths = [np.diff(np.asarray(edges, dtype=np.float64)) for edges in (u_edges, v_edges)]
+    if n_pixels == n_cells and all(_uniform(axis_widths) for axis_widths in widths):
+        return 0
+    first = 0 if n_cells[0] / n_pixels[0] >= n_cells[1] / n_pixels[1] else 1
+    first_out = n_pixels[first] * n_cells[1 - first]
+    return max(5 * first_out, 2 * first_out + 5 * n_pixels[0] * n_pixels[1])
+
+
+def _uniform(widths):
+    """Whether these cell widths are one width (to 1e-6 relative): AxisPlan.uniform."""
+    return bool(np.ptp(widths) <= 1e-6 * widths.max())
+
+
 def plans_reduction(u_plan, v_plan, mode):
     """DisplayReduction of values reduced through these plans, None when no pixel spans more than a cell along
     either axis (finer pixels only repeat cells)."""
-    per_pixel = (u_plan.cells_per_pixel, v_plan.cells_per_pixel)
+    return pixel_reduction(mode, (u_plan.cells_per_pixel, v_plan.cells_per_pixel), 'cells',
+                           u_plan.uniform and v_plan.uniform)
+
+
+def pixel_reduction(mode, per_pixel, unit='cells', exact=True):
+    """DisplayReduction(mode, per_pixel, unit, exact), None when no count exceeds one native item per pixel."""
     if max(per_pixel) <= _REDUCED:
         return None
-    return DisplayReduction(mode, per_pixel, 'cells', u_plan.uniform and v_plan.uniform)
+    return DisplayReduction(mode, tuple(per_pixel), unit, exact)
 
 
 # ---- reduction ----
@@ -250,6 +277,7 @@ def _extremes(values, plan, axis, xp, want_high, want_low):
                 xp.fmax(high, part, out=high)
             if want_low:
                 xp.fmin(low, part, out=low)
+            part = None   # freed before the next gather: 2 outputs + 3 group arrays at most (reduction_temporaries)
         if pixels is None:
             out_high, out_low = high, low
             continue
@@ -276,6 +304,7 @@ def _weighted_sums(arrays, plan, axis, xp):
             for index, array in enumerate(arrays):
                 term = xp.take(array, cells[:, offset], axis=axis) * weight
                 sums[index] = term if sums[index] is None else xp.add(sums[index], term, out=sums[index])
+                term = None   # freed before the next gather
         for index, total in enumerate(sums):
             if pixels is None:
                 outputs[index] = total
@@ -317,11 +346,16 @@ def point_bins(points, extent, shape) -> PointBins:
     return PointBins(inside[sort], starts, flat[starts], int(np.diff(np.r_[starts, flat.size]).max()))
 
 
-def reduce_points_into(base, point_values, bins, mode, signed):
+def reduce_points_into(base, point_values, bins, mode, signed, point_areas=None, pixel_area=None):
     """Host raster `base` (the field at the pixel centres) combined per pixel with the values of the points binned
     there (point_values per point of point_bins): 'peak' the max (signed: largest magnitude, sign kept) of the centre
-    and the points, 'mean' their plain mean, 'nearest' base unchanged; NaN ignored. Returns a new array."""
+    and the points, 'nearest' base unchanged, 'mean' the area mean (point_areas: the area [m^2] each point stands for,
+    counted whole in the pixel it lies in; the rest of the pixel_area [m^2], if any, is the centre sample's, so a
+    pixel inside one coarse cell keeps its value and a pixel over many small cells is their area mean; ValueError
+    without both); NaN ignored. Returns a new array."""
     _checked_mode(mode)
+    if mode == 'mean' and (point_areas is None or pixel_area is None):
+        raise ValueError("display reduction 'mean' of points needs point_areas and pixel_area (an area mean)")
     out = np.array(base, copy=True)
     if mode == 'nearest' or bins.pixels.size == 0:
         return out
@@ -329,14 +363,17 @@ def reduce_points_into(base, point_values, bins, mode, signed):
     values = np.asarray(point_values)[bins.order].astype(out.dtype, copy=False)
     centre = flat[bins.pixels]
     if mode == 'mean':
+        areas = np.asarray(point_areas, dtype=np.float64)[bins.order]
         present = ~np.isnan(values)
-        total = np.add.reduceat(np.where(present, values, 0), bins.starts)
-        count = np.add.reduceat(present.astype(np.int64), bins.starts)
+        total = np.add.reduceat(np.where(present, values * areas, 0.0), bins.starts)
+        weight = np.add.reduceat(np.where(present, areas, 0.0), bins.starts)
         centre_present = ~np.isnan(centre)
-        total = total + np.where(centre_present, centre, 0)
-        count = count + centre_present
+        centre_area = np.where(centre_present, np.clip(float(pixel_area) - np.add.reduceat(areas, bins.starts), 0.0,
+                                                       None), 0.0)
+        total = total + centre_area * np.where(centre_present, centre, 0.0)
+        weight = weight + centre_area
         with np.errstate(invalid='ignore', divide='ignore'):
-            flat[bins.pixels] = np.where(count > 0, total / np.maximum(count, 1), np.nan)
+            flat[bins.pixels] = np.where(weight > 0.0, total / np.where(weight > 0.0, weight, 1.0), centre)
         return out
     high = np.fmax(np.fmax.reduceat(values, bins.starts), centre)
     if not signed:

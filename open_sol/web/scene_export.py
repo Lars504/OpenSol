@@ -36,7 +36,7 @@ from ..app_state.canvas_model import PREVIEW_SCENE_ERRORS, preview_cut_planes, p
 from ..app_state.canvas_scene import CATEGORY_COLORS, HIGHLIGHT_COLOR, MATERIAL_COLORS, highlight_request
 from ..app_state.canvas_texts import (CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, PREVIEW_2D_TEXT,
                                       PREVIEW_EXPORT_TYPES,
-                                      cut_planes_failed_text, preview_note)
+                                      cut_planes_failed_text, cut_planes_title, preview_note)
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
 from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, SceneData, ScaleBarData,
@@ -157,10 +157,10 @@ def _scene_items(items):
 
 def _colorbar(app, req):
     """ColorbarData of the shown field with the client's colour limits (the field_image query), linear values."""
-    _, field, display, style, _ = app.scene_field.snapshot()
+    _, field, cells, style, _ = app.scene_field.snapshot()
     if field is None:
         raise ValueError('colorbar: no field is shown')
-    scale = scene_api._color_query(req, field, display, style)
+    scale = scene_api._color_query(req, field, cells, style)
     lut = colormap_lut(shown_colormap(field, style.colormap)).astype(np.float64) / 255.0
     lut = np.column_stack((lut, np.ones(len(lut))))
     ticks = colorbar_ticks(scale.low, scale.high, scale.log)
@@ -259,23 +259,24 @@ def _preview_scene(app):
 
 
 def _preview_planes(app):
-    """([FieldData] of the shown field on the x / y / z cuts, note, FieldStyle): read on the worker, cached per shown
-    field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors)."""
+    """([FieldData] of the shown field on the x / y / z cuts, title, note, FieldStyle): read on the worker, cached per
+    shown field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors); labelled
+    and titled by canvas_texts.cut_planes_title."""
     field_key, field, _, style, _ = app.scene_field.snapshot()
     with app.doc_lock:   # the snapshot: none of an old model's session after a New / Open
         generation, bridge = app.document_generation, app.results_bridge()
     results_spec, build, busy = bridge.results_spec, bridge.last_build_summary, bridge.busy
     if field is None or field.plane is None or results_spec is None or build is None:
-        return [], CUT_PLANES_NO_FIELD_TEXT, style
+        return [], '', CUT_PLANES_NO_FIELD_TEXT, style
     if busy:
-        return [], CUT_PLANES_BUSY_TEXT, style
+        return [], '', CUT_PLANES_BUSY_TEXT, style
     cache = app.preview3d_cache
     key = (generation, field_key, build)   # the build object itself: an id() is reused once it is freed
     with cache.lock:
         if (cache.planes_key is not None and cache.planes_key[:2] == key[:2]
                 and cache.planes_key[2] is build):
             planes, note = cache.planes
-            return planes, note, style
+            return (*_titled_planes(app, planes), note, style)
     centres = {axis: list(getattr(build, f'{axis}_centers', ()) or ()) for axis in 'xyz'}
     planes_wanted = preview_cut_planes(tuple(field.plane), centres)
 
@@ -289,7 +290,14 @@ def _preview_planes(app):
         planes, note = [], cut_planes_failed_text(error_message(exc))
     with cache.lock:
         cache.planes_key, cache.planes = key, (planes, note)
-    return planes, note, style
+    return (*_titled_planes(app, planes), note, style)
+
+
+def _titled_planes(app, planes):
+    """(planes, title) of read cut planes as the canvas names their field now (canvas_texts.cut_planes_title)."""
+    with app.doc_lock:
+        summary = app.results_bridge().last_study_summary
+        return cut_planes_title(planes, summary, app.document.spec)
 
 
 def _preview_query(values):
@@ -318,8 +326,8 @@ def _preview_parts(app, stretch, planes_on):
     scene, note = _preview_scene(app)
     if scene is None:
         return None, note, None
-    planes, planes_note, style = _preview_planes(app) if planes_on else ([], '', None)
-    options = {'material_colors': MATERIAL_COLORS, 'category_colors': CATEGORY_COLORS,
+    planes, title, planes_note, style = _preview_planes(app) if planes_on else ([], '', '', None)
+    options = {'title': title, 'material_colors': MATERIAL_COLORS, 'category_colors': CATEGORY_COLORS,
                'highlight_color': HIGHLIGHT_COLOR, 'z_stretch': preview_z_stretch(scene.size, stretch),
                'field_planes': planes, 'cmap': style.colormap if planes else None,
                'symmetric': style.symmetric if planes else None}
@@ -332,7 +340,11 @@ def _preview_figure(scene, options, elev, azim, zoom, width, height, dpi=100):
     from matplotlib.figure import Figure
     figure = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
     axes = new_scene_axes(figure)
+    options = dict(options)
+    title = options.pop('title', '')
     draw_scene_3d(scene, axes, view=(elev, azim), **options)
+    if title:   # the canvas field title rule (canvas_texts.cut_planes_title), not draw_scene_3d's own
+        axes.set_title(title, fontsize='medium')
     if zoom != 1.0:
         for get, set_limits in ((axes.get_xlim3d, axes.set_xlim3d), (axes.get_ylim3d, axes.set_ylim3d),
                                 (axes.get_zlim3d, axes.set_zlim3d)):

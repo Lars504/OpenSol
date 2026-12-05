@@ -9,7 +9,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   replay), results_spectra (Probes, Spectra, Far field, DFT), results_sweep, results_profile (Line profile),
   results_convergence (bridge / document signals, Curves & tables, Derived values / curves, Parity sectors, the
   analytic curve helpers and public API stay in results; Estimation is its own widget, estimation_results);
-  ModelCanvas = canvas_sweep (sweep sliders), canvas_field_image (field image, colour levels, detail image),
+  ModelCanvas = canvas_sweep (sweep sliders), canvas_field_image (field view image, colour levels, title),
   canvas_interaction (ROI, clicks / hit tests, draw tools, profile ROI). Mixins define no `__init__` (their widgets
   and state are made in the composite's `__init__`), no Qt signals and no name of another mixin or of the composite
   (no overrides: the MRO only collects), and never import the composite's module: module-level names they share
@@ -48,12 +48,15 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   data-dependent settings go to the Axes / Curves tables. Export plot is WYSIWYG: `PlotPanel.export` hands what the
   screen drew (visible items, view range, shown axis texts, SI scales, the ticks `_ArticleAxis` drew last) to
   `save_curve_figure` (pt -> px through `_px_per_pt`), never the pyqtgraph exporters (cosmetic pens stay thin).
-- Canvas display grid (`app_state.canvas_scene.display_grid`, also web's field images): non-uniform cells (graded,
-  native snapshots) and uniform fields above DISPLAY_PIXELS_MAX keep `NativeCells` (edges from
-  `viz.common.edges_from_centers`, never midpoints of centres: wrong on graded cells); the image and the detail image
-  are `model.display_reduce` reductions of them (peak by default), hover, colour limits and drawn profiles read the
-  native cells (`containing_cells`, the rule of line_profile). The title names any reduction
-  (`canvas_field.field_title` via `canvas_scene.display_reduction`).
+- Canvas field images are view images (both canvases): `canvas_scene.field_cells` keeps the shown field's cells
+  (`NativeCells`, of its display image when it has one; edges from `viz.common.edges_from_centers`, never midpoints of
+  centres: wrong on graded cells) and every zoom / pan / resize makes one image of the visible window at the view's
+  pixels (`canvas_field.view_window` + `view_image`: `viz.display_reduce`, peak by default; ViewBox pixels x
+  devicePixelRatioF, VIEW_DELAY_MS after the last change). Hover, colour limits and drawn profiles read the cells
+  (`containing_cells`, the rule of line_profile); the title names the image's reduction (`field_title(...,
+  reduction)`), the readout a display image's. The Results Field tab keeps `canvas_scene.display_grid`. Mesh lines are
+  drawn per view too (`canvas_model.mesh_view`: lines at least MESH_LINE_MIN_PX logical pixels apart, a grey density
+  shade for closer ones), never thinned (polar / spherical meshes excepted: GRID_LINES_MAX).
 - Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
   through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
   descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
@@ -158,8 +161,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `select`) is the one record; form and ROI stay the current node's, the tree stays SingleSelection
   (`_sync_current_item` marks the group). Hover highlight flows one way, panels -> canvas (`hover_entities`,
   `set_hover_node`), never from canvas hover.
-- Canvas fields are display grids: `Session.display_field` reduces per pixel (model.display_reduce, peak by default;
-  `FieldData.native_shape` and `reduction` set; polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
+- Canvas fields are display grids: `Session.display_field` reduces per pixel (viz.display_reduce, peak by default;
+  `FieldData.native_shape` and `reduction` set; polar: peak-reduced images of the cells binned by their centres over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.
 - Snapshots: every session snapshot read goes through `model.session.read_snapshot_field` (worker; kept solutions: model

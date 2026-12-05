@@ -19,6 +19,9 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   the panel's own abscissa scale (`_draw_timeseries` returns it), never with a second iteration / time test.
 - Legends of user-named lines list (line, label) pairs explicitly (result_plots `_legend`, curve_figure): matplotlib's
   automatic legend drops labels starting with '_' (a valid curve / series name).
+- Per-pixel reductions of fields live in `display_reduce` (the one rule; model, app_state and io import it from viz):
+  scene_figure's cut planes above `plane_cells` go through it too, never a strided pick. Open: `_draw_cells`
+  (save_field_figure) still draws native arrays through pcolorfast without a peak reduction.
 - Every cell map goes through `_draw_cells` (pcolorfast: cost follows output pixels; never pcolormesh); native graded
   cells pass their edges (`field_data_edges` / `common.edges_from_centers`), never uniform cells over the extent.
 - Every wavelength axis / label in nm, as in the GUI (`visualization.WAVELENGTH_UNIT`,

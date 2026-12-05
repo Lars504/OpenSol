@@ -1,12 +1,12 @@
 """Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names;
 model.session re-exports them."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ..core.backend import to_host
 from ..core.renderer import FieldInfo
-from .display_reduce import DisplayReduction
+from ..viz.display_reduce import DisplayReduction
 
 COORDINATE_AXES = ('x', 'y', 'z')
 PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # in-plane (u, v) axes of a cut normal to axis
@@ -36,8 +36,13 @@ class FieldData:
     mesh: str = ''                        # model mesh the field lives on (S7.2); '' outside a Session / older saves
     triangulation: tuple | None = None    # triangle meshes: (nodes (n, 2) float64 [m], triangles (k, 3) int32, node
                                           # values (n,) float32) of the display triangulation; values = its raster
-    reduction: DisplayReduction | None = None   # display values that reduce several native cells / nodes per pixel:
-                                                # how (model.display_reduce); None = native or finer pixels
+    reduction: DisplayReduction | None = None   # values that stand for several native cells / nodes per pixel: how
+                                                # (viz.display_reduce; 'nearest' = cell samples); None = native or
+                                                # finer pixels
+    display: 'FieldData | None' = None    # values that are cell samples (stored snapshots above _SNAPSHOT_PIXELS,
+                                          # polar / spherical images, triangle rasters): the display image of the
+                                          # same state (default reduction) display paths show (display_data); None:
+                                          # shown as they are
 
 
 @dataclass
@@ -66,6 +71,36 @@ class VolumeData:
     info: FieldInfo
     time: float
     time_label: str | None
+
+
+DISPLAY_REDUCTIONS = ('peak', 'mean')   # reductions whose values are no cell values (envelopes / area means)
+
+
+def display_data(field_data):
+    """The FieldData display paths show (canvas, Field tab, replay frames, browser pages, figures of what is shown):
+    its display image when it carries one (FieldData.display), else the field itself: native cells (the display path
+    reduces them), a Session.display_field image, or cell samples without one (a save before display images, a
+    parity-sector combination: their reduction says 'nearest', so does the title)."""
+    return field_data if field_data.display is None else field_data.display
+
+
+def analysis_data(field_data, what):
+    """field_data for an analysis read (`what`: a line profile, a curve error, an export of cell values): cells or
+    cell samples, its display image dropped; ValueError when its values are a display reduction (DISPLAY_REDUCTIONS:
+    per-pixel envelopes or means, not cell values)."""
+    reduction = field_data.reduction
+    if reduction is not None and reduction.mode in DISPLAY_REDUCTIONS:
+        counts = ' x '.join(f'{count:g}' for count in reduction.per_pixel)
+        raise ValueError(f"{what}: field '{field_data.physics}.{field_data.component}' holds a display image "
+                         f'({reduction.mode} of up to {counts} {reduction.unit} per pixel), not cell values: read '
+                         'Session.field or the stored snapshot values instead')
+    return field_data if field_data.display is None else replace(field_data, display=None)
+
+
+def blank_field(field_data):
+    """Copy of a FieldData whose values (and display image) are NaN (a physics a snapshot holds no solution of)."""
+    display = None if field_data.display is None else blank_field(field_data.display)
+    return replace(field_data, values=np.full_like(field_data.values, np.nan), display=display)
 
 
 def host_float32(device_values):

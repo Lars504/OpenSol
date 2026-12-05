@@ -24,7 +24,9 @@ from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, c
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
+from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
+from .field_access import DISPLAY_MAX_PIXELS
 from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d, domain_map,
                        domain_size, domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
                        paint_material_index, point_z, rasterize_window, resolve_geometry, sheet_plane, z_extent)
@@ -2727,6 +2729,7 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
         cut_axes = {cut[0] for cut in spec.study.stored_cuts
                     if isinstance(cut, (list, tuple)) and cut and cut[0] in counts}
         cut_cells = max((n_cells // int(counts[axis]) for axis in cut_axes), default=0)
+    display = _display_read_elements(spec, mesh)
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
         (f'state-dependent material updates ({n_updates})', (FLOAT32_BYTES + BOOL_BYTES) * n_updates * n_cells),
@@ -2735,10 +2738,33 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
         (f'fixed-point field copies ({n_monitored} x float32, upper bound)', FLOAT32_BYTES * n_monitored * n_cells),
         (f'solution-feedback field copies ({n_feedback} x float32, upper bound)',
          FLOAT32_BYTES * n_feedback * n_cells),
-    ), transient_items=(   # freed after each snapshot's plane fetch
+    ), transient_items=(   # freed after each snapshot's plane fetch (and live frame)
         ('snapshot cut fetch', 'stored-cut snapshot planes (4 x float32 plane, approximate)',
          FLOAT32_BYTES * 4 * cut_cells),
+        ('snapshot cut fetch', 'display plane + peak-reduction temporaries (live frame / snapshot, float32 bound)',
+         FLOAT32_BYTES * display),
     )).labelled('model')
+
+
+def _display_read_elements(spec, mesh):
+    """Device elements of the largest display read of a run on a tensor mesh (a live frame or a sampled snapshot's
+    display image, Session.display_field / stored_field at DISPLAY_MAX_PIXELS = the study's _LIVE_PIXELS and
+    _SNAPSHOT_PIXELS): the rendered window plane (a derived component's new array; a bound) +
+    viz.display_reduce.reduction_temporaries, over the planes read (2D: x-y; 3D: the mid-height z plane and the stored
+    cut axes). 0 on element meshes and polar / spherical grids (their display images are reduced on the host)."""
+    if mesh.kind != TENSOR_MESH or mesh.domain_map is not None:
+        return 0
+    planes = {'z': ('x', 'y'), 'x': ('y', 'z'), 'y': ('x', 'z')}
+    axes = {'z'}
+    if mesh.z_edges is not None:
+        axes |= {cut[0] for cut in spec.study.stored_cuts
+                 if isinstance(cut, (list, tuple)) and cut and cut[0] in planes}
+    reads = []
+    for axis in axes:
+        u_edges, v_edges = (mesh.window_edges(plane_axis) for plane_axis in planes[axis])
+        reads.append((len(u_edges) - 1) * (len(v_edges) - 1)
+                     + reduction_temporaries(u_edges, v_edges, DISPLAY_MAX_PIXELS))
+    return max(reads)
 
 
 def _fixed_point_physics_count(spec, registry, n_updates, names=None):

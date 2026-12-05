@@ -1,13 +1,12 @@
 """The 'optomechanics' StudyType: background physics to a stationary fixed point, the optical eigen-solve named by the
 solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _bor resonances), the solid vibration
 modes, the g0 tables, then one labelled snapshot per mechanical mode."""
-import time
 
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
-                    _scipy_issues, _selected_physics, _solve_static_states)
+                    _scipy_issues, _selected_physics, _solve_static_states, run_clock)
 
 STUDY_NAME = OPTOMECHANICS_STUDY
 _OPTICAL_STAGE = 'Optical solve'
@@ -71,7 +70,7 @@ def _solve_optical(session, optical, mechanical, values, emit, control, service)
     """Mode solve (a ModeSolver: em_modes) or eigen-solve (n_optical_resonances: em_fdfd_ez / _hz, em_fdfd_bor per
     azimuthal order) of every optical physics, then the mode of its first coupling selected for display -> status."""
     runner = session.runner
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, name in enumerate(optical):
         if control.checkpoint_cancelled(service):
             return 'cancelled'

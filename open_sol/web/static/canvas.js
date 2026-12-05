@@ -33,10 +33,11 @@
   const COLORBAR_GAP = 12, COLORBAR_W = 14;   // plot -> colour bar, its width [CSS px]
   const TICK_WIDTH_TEMPLATE = '-0000.00';     // fixed left tick label room (gui.canvas: zooming never resizes the frame)
   const COLORBAR_TEMPLATE = '-0.000e-00';     // colour bar tick label room: always kept (the plot never moves)
-  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES)
+  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES), its
+                                    // text's height up to style.info_max_fraction of the area (canvas_model)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
-  const DETAIL_DELAY_MS = 60;       // zoom / pan settle time before the detail image (canvas_field.DETAIL_DELAY_MS)
+  const VIEW_DELAY_MS = 60;         // zoom / pan settle time before the view images (canvas_field.VIEW_DELAY_MS)
   const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;   // imageCanvas packs RGBA pixels
   const SWEEP_DELAY_MS = 120;      // slider moves settle before the estimates at the sweep value are fetched
   const RELOAD_DELAY_MS = 80;       // coalesced reloads (issues / mesh_store events)
@@ -58,9 +59,16 @@
   let scene = null;                 // decoded /api/scene payload
   let style = null;                 // the scene's drawing style (app_state.canvas_scene colours, frame fraction)
   let selection = null;             // /api/scene/selection payload
-  let materialImage = null, maskImage = null, meshDrawing = null;
-  let field = null;                 // {key, data (field_image reply), image (canvas), lut}
-  let detail = null;                // {window, image}
+  let materialImage = null, maskImage = null;
+  // the scene's mesh drawing {frame, window, polylines, viewed} + view: the lines and shade of the last
+  // /api/scene/mesh_view ({frame, sets [{path, alpha, values}], shade {alpha, shape, extent, canvas, color} | null}),
+  // drawn until the next view's land
+  let meshDrawing = null;
+  let meshLoading = false, meshAgain = false;      // a mesh view in flight; a newer view waits for it
+  // the shown field: key, data (the last field_image reply), lut, look (key + colours: images of one look stack),
+  // images [{window, image}]: the last view image over the one before it (drawn until the next lands; panned edges
+  // show the earlier one, never a blank)
+  let field = null;
   let view = null;                  // {cx, cy [m] at the plot centre, s / t: CSS px per metre along u / v}
   let fitted = null;                // {plane, detail, sweep} of the last fit decision (gui.canvas._view_key)
   let boxAspect = null;             // plot frame height / width of the last fit (null: fill the area; _box_aspect)
@@ -68,7 +76,7 @@
                     fieldMesh: false };
   let nodeView = null;              // the Mesh / Results node's view while it is the shown one (gui: _node_view)
   let shownVersion = null, shownSelection = null, nodeKey = null;
-  let sceneToken = 0, selectionToken = 0, fieldToken = 0, detailToken = 0;
+  let sceneToken = 0, selectionToken = 0, fieldToken = 0;
   let figure = null;                // {style (every PlotStyle field), scale_bar, margins}: GET /api/scene/figure_style
   const figureStore = OSPlot.styleStore('canvas_plot_style', (text) => OS.showError(text));   // the boxes edit it
   const figureBoxes = [];           // the Figure boxes (this panel's, the Field tab's)
@@ -77,9 +85,9 @@
   let size = { w: 0, h: 0 };
   let pointer = null;               // drag state
   let readoutPoint = null, readoutBusy = false;
-  let detailTimer = 0, sweepTimer = 0, reloadTimer = 0;
+  let imageTimer = 0, sweepTimer = 0, reloadTimer = 0;
   let sceneLoading = false, reloadAgain = false;   // a scene load in flight; an event reload waits for it
-  let fieldLoading = false, fieldAgain = false;    // a field image in flight; a newer frame / colours wait for it
+  let fieldLoading = false, fieldAgain = false;    // a view image in flight; a newer frame / view / colours wait
   let tools = null;                 // /api/scene/tools
   let tool = 'select';
   let rubber = null;                // rubber band {kind, start, end, free, points, busy, sent}
@@ -150,9 +158,6 @@
           reply.points = await fetchArray(reply.lines.points);
           reply.starts = await fetchArray(reply.lines.starts);
           reply.materialIndex = reply.preview ? await fetchArray(reply.preview.index) : null;
-          if (reply.mesh) {
-            for (const set of reply.mesh.sets) set.values = await fetchArray(set.segments);
-          }
         }
         return reply;
       });
@@ -170,11 +175,13 @@
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
       adoptChoices(data);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
-      meshDrawing = data.valid && data.mesh ? meshPaths(data.mesh) : null;
+      const shownMesh = meshDrawing && meshDrawing.view;
+      meshDrawing = data.valid && data.mesh ? { ...data.mesh, view: data.mesh.viewed ? shownMesh : null } : null;
+      updateInfo();   // before the fit: the plot leaves the text its room (placePlot)
       applyFit(data.fit);
       syncControls();
-      updateInfo();
       if (applyNodeView()) return;   // switched view: that load draws
+      if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
       else if (data.mode !== 'field' || data.field_key == null) dropField();
       if (hoverRequest) loadHover();
@@ -236,9 +243,9 @@
   }
 
   function loadField() {
-    // coalesced, never cancelling the image in flight: a live run's frames come faster than an image round trip
-    // (cancelling on each new one showed none, or a title without its image); the reply in flight lands, then the
-    // server's latest frame and colours are fetched once
+    // the view image of the shown field (one request in flight, coalesced, never cancelled: a live run's frames come
+    // faster than an image round trip; cancelling on each new one showed none, or a title without its image); the
+    // reply in flight lands, then the server's latest frame / colours at the latest view are fetched once
     if (fieldLoading) { fieldAgain = true; return; }
     fieldLoading = true;
     fetchField().finally(() => {
@@ -248,66 +255,98 @@
   }
 
   function dropField() {
-    // the shown field goes (another view, a new model): an image or detail reply in flight is not shown
-    ++fieldToken; ++detailToken; fieldAgain = false;
-    clearTimeout(detailTimer);
-    field = null; detail = null;
+    // the shown field goes (another view, a new model): an image reply in flight is not shown
+    ++fieldToken; fieldAgain = false;
+    clearTimeout(imageTimer);
+    field = null;
+    // its automatic colour limits and their invalid mark go with it (a New / Open keeps no old run's numbers)
+    for (const input of [ui.low, ui.high]) {
+      if (input) { input.placeholder = ''; input.style.borderColor = ''; }
+    }
+  }
+
+  function viewWindow() {
+    // the visible range [m] and the plot's backing-store pixels over it (canvas_field.view_window's inputs)
+    const rect = plotRect(), dpr = pixelRatio();
+    const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
+    return { u0, u1, v0, v1, nu: Math.max(1, Math.round(rect.w * dpr)), nv: Math.max(1, Math.round(rect.h * dpr)) };
   }
 
   async function fetchField() {
     const token = fieldToken;
+    if (!view) return;   // the fit (applyFit) asks again
+    const query = new URLSearchParams({ ...viewWindow(), ...colorQuery() });
     try {
       // the server's latest frame: a live frame evicted meanwhile is read again as the newer one
       const [data, indices, lut] = await readReply(async () => {
-        const reply = await OS.api('/api/scene/field_image?' + new URLSearchParams(colorQuery()));
+        const reply = await OS.api('/api/scene/field_image?' + query);
         if (token !== fieldToken || !reply.available) return [reply, null, null];
-        return [reply, ...await Promise.all([fetchArray(reply.image), fetchArray(reply.lut)])];
+        const sameLut = field && field.data.colormap === reply.colormap;   // a colormap's table never changes
+        return [reply, reply.image ? await fetchArray(reply.image) : null,
+                sameLut ? field.lut : await fetchArray(reply.lut)];
       });
       if (token !== fieldToken) return;
       if (!data.available) { dropField(); draw(); return; }
-      field = { key: data.key, data, lut, image: lutImage(indices, data.image.shape, lut) };
-      detail = null;
-      ++detailToken;   // a detail reply in flight has the old colours (same field key)
+      const look = [data.key, data.colormap, data.low, data.high, data.log].join('|');
+      const kept = field && field.look === look ? field.images.slice(-1) : [];
+      const images = data.window ? [...kept, { window: data.window, image: lutImage(indices, data.image.shape, lut) }]
+        : kept;
+      const newKey = !field || field.key !== data.key;
+      field = { key: data.key, data, lut, look, images };
       // gui.plot_controls show_color_range / mark_color_limits_invalid: the drawn levels as placeholders, a red
       // outline on both limits while low >= high (they are ignored)
       [ui.low.placeholder, ui.high.placeholder] = data.auto_texts;
       for (const input of [ui.low, ui.high]) input.style.borderColor = data.limits_invalid ? 'var(--error)' : '';
       updateInfo();
       // gui.canvas.show_field: the profile line reads the new field (or the tool's first line is placed)
-      if (tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
+      if (newKey && tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
       draw();
-      scheduleDetail();
     } catch (error) {
       if (error instanceof ArrayEvicted && fieldAgain) return;   // a newer frame's load follows (replay, live run)
       if (token === fieldToken) OS.showError(`Model view field: ${error.message || error}`);
     }
   }
 
-  function scheduleDetail() {
-    clearTimeout(detailTimer);
-    if (!field || !field.data.native || !view) { detail = null; return; }
-    detailTimer = setTimeout(loadDetail, DETAIL_DELAY_MS);
+  function scheduleImage() {
+    // a pan / zoom / resize: the field's view image and the mesh view again once the view settles (VIEW_DELAY_MS)
+    clearTimeout(imageTimer);
+    if (!view || !(field || (meshDrawing && meshDrawing.viewed))) return;
+    imageTimer = setTimeout(() => {
+      if (field) loadField();
+      if (meshDrawing && meshDrawing.viewed) loadMeshView();
+    }, VIEW_DELAY_MS);
   }
 
-  async function loadDetail() {
-    if (!field || !view) return;
-    const token = ++detailToken;
-    const rect = plotRect(), dpr = pixelRatio();
+  function loadMeshView() {
+    // the scene mesh's lines and density shade in this view (canvas_model.mesh_view): one request in flight, the
+    // latest view next
+    if (meshLoading) { meshAgain = true; return; }
+    meshLoading = true;
+    fetchMeshView().finally(() => {
+      meshLoading = false;
+      if (meshAgain) { meshAgain = false; loadMeshView(); }
+    });
+  }
+
+  async function fetchMeshView() {
+    const drawing = meshDrawing;
+    if (!drawing || !drawing.viewed || !view) return;
+    const rect = plotRect();
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
-    const query = new URLSearchParams({ u0, u1, v0, v1, px: 1 / (view.s * dpr), py: 1 / (view.t * dpr),
-                                        ...colorQuery() });
+    const query = viewQuery({ u0, u1, v0, v1, nu: Math.max(1, Math.round(rect.w)), nv: Math.max(1, Math.round(rect.h)) });
     try {
-      const [data, indices] = await readReply(async () => {
-        const reply = await OS.api('/api/scene/field_detail?' + query);
-        if (token !== detailToken || !field || reply.key !== field.key || !reply.window) return [reply, null];
-        return [reply, await fetchArray(reply.image)];
+      const [data, segments, shade] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/mesh_view' + query);
+        return [reply, await Promise.all(reply.sets.map((set) => fetchArray(set.segments))),
+                reply.shade ? await fetchArray(reply.shade.image) : null];
       });
-      if (token !== detailToken || !field || data.key !== field.key) return;
-      if (!data.window) { detail = null; draw(); return; }
-      detail = { window: data.window, image: lutImage(indices, data.image.shape, field.lut) };
+      if (meshDrawing !== drawing) return;   // another scene meanwhile: its own mesh view follows
+      drawing.view = { frame: data.frame, sets: data.sets.map((set, k) => meshSet(segments[k], set.alpha)),
+                       shade: data.shade ? { alpha: shade, shape: data.shade.image.shape, extent: data.shade.extent,
+                                             canvas: null, color: null } : null };
       draw();
     } catch (error) {
-      if (token === detailToken) OS.showError(`Model view detail image: ${error.message || error}`);
+      if (meshDrawing === drawing) OS.showError(`Model view mesh: ${error.message || error}`);
     }
   }
 
@@ -334,6 +373,11 @@
     return imageCanvas(mask, shape, (value) => value ? colour : null, style.highlight_fill_alpha);
   }
 
+  function alphaImage(alpha, shape, color) {
+    // uint8 alpha (0 = transparent) of one [r, g, b] colour (the mesh density shade)
+    return imageCanvas(alpha, shape, (value) => value === 0 ? null : [color[0], color[1], color[2], value], 255);
+  }
+
   function lutImage(indices, shape, lut) {
     // uint8 colour indices (255 = not finite: transparent) through the server's (255, 3) lookup table
     return imageCanvas(indices, shape, (value) => value === 255 ? null
@@ -342,7 +386,8 @@
 
   function imageCanvas(values, shape, colorOf, alpha) {
     // (nx, ny) C-order unsigned integer image (colour / material indices, a mask) -> an offscreen canvas, row 0 = top;
-    // colorOf(value) -> [r, g, b] | null (transparent), asked once per value up to the largest: one packed RGBA
+    // colorOf(value) -> [r, g, b(, a)] | null (transparent; a: alpha of that value, else `alpha`), asked once per
+    // value up to the largest: one packed RGBA
     // palette read per pixel (a field image has up to DISPLAY_PIXELS_MAX = 4 M of them)
     if (!(values instanceof Uint8Array || values instanceof Uint16Array)) {
       throw new Error(`imageCanvas: uint8 / uint16 indices expected, got ${values && values.constructor.name}`);
@@ -355,7 +400,8 @@
     const palette = new Uint32Array(top + 1);   // 0 = transparent
     for (let value = 0; value <= top; value++) {
       const color = colorOf(value);
-      if (color) palette[value] = ((alpha << 24) | (color[2] << 16) | (color[1] << 8) | color[0]) >>> 0;
+      if (color) palette[value] = (((color.length > 3 ? color[3] : alpha) << 24) | (color[2] << 16) | (color[1] << 8)
+                                   | color[0]) >>> 0;
     }
     const image = document.createElement('canvas');
     image.width = nx; image.height = ny;
@@ -370,14 +416,11 @@
     return image;
   }
 
-  function meshPaths(mesh) {
-    // segment sets arrive normalised ((p - origin) / length, float32): one Path2D each, stroked in that frame
-    const sets = mesh.sets.map((set) => {
-      const path = new Path2D(), a = set.values;
-      for (let i = 0; i + 3 < a.length; i += 4) { path.moveTo(a[i], a[i + 1]); path.lineTo(a[i + 2], a[i + 3]); }
-      return { path, alpha: set.alpha / 255, values: a };
-    });
-    return { frame: mesh.frame, sets, polylines: mesh.polylines, window: mesh.window };
+  function meshSet(values, alpha) {
+    // a set of segments normalised ((p - origin) / length, float32): one Path2D, stroked in that frame
+    const path = new Path2D();
+    for (let i = 0; i + 3 < values.length; i += 4) { path.moveTo(values[i], values[i + 1]); path.lineTo(values[i + 2], values[i + 3]); }
+    return { path, alpha: alpha / 255, values };
   }
 
   // ---------------------------------------------------------------- view transform and fit
@@ -407,7 +450,14 @@
     // side at least min_frame_fraction of its largest (the whole area without a box); the text box takes the rest
     if (!area) return;
     const areaW = Math.max(Math.floor(area.clientWidth), 60), areaH = Math.max(Math.floor(area.clientHeight), 60);
-    const maxH = Math.max(areaH - INFO_MIN_PX - 2, 50);
+    // the text box: its text (laid out at the area's width) at a fit / resize; text changes in between scroll
+    let textH = INFO_MIN_PX;
+    if (style) {
+      let needed = 4;   // the box's padding
+      for (const child of ui.infoBox.children) needed += child.offsetHeight;   // hidden parts: 0
+      textH = Math.max(INFO_MIN_PX, Math.min(needed, Math.floor(style.info_max_fraction * areaH)));
+    }
+    const maxH = Math.max(areaH - textH - 2, 50);
     let width = areaW, height = maxH;
     if (boxAspect != null) {
       const m = margins(), extraW = m.left + m.right, extraH = m.top + m.bottom;
@@ -441,7 +491,7 @@
     }
     fitted = { plane: fit.plane, detail: fit.detail, sweep: fit.sweep };
     fitBox(fit.box);
-    scheduleDetail();
+    scheduleImage();
   }
 
   function toScreen(x, y) {
@@ -656,8 +706,7 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
     if (fieldShown()) {
-      drawImageAt(field.image, field.data.extent);
-      if (detail) drawImageAt(detail.image, detail.window);
+      for (const shown of field.images) drawImageAt(shown.image, shown.window);
     }
     const ticks = drawnTicks = axesShown() ? axisTicks() : null;
     if (ticks && figure.style.grid) drawGrid(colors.fg, ticks);
@@ -690,12 +739,20 @@
   }
 
   function drawMesh(dark) {
-    const { frame, sets } = meshDrawing;
+    const shown = meshDrawing.view;
+    const base = dark ? '255,255,255' : style.grid_line_rgb.join(',');
+    if (shown && shown.shade) {   // lines closer than MESH_LINE_MIN_PX: their density as a shade of the line colour
+      if (shown.shade.color !== base) {
+        shown.shade.canvas = alphaImage(shown.shade.alpha, shown.shade.shape, base.split(',').map(Number));
+        shown.shade.color = base;
+      }
+      drawImageAt(shown.shade.canvas, shown.shade.extent);
+    }
+    const frame = shown ? shown.frame : meshDrawing.frame, sets = shown ? shown.sets : [];
     const [ox, oy] = toScreen(frame.origin[0], frame.origin[1]);
     const dpr = pixelRatio();
     // normalised units -> device px (u and v scale apart with 'Stretch z'); stroked untransformed: 1 CSS px lines
     const matrix = new DOMMatrix([dpr * view.s * frame.length, 0, 0, -dpr * view.t * frame.length, dpr * ox, dpr * oy]);
-    const base = dark ? '255,255,255' : style.grid_line_rgb.join(',');
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.lineWidth = dpr;
@@ -726,9 +783,8 @@
       strokeRun(object.lines, object.consumed ? consumedColor : color, object.consumed ? 1 : 1.5,
                 object.consumed ? DASHES.dash : null);
       for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 1.5);
-      if (object.box) {
-        const [u0, v0, u1, v1] = object.box;
-        drawText(object.name, 0.5 * (u0 + u1), 0.5 * (v0 + v1), isDark() ? labelColor : '#404040', 'center', 'middle');
+      if (object.label) {   // canvas_model.label_point: on the object (a shell's not in its hole)
+        drawText(object.name, object.label[0], object.label[1], isDark() ? labelColor : '#404040', 'center', 'middle');
       }
     }
   }
@@ -1653,12 +1709,12 @@
         if (pointer.axis !== 'u') view.t = pointer.t * Math.pow(DRAG_ZOOM, pointer.y - py);
         keepAt(pointer.world, pointer.x, pointer.y);
         draw();
-        scheduleDetail();
+        scheduleImage();
       } else {
         if (pointer.axis !== 'v') view.cx = pointer.cx - (px - pointer.x) / view.s;
         if (pointer.axis !== 'u') view.cy = pointer.cy + (py - pointer.y) / view.t;
         draw();
-        scheduleDetail();
+        scheduleImage();
       }
     } else if (tool === 'polygon' && polygon.length) {
       cursorPoint = world;
@@ -1713,7 +1769,7 @@
       postClick(toWorld(px, py), false, false, true);   // side views: the Top view's layer
       return;
     }
-    if (scene.fit) { fitBox(scene.fit.box); draw(); scheduleDetail(); }
+    if (scene.fit) { fitBox(scene.fit.box); draw(); scheduleImage(); }
   }
 
   function onKeyDown(event) {
@@ -1744,7 +1800,7 @@
     if (axis !== 'u') view.t *= factor;
     keepAt(world, px, py);
     draw();
-    scheduleDetail();
+    scheduleImage();
   }
 
   function keepAt([x, y], px, py) {
@@ -1920,7 +1976,7 @@
       view.s *= rect.w / old.w; view.t *= rect.h / old.h;
     }
     draw();
-    scheduleDetail();
+    scheduleImage();
   }
 
   // ---------------------------------------------------------------- panel
@@ -1995,7 +2051,7 @@
       q('[data-role="modes"]').append(button);
       ui.modes.push(button);
     }
-    q('[data-act="fit"]').addEventListener('click', () => { if (scene && scene.fit) { fitBox(scene.fit.box); draw(); scheduleDetail(); } });
+    q('[data-act="fit"]').addEventListener('click', () => { if (scene && scene.fit) { fitBox(scene.fit.box); draw(); scheduleImage(); } });
     ui.axes = q('[data-act="axes"]');
     ui.axes.addEventListener('change', (event) => {
       if (!figure) { event.target.checked = false; return; }

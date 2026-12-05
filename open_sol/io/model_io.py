@@ -77,7 +77,7 @@ def export_field(field_data, path):
     if field_data.native_shape is not None:   # display data (reduced per pixel): not for overlaps / integrals
         metadata['native_shape'] = [int(count) for count in field_data.native_shape]
     reduction = getattr(field_data, 'reduction', None)
-    if reduction is not None:   # model.display_reduce: mode and native cells / nodes per pixel
+    if reduction is not None:   # viz.display_reduce: mode and native cells / nodes per pixel
         metadata['reduction'] = reduction.record()
     mapped = getattr(field_data, 'mapped_centres', None)   # native polar / spherical cells
     mapped = None if mapped is None else [np.asarray(centres, dtype=np.float64) for centres in mapped]
