@@ -1139,7 +1139,8 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                    f'The heat balance of each of the {int(window_cells):,} cells links its temperature to its '
                    f'neighbours: one large, mostly empty matrix with {int(row_entries)} entries per row. The build '
                    'also prepares the steady solver, which this study does not use.',
-                   creates=built, **diffusion_teaching(_HEAT_WORDS, 0, 2, False)['assemble']),
+                   creates=built, terms=('finite_volume_balance',),
+                   **diffusion_teaching(_HEAT_WORDS, 0, 2, False)['assemble']),
         MethodStep('noise', 'Set up the noise equations (fluctuation-dissipation)',
                    'At a frequency f the temperature fluctuations obey the same conduction matrix plus i 2 pi f times '
                    'the heat capacity of each cell (and the conduction along the waveguide per axial sample). Held '

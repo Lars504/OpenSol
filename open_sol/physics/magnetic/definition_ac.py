@@ -327,6 +327,7 @@ def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -
     teaching = _ac_teaching(is_axisymmetric(settings_values), triangles, frequency, rows)
     steps = [] if triangles else [MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
                                              built, creates=tuple(labels['assembled']), work=(_HOST_BUILD_ITEM,),
+                                             terms=('finite_volume_balance',),
                                              **teaching['assemble'])]
     steps += [factorise, solved]
     if rebuilds and not on_cudss:

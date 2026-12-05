@@ -151,7 +151,9 @@ TERMS = {
                          'when modes fade along the device.'),
     'lattice_boltzmann': Term('Lattice Boltzmann method',
                               'The fluid is held as 9 populations per cell moving in fixed directions. Each step they '
-                              'move to the neighbouring cells and relax towards the local flow: no matrix is solved.'),
+                              'move to the neighbouring cells and relax towards the local flow: no matrix is solved.',
+                              r'f_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) = f_{q}\left( '
+                              r'\mathbf{x}, t \right) + \Omega_{q}'),
     'chord_step': Term('Chord step',
                        'A Newton step that reuses the last factorised matrix instead of a new one: cheaper, and good '
                        'enough once the corrections are small.'),
@@ -179,6 +181,36 @@ TERMS = {
     'newton_krylov': Term('Newton-Krylov',
                           'A Newton iteration whose linear equations are solved by GMRES, which needs only products '
                           'with the matrix. Here each product solves the channels once more on their own factors.'),
+    # continuum family (heat, potential, magnetic, semiconductor, mechanics, membrane, fluid)
+    'finite_volume_balance': Term('Finite volumes',
+                                  'The model is cut into cells and the balance of each cell is kept exactly: what '
+                                  'flows out through its faces equals what its sources add (minus what it stores). The '
+                                  'flow through a face is set by the two cell values beside it.',
+                                  r'\sum_{f} \Phi_{f} = s_{P} V_{P}'),
+    'galerkin_elements': Term('Finite elements (Galerkin)',
+                              'The field is a sum of simple shape functions, one per node, each 1 at its node and 0 '
+                              'at the others. Each equation is the governing equation averaged with one shape '
+                              'function, so a node is linked only to the nodes of its own elements.',
+                              r'u\left( \mathbf{x} \right) \approx \sum_{j} u_{j} \varphi_{j}\left( \mathbf{x} '
+                              r'\right)'),
+    'scharfetter_gummel': Term('Scharfetter-Gummel fluxes',
+                               'The carrier flow through a face, solved exactly for a constant field along it: pure '
+                               'diffusion when the field is weak, flow carried by the field from the upstream cell '
+                               'when it is strong. It keeps steep junctions free of wiggles.',
+                               r'B(x) = \frac{x}{\mathrm{e}^{x} - 1}'),
+    'stress_stiffening': Term('Stress stiffening',
+                              'A stretched solid is stiffer against bending (a tight string sounds higher). The '
+                              'stress of a static state adds a geometric stiffness to the matrix.',
+                              r'\left( \mathbf{K} + \mathbf{K}_{\sigma} \right) \mathbf{u} = \omega^{2} \mathbf{M} '
+                              r'\mathbf{u}'),
+    'generalized_plane_strain': Term('Generalized plane strain',
+                                     'A long body solved on its cross-section, whose length may stretch and bend: the '
+                                     'strain along it is a plane, fixed by the axial force and the bending moments.',
+                                     r'\varepsilon_{zz} = e_{0} + e_{1} x + e_{2} y'),
+    'interior_penalty': Term('C0 interior penalty',
+                             'Bending needs a slope that is continuous from element to element; ordinary elements '
+                             'only keep the displacement continuous. Extra terms on every edge penalise a jump of the '
+                             'slope instead.'),
 }
 
 

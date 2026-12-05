@@ -1349,7 +1349,8 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
                  f'{entries} entries per row.')
     assemble = MethodStep(
         'assemble', title, built + (f' {words.capacity}' if transient and words.capacity else ''),
-        terms=('implicit_euler',) if transient else (), creates=_held_items(groups['assembly'], 'assemble'),
+        terms=('galerkin_elements' if fem_order else 'finite_volume_balance',)
+        + (('implicit_euler',) if transient else ()), creates=_held_items(groups['assembly'], 'assemble'),
         work=(DIFFUSION_ASSEMBLY_ITEM,), **teaching['assemble'])
     prepare, solve = diffusion_solver_steps(
         linear, backend, unknowns=unknowns, solution=solve_text or words.solution,
