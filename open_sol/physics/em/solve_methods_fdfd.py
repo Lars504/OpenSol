@@ -12,6 +12,7 @@ from .definition_common import FREQUENCY_DOMAIN_STUDY
 # run-time item labels of the recipes the steps name (definition_fdfd, definition_bor, definition_sphere)
 HELMHOLTZ_ASSEMBLY_ITEM = 'Helmholtz assembly'
 FEM_HELMHOLTZ_ASSEMBLY_ITEM = 'FEM Helmholtz assembly'
+FEM_BOR_ASSEMBLY_ITEM = 'FEM BOR assembly'   # definition_bor._triangle_time_estimate's label
 BOR_ASSEMBLY_ITEM = 'BOR assembly'
 BOR_PORT_MODES_ITEM = 'port line mode solves (per port and assembly)'
 BOR_FOCUSED_BEAM_ITEM = 'focused beam incident fields (Debye quadrature) and right-hand sides'
@@ -181,8 +182,9 @@ def curl_curl_formulation(*, eigen=False, element_order=0, azimuthal_order=None,
         matrix_symbols = [
             (r'\mathbf{u}', 'E_r, -j E_phi and E_z on their places of the (r, z) cells'),
             (r'C', 'the curl of order m as differences between neighbouring unknowns (real numbers)'),
-            (r'V_{E}, V_{H}', 'ring volume per radian around the axis of each E and H place: r times the cell area'),
-            (r'\mathbf{b}', 'the sources of each place')]
+            (r'V_{E}, V_{H}', 'ring volume per radian around the axis of each E and H place: r times the cell area')]
+        if not eigen:
+            matrix_symbols.append((r'\mathbf{b}', 'the sources of each place'))
         diagram = 'bor_half_plane' + (f':m={abs(int(azimuthal_order))}' if isinstance(azimuthal_order, int) else '')
     elif k_z is not None:
         matrix = (r'C_{E} &= \left( 0, \; j k_{z}, \; D_{y} \,|\, -j k_{z}, \; 0, \; -D_{x} \,|\, -D_{y}, \; D_{x}, '
@@ -210,10 +212,76 @@ def curl_curl_formulation(*, eigen=False, element_order=0, azimuthal_order=None,
                        fields_symbols=_FIELDS_SYMBOLS)
 
 
+# fem_bor header (per radian, fields ~ exp(j omega t - j m phi), w = r u, u = -j E_phi; unconjugated Galerkin)
+_FEM_BOR_MATRIX = (r'K &= \int \left( \nu \frac{\mathbf{G} \cdot \mathbf{G}}{r} + \nu r \left( \frac{\partial E_{z}}'
+                   r'{\partial r} - \frac{\partial E_{r}}{\partial z} \right)^{2} \right) dr \, dz, \qquad \mathbf{G} '
+                   r'= \nabla w + m \mathbf{e} \\ M &= \int \left( r \left( \varepsilon_{rr} E_{r}^{2} + '
+                   r'\varepsilon_{zz} E_{z}^{2} \right) + \frac{\varepsilon_{\varphi \varphi} w^{2}}{r} \right) dr \, '
+                   r'dz, \qquad K \mathbf{x} = k^{2} M \mathbf{x}')
+_FEM_BOR_SYMBOLS = (
+    (r'\mathbf{e}', '(E_r, E_z): numbers on the triangle edges (and inside the triangles when quadratic)'),
+    (r'w', 'r times -j E_phi: numbers on the nodes (0 on the axis)'),
+    (r'\mathbf{G}', 'grad w + m e: the part of the curl that points out of the drawn half-plane'),
+    (r'\varepsilon_{rr}, \varepsilon_{zz}, \varepsilon_{\varphi \varphi}', 'permittivity along r, along z and around '
+                                                                         'the axis'),
+    (r'\nu', '1 / mu; the squares are written for real fields, the code multiplies trial and test functions without '
+             'complex conjugation'),
+    (r'k', 'the unknown complex wavenumber of a resonance'))
+
+
+def bor_formulation(orders, *, eigen=False, element_order=0) -> Formulation:
+    """curl_curl_formulation of em_fdfd_bor for the azimuthal `orders` (a tuple: one order, or several summed or
+    searched one after another); element_order 1 / 2: the fem_bor matrix (its header) on triangles of that degree,
+    0: Yee cells."""
+    orders = tuple(abs(int(order)) for order in orders)
+    if not orders:
+        raise ValueError('bor_formulation needs at least one azimuthal order')
+    formulation = curl_curl_formulation(eigen=eigen, azimuthal_order=orders[0] if len(orders) == 1 else orders)
+    if not element_order:
+        return formulation
+    if element_order not in (1, 2):
+        raise ValueError(f'BOR element_order {element_order!r}: 0 (Yee cells), 1 or 2')
+    diagram = f'fem_p{int(element_order)}'
+    return replace(formulation, matrix=_FEM_BOR_MATRIX, matrix_symbols=_FEM_BOR_SYMBOLS, matrix_diagram=diagram,
+                   diagram=diagram)
+
+
 def with_teaching(step, **fields) -> MethodStep:
     """`step` with the teaching fields given (equation, symbols, diagram), each only where the step has none (a shared
     solver step may already carry its own)."""
     return replace(step, **{name: value for name, value in fields.items() if value and not getattr(step, name)})
+
+
+# A diagonal D_s with D_s A complex symmetric (fdfd_2d._symmetrizer: stretched cell areas; fdfd3d: stretched dual
+# volumes; conical._symmetrizer): an LDL^T back end factorises D_s A (D_s A x = D_s b, the same solution); SuperLU
+# factorises A itself (LU)
+CELL_AREAS = 'the cell areas, stretched in the absorbing layers'       # fdfd_2d._symmetrizer
+DUAL_AREAS = 'the dual areas of each unknown, stretched in the absorbing layers'   # conical._symmetrizer
+DUAL_VOLUMES = 'the dual cell volumes, stretched in the absorbing layers'   # fdfd3d
+
+
+def symmetrized_text(symmetrizer) -> str:
+    """The sentence of a factorise step whose LDL^T is of D_s A, D_s = `symmetrizer` (what the diagonal holds)."""
+    return (f' Each row is first multiplied by {symmetrizer} (D_s): that makes the matrix symmetric, so the cheaper '
+            'symmetric factorisation applies, with the same solution.')
+
+
+def symmetrizer_symbol(symmetrizer) -> tuple:
+    """The (TeX, meaning) pair of D_s."""
+    return (r'D_{s}', f'diagonal of {symmetrizer}: the row scaling that makes the matrix symmetric')
+
+
+_FACTOR_SYMBOLS = ((r'L', 'lower triangular factor'), (r'D', 'diagonal (or small 2 x 2 blocks)'))
+
+
+def symmetrized_factorise(factorise, symmetrizer) -> MethodStep:
+    """A driven factorise step (solve_steps.direct_solve_steps) with the D_s sentence and equation when it is an
+    LDL^T of D_s A (`symmetrizer` = what D_s holds; '' = the matrix itself: unchanged)."""
+    if not symmetrizer or 'ldlt' not in factorise.terms:
+        return factorise
+    return replace(factorise, text=factorise.text + symmetrized_text(symmetrizer),
+                   equation=r'D_{s} A \mathbf{x} &= D_{s} \mathbf{b}, \qquad D_{s} A = L D L^{T}',
+                   symbols=(symmetrizer_symbol(symmetrizer),) + _FACTOR_SYMBOLS)
 
 
 _REDUCED_EQUATION = (r'\mathbf{u} &\approx V \mathbf{y}, \qquad \mathbf{y} \text{ makes } | A V \mathbf{y} - '
@@ -269,14 +337,15 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
                          symmetric, assembled, factor, solve=(), solution=(), assembly_work=(), assembly_extra=(),
                          assembly_lead="Maxwell's equations link", assembly_terms=(), set_up_extra='', reduced=(),
                          reduced_basis=0, adjoint=None, adjoint_factored=False, scan=(), fields_text='',
-                         solve_text='', formulation=NO_FORMULATION) -> SolveMethod:
+                         solve_text='', formulation=NO_FORMULATION, symmetrizer='') -> SolveMethod:
     """SolveMethod of a driven frequency-domain solve on one sparse direct factor of the solver job `role` (the FDFD
     and BOR physics): field = what the unknowns are ('electric field E_z'), unknowns_text = where their numbers sit,
     wavelengths [m] solved, factorised = factorised_when; the labels (or HeldObjects) of the memory items the assembly,
     the factorisation, one solve and the shown fields create; reduced (labels): a reduced wavelength sweep of at most
     reduced_basis solutions; adjoint (labels, None = no adjoint objective; adjoint_factored: the transpose has a factor
     of its own); scan: a Brillouin scan's labels; assembly_work / assembly_extra: the run-time labels of the assembly
-    (always / in some runs); formulation: the teaching fields (Formulation)."""
+    (always / in some runs); formulation: the teaching fields (Formulation); symmetrizer: what the diagonal D_s of an
+    LDL^T of D_s A holds ('' = the matrix itself is factorised)."""
     steps = [MethodStep('assemble', 'Turn the equations into one matrix',
                         _assemble_text(unknowns, row_entries, wavelengths, assembly_lead), terms=tuple(assembly_terms),
                         creates=tuple(assembled), work=tuple(assembly_work), also_work=tuple(assembly_extra),
@@ -289,11 +358,12 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
             'first. Only where it misses the tolerance is the matrix factorised and solved; that solution joins the '
             'mix.', terms=('reduced_basis',), creates=tuple(reduced), equation=_REDUCED_EQUATION,
             symbols=_REDUCED_SYMBOLS))
-    steps += direct_solve_steps(
+    factorise, solved = direct_solve_steps(
         role, back_end, symmetric=symmetric,
         solution=solve_text or f'The sources together give one right-hand side: one solve gives the {field} in every '
                                'cell.',
         factor=factor, solve=solve, factorised=factorised)
+    steps += [symmetrized_factorise(factorise, symmetrizer), solved]
     steps.append(MethodStep('fields', 'Write the fields back to the mesh',
                             fields_text or f'The solution becomes the {field} on the mesh, with the fields between the '
                                            'cells and the absorbed power: the result you plot.',
@@ -319,7 +389,7 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
 
 # em_fdfd_sphere (spherical_multipoles header): one radial equation per multipole term, P1 between the radial nodes
 _SPHERE_EQUATION = (r'-\frac{d}{dr} \left( p \frac{dy}{dr} \right) + \frac{l (l + 1)}{r^{2}} q \, y &= k_{0}^{2} '
-                    r'm \, y \\ y(R) &\propto \xi_{l}(k R) = k R \, h_{l}^{(2)}(k R) \quad '
+                    r'm \, y \\ y(R) &\propto \xi_{l}(k_{e} R) = k_{e} R \, h_{l}^{(2)}(k_{e} R) \quad '
                     r'\text{(outgoing wave beyond the last shell)}')
 _SPHERE_SYMBOLS = (
     (r'l', 'order of the multipole term: 1 dipole, 2 quadrupole, ...'),
@@ -327,7 +397,8 @@ _SPHERE_SYMBOLS = (
     (r'p, q, m', 'material factors: p = q = 1 / mu, m = epsilon for magnetic terms; 1 / epsilon and mu for '
                  'electric terms'),
     (r'h_{l}^{(2)}', 'outgoing spherical Hankel function: the exact wave leaving the outer sphere, no absorbing '
-                     'layer needed'))
+                     'layer needed'),
+    (r'k_{e}', 'wavenumber in the medium beyond the outer sphere: its index times the vacuum wavenumber'))
 _SPHERE_MATRIX = (r'-\frac{p_{i-1/2}}{h_{i-1/2}} \left( y_{i-1} - y_{i} \right) - \frac{p_{i+1/2}}{h_{i+1/2}} \left( '
                   r'y_{i+1} - y_{i} \right) + \left( \frac{l (l + 1)}{r_{i}^{2}} Q_{i} - k_{0}^{2} M_{i} \right) y_{i} '
                   r'&= f_{i}')
@@ -392,10 +463,12 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
                         'Each candidate frequency is corrected in a few solves until the field leaves the outer '
                         'sphere exactly as an outgoing wave; candidates that do not settle are dropped.',
                         work=(SPHERE_REFINE_ITEM,),
-                        equation=r"\frac{y'(R)}{y(R)} &= k \, \frac{\xi_{l}'(k R)}{\xi_{l}(k R)}",
+                        equation=r"\frac{y'(R)}{y(R)} &= k_{e} \, \frac{\xi_{l}'(k_{e} R)}{\xi_{l}(k_{e} R)}, "
+                                 r"\qquad k_{e} = n_{e} k",
                         symbols=((r"y'(R) / y(R)", 'how the term changes at the outer radius R'),
                                  (r'\xi_{l}', 'the outgoing wave of order l; its slope depends on k, which is why the '
-                                              'candidate is corrected in a few rounds')))
+                                              'candidate is corrected in a few rounds'),
+                                 (r'n_{e}', 'refractive index of the medium beyond the outer sphere')))
     steps = (
         MethodStep('assemble', 'Turn each multipole term into one matrix',
                    f'The materials of the {int(n_shells):,} shells at {wavelength} give each term a small matrix with '
@@ -406,7 +479,9 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
                    diagram=f'multipoles:shells={int(n_shells)},terms={int(n_terms)}'),
         MethodStep('transform', f'What is searched: resonances near {wavelength}',
                    f'For each term, the {int(n_resonances)} resonances nearest {wavelength}. The solver looks for '
-                   f'{int(n_wanted)} candidates per term.', role='eigen', terms=('eigenvector', 'shift_invert'),
+                   f'{int(n_wanted)} candidates per term.'
+                   + (' The open boundary in K is taken at the target wavenumber here; the last step corrects it.'
+                      if radiation else ''), role='eigen', terms=('eigenvector', 'shift_invert'),
                    equation=_SHIFT_INVERT_EQUATION, symbols=_SHIFT_INVERT_SYMBOLS, diagram='eigen_spectrum'),
         MethodStep('iterate', 'Iterate towards the resonances of each term (Arnoldi, ARPACK)',
                    "The term's matrix is factorised once; starting from a random field, solves with the factors "

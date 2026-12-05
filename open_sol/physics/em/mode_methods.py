@@ -8,7 +8,7 @@ from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...solvers.arpack_shift_invert import MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import FACTORISATIONS_ITEM as LINE_BLOCK_FACTORISATIONS_ITEM
 from ...solvers.solve_steps import direct_solve_steps, shift_invert_steps
-from .solve_methods_fdfd import curl_curl_formulation, with_teaching
+from .solve_methods_fdfd import DUAL_AREAS, curl_curl_formulation, symmetrized_factorise, with_teaching
 
 # run-time item labels of the recipes (definition_modes, definition_conical) the solve methods name
 MODE_ASSEMBLY_ITEM = 'cross-section assemblies'
@@ -228,7 +228,8 @@ def conical_resonance_method(settings_values, context, *, unknowns, unknowns_tex
         tolerance_floor=tolerance_floor, factorization=factorization, general=general, spectral_map='squared_cayley',
         search=search, assembled=assembled, assembly_work=assembly_work, factor=factor, applied=(),
         kept_vectors=kept_vectors, shown=shown,
-        formulation=_conical_formulation(settings_values['k_z'], True, element_order))
+        formulation=_conical_formulation(settings_values['k_z'], True, element_order),
+        symmetrizer='' if element_order else DUAL_AREAS)
     return replace(method, set_up=f"{method.set_up} The field varies along z as k_z = "
                                   f"{float(settings_values['k_z']):.6g} rad/m in every solve.")
 
@@ -257,7 +258,8 @@ def conical_driven_method(*, unknowns, row_entries, wavelengths, k_z, back_end, 
                         symbols=formulation.fields_symbols)
     set_up = (f'The electric field is three numbers per cell (E_x, E_y, E_z): {int(unknowns):,} unknowns. No matrix '
               'is built yet: that is the first step of the study.')
-    return SolveMethod((assemble, factorise, solved, fields), set_up=set_up, equation=formulation.equation,
+    return SolveMethod((assemble, symmetrized_factorise(factorise, DUAL_AREAS), solved, fields), set_up=set_up,
+                       equation=formulation.equation,
                        symbols=formulation.symbols, diagram=formulation.diagram)
 
 

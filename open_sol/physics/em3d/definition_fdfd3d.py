@@ -47,7 +47,7 @@ from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes
                                    own_cudss_search_items, real_cross_section_operator, resonance_search_items,
                                    resonance_search_method, resonance_search_parts)
 from ..em.mode_methods import study_wavelengths
-from ..em.solve_methods_fdfd import curl_curl_formulation, driven_direct_method, factorised_when
+from ..em.solve_methods_fdfd import DUAL_VOLUMES, curl_curl_formulation, driven_direct_method, factorised_when
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
                          _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _allocated_arrays, _apply_pec,
@@ -691,7 +691,8 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
         factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:-1]]
         + [label for label, _ in external_items],
         applied=[label for _, label, _ in cudss_items[-1:]], kept_vectors=vectors_item[0], shown=shown,
-        formulation=curl_curl_formulation(eigen=True, element_order=order))
+        formulation=curl_curl_formulation(eigen=True, element_order=order),
+        symmetrizer='' if order else DUAL_VOLUMES)
 
 
 def live_unknowns_estimate(mesh, config) -> int:
