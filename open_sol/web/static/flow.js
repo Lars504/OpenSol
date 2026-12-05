@@ -62,7 +62,9 @@
   font-size: 12.5px; }
 .flow-panel .flow-details table { border-collapse: collapse; }
 .flow-panel.narrow .flow-body { flex-direction: column; }
-.flow-panel.narrow .flow-side { flex: none; height: 300px; min-width: 0; border-left: none; border-bottom: 1px solid var(--rule); order: -1; }
+.flow-panel.narrow .flow-side { flex: none; height: 38%; min-height: 150px; min-width: 0; border-left: none;
+  border-bottom: 1px solid var(--rule); order: -1; }
+.flow-panel.no-chart .flow-side { display: none; }
 .flow-panel.narrow .flow-details { display: none; }
 .flow-panel .flow-error { color: var(--error); white-space: pre-wrap; }
 .flow-box.running > .frame { stroke: var(--accent); stroke-width: 3.5; stroke-dasharray: 7 4;
@@ -82,7 +84,7 @@
 .flow-story p.note, .flow-story details.notes { font-size: 12px; color: var(--ink-3); margin: 4px 0; }
 .flow-story details.notes summary { cursor: pointer; }
 .flow-story section { margin-top: 18px; }
-.flow-story section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3);
+.flow-story section > h2 { font-size: 14px; color: var(--ink-2);
   font-weight: 600; margin: 0 0 2px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
 .flow-story section > p.stage-text { font-size: 12.5px; color: var(--ink-2); margin: 6px 0 8px; }
 .flow-story .card { border: 1px solid var(--rule); border-radius: 10px; padding: 10px 14px 10px; margin: 10px 0;
@@ -149,7 +151,8 @@
         h('button', { text: 'Fit to window', title: 'Show the whole chart (the mouse wheel zooms, drag to pan).', onclick: fit }),
         h('button', { text: '100 %', onclick: () => zoomTo(1) }),
         h('button', { text: 'Save picture…', onclick: savePicture }),
-        h('button', { text: 'Totals', title: 'Show the estimate totals and notes instead of a box.', onclick: () => select(null) })),
+        h('button', { text: 'Totals', title: 'Show the estimate totals and notes instead of a box.', onclick: () => select(null) }),
+        h('button', { text: 'Hide chart', title: 'Hide or show the chart of boxes beside the steps.', onclick: toggleChart })),
       F.live, h('div', { class: 'flow-body' }, F.story, h('div', { class: 'flow-side' }, F.chart, F.details)));
     wireChart();
     wireStory();
@@ -158,6 +161,11 @@
       if (visible() && F.dirty) refresh();
     }).observe(host);
     new ResizeObserver(keepCentre).observe(F.chart);
+  }
+
+  function toggleChart(event) {
+    const hidden = F.host.classList.toggle('no-chart');
+    event.currentTarget.textContent = hidden ? 'Show chart' : 'Hide chart';
   }
 
   function keepCentre() {
@@ -193,7 +201,7 @@
       showStory(reply.story);
       showDetails(reply.details, reply.selected);
       markRunning();
-      if (!F.opened) { F.opened = true; zoomTo(1); } else applyTransform();
+      if (!F.opened) { F.opened = true; zoomWidth(); } else applyTransform();
     } catch (error) {
       F.chart.replaceChildren();
       F.details.replaceChildren(h('div', { class: 'flow-error', text: `The solve flow could not be drawn: ${error.message || error}` }));
@@ -335,6 +343,14 @@
     applyTransform();
   }
 
+  function zoomWidth() {
+    // first view: the chart's width in the window (not enlarged), from its top
+    if (!F.svg) return;
+    const { w } = chartSize();
+    const cw = F.chart.clientWidth;
+    zoomTo(cw > 10 && w ? Math.min(1, (cw - 16) / w) : 1);
+  }
+
   function fit() {
     if (!F.svg) return;
     const { w, h: height } = chartSize();
@@ -344,8 +360,8 @@
   }
 
   function revealBox(key) {
-    // pan the chart so the box is in view (its centre in the chart's centre when it is outside)
-    if (!F.svg) return;
+    // pan the chart so the box is in view (its centre in the chart's centre when it is outside); not while hidden
+    if (!F.svg || !F.chart.clientWidth) return;
     const box = F.chart.querySelector(`.flow-box[data-key="${CSS.escape(key)}"]`);
     if (!box) return;
     const r = box.getBoundingClientRect(), c = F.chart.getBoundingClientRect();

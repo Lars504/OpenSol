@@ -337,8 +337,13 @@ def _mathml_node(node, display, previous, cell_start) -> str:
         if op_kind == 'prime':
             return _mo(char, ' lspace="0" rspace="0"')
         return _mo(char)
-    if kind == 'text':
-        return f'<mtext>{_E(node[1])}</mtext>'
+    if kind == 'text':   # edge spaces kept (an <mtext> trims them): no-break spaces
+        text = node[1]
+        stripped = text.strip(' ')
+        if stripped != text:
+            start = text.index(stripped[0]) if stripped else len(text)
+            text = '\u00a0' * start + stripped + '\u00a0' * (len(text) - start - len(stripped))
+        return f'<mtext>{_E(text)}</mtext>'
     if kind == 'frac':
         return f'<mfrac>{_wrap(node[1], display)}{_wrap(node[2], display)}</mfrac>'
     if kind == 'sqrt':
@@ -383,7 +388,9 @@ def tex_to_mathml(tex, display=True) -> str:
     style = ' displaystyle="true"' if display else ''
     if not any(len(line) > 1 for line in lines):
         if len(lines) == 1:
-            body = f'<mrow>{_mathml_row(lines[0][0], display)}</mrow>'
+            # no <mrow>: an mrow of text and one operator is an 'embellished operator' in MathML Core, laid
+            # out without the operator's spaces ('needs≤free')
+            body = _mathml_row(lines[0][0], display)
         else:   # centred lines
             body = ('<mtable style="border-spacing:0 0.35em">'
                     + ''.join(f'<mtr><mtd style="padding:0">{_mathml_row(line[0], display)}</mtd></mtr>'

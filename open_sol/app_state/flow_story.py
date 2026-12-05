@@ -39,7 +39,12 @@ PROGRESS_STAGES = {
     'Mechanical modes': 'Mechanical and optical solves',
     'Noise spectra': 'Thermal noise',
     'Parameter estimation': STUDY,
+    'Stationary solve': 'Stationary solve',
+    'Time stepping': 'Time loop',
+    'Optimization': 'Optimization loop',
 }
+# progress stage names made at run time (model.study_adaptation._stage_name) -> FlowStage title
+PROGRESS_STAGE_PATTERNS = ((re.compile(r'^Mesh level \d+$'), STUDY),)
 _BUILD_KINDS = ('model', 'mesh', 'materials', 'setup', 'couplings')
 _STUDY_KINDS = ('physics_work', 'solver')
 KIND_WORDS = {'model': 'model', 'mesh': 'mesh', 'materials': 'materials', 'setup': 'set-up',
@@ -60,10 +65,7 @@ e = html.escape
 def running_boxes(flow, phase, stage) -> tuple:
     """(box keys at work, status text) of the run status (RunStatus.flow_stage): phase 'build' / 'study' / '' (no
     job), stage the study's progress stage name ('' : none named). ValueError for a stage PROGRESS_STAGES lacks."""
-    if stage and stage not in PROGRESS_STAGES:
-        raise ValueError(f"solve flow: unknown run progress stage '{stage}' (add it to "
-                         'app_state.flow_story.PROGRESS_STAGES with the solve flow stage it runs)')
-    target = PROGRESS_STAGES.get(stage, '') if stage else ''
+    target = stage_target(stage) if stage else ''
     if phase == 'build' or target == BUILD:
         keys = tuple(step.key for step in flow.steps if step.kind in _BUILD_KINDS)
         return keys, 'Running now: building the model (mesh, materials, set-up)'
@@ -78,6 +80,17 @@ def running_boxes(flow, phase, stage) -> tuple:
     if len(with_boxes) == 1 and not target:
         return tuple(with_boxes[0].boxes), f'Running now: {with_boxes[0].title}'
     return study_keys, 'Running now: ' + (stage or 'the study')
+
+
+def stage_target(stage) -> str:
+    """The FlowStage title (or BUILD / STUDY) a progress stage name runs; ValueError for an unknown one."""
+    if stage in PROGRESS_STAGES:
+        return PROGRESS_STAGES[stage]
+    for pattern, target in PROGRESS_STAGE_PATTERNS:
+        if pattern.match(stage):
+            return target
+    raise ValueError(f"solve flow: unknown run progress stage '{stage}' (add it to "
+                     'app_state.flow_story.PROGRESS_STAGES with the solve flow stage it runs)')
 
 
 # ---- pieces ---------------------------------------------------------------------------------------------------------
@@ -267,7 +280,8 @@ def story(flow, measured_note='') -> dict:
             teaching = ''
             if method is not None:
                 teaching = (_paragraph('The equations it solves:' if method.equation else '')
-                            + _teaching(method.equation, method.symbols, method.diagram, context))
+                            + _teaching(method.equation, method.symbols, method.diagram, context)
+                            + _paragraph(method.set_up))
             actions = ''.join(f'<li><b>{e(title)}</b>: {e(text)}</li>' for title, text in step.actions)
             extra = f'<ol class="actions">{actions}</ol>' if actions else ''
             build.append(box_card(step, f"Set up '{physics}'", '', teaching, extra))
@@ -297,7 +311,7 @@ def story(flow, measured_note='') -> dict:
                 context = flow.context_of(flow_step.box)
                 heading, aside = split_title(method_step.title)
                 where = (f'{method.physics} · ' if several else '') + (
-                    f'solver job: {box.title}' if box.kind == 'solver' else f"'{method.physics}' itself")
+                    f'solver job: {box.title}' if box.kind == 'solver' else f"the physics '{method.physics}' at work")
                 tip = ' '.join(f'{TERMS[name].name}: {TERMS[name].text}' for name in method_step.terms)
                 body = (_paragraph(method_step.text)
                         + _teaching(method_step.equation, method_step.symbols, method_step.diagram, context)
@@ -305,6 +319,8 @@ def story(flow, measured_note='') -> dict:
                         + _cost_html(method_cost_rows(flow, method, index, flow_step.box not in seen_boxes)))
                 seen_boxes.add(flow_step.box)
                 cards.append(_card(number(), (flow_step.box,), box.kind, heading, where, aside, tip, body))
+        if not cards:   # a stage this model does not run (no boxes)
+            continue
         title = flow_stage.title + (f' ({flow_stage.subtitle})' if flow_stage.subtitle else '')
         sections.append({'title': f'The run: {title}', 'text': flow_stage.explanation, 'cards': cards})
     # results and anything unplaced
@@ -331,8 +347,10 @@ def summary_html(flow, measured_note='') -> str:
             extra += f'<div class="measured">measured {e(measured)}</div>'
         if reported:
             extra += f'<div class="reported">reported {e(reported)}</div>'
-        tiles.append(f'<div class="tile"><div class="name">{e(name)}</div><div class="value">{e(estimate)}</div>'
-                     f'{extra}</div>')
+        value, aside = split_title(estimate)
+        aside_html = f'<div class="reported">{e(aside)}</div>' if aside else ''
+        tiles.append(f'<div class="tile"><div class="name">{e(name)}</div><div class="value">{e(value)}</div>'
+                     f'{aside_html}{extra}</div>')
     note = f'<p class="note">{e(measured_note)}</p>' if measured_note else ''
     notes = (f'<details class="notes"><summary>{len(flow.notes)} note{"s" if len(flow.notes) != 1 else ""} on the '
              'estimates</summary><ul>' + ''.join(f'<li>{e(text)}</li>' for text in flow.notes) + '</ul></details>'

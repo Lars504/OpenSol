@@ -1645,13 +1645,20 @@ def _mesh_teaching(kind, dimensions) -> dict:
                             (', '.join(f'n_{axis}' for axis in axes), 'the number of cells along '
                              + ', '.join(axes)),
                             ('N', 'the unknowns of one field: one per cell')),
-                'diagram': 'mesh_patch'}
+                'diagram': 'mesh_patch',
+                'explanation': 'The region is cut into a grid of rectangular cells; each field becomes one number '
+                               'per cell. Where the physics needs them, absorbing layers and padding cells are '
+                               'added around the edges.'}
     tetrahedra = kind == 'tetrahedra'
     return {'equation': r'u(\mathbf{x}) \approx \sum_{i} u_i\, \varphi_i(\mathbf{x})',
             'symbols': (('u_i', 'the value of the field at node i: these are the unknowns'),
                         (r'\varphi_i', 'the basis function of node i: 1 at node i, 0 at every other node, a simple '
                                        'polynomial inside each ' + ('tetrahedron' if tetrahedra else 'triangle'))),
-            'diagram': 'fem_tet' if tetrahedra else 'fem_p1'}
+            'diagram': 'fem_tet' if tetrahedra else 'fem_p1',
+            'explanation': 'The mesher fills the region with ' + ('tetrahedra' if tetrahedra else 'triangles')
+                           + ' (skipped when an identical mesh is still kept from an earlier build); each field '
+                           'becomes numbers at the corners of the elements (for some physics also along their '
+                           'edges or on their faces).'}
 
 
 def mesh_context(estimate, dimensions) -> dict:

@@ -341,20 +341,20 @@ def _hat_profile(x0, y0, width, height, order):
 
 def _fem_triangles(name, params, context, order):
     _params(name, params, {})
-    parts = _triangle_patch(92, 92, 46, order)
-    parts += _hat_profile(196, 92, 128, 50, order)
+    parts = _triangle_patch(90, 80, 42, order)
+    parts += _hat_profile(196, 88, 128, 50, order)
     parts.append(_text(260, 30, 'basis function φᵢ', SMALL, INK, 'middle', '600'))
     nodes = 'nodes: corners' if order == 1 else 'nodes: corners + edge middles'
     lines = [f"{nodes} ({3 if order == 1 else 6} per triangle)",
              'φᵢ = 1 at node i, 0 at every other node;',
              'the field is u = Σ uᵢ φᵢ (shaded: where φᵢ ≠ 0)']
-    parts.append(_lines_of_text(16, 194, lines, SMALL))
+    parts.append(_lines_of_text(16, 172, lines, SMALL))
     mesh = _your_mesh(context)
     nodes_count = _ctx_int(context, 'nodes')
     if mesh:
-        parts.append(_text(16, 246, mesh + (f', {_count(nodes_count)} corner nodes' if nodes_count else ''), SMALL,
+        parts.append(_text(16, 215, mesh + (f', {_count(nodes_count)} corner nodes' if nodes_count else ''), SMALL,
                            INK))
-    return _svg(340, 254 if mesh else 236, parts, f'P{order} triangle elements and a basis function')
+    return _svg(340, 220 if mesh else 206, parts, f'P{order} triangle elements and a basis function')
 
 
 @diagram('fem_p1', 'A few triangles of an element mesh with their nodes (the corners: linear elements) and one basis '
