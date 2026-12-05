@@ -1422,6 +1422,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     (eigen: its pencil facts), or the frequency response on the 'linear' job."""
     study = context.spec.study.type
     order = settings_values.get('discretization', 'quadratic')
+    element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
@@ -1457,7 +1458,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             + ((LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM) if loss else ()),
             before=before, factor=item_labels(host['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
-            mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where)
+            mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where,
+            element=element)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1475,7 +1477,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             solve_also=(HARMONIC_RHS_ITEM,), reduced=item_labels(parts['reduced'][:3]),
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element)
     follows = stiffness_follows_state(context)
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
@@ -1490,7 +1492,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     return static_method(unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1), solve_steps=solve_steps,
                          assembled=assembled, assembly_work=(STIFFNESS_ASSEMBLY_ITEM,),
                          coupled=coupled_solid(context), unit_solves=item_labels(parts['unit_solves']),
-                         unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where)
+                         unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where,
+                         element=element)
 
 
 def _window_elements(mesh):
@@ -1724,7 +1727,7 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
             mode_shapes=item_labels(host['modes'], parts['outputs']),
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
-                           'double-precision stiffness and mass on the processor.')
+                           'double-precision stiffness and mass on the processor.', element='q1')
         return unpriced(method) if piezoelectric else method
     if study == FREQUENCY_RESPONSE_STUDY:
         method = response_method(
@@ -1742,7 +1745,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             outputs_work=(OUTPUTS_ITEM,), symmetric=False,
             what='the displacement and the potential' if piezoelectric else 'the displacement',
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
-                           'double-precision matrices on the processor, kept for the whole sweep.')
+                           'double-precision matrices on the processor, kept for the whole sweep.',
+            element='q1')
         return unpriced(method) if piezoelectric else method
     follows = stiffness_follows_state(context)
     if piezoelectric:
@@ -1769,7 +1773,7 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
         unit_terms=unit_terms, outputs=item_labels(parts['outputs']),
         outputs_work=() if piezoelectric else (LOAD_OUTPUTS_ITEM,),
         set_up=where + ' The build assembles the stiffness matrix'
-               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'))
+               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'), element='q1')
     return unpriced(method) if piezoelectric else method
 
 

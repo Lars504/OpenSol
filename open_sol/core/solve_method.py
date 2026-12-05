@@ -211,6 +211,10 @@ TERMS = {
                              'Bending needs a slope that is continuous from element to element; ordinary elements '
                              'only keep the displacement continuous. Extra terms on every edge penalise a jump of the '
                              'slope instead.'),
+    'lobpcg': Term('LOBPCG (locally optimal block preconditioned conjugate gradient)',
+                   'An eigen solver without a factorisation: a block of trial shapes is corrected by the preconditioned '
+                   'imbalance each round, and the best combination of shapes, corrections and previous steps is kept.',
+                   r'\lambda = \frac{\mathbf{x}^{T} \mathbf{K} \mathbf{x}}{\mathbf{x}^{T} \mathbf{M} \mathbf{x}}'),
 }
 
 
