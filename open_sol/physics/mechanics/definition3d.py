@@ -53,9 +53,9 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM, block_modes_method, cg_steps,
-                                 coupled_solid, direct_static_steps, item_labels, linear_back_end, lowest_modes_method,
-                                 modal_method, newton_steps, prestress_steps, response_method, static_method,
-                                 with_method)
+                                 coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
+                                 lowest_modes_method, modal_method, newton_steps, prestress_steps, response_method,
+                                 static_method, with_method)
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
@@ -1781,6 +1781,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     piezoelectric = bool(settings_values.get('piezoelectric'))
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     element = 'tet2' if order == 'quadratic' else 'tet1'   # the elastic_element picture
+    formulation = formulation_of(piezoelectric=piezoelectric)
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} tetrahedra: {unknowns:,} unknowns'
              + (' with the electric potential' if piezoelectric else '') + '. The build assembles the stiffness matrix '
              'on the processor.')
@@ -1817,7 +1818,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
             eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
             mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where,
-            element=element)
+            element=element, formulation=formulation)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1828,20 +1829,22 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor']) + tuple(viscoelastic_steps['factorise']),
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             reduced=item_labels(parts['reduced'][:3]), modes=item_labels(parts['reduced'][3:]), outputs=outputs,
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
+            formulation=formulation_of(piezoelectric=piezoelectric, viscoelastic=viscoelastic))
     refactorised = stiffness_follows_state(context)
     if nonlinear:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
                                    tangent=item_labels(parts['newton']),
                                    tangent_work=(TANGENT_ITEM, DEVICE_TANGENT_ITEM),
-                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']))
+                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
+                                   tangent_update=settings_values['tangent_update'])
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=refactorised)
     return static_method(unknowns=unknowns, row_entries=entries // max(unknowns, 1), solve_steps=solve_steps,
                          assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where,
-                         element=element)
+                         element=element, formulation=formulation)
 
 
 def _zero_hold(value) -> bool:

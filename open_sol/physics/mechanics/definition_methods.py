@@ -2,7 +2,7 @@
 static solve (assembled or matrix-free, CG or direct, Newton), a vibration-mode search (shift-invert, or the matrix-free
 lowest modes) and a frequency response (direct or reduced sweeps, Brillouin drives), shared by the 2D and 3D, tensor and
 element-mesh estimators, which hand each step the item tuples they book for it; the recipe labels the steps name."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import frequency_response_values, study_frequencies
@@ -103,16 +103,192 @@ _FIELDS_TEACHING = dict(
              (r'\delta_{ij}', '1 when i = j, else 0')))
 
 
-def _element_diagram(element) -> str:
-    """The elastic_element diagram spec of `element` (a key of _ELEMENTS; ValueError for another)."""
+# ---- formulations: the variants of the same weak form the solid solves (callers pick one with formulation_of) ----
+@dataclass(frozen=True)
+class Formulation:
+    """What the solid's unknowns and strain are: piezoelectric (piezo.py: a nodal potential joins, 2D tensor and
+    tetrahedra), guided (guided_modes.py: an axial wavenumber), ring (-1 planar or 3D, 0 axisymmetric, m >= 1 the
+    azimuthal order of fem.elasticity), mixed (fem.mixed_elasticity: Taylor-Hood u-p) and viscoelastic
+    (viscoelastic.py: frequency-dependent moduli, frequency response only)."""
+    piezoelectric: bool = False
+    guided: bool = False
+    ring: int = -1
+    mixed: bool = False
+    viscoelastic: bool = False
+
+    def __post_init__(self):
+        if int(self.ring) < -1:
+            raise ValueError(f'ring must be -1 (planar), 0 (axisymmetric) or an azimuthal order >= 1, got {self.ring}')
+
+
+PLAIN = Formulation()
+# the material law of each governing equation in _SOLID_EQUATIONS (the variants rewrite it)
+_LAWS = {'static': r'\sigma = \mathbf{C} \left( \varepsilon - \varepsilon_{\text{th}} \right)',
+         'modes': r'\sigma = \mathbf{C} \varepsilon\left( \mathbf{u} \right)',
+         'response': r'\sigma = \mathbf{C} \left( 1 + \mathrm{j} \eta \right) \varepsilon\left( \mathbf{u} \right)'}
+_PIEZO_ROW = (r' \\ \nabla \cdot \mathbf{D} &= 0, \quad \mathbf{D} = \mathbf{e} \varepsilon + \epsilon \mathbf{E}, '
+              r'\quad \mathbf{E} = -\nabla \phi')
+_PIEZO_SYMBOLS = ((r'\phi, \mathbf{E}', 'electric potential and field'),
+                  (r'\mathbf{D}', 'electric displacement (charge per area); no free charge inside the solid'),
+                  (r'\mathbf{e}', 'piezoelectric constants [C/m^2]: stress per field and charge per strain'),
+                  (r'\epsilon', 'permittivity at constant strain'))
+_MIXED_LAW = (r'\sigma = 2 \tilde{G} \, \mathrm{dev} \, \varepsilon\left( \mathbf{u} \right) - p \mathbf{I}, \quad p = '
+              r'-\tilde{K} \, \mathrm{tr} \, \varepsilon\left( \mathbf{u} \right)')
+_MIXED_SYMBOLS = (('p', 'pressure, positive in compression: a second unknown, so a nearly incompressible material '
+                        '(rubber, a liquid) does not lock'),
+                  (r'\tilde{G}, \tilde{K}', 'complex shear and bulk moduli (G*, K*)'),
+                  (r'\mathrm{dev} \, \varepsilon, \mathrm{tr} \, \varepsilon', 'shape change and volume change of the '
+                                                                             'strain'))
+_VISCOELASTIC_ROW = (r' \\ \tilde{G}\left( \omega \right) &= G_{0} \left( 1 + \mathrm{j} \eta \right) + \mathrm{j} '
+                     r'\omega \mu_{s} + \sum_{i} G_{i} \frac{\mathrm{j} \omega \tau_{i}}{1 + \mathrm{j} \omega '
+                     r'\tau_{i}}, \quad \tilde{K} \text{ alike}')
+_VISCOELASTIC_SYMBOLS = ((r'G_{0}, \eta', 'static shear modulus and loss factor'),
+                         (r'\mu_{s}', 'viscosity (a liquid)'),
+                         (r'G_{i}, \tau_{i}', 'relaxing parts of the modulus and their relaxation times'))
+_GUIDED_ROW = (r' \\ \mathbf{u} &= \left( u_{x}, u_{y}, -\mathrm{i} w \right) \mathrm{e}^{\mathrm{i} \left( k_{z} z - '
+               r'\omega t \right)}')
+_GUIDED_SYMBOLS = ((r'k_{z}', 'wavenumber along the waveguide (z): the setting; the modes are found at this k_z'),
+                   (r'u_{x}, u_{y}, w', 'the three unknowns of every node in the cross-section; the axial one carries '
+                                       '-i so that the matrices stay real'))
+_AXISYMMETRIC_ROW = (r' \\ \varepsilon &= \left( \frac{\partial u_{r}}{\partial r}, \frac{\partial u_{z}}{\partial z}, '
+                     r'\frac{u_{r}}{r}, \frac{\partial u_{r}}{\partial z} + \frac{\partial u_{z}}{\partial r} \right), '
+                     r'\quad dV = 2 \pi r \, dr \, dz')
+_AXISYMMETRIC_SYMBOLS = ((r'r, z', 'radius and axis of the body of revolution (the drawing is its half cross-section)'),
+                         (r'\frac{u_{r}}{r}', 'hoop strain: a ring pushed outwards gets longer'),
+                         ('dV', 'every integral runs over the whole ring'))
+_AZIMUTHAL_ROW = (r' \\ u_{r} &= U_{r} \, \mathrm{cos} \, m \theta, \quad u_{z} = U_{z} \, \mathrm{cos} \, m '
+                  r'\theta, \quad u_{\theta} = U_{\theta} \, \mathrm{sin} \, m \theta \\ \varepsilon_{\theta \theta} '
+                  r'&= \frac{U_{r} + m U_{\theta}}{r}, \quad \gamma_{z \theta} = \frac{\partial U_{\theta}}{\partial '
+                  r'z} - \frac{m U_{z}}{r}, \quad \gamma_{r \theta} = \frac{\partial U_{\theta}}{\partial r} - '
+                  r'\frac{U_{\theta} + m U_{r}}{r}, \quad dV = \pi r \, dr \, dz')
+
+
+def _azimuthal_symbols(order) -> tuple:
+    return ((r'r, z, \theta', 'radius, axis and angle around the axis of the body of revolution'),
+            ('m', f'azimuthal order {int(order)}: the number of waves around the ring'),
+            (r'U_{r}, U_{z}, U_{\theta}', 'the three unknowns of every node of the cross-section'),
+            ('dV', 'the integral of cos squared around the ring gives pi r'))
+
+
+def formulation_of(*, piezoelectric=False, guided=False, ring=-1, viscoelastic=None) -> Formulation:
+    """The Formulation of a solid (ring: -1 planar or 3D, else the azimuthal order, 0 = axisymmetric; viscoelastic:
+    the estimators' viscoelastic facts, .mixed / .active)."""
+    return Formulation(piezoelectric=bool(piezoelectric), guided=bool(guided), ring=int(ring),
+                       mixed=bool(viscoelastic is not None and viscoelastic.mixed),
+                       viscoelastic=bool(viscoelastic is not None and viscoelastic.active))
+
+
+def _governing(kind, formulation) -> dict:
+    """The governing equations of a solid solve of `kind` in `formulation` (_SOLID_EQUATIONS rewritten)."""
+    teaching = _SOLID_EQUATIONS[kind]
+    equation, symbols, law = teaching['equation'], teaching['symbols'], _LAWS[kind]
+    if law not in equation:
+        raise ValueError(f"solid '{kind}' equation lost its material law")
+    if formulation.mixed:
+        if kind != 'response':
+            raise ValueError('the mixed u-p formulation is a frequency response formulation')
+        equation, symbols = equation.replace(law, _MIXED_LAW), symbols + _MIXED_SYMBOLS
+    if formulation.piezoelectric:
+        equation = equation.replace(law, law + r' - \mathbf{e}^{T} \mathbf{E}') + _PIEZO_ROW
+        symbols += _PIEZO_SYMBOLS
+    if formulation.viscoelastic and kind == 'response':
+        equation, symbols = equation + _VISCOELASTIC_ROW, symbols + _VISCOELASTIC_SYMBOLS
+    if formulation.guided:
+        equation, symbols = equation + _GUIDED_ROW, symbols + _GUIDED_SYMBOLS
+    if formulation.ring == 0:
+        equation, symbols = equation + _AXISYMMETRIC_ROW, symbols + _AXISYMMETRIC_SYMBOLS
+    elif formulation.ring > 0:
+        equation, symbols = equation + _AZIMUTHAL_ROW, symbols + _azimuthal_symbols(formulation.ring)
+    return dict(equation=equation, symbols=symbols)
+
+
+def _piezo_assembly(kind) -> dict:
+    """Teaching fields of the coupled piezoelectric operator (piezo.py header; kind 'static', 'modes', 'response')."""
+    if kind == 'static':
+        rows = (r'\mathbf{K}_{uu} \mathbf{u} + \mathbf{K}_{u \phi} \phi &= \mathbf{f}, \quad \mathbf{K}_{u \phi}^{T} '
+                r'\mathbf{u} - \mathbf{K}_{\phi \phi} \phi = -\mathbf{q}')
+    elif kind == 'modes':
+        rows = (r'\mathbf{K}_{uu} \mathbf{u} + \mathbf{K}_{u \phi} \phi &= \omega^{2} \mathbf{M} \mathbf{u}, \quad '
+                r'\mathbf{K}_{u \phi}^{T} \mathbf{u} - \mathbf{K}_{\phi \phi} \phi = \mathbf{0}')
+    else:
+        rows = (r'\left( \left( 1 + \mathrm{j} \eta \right) \mathbf{K}_{uu} - \omega^{2} \mathbf{M} \right) '
+                r'\hat{\mathbf{u}} + \mathbf{K}_{u \phi} \hat{\phi} &= \hat{\mathbf{f}}, \quad \mathbf{K}_{u \phi}^{T} '
+                r'\hat{\mathbf{u}} - \left( 1 - \mathrm{j} \, \mathrm{tan} \, \delta \right) \mathbf{K}_{\phi \phi} '
+                r'\hat{\phi} = -\hat{\mathbf{q}}')
+    equation = (rows + r' \\ \mathbf{K}_{uu} &= \int \mathbf{B}^{T} \mathbf{C} \, \mathbf{B} \, dV, \quad '
+                r'\mathbf{K}_{u \phi} = \int \mathbf{B}^{T} \mathbf{e}^{T} \nabla \mathbf{N} \, dV, \quad '
+                r'\mathbf{K}_{\phi \phi} = \int \nabla \mathbf{N}^{T} \epsilon \, \nabla \mathbf{N} \, dV')
+    symbols = ((r'\mathbf{u}, \phi', 'displacements and electric potential of every node'),
+               (r'\mathbf{B}, \nabla \mathbf{N}', 'strain and gradient of the shape functions'),
+               (r'\mathbf{K}_{u \phi}', 'piezoelectric coupling: the force of a potential, and (transposed) the charge '
+                                       'of a strain'),
+               (r'\mathbf{K}_{\phi \phi}', 'the capacitance of the shape functions'))
+    if kind == 'static':
+        symbols += ((r'\mathbf{q}', 'charge on the electrodes: a floating electrode gets its net charge, a voltage '
+                                    'electrode holds its potential instead'),)
+    elif kind == 'modes':
+        symbols += ((r'\mathbf{M}', 'mass, on the displacements only (the potential has none)'),
+                    (r'\phi = 0', 'on voltage electrodes (short circuit); a floating electrode shares one potential '
+                                  'with no net charge (open circuit)'))
+    else:
+        symbols += ((r'\mathbf{M}', 'mass, on the displacements only (the potential has none)'),
+                    (r'\eta, \mathrm{tan} \, \delta', 'mechanical and dielectric loss factors'),
+                    (r'\hat{\mathbf{q}}', 'electrode charges; the admittance is j omega Q / V'))
+    return dict(equation=equation, symbols=symbols)
+
+
+def _element_diagram(element, unknowns=0) -> str:
+    """The elastic_element diagram spec of `element` (a key of _ELEMENTS; ValueError for another; unknowns > 0: the
+    model's displacement unknowns in its caption)."""
     if element not in _ELEMENTS:
         raise ValueError(f"unknown solid element '{element}' (one of {', '.join(sorted(_ELEMENTS))})")
-    return f'{_ELEMENT}:mesh={element}' if element else _ELEMENT
+    params = ([f'mesh={element}'] if element else []) + ([f'unknowns={int(unknowns)}'] if int(unknowns) > 0 else [])
+    return f"{_ELEMENT}:{','.join(params)}" if params else _ELEMENT
 
 
-def _stiffness_teaching(element, matrix_free=False, mass=False) -> dict:
-    """Teaching fields of the stiffness step (mass: the mass matrix too; matrix_free: cell products, no matrix)."""
-    diagram = _element_diagram(element)
+def _aligned(equation) -> str:
+    """`equation` with its first '=' as the alignment point (rows are appended below it)."""
+    return equation if '&' in equation else equation.replace(' = ', ' &= ', 1)
+
+
+_GUIDED_STRAINS = (r' \\ S_{zz} &= k_{z} w, \quad \gamma_{xz} = -\mathrm{i} \left( \frac{\partial w}{\partial x} - '
+                   r'k_{z} '
+                   r'u_{x} \right), \quad \gamma_{yz} = -\mathrm{i} \left( \frac{\partial w}{\partial y} - k_{z} u_{y} '
+                   r'\right) \\ \mathbf{K} &= \mathbf{K}_{0} + k_{z} \mathbf{K}_{1} + k_{z}^{2} \mathbf{K}_{2}')
+_GUIDED_STRAIN_SYMBOLS = ((r'S_{zz}, \gamma_{xz}, \gamma_{yz}', 'the strains that the motion along the waveguide adds'),
+                          (r'\mathbf{K}_{0}, \mathbf{K}_{1}, \mathbf{K}_{2}',
+                           'the stiffness parts with no, one and two factors k_z: real and symmetric'))
+_MIXED_ASSEMBLY = (r'\left( \mathbf{K} + \mathrm{j} \mathbf{L} - \omega^{2} \mathbf{M} \right) \hat{\mathbf{u}} - '
+                   r'\mathbf{Q}^{T} \hat{\mathbf{p}} &= \hat{\mathbf{f}}, \quad -\mathbf{Q} \hat{\mathbf{u}} - '
+                   r'\frac{1}{\tilde{K}} \mathbf{M}_{p} \hat{\mathbf{p}} = \mathbf{0} \\ Q_{ij} &= \int \psi_{i} \, '
+                   r'\mathrm{tr} \, \varepsilon\left( \varphi_{j} \right) dV, \quad \left( M_{p} \right)_{ij} = \int '
+                   r'\psi_{i} \psi_{j} \, dV')
+_MIXED_ASSEMBLY_SYMBOLS = (
+    (r'\mathbf{K}, \mathbf{L}', 'stiffness and losses of the shear part 2 G dev only: the volume part comes through p'),
+    (r'\hat{\mathbf{p}}', 'pressure of every pressure node'),
+    (r'\psi_{i}', 'pressure shape function: linear on each element, one set per material group (one order below the '
+                  'quadratic displacement: Taylor-Hood)'),
+    (r'\frac{1}{\tilde{K}}', 'compliance of the bulk modulus; 0 for an incompressible material'))
+
+
+def _ring_symbols(formulation) -> tuple:
+    """The strain-operator and volume words of an axisymmetric (ring 0) / azimuthal (ring m) stiffness."""
+    if formulation.ring == 0:
+        return ((r'\mathbf{B}_{i}', 'strain of the shape function of node i: rows rr, zz, the hoop strain u_r / r and '
+                                    'rz'),
+                ('dV', 'the whole ring, 2 pi r dr dz'))
+    return ((r'\mathbf{B}_{i}', f'strain of the shape function of node i at order {formulation.ring}: six rows, the '
+                                'radius dividing the hoop and the twist rows'),
+            ('dV', 'pi r dr dz: the ring integral of cos squared'))
+
+
+def _stiffness_teaching(element, matrix_free=False, mass=False, formulation=None, kind='static', unknowns=0) -> dict:
+    """Teaching fields of the stiffness step (mass: the mass matrix too; matrix_free: cell products, no matrix;
+    formulation: a Formulation, its piezoelectric / guided / ring variants of a solve of `kind`)."""
+    formulation = PLAIN if formulation is None else formulation
+    diagram = _element_diagram(element, 0 if formulation.piezoelectric or formulation.mixed else unknowns)
+    if formulation.piezoelectric:
+        return dict(_piezo_assembly(kind), diagram=diagram)
     shapes = ((r'\varphi_{i}', f'shape function of node i: {_ELEMENTS[element]}, 1 at the node and 0 at the '
                                'others'),) + _STIFFNESS_SYMBOLS[1:]
     if matrix_free:
@@ -124,18 +300,23 @@ def _stiffness_teaching(element, matrix_free=False, mass=False) -> dict:
             equation += r', \quad \mathbf{M}_{e} = \int_{e} \rho \, \mathbf{N}^{T} \mathbf{N} \, dV'
             symbols += ((r'\mathbf{M}_{e}', 'mass of one cell'), (r'\rho', 'density'),
                         (r'\mathbf{N}', 'the shape functions of the corners of the cell'))
-    else:
-        equation = r'\mathbf{K} \mathbf{u} = \mathbf{f}, \quad ' + _STIFFNESS
-        symbols = shapes + ((r'\mathbf{f}', 'the force on every node (next step)'),)
-        if mass:
-            equation = _STIFFNESS + r', \quad ' + _MASS
-            symbols = shapes + _MASS_SYMBOLS
+        return dict(equation=equation, symbols=symbols, diagram=diagram)
+    equation = r'\mathbf{K} \mathbf{u} = \mathbf{f}, \quad ' + _STIFFNESS
+    symbols = shapes + ((r'\mathbf{f}', 'the force on every node (next step)'),)
+    if mass:
+        equation = _STIFFNESS + r', \quad ' + _MASS
+        symbols = shapes + _MASS_SYMBOLS
+    if formulation.guided:
+        equation, symbols = _aligned(equation) + _GUIDED_STRAINS, symbols + _GUIDED_STRAIN_SYMBOLS
+    if formulation.ring >= 0:
+        symbols = tuple(symbol for symbol in symbols if symbol[0] != r'\mathbf{B}_{i}') + _ring_symbols(formulation)
     return dict(equation=equation, symbols=symbols, diagram=diagram)
 
 
-def _with_teaching(method, kind) -> SolveMethod:
-    """`method` with the governing equations of a solid solve of `kind` ('static', 'modes', 'response')."""
-    return replace(method, **_SOLID_EQUATIONS[kind])
+def _with_teaching(method, kind, formulation=None) -> SolveMethod:
+    """`method` with the governing equations of a solid solve of `kind` ('static', 'modes', 'response') in
+    `formulation` (a Formulation, None = PLAIN)."""
+    return replace(method, **_governing(kind, PLAIN if formulation is None else formulation))
 
 
 def item_labels(*groups) -> tuple:
@@ -205,23 +386,33 @@ def cg_steps(values, *, unknowns, matrix_free=False, multigrid_setup=(), dimensi
     prepare, iterate = pcg_solve_steps('linear', values, unknowns=unknowns, keys=keys,
                                        solution='The result is the displacement of every node.')
     if values.get('preconditioner') == 'multigrid':
-        from .multigrid3d import COARSEST_DOFS
+        from .multigrid3d import CHEBYSHEV_DEGREE, COARSEST_DOFS, MAX_LEVELS
+        levels, coarse = 1, int(unknowns)
+        while coarse > COARSEST_DOFS and levels < MAX_LEVELS:   # 2:1 per axis: about 8 times fewer unknowns per level
+            coarse, levels = max(coarse // 8, 1), levels + 1
         prepare = replace(
-            prepare, title='Prepare the solver once (geometric multigrid)',
+            prepare, title='Prepare the solver once (geometric multigrid V-cycle)',
             text=f'The mesh of the {int(unknowns):,} unknowns is coarsened by merging neighbouring cells, again and '
-                 'again (the levels): the slow, smooth part of the error is removed cheaply there. On each level a '
-                 'few smoothing rounds (Chebyshev, scaled by the node blocks) remove the rough part.',
+                 f'again: about {levels} levels. The slow, smooth part of the error is removed cheaply on the coarse '
+                 f'levels; {CHEBYSHEV_DEGREE} smoothing rounds before and after on each level remove the rough part.',
             terms=('geometric_multigrid',) + tuple(term for term in prepare.terms if term != 'multigrid'),
-            equation=(r'\mathbf{u} \leftarrow \mathbf{u} + \mathbf{P} \mathbf{K}_{c}^{-1} \mathbf{P}^{T} \left( '
-                      r'\mathbf{f} - \mathbf{K} \mathbf{u} \right)'),
-            symbols=((r'\mathbf{K}', 'stiffness on the fine mesh (applied cell by cell)'),
-                     (r'\mathbf{K}_{c}', 'stiffness of the mesh with cells twice as large, built again from the '
-                                        'averaged materials'),
-                     (r'\mathbf{P}', 'interpolation of a coarse correction to the fine nodes (trilinear); its '
-                                    'transpose moves the force imbalance to the coarse nodes'),
-                     (r'\mathbf{K}_{c}^{-1}', 'the coarse solve: the same cycle again on a coarser mesh, down to about '
-                                             f'{COARSEST_DOFS:,} unknowns, inverted directly')),
-            diagram='multigrid',
+            equation=(r'\mathbf{x} &= \mathbf{S}_{l} \mathbf{r} \\ \mathbf{x} &\leftarrow \mathbf{x} + \mathbf{P}_{l} '
+                      r'V_{l+1}\left( \mathbf{P}_{l}^{T} \left( \mathbf{r} - \mathbf{A}_{l} \mathbf{x} \right) \right) '
+                      r'\\ V_{l}\left( \mathbf{r} \right) &= \mathbf{x} + \mathbf{S}_{l} \left( \mathbf{r} - '
+                      r'\mathbf{A}_{l} \mathbf{x} \right), \quad V_{L}\left( \mathbf{r} \right) = \mathbf{A}_{L}^{+} '
+                      r'\mathbf{r}'),
+            symbols=((r'V_{l}\left( \mathbf{r} \right)', 'one V-cycle on level l for the force imbalance r; V_0 '
+                                                        'is the preconditioner of every CG round'),
+                     (r'\mathbf{A}_{l}', 'stiffness of level l, cells 2^l times as large, built again from the '
+                                        'averaged materials (A_0 = K, applied cell by cell)'),
+                     (r'\mathbf{S}_{l}', f'smoothing: {CHEBYSHEV_DEGREE} Chebyshev rounds scaled by the 3 x 3 '
+                                        'node blocks'),
+                     (r'\mathbf{P}_{l}', 'trilinear interpolation of a coarse correction to the finer nodes; its '
+                                        'transpose moves the imbalance down'),
+                     (r'\mathbf{A}_{L}^{+}', f'the coarsest level (at most {COARSEST_DOFS:,} unknowns), built as P^T '
+                                            'A P of the level above and inverted directly, its rigid motions left '
+                                            'out')),
+            diagram=f'multigrid:levels={min(max(levels, 2), 6)}',
             creates=_held(multigrid_setup, until=''),
             work=(SETUP_ITEM.format(built=SETUP_BUILT['caller']),), also_work=())
         iterate = replace(iterate, terms=tuple('geometric_multigrid' if term == 'multigrid' else term
@@ -260,35 +451,52 @@ def private_static_steps(what, *, factor=(), solve=()) -> tuple:
 
 
 def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tangent_work=(), factor=(), solve=(),
-                 keys=('newton', 'factorise', 'solve')) -> tuple:
+                 keys=('newton', 'factorise', 'solve'), tangent_update='every_iteration') -> tuple:
     """(newton, factorise, solve) of a geometrically nonlinear static solve: the load ramp with a tangent assembly per
-    round (tangent: its memory labels) and the 'linear' direct factor of every tangent."""
+    round (tangent: its memory labels) and the 'linear' direct factor of every tangent (tangent_update 'when_slow':
+    modified Newton, tangent_update.TangentPolicy, keeps the factor while the residual falls fast)."""
+    from .tangent_update import SLOW_RESIDUAL_RATIO, TANGENT_UPDATES
+    if tangent_update not in TANGENT_UPDATES:
+        raise ValueError(f"tangent_update must be one of {', '.join(TANGENT_UPDATES)}, got {tangent_update!r}")
+    modified = tangent_update == 'when_slow'
+    text = (f'The load is applied in {int(load_steps)} step(s). At each, the stiffness of the deformed shape (the '
+            f'tangent) is assembled and the displacement corrected, about {int(iterations_per_step)} rounds per step, '
+            'until the forces balance.')
+    symbols = ((r'\mathbf{u}_{m}', 'displacement after Newton round m'),
+               (r'\mathbf{g}_{m}', 'force imbalance of round m: the applied load minus the internal force'),
+               (r'\mathbf{r}\left( \mathbf{u}_{m} \right)', 'internal force of the deformed shape (the stress of the '
+                                                           'large strain, on the undeformed body)'),
+               (r'\mathbf{K}_{t}', 'tangent stiffness: how the internal force changes when the nodes move a little '
+                                  '(material and stress parts)'),
+               (r'\lambda_{k} \mathbf{f}', 'the share of the load applied at load step k'))
+    tangent_row = r'\mathbf{K}_{t}\left( \mathbf{u}_{m} \right)'
+    if modified:
+        text += (' The factorised tangent is reused while each round cuts the imbalance at least '
+                 f'{1.0 / SLOW_RESIDUAL_RATIO:g} times (modified Newton): cheaper rounds, a few more of them.')
+        tangent_row = r'\mathbf{K}_{t}\left( \mathbf{u}_{n} \right)'
+        symbols += (('n', 'the last round whose tangent was factorised: a new one only when the imbalance falls too '
+                          'slowly'),)
+    equation = (tangent_row + r' \delta \mathbf{u} &= \mathbf{g}_{m} = \lambda_{k} \mathbf{f} - \mathbf{r}\left( '
+                r'\mathbf{u}_{m} \right), \quad \mathbf{u}_{m+1} = \mathbf{u}_{m} + \delta \mathbf{u} \\ '
+                r'\lambda_{k} &= '
+                r'\frac{k}{' + str(int(load_steps)) + r'}, \quad k = 1, \ldots, ' + str(int(load_steps)))
+    if modified:
+        equation += (r' \\ n &= m \quad \text{if } \left| \mathbf{g}_{m} \right|_{\infty} \ge '
+                     + f'{SLOW_RESIDUAL_RATIO:g}' + r' \left| \mathbf{g}_{m-1} \right|_{\infty}')
     newton = MethodStep(
-        keys[0], 'Ramp the load and follow the shape (Newton)',
-        f'The load is applied in {int(load_steps)} step(s). At each, the stiffness of the deformed shape (the tangent) '
-        f'is assembled and the displacement corrected, about {int(iterations_per_step)} rounds per step, until the '
-        'forces balance.',
-        terms=('newton',), creates=_held(tangent), work=(), also_work=tuple(tangent_work),
-        equation=(r'\mathbf{K}_{t}\left( \mathbf{u}_{m} \right) \delta \mathbf{u} &= \lambda_{k} \mathbf{f} - '
-                  r'\mathbf{r}\left( \mathbf{u}_{m} \right), \quad \mathbf{u}_{m+1} = \mathbf{u}_{m} + \delta '
-                  r'\mathbf{u} \\ \lambda_{k} &= \frac{k}{' + str(int(load_steps)) + r'}, \quad k = 1, \ldots, '
-                  + str(int(load_steps))),
-        symbols=((r'\mathbf{u}_{m}', 'displacement after Newton round m'),
-                 (r'\mathbf{r}\left( \mathbf{u}_{m} \right)', 'internal force of the deformed shape (the stress of '
-                                                             'the large strain, on the undeformed body)'),
-                 (r'\mathbf{K}_{t}', 'tangent stiffness: how the internal force changes when the nodes move a '
-                                    'little (material and stress parts)'),
-                 (r'\lambda_{k} \mathbf{f}', 'the share of the load applied at load step k')),
-        diagram='newton')
+        keys[0], 'Ramp the load and follow the shape (' + ('modified Newton)' if modified else 'Newton)'), text,
+        terms=('newton',), creates=_held(tangent), work=(), also_work=tuple(tangent_work), equation=equation,
+        symbols=symbols, diagram='newton')
     factorise, solved = direct_solve_steps('linear', back_end, symmetric=True, factor=factor, solve=solve,
-                                           factorised='at every Newton round', keys=keys[1:],
+                                           factorised=('when the Newton rounds slow down' if modified
+                                                       else 'at every Newton round'), keys=keys[1:],
                                            solution="Each round's solve gives the correction of every displacement.")
     return newton, factorise, solved
 
 
 def static_method(*, unknowns, row_entries, solve_steps, assembled=(), assembly_work=(), matrix_free=False,
                   coupled=False, unit_solves=(), unit_terms=0, outputs=(), outputs_work=(), set_up='',
-                  element='') -> SolveMethod:
+                  element='', formulation=None) -> SolveMethod:
     """SolveMethod of a static solve: the stiffness (assembled: its memory labels; assembly_work: its run-time labels;
     matrix_free: the 3D tensor brick products), the loads (coupled: a coupling writes into the solid), the solve steps
     of its solver (cg_steps, direct_static_steps, newton_steps ...), the generalized plane strain unit solves
@@ -299,13 +507,15 @@ def static_method(*, unknowns, row_entries, solve_steps, assembled=(), assembly_
         assemble = MethodStep('assemble', 'Keep the stiffness of every cell (no matrix)',
                               f'No matrix is stored: each product with the stiffness of the {int(unknowns):,} '
                               'displacements is computed cell by cell from the materials.' + again,
-                              creates=_held(assembled), work=tuple(assembly_work), **_stiffness_teaching(element, True))
+                              creates=_held(assembled), work=tuple(assembly_work),
+                              **_stiffness_teaching(element, True, unknowns=unknowns))
     else:
         assemble = MethodStep('assemble', 'Turn the equations into one matrix',
                               'The balance of forces at every node links its displacements to those of its '
                               f'neighbours: one large, mostly empty stiffness matrix over the {int(unknowns):,} '
                               f'displacements (about {int(row_entries)} entries per row), supports held.' + again,
-                              creates=_held(assembled), work=tuple(assembly_work), **_stiffness_teaching(element))
+                              creates=_held(assembled), work=tuple(assembly_work),
+                              **_stiffness_teaching(element, formulation=formulation, unknowns=unknowns))
     loads = MethodStep('loads', 'Add up the loads',
                        'Body forces, boundary loads, prescribed displacements and thermal strain become one force on '
                        'every node: the right-hand side.'
@@ -344,7 +554,7 @@ def static_method(*, unknowns, row_entries, solve_steps, assembled=(), assembly_
                             'The displacements give the strain, the stress and the von Mises stress of every cell: '
                             'the results you plot.', creates=_held(outputs), work=tuple(outputs_work),
                             **_FIELDS_TEACHING))
-    return _with_teaching(SolveMethod(tuple(steps), set_up=set_up), 'static')
+    return _with_teaching(SolveMethod(tuple(steps), set_up=set_up), 'static', formulation)
 
 
 # ---- vibration modes (eigenfrequency, the mechanical solve of optomechanics) ----
@@ -371,7 +581,7 @@ def modal_method(context, *, unknowns, row_entries, target_frequency, n_resonanc
                  n_wanted, n_basis, basis_on_device=False, krylov_schur=False, matrices_text='', matrix_terms=(),
                  rigid_motions=0, pml=False, assembled=(), assembly_work=(), before=(), factor=(), applied=(), basis=(),
                  eigenvectors=(), mode_shapes=(), shown=(), shown_work=(), sort_work=(), set_up='',
-                 element='') -> SolveMethod:
+                 element='', formulation=None) -> SolveMethod:
     """SolveMethod of the shift-invert vibration-mode search (modal.ModalPencil on the 'eigen' job): the stiffness and
     mass matrices (assembled / assembly_work; matrices_text: what else enters them), the steps of a static state before
     them (before), the target, factor and iterations (solve_steps.shift_invert_steps; factor / applied / basis: their
@@ -410,7 +620,9 @@ def modal_method(context, *, unknowns, row_entries, target_frequency, n_resonanc
                         f'{int(unknowns):,} free displacements (about {int(row_entries)} entries per row); held '
                         'displacements drop out.' + matrices_text,
                         terms=tuple(matrix_terms) + (('pml',) if pml else ()), creates=_held(assembled),
-                        work=tuple(assembly_work), **_stiffness_teaching(element, mass=True)),
+                        work=tuple(assembly_work),
+                        **_stiffness_teaching(element, mass=True, formulation=formulation, kind='modes',
+                                             unknowns=unknowns)),
              *before,
              MethodStep('transform', title, searched, role='eigen', terms=('eigenvector', 'shift_invert'),
                         **_shift_teaching(wanted)),
@@ -428,7 +640,8 @@ def modal_method(context, *, unknowns, row_entries, target_frequency, n_resonanc
     if eigen is not None and not int(eigen.values.get('subspace_size', 0) or 0):
         resolved.append(('eigen', 'subspace_size', f'{int(n_basis)} vectors for the {int(n_wanted)} eigenpairs asked '
                                                    'for'))
-    return _with_teaching(SolveMethod(steps, resolved=tuple(resolved), set_up=set_up, diagram='mode_shapes'), 'modes')
+    return _with_teaching(SolveMethod(steps, resolved=tuple(resolved), set_up=set_up, diagram='mode_shapes'), 'modes',
+                          formulation)
 
 
 _PENCIL = r'\mathbf{K} \mathbf{u} &= \omega^{2} \mathbf{M} \mathbf{u}'
@@ -476,7 +689,7 @@ def lowest_modes_method(context, *, unknowns, n_resonances, n_wanted, n_basis, l
     steps = (MethodStep('assemble', 'Keep the stiffness and mass of every cell (no matrix)',
                         f'No matrix is stored: each product with the stiffness or the mass of the {int(unknowns):,} '
                         'displacements is computed cell by cell from the materials.', creates=_held(assembled),
-                        **_stiffness_teaching('brick', matrix_free=True, mass=True)),
+                        **_stiffness_teaching('brick', matrix_free=True, mass=True, unknowns=unknowns)),
              MethodStep('transform', f'What is searched: the {int(n_resonances)} lowest modes',
                         'A vibration mode is a shape that the stiffness and the mass balance at one frequency. The '
                         'lowest ones come out first when every round applies the inverse of the stiffness.',
@@ -523,7 +736,7 @@ def block_modes_method(context, *, unknowns, n_resonances, preconditioner, assem
     steps = (MethodStep('assemble', 'Keep the stiffness and mass of every cell (no matrix)',
                         f'No matrix is stored: each product with the stiffness or the mass of the {int(unknowns):,} '
                         'displacements is computed cell by cell from the materials.', creates=_held(assembled),
-                        **_stiffness_teaching('brick', matrix_free=True, mass=True)),
+                        **_stiffness_teaching('brick', matrix_free=True, mass=True, unknowns=unknowns)),
              MethodStep('transform', f'What is searched: the {int(n_resonances)} lowest modes',
                         'A vibration mode is a shape that the stiffness and the mass balance at one frequency; the '
                         'lowest ones have the smallest ratio of stiffness to mass energy.',
@@ -544,7 +757,8 @@ def block_modes_method(context, *, unknowns, n_resonances, preconditioner, assem
                         creates=_held(tuple(multigrid_setup) + tuple(applied), until='iterate')
                         + _held(basis, until='fields'), also_work=BLOCK_EIGEN_ITEMS,
                         equation=(r'\mathbf{r}_{i} &= \mathbf{K} \mathbf{x}_{i} - \lambda_{i} \mathbf{M} '
-                                  r'\mathbf{x}_{i}, \quad \mathbf{w}_{i} = \mathbf{P}^{-1} \mathbf{r}_{i} \\ \mathbf{X} &\leftarrow '
+                                  r'\mathbf{x}_{i}, \quad \mathbf{w}_{i} = \mathbf{P}^{-1} \mathbf{r}_{i} \\ '
+                                  r'\mathbf{X} &\leftarrow '
                                   r'\text{lowest Ritz vectors of } \left[ \mathbf{X}, \mathbf{W}, \mathbf{Q} \right]'),
                         symbols=((r'\mathbf{x}_{i}, \lambda_{i}', 'trial shape i and its energy ratio (omega squared)'),
                                  (r'\mathbf{X}, \mathbf{W}', 'the block of trial shapes and of their corrections'),
@@ -562,10 +776,12 @@ def block_modes_method(context, *, unknowns, n_resonances, preconditioner, assem
     return _with_teaching(SolveMethod(steps, set_up=set_up, diagram='mode_shapes'), 'modes')
 
 
-def prestress_steps(back_end, *, with_loads, static=(), static_work=(), stiffened=(), stiffened_work=()) -> tuple:
+def prestress_steps(back_end, *, with_loads, static=(), static_work=(), stiffened=(), stiffened_work=(),
+                    ring=-1) -> tuple:
     """(static, stiffen) of stress stiffening before the pencils (solve_static_state): the static state of the loads
     (with_loads) or of the initial stress alone, solved once on the 'linear' direct job (static: its memory labels,
-    released before the pencils; static_work: the physics' items of it), then the geometric stiffness (stiffened)."""
+    released before the pencils; static_work: the physics' items of it), then the geometric stiffness (stiffened;
+    ring: Formulation.ring, its hoop terms)."""
     from ...solvers.direct_estimates import time_item_labels
     from ...solvers.host_direct import factor_label
     labels = time_item_labels(back_end)
@@ -589,13 +805,31 @@ def prestress_steps(back_end, *, with_loads, static=(), static_work=(), stiffene
                        'The stress of that state stiffens the solid (a stretched string sounds higher): its geometric '
                        'stiffness is added to the stiffness matrix.',
                        terms=('stress_stiffening',), creates=_held(stiffened), also_work=tuple(stiffened_work),
-                       equation=(r'\mathbf{K} &\leftarrow \mathbf{K} + \mathbf{K}_{\sigma}, \quad \left( '
-                                 r'\mathbf{K}_{\sigma} \right)_{ij} = \int_{\Omega} \left( \nabla \varphi_{i} '
-                                 r'\right)^{T} \sigma_{0} \nabla \varphi_{j} \, dV \; \mathbf{I}'),
-                       symbols=((r'\mathbf{K}_{\sigma}', 'geometric stiffness: the pull of the stress on a shape that '
-                                                        'tilts'),
-                                (r'\varphi_{i}', 'shape function of node i'),
-                                (r'\mathbf{I}', 'the same for every displacement direction'))))
+                       **_geometric_teaching(ring)))
+
+
+def _geometric_teaching(ring) -> dict:
+    """Teaching fields of the geometric stiffness (fem.elasticity: per component, plus the hoop terms of a ring:
+    sigma_tt N_a N_b / r^2 on u_r axisymmetric, the order-m quadratic form of
+    assemble_azimuthal_geometric_stiffness)."""
+    equation = (r'\mathbf{K} &\leftarrow \mathbf{K} + \mathbf{K}_{\sigma}, \quad \left( \mathbf{K}_{\sigma} '
+                r'\right)_{ij} = \int_{\Omega} \left( \nabla \varphi_{i} \right)^{T} \sigma_{0} \nabla \varphi_{j} '
+                r'\, dV \; \mathbf{I}')
+    symbols = ((r'\mathbf{K}_{\sigma}', 'geometric stiffness: the pull of the stress on a shape that tilts'),
+               (r'\varphi_{i}', 'shape function of node i'),
+               (r'\mathbf{I}', 'the same for every displacement direction'))
+    if ring == 0:
+        equation += (r' \\ &+ \int_{\Omega} \frac{\sigma_{0, \theta \theta}}{r^{2}} \varphi_{i} \varphi_{j} \, dV '
+                     r'\quad \text{on } u_{r} \text{ only}')
+        symbols += ((r'\sigma_{0, \theta \theta}', 'hoop stress of the static state: a stressed ring also resists a '
+                                                   'change of its radius'),)
+    elif ring > 0:
+        equation += (r' \\ \mathbf{U}^{T} \mathbf{K}_{\sigma} \mathbf{U} &= \ldots + \int_{\Omega} \frac{\sigma_{0, '
+                     r'\theta \theta}}{r^{2}} \left[ \left( m^{2} + 1 \right) \left( U_{r}^{2} + U_{\theta}^{2} '
+                     r'\right) + 4 m U_{r} U_{\theta} + m^{2} U_{z}^{2} \right] dV')
+        symbols += ((r'\sigma_{0, \theta \theta}', 'hoop stress of the static state: the ring terms of order m add '
+                                                   'this to the energy of a shape U'),)
+    return dict(equation=equation, symbols=symbols)
 
 
 # ---- frequency response ----
@@ -614,7 +848,7 @@ def frequency_text(context) -> str:
 def response_method(context, *, unknowns, role, back_end, matrices_text='', assembled=(), assembly_work=(),
                     assembly_also=(), before=(), drives=None, factor=(), solve=(), factor_work=None, factor_also=(),
                     solve_work=None, solve_also=(), reduced=(), modes=(), outputs=(), outputs_work=(), outputs_also=(),
-                    set_up='', what='the displacement', symmetric=True, element='') -> SolveMethod:
+                    set_up='', what='the displacement', symmetric=True, element='', formulation=None) -> SolveMethod:
     """SolveMethod of a frequency response (frequency_response.HarmonicSystem): the stiffness, loss and mass matrices
     (assembled; assembly_work / _also: run-time labels always / sometimes priced), steps before the sweep (before: a
     static state; drives: the Brillouin drive step), the sweep of the study's sweep_method on the job `role` ('' = a
@@ -631,7 +865,7 @@ def response_method(context, *, unknowns, role, back_end, matrices_text='', asse
                         f'over the {int(unknowns):,} free unknowns; held displacements drop out. Each frequency '
                         'combines them into one complex matrix.' + matrices_text,
                         creates=_held(assembled), work=tuple(assembly_work), also_work=tuple(assembly_also),
-                        **_response_teaching(element)),
+                        **_response_teaching(element, formulation, unknowns)),
              *before, *(() if drives is None else (drives,)), *steps,
              MethodStep('fields', 'Write the response back to the mesh',
                         f'The response {at} becomes the displacement, strain and stress on the mesh (their real '
@@ -641,21 +875,39 @@ def response_method(context, *, unknowns, role, back_end, matrices_text='', asse
                                   r'\mathrm{e}^{\mathrm{j} \omega t} \right]'),
                         symbols=((r'\hat{\mathbf{u}}', 'the solved complex amplitude: its size and its phase '
                                                       'against the drive'),)))
-    return _with_teaching(SolveMethod(steps, set_up=set_up, diagram='frequency_sweep'), 'response')
+    return _with_teaching(SolveMethod(steps, set_up=set_up, diagram='frequency_sweep'), 'response', formulation)
 
 
-def _response_teaching(element) -> dict:
+def _response_teaching(element, formulation=None, unknowns=0) -> dict:
     """Teaching fields of the frequency response's 'assemble' step: the three matrices and the one complex matrix of
-    every frequency (frequency_response.py: losses c -> c (1 + j eta), L = eta K)."""
-    stiffness = _stiffness_teaching(element, mass=True)
-    return dict(equation=(r'\left( \mathbf{K} + \mathrm{j} \mathbf{L} - \omega^{2} \mathbf{M} \right) \hat{\mathbf{u}} '
-                          r'&= \hat{\mathbf{f}} \\ ' + _STIFFNESS + r', \quad L_{ij} = \int_{\Omega} \eta \, '
-                          r'\mathbf{B}_{i}^{T} \mathbf{D} \, \mathbf{B}_{j} \, dV, \quad ' + _MASS),
-                symbols=stiffness['symbols'] + (
-                    (r'L_{ij}', 'loss matrix: the stiffness weighted by the loss factor eta of each material'),
-                    (r'\hat{\mathbf{u}}, \hat{\mathbf{f}}', 'complex amplitudes of the displacement and of the drive'),
-                    (r'\omega', 'angular frequency of the drive, 2 pi f')),
-                diagram=stiffness['diagram'])
+    every frequency (frequency_response.py: losses c -> c (1 + j eta), L = eta K); formulation: the piezoelectric
+    operator, the mixed u-p blocks (fem.mixed_elasticity) and the viscoelastic excess moduli (viscoelastic.py)."""
+    formulation = PLAIN if formulation is None else formulation
+    stiffness = _stiffness_teaching(element, mass=True, formulation=formulation, kind='response',
+                                     unknowns=unknowns)
+    if formulation.piezoelectric:
+        return stiffness
+    if formulation.mixed:
+        first, symbols = _MIXED_ASSEMBLY, _MIXED_ASSEMBLY_SYMBOLS
+    else:
+        first = (r'\left( \mathbf{K} + \mathrm{j} \mathbf{L} - \omega^{2} \mathbf{M} \right) \hat{\mathbf{u}} &= '
+                 r'\hat{\mathbf{f}}')
+        symbols = ()
+    equation = (first + r' \\ ' + _STIFFNESS.replace(' = ', ' &= ', 1) + r', \quad L_{ij} = \int_{\Omega} \eta \, '
+                r'\mathbf{B}_{i}^{T} \mathbf{D} \, \mathbf{B}_{j} \, dV, \quad ' + _MASS)
+    symbols = stiffness['symbols'] + symbols + (
+        (r'L_{ij}', 'loss matrix: the stiffness weighted by the loss factor eta of each material'),
+        (r'\hat{\mathbf{u}}, \hat{\mathbf{f}}', 'complex amplitudes of the displacement and of the drive'),
+        (r'\omega', 'angular frequency of the drive, 2 pi f'))
+    if formulation.viscoelastic:
+        equation += (r' \\ \mathbf{K} &\to \mathbf{K} + \sum_{g} \Delta \tilde{G}_{g}\left( \omega \right) '
+                     r'\mathbf{K}_{G,g}'
+                     + ('' if formulation.mixed else r' + \Delta \tilde{K}_{g}\left( \omega \right) \mathbf{K}_{K,g}'))
+        symbols += ((r'\Delta \tilde{G}_{g}', 'G*(omega) - G_0 (1 + j eta) of viscoelastic group g: the part that '
+                                              'changes with the frequency, added at every frequency'),
+                    (r'\mathbf{K}_{G,g}', 'stiffness of group g for a unit shear modulus'
+                                          + ('' if formulation.mixed else ' (K_K,g: unit bulk modulus)')))
+    return dict(equation=equation, symbols=symbols, diagram=stiffness['diagram'])
 
 
 def _rework(step, factor_work, factor_also, solve_work, solve_also):
@@ -678,4 +930,29 @@ def drive_step(physics_spec, *, created=()) -> MethodStep:
     return MethodStep('drives', 'Turn the optical fields into drives (Brillouin scattering)',
                       'The solved optical fields of every scan position give the force that drives the solid and the '
                       'weights that read out its response; they are bound once, before the sweep.',
-                      creates=_held(created), also_work=brillouin_work_labels(physics_spec))
+                      creates=_held(created), also_work=brillouin_work_labels(physics_spec), **_BRILLOUIN_TEACHING)
+
+
+# brillouin.py header: the drive column (photoelastic + moving boundary) and the fluctuation-dissipation readout
+_BRILLOUIN_TEACHING = dict(
+    equation=(r'\mathbf{w}_{i} &= \kappa \int \mathbf{B}_{i}^{T} \tilde{\sigma} \, dV + \kappa \int_{\Gamma} '
+              r'\varphi_{i} \mathbf{n} f \, ds, \quad \tilde{\sigma} = \mathbf{p}^{T} \mathbf{G}, '
+              r'\quad \kappa = \frac{\omega \epsilon_{0}}{4 \sqrt{P_{\text{in}} P_{c}}} \\ G_{ij} &= -\epsilon_{ii} '
+              r'\epsilon_{jj} E^{c}_{i} E^{\text{in}}_{j}, \quad f = \Delta \epsilon \, \mathbf{E}^{c}_{t} \cdot '
+              r'\mathbf{E}^{\text{in}}_{t} - \Delta \frac{1}{\epsilon} D^{c}_{n} D^{\text{in}}_{n} \\ S\left( \Omega '
+              r'\right) &= \frac{2 k_{B} T}{\Omega} \left( -\mathrm{Im} \, \mathbf{w}^{H} \hat{\mathbf{u}} \right), '
+              r'\quad \left( \mathbf{K} + \mathrm{j} \mathbf{L} - \Omega^{2} \mathbf{M} \right) \hat{\mathbf{u}} = '
+              r'\mathbf{w}'),
+    symbols=((r'\mathbf{w}', 'drive column of one scan position: the light pattern as a force on every node (an '
+                             'axisymmetric solid: one per azimuthal part)'),
+             (r'E^{\text{in}}, E^{c}', 'incident field and the field launched back from the detector, multiplied '
+                                      'without complex conjugate'),
+             (r'\mathbf{p}, \tilde{\sigma}', 'photoelastic constants and the optical stress they give (G: the field '
+                                            'products, both orders for i different from j)'),
+             (r'P_{\text{in}}, P_{c}', 'powers of the two beams; omega is the optical angular frequency'),
+             (r'f, \mathbf{n}', 'pressure of the light on a material interface (moving boundary) and its normal; '
+                               'Delta: the jump across it'),
+             (r'S\left( \Omega \right)', 'spectrum of the scattered light at the phonon frequency Omega (the '
+                                         'sweep) from the thermal motion (fluctuation-dissipation theorem), times '
+                                         'the mirror copies, per length for a planar solid'),
+             (r'k_{B} T', 'thermal energy')))

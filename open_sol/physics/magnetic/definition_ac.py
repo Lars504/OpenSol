@@ -407,6 +407,17 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
                                                  'which it reaches only about this deep'),
                                      (r'\mu', 'permeability')),
                   diagram=f'eddy_skin:f={frequency:.6g}')
+    if triangles:   # no assemble step: finalize builds the Galerkin matrix of the Lagrange elements in the build
+        direction = r'\hat{\varphi}' if axisymmetric else r'\hat{\mathbf{z}}'
+        method['equation'] += (r' \\ K_{ij} &= \int \nu \left( \nabla \times \mathbf{N}_{i} \right) \cdot \left( '
+                               r'\nabla \times \mathbf{N}_{j} \right) dV + \mathrm{j} \omega \int \sigma '
+                               r'\mathbf{N}_{i} \cdot \mathbf{N}_{j} \, dV, \quad \mathbf{N}_{i} = N_{i} '
+                               + direction)
+        method['symbols'] += ((r'K_{ij}', 'the complex matrix the build assembles on the triangles (finite '
+                                          'elements)'),
+                              ('N_{i}', 'shape function of node i on the triangles'),
+                              ('dV', 'per metre of depth' if not axisymmetric else 'around the ring: r dA times '
+                                                                                    'the angle'))
     assemble = {} if not cell else dict(
         equation=cell, diagram='balance_cell:u=A,c=nu',
         symbols=cell_symbols + (('V_{P}', 'area of cell P in the drawn plane (times 1 m of depth)'),

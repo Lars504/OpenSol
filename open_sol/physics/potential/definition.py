@@ -1057,11 +1057,20 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                   'potential, rebuilds the diagonal of the matrix and solves again, until a round changes the '
                   f'potential by less than {tolerance:.3g} of the thermal voltage (at most '
                   f"{int(settings_values['nonlinear_max_iterations'])} rounds).",
-                  dict(equation=(r'\left( -\nabla \cdot \varepsilon \nabla + \kappa_{m} \right) V_{m+1} = \rho + '
-                                 r'\rho_{\text{ion}}\left( V_{m} \right) + \kappa_{m} V_{m}'),
+                  dict(equation=(r'\left( -\nabla \cdot \varepsilon \nabla + \kappa_{m} \right) \tilde{V} &= \rho + '
+                                 r'\rho_{\text{ion}}\left( V_{m} \right) + \kappa_{m} V_{m}, \quad \kappa_{m} = '
+                                 r'-\frac{\partial \rho_{\text{ion}}}{\partial V}\left( V_{m} \right) \\ V_{m+1} &= '
+                                 r'V_{m} + \alpha \left( \tilde{V} - V_{m} \right), \quad \left| \alpha \left( '
+                                 r'\tilde{V} - V_{m} \right) \right| \le ' + f'{NEWTON_MAX_STEP:g}'
+                                 + r' \frac{V_{T}}{\left| z \right|}'),
                        symbols=(('V_{m}', 'potential after round m'),
                                 (r'\kappa_{m}', 'how fast the ion charge falls as the potential rises, at V_m: it is '
-                                                'added to the diagonal of the matrix')),
+                                                'added to the diagonal of the matrix'),
+                                (r'\tilde{V}', "the round's solve: the linearised equation's potential"),
+                                (r'\alpha', f"fraction applied, {float(settings_values['nonlinear_relaxation']):g} "
+                                            '(the setting); halved while the updates grow'),
+                                (r'\frac{V_{T}}{\left| z \right|}', 'thermal voltage over the largest valence: '
+                                                                    'no round moves V by more than a few of it')),
                        diagram='newton'))
     elif refactorizes:
         repeat = ('Repeat until the coupled fields settle',

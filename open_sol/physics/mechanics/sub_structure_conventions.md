@@ -522,8 +522,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   films, supports, mode shapes) are booked under the feature, outside the physics' method. Teaching fields (solve-flow
   equations) live in definition_methods too: the builders add them (`_with_teaching` for the governing equations, the
   `element=` keyword picks the elastic_element picture: q1 / brick / p1 / p2 / tet1 / tet2, ValueError otherwise).
-  They state plain elasticity: piezoelectric, viscoelastic (mixed u-p) and guided-mode variants are named only in the
-  step texts.
+  The variants come from `formulation=formulation_of(...)` (a `Formulation`: piezoelectric, guided, ring -1 / 0 /
+  azimuthal order, mixed and viscoelastic from the estimators' viscoelastic facts, response only): `_governing`
+  rewrites the material law found in `_LAWS` (it raises when the law text is gone, so keep `_SOLID_EQUATIONS` and
+  `_LAWS` in step), the assemble step takes `_piezo_assembly` / the guided strains / the u-p blocks.
+  `prestress_steps(ring=)` adds the hoop terms of K_sigma, `newton_steps(tangent_update=)` the modified-Newton rule.
 - Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
   device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
   cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the

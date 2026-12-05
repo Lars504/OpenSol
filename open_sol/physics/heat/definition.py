@@ -1110,6 +1110,7 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                 if feature.enabled and feature.type in _NOISE_FEATURE_TYPES]
     shifts = sum(channels * channel_shifts for channels, channel_shifts in
                  (_noise_shifts(feature, context.parameters, n_frequencies) for feature in features))
+    particles = any(feature.type == 'particle_noise' for feature in features)
     window = tuple(int(count) for count in mesh.window_axis_cells[:2])
     prefix = (_noise_operator_label(*window)
               if any(feature.type == 'thermorefractive_noise' for feature in features) else '')
@@ -1142,30 +1143,18 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                    creates=built, terms=('finite_volume_balance',),
                    **diffusion_teaching(_HEAT_WORDS, 0, 2, False)['assemble']),
         MethodStep('noise', 'Set up the noise equations (fluctuation-dissipation)',
-                   'At a frequency f the temperature fluctuations obey the same conduction matrix plus i 2 pi f times '
+                   'At a frequency f the temperature fluctuations obey the same conduction matrix plus j 2 pi f times '
                    'the heat capacity of each cell (and the conduction along the waveguide per axial sample). Held '
-                   'cells do not fluctuate.',
-                   equation=(r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2} - \nabla \cdot k \nabla \right) '
-                             r'\tilde{u} = w'),
-                   symbols=((r'\tilde{u}', 'temperature response of every cell to the readout weighting'),
-                            ('w', 'readout weighting: how strongly a temperature change in each cell moves the '
-                                  'measured signal'),
-                            ('f', 'frequency of the spectrum'),
-                            ('q', 'wavenumber along the waveguide (one solve per axial sample)'),
-                            ('k_{zz}', 'thermal conductivity along the waveguide'),
-                            (r'\rho c_{p}', 'density times specific heat'))),
+                   'cells do not fluctuate.'
+                   + (' A particle monitor counts the particles diffusing in and out of its cells instead, with '
+                      'their diffusivity in place of the conduction.' if particles else ''),
+                   **_noise_operator_teaching(particles)),
         *solve_steps,
         MethodStep('spectra', 'Add up the noise spectra',
                    f'At each of the {n_frequencies:,} frequencies the response is weighed with the readout and '
                    'summed over the cells: one value of the spectrum per frequency and per material part.',
                    work=(f'{prefix}: {_NOISE_SUMS_ITEM}',) if prefix else (),
-                   equation=(r'S_{X}(f) = 4 k_{B} T_{0}^{2} \int \frac{dq}{2 \pi} \left| \tilde{g}\left( q - q_{0} '
-                             r'\right) \right|^{2} \mathrm{Re} \sum_{P} \bar{w}_{P} \tilde{u}_{P} V_{P}'),
-                   symbols=(('S_{X}', 'one-sided noise spectrum of the read-out signal X'),
-                            ('k_{B}', 'Boltzmann constant'), ('T_{0}', 'mean temperature'),
-                            (r'\tilde{g}', 'profile of the readout along the waveguide, in wavenumbers'),
-                            (r'\bar{w}_{P}', 'complex conjugate of the weighting in cell P'),
-                            ('V_{P}', 'area of cell P (per metre along the waveguide)'))))
+                   **_noise_spectra_teaching(particles)))
     return SolveMethod(steps, set_up=f'The temperature is one value per cell of the window: {int(window_cells):,} '
                                      'unknowns. The build assembles the steady matrix; the noise equations are built '
                                      'from it in the study.', **_NOISE_EQUATIONS)
@@ -1183,6 +1172,42 @@ _NOISE_EQUATIONS = dict(
              ('u', 'response of the heat equation at frequency f to the weighting used as a heat source'),
              ('k_{B}, T_{0}', 'Boltzmann constant, mean temperature'), ('k', 'thermal conductivity'),
              (r'\rho c_{p}', 'density times specific heat')))
+
+
+def _noise_operator_teaching(particles) -> dict:
+    """Teaching fields of the noise operator step (thermal_noise.py header): the harmonic heat equation per axial
+    wavenumber; particles: also the number-density diffusion of a particle_noise monitor on its cells."""
+    equation = (r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2} - \nabla \cdot k \nabla \right) \tilde{u} &= '
+                r'w')
+    symbols = ((r'\tilde{u}', 'temperature response of every cell to the readout weighting'),
+               ('w', 'readout weighting: how strongly a temperature change in each cell moves the measured signal'),
+               ('f', 'frequency of the spectrum'), ('q', 'wavenumber along the waveguide (one solve per axial sample)'),
+               ('k_{zz}', 'thermal conductivity along the waveguide'), (r'\rho c_{p}', 'density times specific heat'))
+    if particles:
+        equation += (r' \\ \left( \mathrm{j} 2 \pi f + D q^{2} - \nabla \cdot D \nabla \right) \tilde{u}_{c} &= '
+                     r'w_{c}')
+        symbols += ((r'\tilde{u}_{c}', 'particle monitor: response of the particle number density on its cells (no '
+                                       'flux through their edges)'),
+                    ('D', 'diffusivity of the particles'),
+                    ('w_{c}', 'weighting of one particle: its index change times the optical weighting'))
+    return dict(equation=equation, symbols=symbols)
+
+
+def _noise_spectra_teaching(particles) -> dict:
+    """Teaching fields of the spectra step (thermal_noise.py header; particles: the Poisson number-density form)."""
+    transform = (r'\int \frac{dq}{2 \pi} \left| \tilde{g}\left( q - q_{0} \right) \right|^{2} \mathrm{Re} \sum_{P} '
+                 r'\bar{w}_{P} \tilde{u}_{P} V_{P}')
+    equation = r'S_{X}(f) &= 4 k_{B} T_{0}^{2} ' + transform
+    symbols = (('S_{X}', 'one-sided noise spectrum of the read-out signal X'),
+               ('k_{B}', 'Boltzmann constant'), ('T_{0}', 'mean temperature'),
+               (r'\tilde{g}', 'profile of the readout along the waveguide, in wavenumbers (q_0: its centre)'),
+               (r'\bar{w}_{P}', 'complex conjugate of the weighting in cell P'),
+               ('V_{P}', 'area of cell P (per metre along the waveguide)'))
+    if particles:
+        equation += r' \\ S_{X,c}(f) &= 4 n_{0} ' + transform.replace('w}_{P}', 'w}_{c,P}').replace(
+            r'\tilde{u}_{P}', r'\tilde{u}_{c,P}')
+        symbols += (('n_{0}', 'particle number density (independent particles: Poisson fluctuations)'),)
+    return dict(equation=equation, symbols=symbols)
 
 
 # where heat holds T, for the Jacobi-PCG condition estimate: held temperatures, the convective losses counted as held
