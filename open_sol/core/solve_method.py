@@ -123,7 +123,7 @@ TERMS = {
                                r'\right), \qquad Q_{k} = \frac{\omega_{k}}{2 \gamma_{k}}'),
     'bloch': Term('Bloch phase',
                   'A periodic face that shifts the phase of the field from one period to the next: a wave crossing a '
-                  'periodic structure at an angle, or one point of a band diagram.',
+                  'periodic structure at an angle, or one point of a band diagram (fields as e^(+j omega t)).',
                   r'u(\mathbf{r} + \mathbf{a}) = u(\mathbf{r}) \, e^{-j \mathbf{k} \cdot \mathbf{a}}'),
     'reduced_basis': Term('Reduced basis',
                           'The field at a new wavelength is tried as the best mix of the fields already solved. A '
@@ -137,14 +137,20 @@ TERMS = {
                     r'\mathrm{Re}\left( \lambda^{T} \frac{\partial A}{\partial p} \mathbf{u} \right)'),
     'azimuthal_order': Term('Azimuthal order',
                             'How often the field repeats around the axis of the rotationally symmetric model. Each '
-                            'order is solved on the drawn (r, z) half-plane alone.',
-                            r'\mathbf{F}(r, \varphi, z) = \mathbf{F}_{m}(r, z) \, e^{-j m \varphi}, \qquad '
-                            r'\frac{\partial}{\partial \varphi} \to -j m'),
+                            'order m is solved on the drawn (r, z) half-plane alone: as a wave turning around the '
+                            'axis (frequency-domain EM), or as a standing wave whose parts vary as cos and sin of m '
+                            'phi (time-domain EM, solids).',
+                            r'\mathbf{F} = \mathbf{F}_{m}(r, z) \, e^{-j m \varphi} \quad \text{or} \quad '
+                            r'\mathbf{F} = \left( A_{r} \, \mathrm{cos} \, m \varphi, \; A_{\varphi} \, \mathrm{sin} '
+                            r'\, m \varphi, \; A_{z} \, \mathrm{cos} \, m \varphi \right)'),
     'multipole': Term('Multipole terms',
-                      'The field of a sphere is a sum of terms, one per order (dipole, quadrupole, ...) and kind '
-                      '(electric, magnetic). Each term varies only along the radius.',
-                      r'\mathbf{E} = \sum_{l} \sum_{m} \left( a_{lm}(r) \, \mathbf{M}_{lm} + b_{lm}(r) \, '
-                      r'\mathbf{N}_{lm} \right)'),
+                      'The field of a sphere is a sum of terms, one per order l (dipole, quadrupole, ...) and kind '
+                      '(electric, magnetic). Each term is one function y of the radius (r times the field along the '
+                      'sphere) with an equation of its own. Shown: the magnetic kind; the electric kind has H in place '
+                      'of E, with epsilon and mu swapped.',
+                      r'\mathbf{E} = \sum_{l} \frac{y_{l}(r)}{r} \hat{\mathbf{\Phi}}_{l}, \qquad -\frac{d}{dr} '
+                      r'\left( \frac{1}{\mu} \frac{d y_{l}}{dr} \right) + \frac{l (l + 1)}{\mu r^{2}} y_{l} = '
+                      r'k_{0}^{2} \varepsilon \, y_{l}'),
     'cg': Term('Conjugate gradients (CG)',
                'The standard iteration for a symmetric matrix with positive energy, such as '
                'conduction. Each round k takes one product with the matrix (A p) and improves every '
