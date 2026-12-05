@@ -168,10 +168,12 @@ PCG_PARAMS = (
 
 def _create_pcg(ctx, request):
     values = request.values
-    return pcg.PCGSolver(precision=values['precision'], tolerance=values['tolerance'],
-                         max_iterations=pcg.resolve_max_iterations(values['max_iterations'], ctx.domain),
-                         label=lambda: f"{request.physics_name} {request.role} solver", backend=request.backend,
-                         preconditioner=values['preconditioner'])
+    solver = pcg.PCGSolver(precision=values['precision'], tolerance=values['tolerance'],
+                           max_iterations=pcg.resolve_max_iterations(values['max_iterations'], ctx.domain),
+                           label=lambda: f"{request.physics_name} {request.role} solver", backend=request.backend,
+                           preconditioner=values['preconditioner'])
+    solver.iteration_owner = (request.physics_name, request.role)
+    return solver
 
 
 def _validate_pcg(vctx, values, path):
@@ -557,11 +559,13 @@ BLOCK_EIGEN_PARAMS = (
 
 def _create_block_eigen(ctx, request):
     values = request.values
-    return block_eigen.BlockEigenSolver(tolerance=values['tolerance'], guard_vectors=values['guard_vectors'],
-                                        max_iterations=values['max_iterations'], precision=values['precision'],
-                                        preconditioner=values['preconditioner'],
-                                        label=lambda: f"{request.physics_name} {request.role} solver",
-                                        backend=request.backend)
+    solver = block_eigen.BlockEigenSolver(tolerance=values['tolerance'], guard_vectors=values['guard_vectors'],
+                                          max_iterations=values['max_iterations'], precision=values['precision'],
+                                          preconditioner=values['preconditioner'],
+                                          label=lambda: f"{request.physics_name} {request.role} solver",
+                                          backend=request.backend)
+    solver.iteration_owner = (request.physics_name, request.role)
+    return solver
 
 
 BLOCK_EIGEN = SolverType(
@@ -687,11 +691,13 @@ NEDELEC_KRYLOV_PARAMS = (
 
 def _create_nedelec_krylov(ctx, request):
     values = request.values
-    return nedelec_krylov.NedelecKrylovSolver(
+    solver = nedelec_krylov.NedelecKrylovSolver(
         tolerance=values['tolerance'], max_iterations=values['max_iterations'], restart=values['restart'],
         smoothing_steps=values['smoothing_steps'], damping=values['damping'], shift=values['shift'],
         coarse_back_end_choice=values['coarse_back_end'], backend=request.backend,
         label=lambda: f'{request.physics_name} {request.role} solver')
+    solver.iteration_owner = (request.physics_name, request.role)
+    return solver
 
 
 def _validate_nedelec_krylov(vctx, values, path):

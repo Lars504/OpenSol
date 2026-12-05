@@ -12,6 +12,7 @@ import math
 
 from ...core.backend import check_backend_array, to_host
 from ...core.constants import C0, DTYPE
+from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import MIRROR_SIGNS
 from ...core.solver_base import PhysicsSolver
 from ...solvers.sparse_direct import SparseDirectSolver
@@ -451,6 +452,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         if self.mixing is None:
             self._build_mixing()
         order = solve_order(self.channels)
+        log = active_log()
+        if log is not None and self.coupling_mode != 'undepleted':
+            after_sweep = self._logged_sweeps(log, after_sweep)
         if self.coupling_mode == 'undepleted':
             self.cascade = solve_undepleted(self.channel_physics, self.channels, order, self.store, before_channel)
         elif self.linearization is not None:
@@ -463,6 +467,22 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                                                before_channel, after_sweep)
         self._dirty = False
         return self.cascade
+
+    def _logged_sweeps(self, log, after_sweep):
+        """after_sweep that also adds each pump-depleted sweep / Newton step's residual to the iteration log."""
+        newton = self.linearization is not None
+        stream = IterationStream(
+            f'{self.name}/nonlinear', self.name,
+            "making the mixing channels consistent: each wave is driven by the others' newest fields",
+            'Newton-Krylov (GMRES on the channel solves)' if newton else 'block Gauss-Seidel fixed point',
+            'largest relative change of a channel field |G(x) - x| / |G(x)|',
+            tolerance=float(self.iteration_settings.tolerance), solve_label='continuation step')
+
+        def logged(step, sweep, residual):
+            log.add(stream, sweep, residual)
+            if after_sweep is not None:
+                after_sweep(step, sweep, residual)
+        return logged
 
     def select_channel(self, name):
         """Show channel `name` in state() and the renderer (snapshots of the nonlinear study)."""

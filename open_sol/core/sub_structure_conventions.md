@@ -340,6 +340,20 @@ A new accepted sync joins this list.
 - A Picard on a coefficient (magnetostatics B-H nu) keeps the state in the physics, not in a material array (that holds
   the curve's parameters): the assembly reads the state array, `propose` assembles, solves and returns nu(|B|).
 
+## Iteration log (`iteration_log`; GUI Iterations tab, summary.json iteration_history)
+- Off unless a log is active on the thread (the GUI worker per job, `run_study` per api / CLI run): a loop fetches
+  `active_log()` ONCE per solve and tests `is not None` before each `add`; module-level `record(stream, ...)` is for
+  one-off points (a fixed-point iteration, an objective), never inside a per-iteration GPU loop.
+- Record only values already on the host: a GPU loop adds at its existing residual reads (pcg `check_interval`,
+  LOBPCG's convergence read), never a `float()` / `.get()` of its own. `add` raises TypeError for anything but a
+  Python / numpy scalar (a cupy 0-d array would hide a sync).
+- A stream key names a loop and role (`'<physics>/<role>'`, `'study/fixed_point'`), never a solve or a value:
+  more than MAX_STREAMS keys raise. A new solve of a stream starts when x does not grow, so a loop that restarts its
+  count inside one solve (fallback re-iteration, restarts, a second precision phase) continues x
+  (`first_iteration` offsets in pcg / block_eigen) instead of starting again at 0.
+- Texts are for a first-time user: `task` in plain words (what is solved), `method` the side note, `quantity` names
+  the formula; a value whose stop level differs from the drawn tolerance (a squared residual) is converted first.
+
 ## DiffusionSystem (`fv_diffusion`, used by heat, potential and magnetic)
 - `DiffusionPhysicsBase` forwards settings and the convergence record to the system (`_forwarded`): plain attributes on
   a physics never reach it, so a new setting is a forwarded property there. The model path injects the build's

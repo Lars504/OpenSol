@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-93
-- open_sol/core/: lines 95-137
-- open_sol/coupling/: lines 139-166
-- open_sol/fem/: lines 168-243
-- open_sol/gui/: lines 245-280
-- open_sol/io/: lines 282-286
-- open_sol/materials/: lines 288-306
-- open_sol/mesh_study/: lines 308-318
-- open_sol/model/: lines 320-399
-- open_sol/physics/: lines 401-403
-- open_sol/physics/acoustics/: lines 405-423
-- open_sol/physics/em/: lines 425-550
-- open_sol/physics/em/solvers/: lines 552-576
-- open_sol/physics/em3d/: lines 578-630
-- open_sol/physics/eme/: lines 632-650
-- open_sol/physics/fluid/: lines 652-663
-- open_sol/physics/heat/: lines 665-690
-- open_sol/physics/magnetic/: lines 692-723
-- open_sol/physics/mechanics/: lines 725-821
-- open_sol/physics/membrane/: lines 823-841
-- open_sol/physics/nlfd/: lines 843-863
-- open_sol/physics/potential/: lines 865-882
-- open_sol/physics/semiconductor/: lines 884-897
-- open_sol/solvers/: lines 899-920
-- open_sol/viz/: lines 922-934
-- open_sol/web/: lines 936-962
+- open_sol/app_state/: lines 52-94
+- open_sol/core/: lines 96-139
+- open_sol/coupling/: lines 141-168
+- open_sol/fem/: lines 170-245
+- open_sol/gui/: lines 247-282
+- open_sol/io/: lines 284-288
+- open_sol/materials/: lines 290-308
+- open_sol/mesh_study/: lines 310-320
+- open_sol/model/: lines 322-401
+- open_sol/physics/: lines 403-405
+- open_sol/physics/acoustics/: lines 407-425
+- open_sol/physics/em/: lines 427-552
+- open_sol/physics/em/solvers/: lines 554-578
+- open_sol/physics/em3d/: lines 580-632
+- open_sol/physics/eme/: lines 634-652
+- open_sol/physics/fluid/: lines 654-665
+- open_sol/physics/heat/: lines 667-692
+- open_sol/physics/magnetic/: lines 694-725
+- open_sol/physics/mechanics/: lines 727-823
+- open_sol/physics/membrane/: lines 825-843
+- open_sol/physics/nlfd/: lines 845-865
+- open_sol/physics/potential/: lines 867-884
+- open_sol/physics/semiconductor/: lines 886-899
+- open_sol/solvers/: lines 901-922
+- open_sol/viz/: lines 924-936
+- open_sol/web/: lines 938-965
 
 ## open_sol/
 
@@ -81,6 +81,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `result_pages.py`: View in browser rules both GUIs share (Qt gui.main_window, browser web.results_api): the page target of a shown field, the temporary page folder and file name, the mode-page size above which the user picks the kept groups, and the ...
 - `result_settings.py`: Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions, the ...
 - `results_field.py`: Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api): cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate, export ...
+- `results_iterations.py`: Iterations result view both GUIs can share (browser web.iterations_api; the Qt GUI shows none yet): the core.iteration_log snapshot of a run turned into plot groups for a first-time user, one per recorded loop (its title in plain words ...
 - `results_plots.py`: Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js): axis texts and the nm wavelength axis, curve axis tick texts, unit-group texts, the Export curve data table (series on ...
 - `results_profile.py`: Line profile result view both GUIs share (Qt gui.results_profile / canvas profile ROI, browser web.results_api): the profile choices (the drawn line, the line analytic curves), what a line curve's profile reads (fetch plan), the ...
 - `results_study.py`: Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views both GUIs share (Qt gui.results_convergence / gui.estimation_results, browser web.results_api): table rows, info and Richardson ...
@@ -116,6 +117,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `harmonic_probe.py`: Shared harmonic probe record: complex phasors per solved frequency [Hz] of named components (a repeated frequency replaces by default) and its 'xy' result with series <component>_re / _im / _abs / _phase versus frequency.
 - `host_memory.py`: Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown).
 - `interface_geometry.py`: Interface geometry of subpixel smoothing: per averaging location whose volume two materials share, the fill fraction, normal and two representative cells (2D: InterfaceGeometry, 3D: InterfaceGeometry3D); built once by ...
+- `iteration_log.py`: Active iteration log: per-iteration convergence values of the iterative solvers (residuals, update sizes, fixed-point changes, objectives) recorded while a run computes, for the GUIs' live Iterations plots and summary.json ...
 - `kernels.py`: Kernel twins: each fused cupy kernel paired with a numpy twin of the same call signature (and an optional numba twin, built lazily when numba imports), so engine code is one path on both backends: a twin call runs the cupy kernel for cupy ...
 - `material_grid.py`: MaterialGrid: per-cell float32 material arrays ((nx, ny), (nx, ny, nz) or one per triangle element) on the run backend, allocated when a physics registers them.
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
@@ -945,6 +947,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `forms_mesh.py`: Mesh forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Meshes overview and the mesh form with its size, refinement and per-axis editors, Build mesh of element meshes and the estimate (mirrors gui.mesh_form; texts, ...
 - `forms_results.py`: Result settings forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Result settings root, the derived values / analytic curves / derived curves roots, derived plots, the derived value, analytic curve and derived ...
 - `forms_schema.py`: Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms): GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies one field edit ...
+- `iterations_api.py`: Iterations routes of the browser GUI (the Results tab 'Iterations'): the worker's core.iteration_log of the running or last build / run job as plot groups (app_state.results_iterations: titles, legends, readings), every curve packed into ...
 - `jsonify.py`: JSON conversion of backend data for the browser: numpy arrays never become JSON lists, they go to the bounded ArrayStore and the JSON holds {'$array': id, 'shape', 'dtype'} (bytes at GET /array/<id>, little-endian, C order).
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...

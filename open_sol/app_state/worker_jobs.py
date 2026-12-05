@@ -6,6 +6,7 @@ drain. A front end mixes WorkerJobs in, calls `_setup_jobs(worker)` once and `_d
 implements the `_on_*` / `_emit_*` hooks below (how it shows an event); it never reimplements a rule here."""
 import contextlib
 import queue
+import time
 from collections import deque
 from dataclasses import dataclass
 
@@ -14,6 +15,7 @@ from ..model.study import (BuildFailed, Built, LogEvent, StudyFailed, StudyFinis
 from ..model.worker import DeviceInfo, TaskFailed, TaskResult
 
 MAX_EVENTS_PER_POLL = 500
+ITERATIONS_PERIOD_S = 0.2   # the iteration log's change notice at most this often (the last one once the worker idles)
 # event that ends a submitted job of each kind (a run job also emits Built / BuildFailed on its way)
 _JOB_END_EVENTS = {'build': (Built, BuildFailed), 'run': (StudyFinished, StudyFailed)}
 PAUSE_NOT_RUNNING = 'Pause applies once a study is running (not while building)'
@@ -37,6 +39,8 @@ class WorkerJobs:
       _emit_built(event), _emit_build_failed(event), _emit_study_started(), _emit_study_finished(event),
       _emit_study_failed(event), _emit_sweep_step(event), _emit_sweep_value_done(event), _emit_device(event)
       _emit_task_failed(event)                    a failed call() without on_error (TaskFailed)
+      _emit_iterations(run, version)              the worker's iteration log changed (at most every
+                                                  ITERATIONS_PERIOD_S; read it with iteration_snapshot)
       _error_argument(event) -> what on_error gets for a TaskFailed
       _invoke(callback, argument)                 call a handler; an exception is reported, the batch goes on
       _delivery_stopped() -> True once shut down (no further events of the drained batch)"""
@@ -55,6 +59,9 @@ class WorkerJobs:
         self.generation = 0                   # bumped by advance_generation (document replaced)
         self._results_generation = 0          # generation of the job that built results_spec (results_stale)
         self._event_generation = 0            # generation of the job whose events / live values go out
+        self._iterations_version = None       # iteration log version of the last _emit_iterations
+        self._iterations_sent = -float('inf')  # time.monotonic() of that notice
+        self._iterations_generation = 0       # generation of the job the iteration log belongs to
         self._event_handlers = {
             Built: self._on_built, BuildFailed: self._on_build_failed, StudyStarted: self._on_study_started,
             StudyFinished: self._on_study_finished, StudyFailed: self._on_study_failed,
@@ -92,6 +99,15 @@ class WorkerJobs:
         replace or a closed session's kept summary: the views show no results then (gui ResultsPanel drops its summary
         on replace)."""
         return self.last_build_summary is not None and self._results_generation != self.generation
+
+    @property
+    def iterations_current(self) -> bool:
+        """False while the worker's iteration log is of a job submitted before the last advance_generation."""
+        return self._iterations_generation == self.generation
+
+    def iteration_snapshot(self, max_points=None) -> dict:
+        """The worker's core.iteration_log snapshot (the running or last build / run job; thread-safe)."""
+        return self._worker.iteration_log.snapshot(max_points)
 
     def advance_generation(self):
         """Document replaced: jobs still queued or running keep running, but their events stop being current; the
@@ -182,8 +198,25 @@ class WorkerJobs:
                 return                        # shut down by a handler: nothing further
         if latest:
             self._invoke(self._deliver_latest, latest)
+        self._invoke(self._deliver_iterations, worker_idle and drained)
         if worker_idle and drained:
             self._retire_unended_jobs(jobs_before)
+
+    def _deliver_iterations(self, final):
+        """_emit_iterations when the worker's iteration log changed, at most every ITERATIONS_PERIOD_S unless
+        `final` (the worker idles: its last values go out at once)."""
+        log = self._worker.iteration_log
+        version = log.version
+        if version == self._iterations_version:
+            return
+        now = time.monotonic()
+        if not final and now - self._iterations_sent < ITERATIONS_PERIOD_S:
+            return
+        self._iterations_version, self._iterations_sent = version, now
+        if self._jobs:   # the log is the oldest unended job's (worker order); else the last dispatched job's
+            self._event_generation = self._jobs[0].generation
+        self._iterations_generation = self._event_generation
+        self._emit_iterations(log.run, version)
 
     def _deliver_latest(self, latest):
         if self._jobs:                        # else the last dispatched job's generation

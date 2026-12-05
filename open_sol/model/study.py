@@ -14,6 +14,7 @@ from ..core import gpu_memory
 from ..core.backend import array_module_of, cp, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
+from ..core.iteration_log import IterationStream, record as iteration_record, recording as iteration_recording
 from ..core.kernels import axis_first_reduce, twin
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
@@ -315,8 +316,9 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     try:
         registry = get_registry()
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
-        # pattern analysed by an earlier session of the study refactors on that parked analysis
-        with cudss_orderings_kept(), host_analyses_kept():
+        # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
+        # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
+        with cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log:
             if spec.study.estimation is not None:   # parameter estimation; validation refuses sweeps / adaptation
                 from .study_estimation import run_estimation   # it imports this module's helpers
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)
@@ -352,6 +354,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         summary['build_stage_seconds_total'] = [[owner, seconds] for owner, seconds in build_stage_seconds_total.items()]
         summary['builds'] = builds
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
+        summary['iteration_history'] = iteration_log.saved()
         emit(StudyFinished(summary))
     return latest_session
 
@@ -1160,6 +1163,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
         live = _LiveFeed(session, control, emit, values['live_update_hz'])
     solver_warnings = _SolverWarnings(physics, emit)
     convergence = _FixedPointMonitor(session, loop_members) if loop else None
+    iteration_stream = _fixed_point_stream(loop, tolerance, mixer is not None, relaxation) if loop else None
     iteration = 0
     relative_change = math.inf
     first_change = math.nan   # relative change of iteration 1: start of the convergence scale
@@ -1199,6 +1203,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             growing = growing + 1 if iteration >= 4 and relative_change >= previous_change else 0
             if iteration == 1:
                 first_change = relative_change
+            iteration_record(iteration_stream, iteration, relative_change)
             fraction = max(fraction, loop_share * _fixed_point_fraction(iteration, max_iterations, first_change,
                                                                         relative_change, tolerance))
             report(f'Iteration {iteration}: relative change {relative_change:.2e} (tolerance {tolerance:.1e})')
@@ -1246,6 +1251,16 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             emit(LogEvent('warning', f'{label} did not converge in {max_iterations} iterations '
                                      f'(relative change {relative_change:.2e} > tolerance {tolerance:.2e})'))
     return {'status': status, 'iterations': iteration, 'relative_change': relative_change, 'fixed_point': fixed_point}
+
+
+def _fixed_point_stream(loop, tolerance, anderson, relaxation):
+    """core.iteration_log stream of solve_stationary's coupling loop over the loop physics."""
+    method = 'Gauss-Seidel fixed-point iteration' + (', Anderson mixing' if anderson else '') + (
+        f', relaxation {relaxation:g}' if relaxation != 1.0 else '')
+    return IterationStream('study/fixed_point', ', '.join(loop),
+                           "making the coupled physics consistent: each is solved again with the others' newest fields",
+                           method, 'largest relative change of the primary fields between iterations',
+                           tolerance=tolerance, solve_label='fixed-point run')
 
 
 def _run_stationary(session, values, emit, control, service):
@@ -1506,6 +1521,11 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                           + (f'up to {max_rounds} rounds of background and study solves (tolerance {tolerance:.1e})'
                              if loop_back else 'one more background solve (nothing feeds back into the study physics)')))
     monitor = _FixedPointMonitor(session, background_set | solved_set) if loop_back else None
+    feedback_stream = IterationStream(
+        'study/feedback', ', '.join([*background, *solved]),
+        f"feeding {', '.join(solved)} back into {', '.join(background)} until both agree",
+        'feedback rounds: the background solve, then the study solve',
+        'largest relative change of the primary fields between rounds', tolerance=tolerance, solve_label='run')
     status, rounds, relative_change, history, growing, converged = 'completed', 0, math.nan, [], 0, False
     try:
         while rounds < max_rounds:
@@ -1525,6 +1545,7 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                 break
             previous_change, relative_change = relative_change, monitor.relative_change()
             history.append(relative_change)
+            iteration_record(feedback_stream, rounds, relative_change)
             emit(LogEvent('info', f'feedback round {rounds}: largest relative change of the primary fields '
                                   f'{relative_change:.3e} (tolerance {tolerance:.1e})'))
             if not math.isfinite(relative_change):
@@ -1642,6 +1663,12 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
                           f'falls below {auto_shutoff:.3g} of its peak after the sources end ({source_end:.4g} s), at '
                           f'most {max_duration:.4g} s'))
     peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
+    iteration_stream = IterationStream(
+        'study/harmonic_pulse', ', '.join(pulsed),
+        'running the pulse until it has left the model (its ring-down gives every wavelength at once)',
+        'harmonic FDTD: time stepping with a running Fourier transform',
+        'field energy in the window / its peak (the run stops below the dashed level once the sources ended)',
+        tolerance=auto_shutoff, x_kind='time', solve_label='pulse')
     wall_start = run_clock()
     try:
         while stop is None:
@@ -1664,6 +1691,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
             peak_energy = max(peak_energy, energy)
             energy_ratio = energy / peak_energy if peak_energy > 0.0 else 0.0
             elapsed = runner.t - t_start
+            iteration_record(iteration_stream, elapsed, energy_ratio)
             if elapsed >= source_end and energy_ratio <= auto_shutoff:
                 stop = 'decayed'
             elif elapsed >= max_duration * (1.0 - 1e-9):

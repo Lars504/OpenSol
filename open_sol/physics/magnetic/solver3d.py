@@ -91,7 +91,9 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self.picard = DampedIteration(
             DampingSettings(nonlinear_tolerance, nonlinear_max_iterations, nonlinear_relaxation,
                             anderson_depth=ANDERSON_DEPTH if nonlinear_method == 'anderson' else 0),
-            label=lambda: f"{self.type_label} '{self.name}' saturation")
+            label=lambda: f"{self.type_label} '{self.name}' saturation", physics=lambda: self.name,
+            task='finding the permeability that matches the field (iron saturating along its B-H curve)',
+            quantity='largest change of ln(permeability) between iterations')
         self._log_permeability_state = None   # loop state (warm start of the next loop); None = linear mu_dc
         self._saturation = None         # float64 J_s [T] of the saturating cells (k,), None = no J_s > 0
         self._bh_curves = []            # (window bool mask, saturation.BHCurve) per add_bh_curve, later wins

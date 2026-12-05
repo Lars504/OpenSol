@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..core.iteration_log import IterationStream, record as iteration_record
 from .analytic import split_key
 from .estimation import curve_model, fit_statistics, resolve_estimation, weighted_residuals
 from .expressions import evaluate_parameters
@@ -15,6 +16,10 @@ from .study import (LogEvent, Progress, StudyFailed, _build_and_run, _clamped_fr
                     run_clock, summed_runs)
 
 _STAGE = 'Parameter estimation'
+_ESTIMATION_STREAM = IterationStream(
+    'study/estimation', '', 'fitting the estimated parameters to the measured data',
+    'least-squares search (each point one full run of the study)',
+    'cost = half the sum of the squared weighted misfits', x_label='evaluation', solve_label='estimation')
 
 
 class _Stop(Exception):
@@ -176,6 +181,7 @@ class _Estimation:
         for name, value in zip(self.resolved.names, values):
             self.history['parameters'][name].append(float(value))
         self.emit(LogEvent('info', f'parameter estimation, evaluation {index}: cost {cost:.6g}'))
+        iteration_record(_ESTIMATION_STREAM, index, cost)
         if not math.isfinite(cost):
             return
         self.points[key] = {'key': key, 'cost': cost, 'residuals': residuals, 'evaluation': index,

@@ -22,6 +22,10 @@ Built-in protocol (the front end in static/ is written against it):
                          again in a later log event of that connection.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
                          status / alert (run_api), shutdown (windows_api).
+                         Iteration log (worker_pump, read through iterations_api's GET /api/iterations): iterations
+                         {run, version, current}, the worker's per-iteration solver values changed (at most every
+                         WorkerJobs ITERATIONS_PERIOD_S while a job records; the last change at once when the worker
+                         idles); run changes with every build / run job.
   GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors, startup_notices, instance (random per server process: a page that
@@ -98,7 +102,7 @@ from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api',
-              'model_view', 'flow_api', 'run_api', 'windows_api')
+              'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped

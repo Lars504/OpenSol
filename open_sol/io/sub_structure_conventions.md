@@ -20,5 +20,6 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
   slots `load_summary` names (whole slots of numeric records: `_NUMERIC_SUMMARY_TREES`; and result scalars / table
   cells, `_restore_nonfinite`), so those match live while digests keep the strings. A new non-finite numeric summary
-  slot is added to `load_summary`, else loaded runs differ from live ones. Export metadata (.npz / .csv '#' lines) is
-  Python JSON: NaN / Infinity tokens, read back by json.loads.
+  slot is added to `load_summary`, else loaded runs differ from live ones (iteration_history, the core.iteration_log
+  curves, is a `_NUMERIC_SUMMARY_TREES` slot: a diverged loop records inf / nan). Export metadata (.npz / .csv '#'
+  lines) is Python JSON: NaN / Infinity tokens, read back by json.loads.

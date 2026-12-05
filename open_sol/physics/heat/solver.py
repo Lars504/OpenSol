@@ -9,6 +9,7 @@ from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.cut_cells import locate_held_edges
 from ...core.fv_adjoint import DiffusionDesignMixin
 from ...core.fv_diffusion import DiffusionPhysicsBase, DiffusionSystem, host_copies, write_host_copies
+from ...core.iteration_log import IterationStream, active_log
 from ...core.kernels import twin
 from ...solvers.line_block import LineBlockSolver
 from ...solvers.sparse_direct import SparseDirectSolver
@@ -69,6 +70,14 @@ def check_radiating_temperature(name, coldest, radiating) -> None:
         raise RuntimeError(f"heat '{name}': the temperature on radiating {radiating} reached {coldest:.4g} K, but "
                            'radiation eps sigma (T^4 - T_amb^4) needs T > 0 K: a heat sink larger than conduction and '
                            'radiation can supply, or a transient time_step too long for the cooling')
+
+
+def radiation_stream(name) -> IterationStream:
+    """core.iteration_log stream of the steady radiation re-linearisations of heat physics `name`."""
+    return IterationStream(f'{name}/radiation', name, 'settling the radiated heat (it grows as T^4)',
+                           'Newton re-linearisation of the radiation, one heat solve each',
+                           'largest temperature change of a radiating cell / largest temperature',
+                           tolerance=RADIATION_TOLERANCE, solve_label='steady solve')
 
 
 def radiation_unconverged(name, iterations, radiating) -> str:
@@ -220,9 +229,12 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # re-solved until the radiating cells' T settles (the settled linearisation is not written: the system stays
         # the solved one, so heat_balance can judge it)
         iterations = RADIATION_MAX_ITERATIONS if (self._radiation and not transient) else 1
+        log = active_log() if iterations > 1 else None
         for iteration in range(iterations):
             if self._radiation:
                 change, coldest = self._linearise_radiation(keep_settled=iteration > 0)
+                if log is not None and iteration:
+                    log.add(radiation_stream(self.name), iteration, change)
                 settled = iteration > 0 and change <= RADIATION_TOLERANCE
                 if transient or settled:   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'cells')

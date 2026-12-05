@@ -76,6 +76,11 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
 - `worker_jobs.WorkerJobs` holds the worker job rules of both GUIs (a mixin without `__init__`: WorkerBridge is also a
   QObject); a front end only implements its `_emit_*` hooks and calls `_deliver_events` from its poll. A rule change
   goes there, never into one front end.
+  `_emit_iterations(run, version)` is a change notice of the worker's core.iteration_log (rate-limited there, the
+  last one once the worker idles): a front end reads `iteration_snapshot` only while its view is shown.
+- `results_iterations` turns that snapshot into the Iterations tab's plot groups (plain-words title with the method as
+  a side note, status and reading texts, legend names, series colours); the browser draws it (web sub file
+  "Iterations tab"), the Qt GUI has no view yet (WorkerBridge `iterations_changed` is there for one).
 - `mesh_store.ElementMeshStore` runs on one thread at a time (the document's: Qt GUI thread, the server under
   doc_lock); its `bridge` is WorkerBridge or WorkerPump (failure callbacks get a message or a TaskFailed: read
   `getattr(error, 'message', error)`). `canvas_texts.element_mesh_status` may start an automatic preview

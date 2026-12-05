@@ -93,6 +93,16 @@ Root rules: structure_conventions.md "Solver roles".
   and `lowest=True` draws the shift at 0 in its spectrum picture: a caller whose steps use other symbols passes
   them rather than mixing two notations in one solve.
 
+## Iteration log streams (core sub file "Iteration log")
+- `definition.py` creates set `iteration_owner = (physics, role)` on pcg, nedelec_krylov and block_eigen runtimes: the
+  stream key `'<physics>/<role>'` and the plot title come from it; a runtime made outside the registry (selftests,
+  profilers) records under its `label()`. Their streams are `nested=True` (listed after the loops that call them).
+- Recorded: every pcg path (each residual check; 'mixed' its float64-equivalent estimate), nedelec_krylov GMRES
+  (the per-iteration history it keeps anyway), block_eigen LOBPCG (the worst unconverged residual per iteration).
+  Not recorded: arpack_shift_invert (scipy ARPACK has no per-iteration callback), sparse_direct / cudss / host_direct
+  iterative refinement (core.time_profile hashes those files: an edit outdates every stored profile), line_block's
+  few refinement sweeps.
+
 ## pcg (`PCGSolver`)
 - `factorize` options after (operator, preconditioner, n_unknowns) exist only on PCGSolver (sparse_direct, banded and
   DiffusionDirectSolver factorize do not take them): a caller passes them only to a PCGSolver.

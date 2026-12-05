@@ -112,6 +112,20 @@ there and in `static/` together.
   `snapshot_label` (also one in flight). The views reply carries no per-snapshot lists (count and start only): it
   is refetched after every document edit.
 
+## Iterations tab (`iterations_api`, `static/iterations.js`)
+
+- A results.js tab plugin (`OS.resultsTab(id, {build, update, visible, shown})`, the id listed in results.js TABS;
+  `OS.resultsTabsChanged()` after its own data changed): results.js draws the tab bar, the plugin its page. A visible
+  plugin tab shows even without results (a failed run: its iterations say why) and is then selected.
+- The SSE `iterations` event is a change notice (WorkerJobs `_deliver_iterations`, at most every
+  ITERATIONS_PERIOD_S, the last one once the worker idles): the page reads GET /api/iterations only while the tab is
+  on screen, one request in flight; off screen only while it has nothing of this run to show. Every curve of a reply
+  is one packed float64 array (slices [offset, count]); a reply thins each curve to LIVE_POINTS.
+- Titles, readings, status lines, legend names and series colours are `app_state.results_iterations` (Qt-free, for a
+  later Qt view): never word or colour anything in iterations.js.
+- The log lives on the worker (`BackendWorker.iteration_log`, reset per build / run job; calls do not touch it);
+  `pump.iterations_current` is False after New / Open until the next job reports.
+
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
 - Every canvas rule is Python: evaluation and view rules (`app_state.canvas_model`), texts (`canvas_texts`: legend

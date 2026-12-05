@@ -289,7 +289,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self._n_superpositions = 0
         self.newton = DampedIteration(
             DampingSettings(nonlinear_tolerance, nonlinear_max_iterations, nonlinear_relaxation, NEWTON_MAX_STEP),
-            label=lambda: f"{self.spec.label} '{self.name}' nonlinear electrolyte")
+            label=lambda: f"{self.spec.label} '{self.name}' nonlinear electrolyte", physics=lambda: self.name,
+            method='damped Newton iteration', task='solving the nonlinear electrolyte (Poisson-Boltzmann) equation',
+            quantity='largest potential update (thermal voltages)')
         self._init_design()
 
         self.prepare(domain)

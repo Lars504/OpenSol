@@ -196,7 +196,10 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                                  'plane stress or axisymmetric at azimuthal order 0 only)')
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
                                                         max_iterations=int(nonlinear_max_iterations)),
-                                        lambda: f'{self._label()} geometrically nonlinear solve')
+                                        lambda: f'{self._label()} geometrically nonlinear solve',
+                                        physics=lambda: self.name, method='Newton iteration',
+                                        task='finding the large-deflection equilibrium (stiffness follows the shape)',
+                                        quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
         # tangent refactorised per Newton iteration or kept while the residual falls fast (modified Newton)
         self._tangent_policy = TangentPolicy(tangent_update)

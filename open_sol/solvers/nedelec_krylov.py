@@ -110,6 +110,8 @@ class NedelecKrylovSolver:
         self.shift = float(shift)
         self.backend = backend
         self.label = label if label is not None else (lambda: 'nedelec_krylov')
+        # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
+        self.iteration_owner = None
         resolved = coarse_back_end(coarse_back_end_choice, backend)
         self.coarse = SparseDirectSolver(back_end=resolved, label=lambda: f'{self.label()} (coarse degree-1 factor)',
                                          backend=backend,
@@ -301,10 +303,15 @@ class KrylovSolve:
         target = solver.tolerance * norm_rhs
         iterations = 0
         relative = 1.0
+        from ..core.iteration_log import active_log
+        log = active_log()
+        stream = self._iteration_stream() if log is not None else None
         while iterations < solver.max_iterations:
             residual = rhs - self.operator @ solution
             beta = float(xp.linalg.norm(residual))
             relative = beta / norm_rhs
+            if log is not None and iterations == 0:   # a restart's true residual would repeat its x: not logged
+                log.add(stream, 0, relative)
             if beta <= target:
                 return solution, iterations
             basis_size = min(solver.restart, solver.max_iterations - iterations)
@@ -350,6 +357,8 @@ class KrylovSolve:
                 used = j + 1
                 iterations += 1
                 self.history[-1].append(abs(projected[j + 1]) / norm_rhs)
+                if log is not None:
+                    log.add(stream, iterations, self.history[-1][-1])
                 if abs(projected[j + 1]) <= target or norm_v == 0.0:
                     break
             if used == 0:   # stagnation: the preconditioned residual direction adds nothing; the check below raises
@@ -363,6 +372,16 @@ class KrylovSolve:
                              f'{solver.tolerance:g} after {iterations} GMRES iterations (raise max_iterations or '
                              'restart, or use a sparse_direct linear solver)')
         return solution, iterations
+
+    def _iteration_stream(self):
+        """core.iteration_log stream of the GMRES solves (one solve per right-hand side column)."""
+        from ..core.iteration_log import IterationStream
+        solver = self.solver
+        physics, role = solver.iteration_owner if solver.iteration_owner is not None else (solver.label(), 'linear')
+        return IterationStream(f'{physics}/{role}', physics, 'solving the linear system A x = b (one per source)',
+                               'GMRES with a two-level (p-multigrid) preconditioner',
+                               'relative residual |b - A x| / |b| (GMRES estimate)', tolerance=solver.tolerance,
+                               nested=True)
 
     def solve_host_block(self, rhs) -> np.ndarray:
         """(n, k) complex128 solutions of the (n, k) host right-hand sides (one GMRES per column; the iterations per

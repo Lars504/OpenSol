@@ -3,7 +3,7 @@
    through /array/<id>. This file only lays out the controls, draws (field map, OSPlot curves, the far-field polar
    plot) and keeps the choices. Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
    Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
-   Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView: plot / unit / series choice, Export
+   Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView: plot / unit / series choice, Export
    curve data, Compare data, Export plot, the settings box OSPlot.createControls over the shared 'curve_plot_style').
    OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view, gui
    ResultsPanel._on_canvas_cut_requested) and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
@@ -164,7 +164,8 @@
   const TABS = [['field', 'Field'], ['probes', 'Probes'], ['spectra', 'Spectra'], ['far_field', 'Far field'],
                 ['dft', 'DFT'], ['xy', 'Curves & tables'], ['derived_values', 'Derived values'],
                 ['derived_curves', 'Derived curves'], ['sweep', 'Sweep'], ['sectors', 'Parity sectors'],
-                ['convergence', 'Convergence'], ['estimation', 'Estimation'], ['profile', 'Line profile']];
+                ['convergence', 'Convergence'], ['estimation', 'Estimation'], ['iterations', 'Iterations'],
+                ['profile', 'Line profile']];
   const ALWAYS_SHOWN = new Set(['field', 'profile']);
   const views = [];   // every PlotView (redrawn when shown / when the results change)
 
@@ -476,6 +477,7 @@
     buildConvergence(R.pages.convergence);
     buildEstimation(R.pages.estimation);
     buildProfile(R.pages.profile);
+    for (const [id, plugin] of Object.entries(plugins)) plugin.build(R.pages[id]);
   }
 
   function selectTab(id) {
@@ -486,6 +488,7 @@
     }
     for (const view of views) if (view.dirty && view.visible()) view.refresh();
     if (id === 'far_field') drawPolar();
+    if (plugins[id]) plugins[id].shown();
   }
 
   async function loadViews(first, newResults) {   // newResults: a run / build event (the field is shown again)
@@ -504,16 +507,13 @@
     R.progress.hidden = !v.progress;
     R.level.textContent = v.level_label;
     R.level.hidden = !v.level_label;
-    const none = !v.available && !v.busy;   // the Field / Line profile pages have nothing to choose from either
-    R.empty.hidden = !none;
-    R.bar.hidden = R.body.hidden = R.msg.hidden = none;
+    for (const plugin of Object.values(plugins)) plugin.update(v);
+    showTabs();
     const why = (v.message || '').replace(/^No results yet:\s*/, '');   // the heading already says it
     R.empty.querySelector('p').textContent = why ? why[0].toUpperCase() + why.slice(1)
       : 'Run the study to see fields, curves and derived values here.';
     // an edit reload keeps the last export / error message; failed results replace the report, in red
     if (first || newResults) setMessage(v.message, v.message_error);
-    for (const [id] of TABS) R.tabs[id].hidden = !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
-    if (R.tabs[R.tab].hidden) R.tab = 'field';
     fillField(newResults);
     fillLists();
     fillStudyTabs(v);
@@ -1576,6 +1576,40 @@
     fillSelect(D.key, keys.dft.map((k) => [k, k]), D.key.value);
     fillDft();
     fillSelect(X.key, keys.xy.map((k) => [k, k]), X.key.value);
+  }
+
+  /* =========================================================================================== tab plugins */
+  /* A tab another script fills (iterations.js), its id listed in TABS: OS.resultsTab(id, {build(page): once, with
+     the other tabs; update(views): every /api/results load (the plugin may fetch); visible() -> bool from its own
+     data; shown(): its tab was selected}). The plugin calls OS.resultsTabsChanged() when visible() may have changed.
+     A visible plugin tab also shows without results (a failed run: its iterations tell why; it is then selected). */
+  const plugins = {};
+  OS.resultsTab = (id, plugin) => {
+    if (!TABS.some(([tab]) => tab === id)) throw new Error(`results tab plugin '${id}': not in TABS`);
+    if (plugins[id]) throw new Error(`results tab plugin '${id}' registered twice`);
+    for (const key of ['build', 'update', 'visible', 'shown']) {
+      if (typeof plugin[key] !== 'function') throw new Error(`results tab plugin '${id}' misses ${key}()`);
+    }
+    plugins[id] = plugin;
+    if (built) plugin.build(R.pages[id]);
+    if (R.views) { plugin.update(R.views); OS.resultsTabsChanged(); }
+  };
+  OS.resultsTabsChanged = () => { if (R.views && showTabs() && built) selectTab(R.tab); };
+
+  function showTabs() {   // the empty state, the tab bar and the tab choice of R.views and the plugins
+    const v = R.views;
+    const pluginShown = Object.keys(plugins).find((id) => plugins[id].visible());
+    // the Field / Line profile pages have nothing to choose from either
+    const none = !v.available && !v.busy && !pluginShown;
+    R.empty.hidden = !none;
+    R.bar.hidden = R.body.hidden = R.msg.hidden = none;
+    for (const [id] of TABS) {
+      R.tabs[id].hidden = plugins[id] ? !plugins[id].visible()
+        : !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
+    }
+    const was = R.tab;
+    R.tab = !v.available && !v.busy && pluginShown ? pluginShown : (R.tabs[R.tab].hidden ? 'field' : R.tab);
+    return R.tab !== was;   // the caller selects it (loadViews does at its end)
   }
 
   /* ================================================================================================ events */

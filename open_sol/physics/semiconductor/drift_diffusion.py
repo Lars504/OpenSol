@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
+from ...core.iteration_log import IterationStream, active_log
 from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
@@ -48,6 +49,13 @@ _COUPLED_LAYOUT = (
     # recombination of both continuity rows; the potential diagonal (explicit zero) keeps every row's diagonal
     (_SITE, 1, _SITE, 1), (_SITE, 1, _SITE, 2), (_SITE, 2, _SITE, 1), (_SITE, 2, _SITE, 2), (_SITE, 0, _SITE, 0),
 )
+
+
+# iteration log streams: (task, solve label) per kind
+_ITERATION_TASKS = {
+    'newton': ('solving the coupled potential and carrier equations at each applied bias', 'bias step'),
+    'equilibrium': ('finding the equilibrium potential (no applied voltage)', 'solve'),
+}
 
 
 class ContinuationFailed(Exception):
@@ -118,6 +126,8 @@ class DriftDiffusionCore:
         self.max_bias_step = float(max_bias_step)
         self.contact_names, self.contact_voltages = [], []
         self.gate_names, self.gate_voltages, self.gate_offsets = [], [], []
+        self.iteration_physics = None   # () -> physics name of the iteration log streams (None: the label)
+        self._iteration_streams = {}    # (stream kind, physics name) -> IterationStream
         self.newton_iterations = 0
         self.continuation_steps = 0
         self.cold_starts = 0
@@ -255,6 +265,19 @@ class DriftDiffusionCore:
             targets[gates, 0] = (voltages[n_contacts:][gate_index] - offsets[gate_index]) / self.vt
         return targets
 
+    def _iteration_stream(self, kind):
+        """core.iteration_log stream of the coupled Newton solves ('newton') or the equilibrium Poisson
+        ('equilibrium')."""
+        physics = (self.iteration_physics or self.label)()
+        stream = self._iteration_streams.get((kind, physics))
+        if stream is None:
+            task, solve_label = _ITERATION_TASKS[kind]
+            stream = self._iteration_streams[kind, physics] = IterationStream(
+                f'{physics}/{kind}', physics, task, 'Newton iteration (chord steps near convergence)',
+                'largest Newton update |du| (thermal voltages) or |dn| / n (relative carrier change)',
+                tolerance=self.tolerance, solve_label=solve_label)
+        return stream
+
     def _continue(self, state, start_voltages, start_generation, end_voltages, end_generation):
         """Newton along voltages / generation = start + s (end - start), s from 0 (state converged there) to 1; the
         step is at most max_bias_step in every applied voltage, halved on failure (ContinuationFailed below 1/64).
@@ -317,7 +340,9 @@ class DriftDiffusionCore:
         u = np.where(pinned, targets, self.u_equilibrium)
         n_intrinsic = self.n_intrinsic / self.scale   # 0 off the semiconductor
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
-        for _ in range(self.max_newton_iterations):
+        log = active_log()
+        stream = self._iteration_stream('equilibrium') if log is not None else None
+        for iteration in range(1, self.max_newton_iterations + 1):
             delta, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
                 residual, _ = self._poisson_system(u, n_intrinsic, jacobian=False)
@@ -331,6 +356,8 @@ class DriftDiffusionCore:
                 delta, chord = self._linear_solve(values, _POISSON_LAYOUT, pinned, -residual, 1)
             finite = bool(np.all(np.isfinite(delta)))
             error = float(np.max(np.abs(np.where(pinned, 0.0, delta)))) if finite else math.inf
+            if log is not None:
+                log.add(stream, iteration, error)
             if chord_step:
                 if error > last_error:   # the frozen Jacobian no longer contracts: drop the update, factorise again
                     chord = None
@@ -391,7 +418,9 @@ class DriftDiffusionCore:
         state = state.copy()
         state[pinned] = targets[pinned]
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
-        for _ in range(self.max_newton_iterations if max_iterations is None else max_iterations):
+        log = active_log()
+        stream = self._iteration_stream('newton') if log is not None else None
+        for iteration in range(1, (self.max_newton_iterations if max_iterations is None else max_iterations) + 1):
             delta, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
                 residual, _ = self._coupled_system(state, generation, jacobian=False)
@@ -422,6 +451,8 @@ class DriftDiffusionCore:
             reference = carriers + error_floor
             error = max(float(np.max(np.abs(delta[:, 0]))),
                         float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
+            if log is not None:
+                log.add(stream, iteration, error)
             if chord_step:
                 if error > last_error:   # the frozen Jacobian no longer contracts: drop the update, factorise again
                     chord = None

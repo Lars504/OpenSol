@@ -1062,6 +1062,14 @@ _RESULTS_NOTES = (
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
         'curve over the final results (a sweep: its last value).',
+        'iteration_history [stream] (core.iteration_log, also the GUIs\' live Iterations tab): one record per '
+        'recorded iterative loop of the run (CG / GMRES / LOBPCG residuals per solver role, nonlinear updates, the '
+        'coupled fixed point, feedback rounds, harmonic pulse decay, optimization objective, estimation cost; not '
+        'ARPACK or direct solves) = {key, physics ("" = the study), task, method, quantity, tolerance (null: none), '
+        'log_y, x_kind iteration | step | time, x_label, solve_label, version, solves (solves of the loop in the '
+        'run), current {solve, x, y} (the last solve\'s curve), previous {solve, x, y} or null, per_solve {solve, '
+        'last_x, final} (one row per solve)}, each curve thinned to at most 400 points (first and last kept); [] '
+        'when no iterative loop ran; absent when the study did not finish (the GUI tab still shows that run).',
         'fixed_point {converged, iterations, relative_change, tolerance} of the coupled stationary loop (stationary; '
         'frequency_domain: the background solve, a coupled wavelength scan: over all wavelengths), or null (time_dependent, or no physics loop: a single pass). A run '
         'that did not converge keeps status completed (partial for a sweep with failed values) and says so in '

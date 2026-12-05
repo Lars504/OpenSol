@@ -32,6 +32,7 @@ class WorkerBridge(QtCore.QObject, WorkerJobs):
     task_failed = QtCore.Signal(str)          # failure of a call() without on_error (message + traceback)
     device_info = QtCore.Signal(object)       # DeviceInfo, once at worker start-up
     memory_status = QtCore.Signal(object)     # MemoryStatus, after every job and about 1 Hz during a study
+    iterations_changed = QtCore.Signal(object, object)   # run, version of the worker's iteration log (no Qt view yet)
 
     def __init__(self, worker=None):
         QtCore.QObject.__init__(self)
@@ -116,6 +117,9 @@ class WorkerBridge(QtCore.QObject, WorkerJobs):
 
     def _emit_device(self, event):
         self.device_info.emit(event)
+
+    def _emit_iterations(self, run, version):
+        self.iterations_changed.emit(run, version)
 
     def _emit_task_failed(self, event):
         self.task_failed.emit(f'{event.message}\n{event.traceback}' if event.traceback else event.message)

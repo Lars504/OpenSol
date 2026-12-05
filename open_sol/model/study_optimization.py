@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.iteration_log import IterationStream, record as iteration_record
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
@@ -109,6 +110,10 @@ class _DesignProblem:
         self.last = None              # (densities, J, dJ/d densities) of the state the solvers hold
         self.snapshot_current = False   # the last snapshot shows the state the solvers hold
         self.wall_start = run_clock()
+        self.iteration_stream = IterationStream(
+            'study/optimization', ', '.join(solvers), 'improving the design (the material in the design regions)',
+            'L-BFGS-B on the adjoint gradient', f'objective J{self.unit_text}, higher is better', log_y=False,
+            solve_label='optimization')
 
     @property
     def n_cells(self):
@@ -219,6 +224,7 @@ class _DesignProblem:
         """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme)."""
         for region in self.regions:
             region.record(self.iteration, objective)
+        iteration_record(self.iteration_stream, self.iteration, objective)
         self.recorder.record(label=f'iteration {self.iteration}: J = {objective:.6g}{self.unit_text}')
         self.snapshot_current = not self.recorder.full
         self.emit(LogEvent('info', f'optimization iteration {self.iteration}: J = {objective:.6g}{self.unit_text}'

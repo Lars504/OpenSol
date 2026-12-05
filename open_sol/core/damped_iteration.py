@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .backend import array_module_of
+from .iteration_log import IterationStream, active_log
 
 _LSTSQ_RCOND = 1e-10   # Anderson least squares (normal equations): eigenvalues below this x the largest are dropped
 _GRAM_ROUNDOFF_EPS = 100.0   # x the state dtype's eps: the normal-equation rcond floor above the Gram's own roundoff
@@ -109,11 +110,19 @@ class DampedIteration:
     halves while the change grows and recovers after it shrinks (anderson_depth > 0: Anderson-mixed steps instead);
     keeps the convergence record and work counters."""
 
-    def __init__(self, settings: DampingSettings, label):
+    def __init__(self, settings: DampingSettings, label, physics=None, task='solving a nonlinear equation',
+                 method=None, quantity='largest update |proposal - state| / scale'):
+        """physics (() -> physics name, None: the label), task, method (None: from the settings) and quantity: the
+        iteration log stream's texts (core.iteration_log), for the user."""
         if not callable(label):
             raise TypeError(f"label must be a zero-argument callable, got {type(label).__name__}")
         self.settings = settings
         self.label = label
+        if method is None:
+            method = ('fixed-point iteration with Anderson mixing' if settings.anderson_depth
+                      else 'damped fixed-point iteration')
+        self._iteration_texts = (physics or label, task, method, quantity)
+        self._iteration_streams = {}   # physics name -> IterationStream
         self.n_runs = 0
         self.total_iterations = 0
         self.n_unconverged = 0
@@ -129,12 +138,16 @@ class DampedIteration:
         relaxation = settings.relaxation
         previous_change = math.inf
         mixer = AndersonHistory(settings.anderson_depth) if settings.anderson_depth else None
+        log = active_log()
+        stream = self._iteration_stream() if log is not None else None
         self.n_runs += 1
         self.last_converged = False
         for iteration in range(1, int(settings.max_iterations) + 1):
             proposal = propose(state)
             update = proposal - state
             change = float(abs(update / scale).max())   # the one host sync per iteration
+            if log is not None:
+                log.add(stream, iteration, change)
             self.total_iterations += 1
             self.last_iterations = iteration
             self.last_change = change
@@ -166,6 +179,16 @@ class DampedIteration:
                              f"iterations (last change {self.last_change:.2e} of tolerance {settings.tolerance:.1e}); "
                              'the damped state is kept')
         return False
+
+    def _iteration_stream(self):
+        physics, task, method, quantity = self._iteration_texts
+        name = physics()
+        stream = self._iteration_streams.get(name)
+        if stream is None:
+            stream = self._iteration_streams[name] = IterationStream(
+                f'{name}/nonlinear', name, task, method, quantity, tolerance=self.settings.tolerance,
+                solve_label='nonlinear solve')
+        return stream
 
     def work_counters(self) -> dict:
         """Cumulative, machine-independent loop work (study summary 'solvers' physics counters)."""

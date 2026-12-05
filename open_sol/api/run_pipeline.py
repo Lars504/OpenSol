@@ -37,7 +37,7 @@ _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session' 
 # also written as convergence.json; estimation: StudySpec.estimation)
 _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
                        'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
-                       'wavelength_sweep')
+                       'wavelength_sweep', 'iteration_history')
 
 
 class RunError(Exception):

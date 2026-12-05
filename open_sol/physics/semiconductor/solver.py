@@ -121,6 +121,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                            label=lambda: f"drift_diffusion '{self.name}'", tolerance=tolerance,
                                            max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
                                            axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
+        self.system.iteration_physics = lambda: self.name
         self._pml_copies = [pair for name in SOLVED_FIELDS
                             for pair in edge_extension_views(self.fields[name], (x_start, x_stop), (y_start, y_stop))]
         self._dirty = True

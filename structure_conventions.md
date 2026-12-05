@@ -248,6 +248,10 @@ first bring the background physics (those without the study's hook) to a station
   check above its failure threshold fails the run. A solver with a cheap balance of its own (power, heat, charge)
   implements `solver_hooks.ConservationSolver`; a change to an operator, source or loss of a checked solver keeps
   its identity exact (physics sub files), else every run of it warns.
+- Iteration log (core sub file "Iteration log"): a new iterative loop (linear, eigen, nonlinear, fixed point,
+  optimization) records its convergence value per iteration in `core.iteration_log` (GUI Iterations tab, summary.json
+  iteration_history) from values it already reads on the host, never through a sync of its own; `active_log()` is
+  fetched once per solve (None = nothing records).
 - Work counters: a new quasi-static solver adds `work_counters()` (not on the ABC; summary.json `solvers`, model sub
   file "Timing") with cumulative, machine-independent counts (iterations, factorisations) besides any seconds, on its
   role runtime when the solve is a solver role, else on the physics (never both).
@@ -519,9 +523,10 @@ first bring the background physics (those without the study's hook) to a station
   sweeps, line elements, prestress, self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
-  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`;
+  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic).
-- `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
+- `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
+  streams (recorded / not recorded runtimes), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
@@ -570,7 +575,8 @@ first bring the background physics (those without the study's hook) to a station
   estimation, run-time estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
-  spec and caches, signal order, node paths, node tables, shared front-end logic, model tree and its menus, solve
+  spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
+  groups, model tree and its menus, solve
   flow teaching (MathML subset and Chromium quirks, diagram contract, reading path, running stages).
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

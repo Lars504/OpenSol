@@ -66,6 +66,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
                                               tolerance=tolerance, max_newton_iterations=max_iterations,
                                               max_bias_step=max_bias_step, axisymmetric=self.axisymmetric,
                                               linear_solver=self.linear_solver)
+        self.system.iteration_physics = lambda: self.name
         self.full = lagrange_dofs(mesh, 1, geometry_order=1)          # nodal fields (the P1 nodes)
         self.element_map = lagrange_dofs(mesh, 0, geometry_order=1)   # per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
