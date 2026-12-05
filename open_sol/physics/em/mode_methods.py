@@ -30,11 +30,11 @@ MODE_SYMBOLS = (
     (r'\varepsilon, \mu', 'relative permittivity and permeability of the cross-section (complex with loss and in the '
                           'absorbing layers)'),
     (r'j', 'imaginary unit; the fields vary as e^(j omega t)'))
-_MODE_MATRIX = (r'A \mathbf{h} &= \beta^{2} B \mathbf{h}, \qquad \mathbf{h} = \eta_{0} \left( H_{x}, H_{y} \right), '
+MODE_MATRIX = (r'A \mathbf{h} &= \beta^{2} B \mathbf{h}, \qquad \mathbf{h} = \eta_{0} \left( H_{x}, H_{y} \right), '
                 r'\qquad B = \mathrm{diag}\left( \varepsilon_{yy}^{-1}, \varepsilon_{xx}^{-1} \right) \\ A_{xx} &= '
                 r'k_{0}^{2} \mu_{xx} + D_{y}^{h} \varepsilon_{zz}^{-1} D_{y}^{e} + \varepsilon_{yy}^{-1} D_{x}^{e} '
                 r'\mu_{zz}^{-1} D_{x}^{h} \mu_{xx} \quad \text{(three more blocks alike)}')
-_MODE_MATRIX_SYMBOLS = (
+MODE_MATRIX_SYMBOLS = (
     (r'\mathbf{h}', 'H_x and H_y on the cell faces: two unknowns per cell'),
     (r'D^{h}, D^{e}', 'differences between neighbouring cells, forward and backward'),
     (r'\eta_{0}', 'impedance of vacuum, 377 Ohm (keeps E and H numbers alike)'))
@@ -47,12 +47,12 @@ _FEM_MODE_MATRIX_SYMBOLS = (
     (r'S, T, K, M, G', 'integrals over the triangles of the curl, of the materials and of the gradients of the '
                        'element functions'),
     (r'\nu', '1 / mu'))
-_MODE_ITERATION = {False: (r'\left( A - \sigma B \right)^{-1} B \, \mathbf{h} &= \theta \, \mathbf{h}, \qquad '
+MODE_ITERATION = {False: (r'\left( A - \sigma B \right)^{-1} B \, \mathbf{h} &= \theta \, \mathbf{h}, \qquad '
                            r'\theta = \frac{1}{\beta^{2} - \sigma}, \qquad \sigma = '
                            r'\left( k_{0} n_{\mathrm{guess}} \right)^{2}'),
                    True: (r'\left( A + \sigma B \right)^{-1} B \, \mathbf{x} &= \theta \, \mathbf{x}, \qquad \beta^{2} '
                           r'= \sigma - \frac{1}{\theta}, \qquad \sigma = \left( k_{0} n_{\mathrm{guess}} \right)^{2}')}
-_MODE_ITERATION_SYMBOLS = (
+MODE_ITERATION_SYMBOLS = (
     (r'\sigma', 'the shift: beta^2 of the guess, the highest index of the materials unless set'),
     (r'\theta', 'what the iteration sees: largest for the modes with beta^2 nearest the shift'))
 _GROUP_EQUATION = (r'n_{g} &= c_{0} \frac{d \beta}{d \omega} \approx c_{0} \frac{\beta(\omega_{+}) - \beta(\omega_{-})}'
@@ -133,8 +133,8 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
         f'neighbours: one large, mostly empty matrix (about {row_entries} entries per row), filled with the material '
         f'values at {wavelength}.' + repeated_text(wavelengths, 'It is built anew'),
         creates=_held(assembled, 'select'), work=tuple(assembly_work),
-        equation=_FEM_MODE_MATRIX if triangles else _MODE_MATRIX,
-        symbols=_FEM_MODE_MATRIX_SYMBOLS if triangles else _MODE_MATRIX_SYMBOLS)
+        equation=_FEM_MODE_MATRIX if triangles else MODE_MATRIX,
+        symbols=_FEM_MODE_MATRIX_SYMBOLS if triangles else MODE_MATRIX_SYMBOLS)
     target = ('the highest refractive index of the materials' if n_eff_guess is None
               else f'the effective index guess {float(n_eff_guess):.6g}')
     factorise, iterate = shift_invert_steps(
@@ -144,7 +144,7 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
         applied=applied, basis=(basis,), until='select')
     iterate = replace(iterate, title=iterate.title.replace('the eigenvalues', 'the modes'),
                       terms=('shift_invert',) + iterate.terms)
-    iterate = with_teaching(iterate, equation=_MODE_ITERATION[bool(triangles)], symbols=_MODE_ITERATION_SYMBOLS,
+    iterate = with_teaching(iterate, equation=MODE_ITERATION[bool(triangles)], symbols=MODE_ITERATION_SYMBOLS,
                             diagram='eigen_spectrum')
     if not triangles and len(wavelengths) > 1:   # ModePhysics._solve_once: the last solve's modes start the next
         iterate = replace(iterate, text=iterate.text.replace(

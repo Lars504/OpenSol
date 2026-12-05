@@ -5,7 +5,9 @@ from dataclasses import replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...solvers.solve_steps import shift_invert_steps
-from ..em.mode_methods import repeated_text, wavelength_text
+from ..em.mode_methods import (MODE_ITERATION, MODE_ITERATION_SYMBOLS, MODE_MATRIX, MODE_MATRIX_SYMBOLS,
+                               repeated_text, wavelength_text)
+from ..em.solve_methods_fdfd import with_teaching
 
 # run-time item labels of definition.shared_time_estimate / adjoint_time_estimate
 EME_SOLVES_ITEM = 'EME solves (sections search, field reconstruction)'
@@ -17,6 +19,42 @@ LENGTH_SWEEP_ITEM = 'length-sweep re-cascades'
 LENGTH_SWEEP_LINKS_ITEM = 'length-sweep periodic links'
 PERIODIC_LINK_ITEM = 'periodic link and Bloch modes'
 ADJOINT_GRADIENTS_ITEM = 'cascade adjoint gradients'
+
+# ---- teaching fields (TeX subset: core.solve_method module docstring); mode_sets, interfaces, cascade, adjoint headers
+_EXPANSION = (r'\mathbf{E}(x, y, s) &= \sum_{n} \left( a_{n} e^{-j \beta_{n} (s - s_{0})} + b_{n} e^{j \beta_{n} (s - '
+              r's_{1})} \right) \mathbf{e}_{n}(x, y) \quad \text{in each section}')
+_EXPANSION_SYMBOLS = (
+    (r's', 'distance along the propagation axis; the section runs from s_0 to s_1'),
+    (r'\mathbf{e}_{n}, \beta_{n}', 'mode n of the section: its field across the guide and its propagation constant'),
+    (r'a_{n}, b_{n}', 'amplitudes of the forward and backward travelling copies of mode n: the unknowns'))
+_LINE_MODES = (r'c \frac{d}{dx} \left( w \frac{du}{dx} \right) + k_{0}^{2} q \, u &= \beta^{2} u \qquad '
+               r'c = \mu_{r}, \; '
+               r'w = \frac{1}{\mu_{r}}, \; q = \varepsilon \mu_{r} \quad \text{(for E}_{z}\text{)}')
+_LINE_MODES_SYMBOLS = (
+    (r'u', 'E_z (or H_z) on the line of cells across the section'),
+    (r'c, w, q', 'material weights; for H_z: c = epsilon along the line, w = 1 / epsilon across it, q = epsilon mu_r'),
+    (r'\beta^{2}', 'all eigenvalues of the small matrix of the line, found at once: guided, radiating and absorbing-'
+                   'layer modes'))
+_SECTION_SPLIT = r'\varepsilon(x, y, s) &= \varepsilon(x, y) \quad \text{within a section (from slice to slice)}'
+_SECTION_SYMBOLS = ((r'\varepsilon(x, y, s)', 'permittivity of the device; s runs along the propagation axis, a '
+                                               'section is a run of slices with the same cross-section'),)
+_INTERFACE = (r'P_{mn} &= \sum e_{A, m} h_{B, n} \, w, \qquad G = P P^{T} \\ R &= \left( I + G \right)^{-1} \left( I - '
+              r'G \right), \qquad T = P^{T} \left( I + R \right) \\ S_{11} &= A_{11} + A_{12} \left( I - B_{11} A_{22} '
+              r'\right)^{-1} B_{11} A_{21}, \qquad S_{21} = B_{21} \left( I - A_{22} B_{11} \right)^{-1} A_{21} \\ '
+              r'\Phi &= \mathrm{diag}\left( e^{-j \beta_{n} L} \right) \quad \text{(a section of length L)}')
+_INTERFACE_SYMBOLS = (
+    (r'P', 'overlap of the modes left (A) and right (B) of an interface, without complex conjugation'),
+    (r'R, T', 'reflection and transmission matrices of the interface: one row and column per mode'),
+    (r'A, B, S', 'two scattering matrices joined end to end (S_ij: from port j to port i), and the result'),
+    (r'\Phi', 'propagation through a section: each mode only changes its phase (and decays when lossy)'))
+_RECONSTRUCT = (r'\mathbf{E}(x, y, s) &= \sum_{n} \left( a_{n} e^{-j \beta_{n} (s - s_{0})} + b_{n} e^{j \beta_{n} '
+                r'(s - s_{1})} \right) \mathbf{e}_{n}(x, y)')
+_EME_ADJOINT = (r'\frac{dF}{d \varepsilon_{c}} &= 2 \, \mathrm{Re} \left( -\frac{j \omega \varepsilon_{0}}{2} w \int '
+                r'\Lambda \, u \, ds \right) \quad \text{(for E}_{z}\text{)}')
+_EME_ADJOINT_SYMBOLS = (
+    (r'F', 'the objective: a weighted sum of port power fractions'),
+    (r'\Lambda', 'the adjoint field: the same cascade driven at the ports by how F depends on each output'),
+    (r'u, w', 'the forward field E_z in cell c and the width of the cell; the integral runs along the cell row'))
 
 
 def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cache_bytes, stack=(), modes_cache,
@@ -34,21 +72,23 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
         f'The window is {slices} cell slices long along {axis}. Neighbouring slices whose materials match the first '
         'slice of a section join it, so only the distinct sections are solved.' + (repeats or repeated_text(
             wavelengths)),
-        creates=tuple(stack), work=(EME_SOLVES_ITEM,))
+        creates=tuple(stack), work=(EME_SOLVES_ITEM,), equation=_SECTION_SPLIT, symbols=_SECTION_SYMBOLS,
+        diagram=f'eme_sections:modes={int(n_modes)}')
     steps = [sections]
     if mode_solve is None:
         steps.append(MethodStep(
             'modes', 'Find the modes of each section',
             f'For every new section, {section_text} is solved for its {n_modes} modes at {wavelength_text(wavelengths)}'
             f', the radiating ones included. Solved sections are kept for reuse ({cache}).',
-            creates=tuple(modes_cache), work=(SECTION_MODES_ITEM,)))
+            creates=tuple(modes_cache), work=(SECTION_MODES_ITEM,), equation=_LINE_MODES,
+            symbols=_LINE_MODES_SYMBOLS, diagram=f'mode_profile:modes={int(n_modes)}'))
     else:
         steps.append(MethodStep(
             'assemble', 'Turn each section into one matrix',
             f"For every new section, Maxwell's equations on {section_text} ({int(mode_solve['unknowns']):,} unknowns) "
             f'give one large, mostly empty matrix (about 9 entries per row) at {wavelength_text(wavelengths)}.',
             creates=tuple(HeldObject(label, until='iterate') for label in mode_solve['operators']),
-            work=(SECTION_MODES_ITEM,)))
+            work=(SECTION_MODES_ITEM,), equation=MODE_MATRIX, symbols=MODE_MATRIX_SYMBOLS))
         factorise, iterate = shift_invert_steps(
             'eigen', mode_solve['factorization'], unknowns=mode_solve['unknowns'], symmetric=False,
             wanted=f'the {n_modes} modes with the highest effective index, the radiating ones included',
@@ -64,6 +104,8 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
                           + f' The modes are kept for reuse ({cache}).',
                           terms=('shift_invert',) + iterate.terms,
                           creates=iterate.creates + tuple(HeldObject(label) for label in modes_cache))
+        iterate = with_teaching(iterate, equation=MODE_ITERATION[False], symbols=MODE_ITERATION_SYMBOLS,
+                                diagram='eigen_spectrum')
         steps += [factorise, iterate]
     steps.append(MethodStep(
         'cascade', 'Match and chain the sections (Redheffer star products)',
@@ -72,20 +114,24 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
         'results.',
         terms=('scattering_matrix', 'star_product'), creates=tuple(cascade),
         work=(INTERFACES_ITEM, SECTION_CASCADE_ITEM),
-        also_work=(LENGTH_SWEEP_ITEM, LENGTH_SWEEP_LINKS_ITEM, PERIODIC_LINK_ITEM)))
+        also_work=(LENGTH_SWEEP_ITEM, LENGTH_SWEEP_LINKS_ITEM, PERIODIC_LINK_ITEM), equation=_INTERFACE,
+        symbols=_INTERFACE_SYMBOLS, diagram=f'eme_sections:modes={int(n_modes)}'))
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         'From the amplitudes the field of every section is rebuilt on its cells, with the absorbed power: the result '
         'you plot. Sections no longer in memory are solved again for this.',
-        creates=tuple(fields), also_work=(FIELD_RESOLVES_ITEM,)))
+        creates=tuple(fields), also_work=(FIELD_RESOLVES_ITEM,), equation=_RECONSTRUCT,
+        symbols=_EXPANSION_SYMBOLS))
     if adjoint:
         steps.append(MethodStep(
             'adjoint', 'Sensitivity to the permittivity (adjoint)',
             'The objective is run backwards through the same chain of sections: how it changes with the permittivity '
             'of every cell, without new mode solves.',
-            terms=('adjoint',), creates=tuple(adjoint), also_work=(ADJOINT_GRADIENTS_ITEM,)))
+            terms=('adjoint',), creates=tuple(adjoint), also_work=(ADJOINT_GRADIENTS_ITEM,),
+            equation=_EME_ADJOINT, symbols=_EME_ADJOINT_SYMBOLS))
     across = (f'{int(line_cells)} cells across' if mode_solve is None
               else f"{int(mode_solve['unknowns']) // 2:,} cells across")
     set_up = (f'The window is cut along {axis} into {slices} slices of {across}; the field in each section is a sum of '
               f'its {n_modes} modes. Nothing is solved yet: the study finds the sections and their modes.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, equation=_EXPANSION, symbols=_EXPANSION_SYMBOLS,
+                       diagram=f'eme_sections:modes={int(n_modes)}')
