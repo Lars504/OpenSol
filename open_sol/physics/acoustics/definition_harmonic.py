@@ -842,6 +842,31 @@ def _enabled(context, *types) -> int:
                                               for feature in physics_spec.features)
 
 
+# ---- teaching fields of _sweep_method (TeX subset: core.solve_method module docstring); solver_harmonic_fem and
+# fem.harmonic headers
+_HELMHOLTZ = (r'-\nabla \cdot \left( \frac{1}{\rho} \nabla p \right) - \frac{\omega^{2}}{\rho c^{2}} p &= j \omega q, '
+              r'\qquad \mathbf{v} = \frac{j}{\omega \rho} \nabla p')
+_HELMHOLTZ_SYMBOLS = (
+    (r'p', 'complex sound pressure amplitude [Pa]: the unknown; the pressure varies as Re(p e^(j omega t))'),
+    (r'\rho, c', 'density [kg/m^3] and speed of sound [m/s] of the fluid'),
+    (r'q', 'volume source rate [1/s] (point sources)'),
+    (r'\mathbf{v}', 'particle velocity [m/s]'),
+    (r'\omega', 'angular frequency [rad/s]'))
+_PRESSURE_MATRICES = (r'K_{ij} &= \int \frac{1}{\rho} \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA, \qquad '
+                      r'M_{ij} = \int \frac{\varphi_{i} \varphi_{j}}{\rho c^{2}} \, dA, \qquad C_{ij} = \oint '
+                      r'\frac{\varphi_{i} \varphi_{j}}{Z} \, ds')
+_PRESSURE_MATRICES_SYMBOLS = (
+    (r'\varphi_{i}', 'element function of unknown i: 1 at its node, 0 at the others, a polynomial on each element'),
+    (r'K, M', 'stiffness and mass matrix; in the absorbing layers the coordinates are stretched by a complex factor'),
+    (r'C, Z', 'damping of the impedance walls and their impedance [Pa s/m] (none without such a wall)'))
+_PRESSURE_SYSTEM = r'\left( K + j \omega C - \omega^{2} M \right) \mathbf{p} &= \mathbf{f}(\omega)'
+_PRESSURE_SYSTEM_SYMBOLS = (
+    (r'\mathbf{p}', 'the pressure at every node (and edge midpoint when quadratic)'),
+    (r'\mathbf{f}(\omega)', 'sources, wall motions and the incoming wave at this frequency'))
+_VELOCITY = r'\mathbf{v} &= \frac{j}{\omega \rho} \nabla p'
+_VELOCITY_SYMBOLS = ((r'\mathbf{v}', 'particle velocity, from the pressure gradient of each element'),)
+
+
 def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> SolveMethod:
     """SolveMethod of the frequency_response sweep (solve_frequency_response / plan_frequency_response on fem.harmonic)
     over _memory_estimate's labels; the run-time labels are those its time recipe books for this mesh and sweep."""
@@ -861,7 +886,9 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
         f'Once, when the model is built: the {element} link each of the {dofs:,} pressure unknowns to its neighbours '
         f'(about {entries / max(dofs, 1):.0f} entries per row), which gives a stiffness and a mass matrix'
         + (', complex in the absorbing layers' if pml else '') + '. Each frequency only combines them.',
-        creates=(HeldObject(labels['assembly'], until='assemble'), *labels['assembled']), work=build)
+        creates=(HeldObject(labels['assembly'], until='assemble'), *labels['assembled']), work=build,
+        equation=_PRESSURE_MATRICES.replace('dA', 'dV') if three_d else _PRESSURE_MATRICES,
+        symbols=_PRESSURE_MATRICES_SYMBOLS, diagram='fem_tet' if three_d else f'fem_p{order}')
     combine = MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
@@ -869,7 +896,8 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
          'Each factorisation first combines stiffness and mass into the one matrix of its frequency.')
         + (' The sources and the incoming wave give the right-hand side of that frequency.'
            if method == 'direct' else ''),
-        creates=tuple(labels['pencil']), work=per_frequency['combine'])
+        creates=tuple(labels['pencil']), work=per_frequency['combine'], equation=_PRESSURE_SYSTEM,
+        symbols=_PRESSURE_SYSTEM_SYMBOLS)
     solver_steps = frequency_sweep_steps(
         'linear', back_end, study=study, symmetric=True, centre=centre,
         solution='One solve gives the complex sound pressure at every unknown for that frequency.',
@@ -879,12 +907,13 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
         'fields', 'Write the fields back to the mesh',
         'The pressure of a shown frequency becomes the pressure and velocity on the elements: the result you plot. '
         'The probes and surface results record every frequency.',
-        creates=tuple(labels['shown']), work=per_frequency['fields'])
+        creates=tuple(labels['shown']), work=per_frequency['fields'], equation=_VELOCITY, symbols=_VELOCITY_SYMBOLS)
     set_up = (f'The sound pressure is solved for at the {dofs:,} nodes and edge midpoints of the {element}'
               if order == 2 else f'The sound pressure is solved for at the {dofs:,} nodes of the {element}')
     set_up += ('. The build already assembles the stiffness and mass matrices once'
                + (' and the source terms of the incoming wave' if background else '') + '.')
-    return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up)
+    return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up, equation=_HELMHOLTZ,
+                       symbols=_HELMHOLTZ_SYMBOLS, diagram='fem_tet' if three_d else f'fem_p{order}')
 
 
 def _host_item_labels(settings_values, mesh, method, cudss, background, records) -> tuple:

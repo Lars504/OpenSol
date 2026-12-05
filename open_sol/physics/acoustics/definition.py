@@ -22,6 +22,7 @@ from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import line_orientation
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, known_physics,
                              resolve_values)
+from ..em.fdtd_solve_methods import RESONANCE_EQUATION, RESONANCE_SYMBOLS
 from ..mechanics.material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                                          YOUNGS_MODULUS_PARAM)
 from .axisymmetric import KERNEL_ROWS, radial_stability_factor
@@ -1171,6 +1172,50 @@ def _memory_estimate(settings_values, mesh, context):
 _VELOCITY_SOURCES = ('force_source', 'traction_line_source')   # push the velocities (solver._velocity_sources)
 _STRESS_SOURCES = ('volume_source', 'heat_pulse_source')       # act on the stresses (solver._stress_sources)
 
+# ---- teaching fields of _time_loop_method (TeX subset: core.solve_method module docstring); kernels / cpml headers
+_ELASTIC_EQUATION = (r'\rho \frac{\partial v_{x}}{\partial t} &= \frac{\partial \sigma_{xx}}{\partial x} + '
+                     r'\frac{\partial \sigma_{xy}}{\partial y} - \rho \gamma v_{x}, \qquad \rho \frac{\partial v_{y}}'
+                     r'{\partial t} = \frac{\partial \sigma_{xy}}{\partial x} + \frac{\partial \sigma_{yy}}'
+                     r'{\partial y} - \rho \gamma v_{y} \\ \frac{\partial \sigma_{xx}}{\partial t} &= c_{11} '
+                     r'\frac{\partial v_{x}}{\partial x} + c_{12} \frac{\partial v_{y}}{\partial y}, \qquad '
+                     r'\frac{\partial \sigma_{yy}}{\partial t} = c_{12} \frac{\partial v_{x}}{\partial x} + c_{22} '
+                     r'\frac{\partial v_{y}}{\partial y} \\ \frac{\partial \sigma_{xy}}{\partial t} &= c_{66} '
+                     r'\left( \frac{\partial v_{x}}{\partial y} + \frac{\partial v_{y}}{\partial x} \right)')
+_ELASTIC_SYMBOLS = (
+    (r'v_{x}, v_{y}', 'velocity of the material [m/s]'),
+    (r'\sigma_{xx}, \sigma_{yy}, \sigma_{xy}', 'stresses [Pa]: pull along x, along y, and shear'),
+    (r'\rho', 'density [kg/m^3]'),
+    (r'c_{11}, c_{12}, c_{22}, c_{66}', 'stiffness [Pa]; isotropic: c_11 = c_22 = rho c_p^2, c_66 = rho c_s^2, '
+                                        'c_12 = c_11 - 2 c_66 (a fluid has c_s = 0)'),
+    (r'\gamma', 'damping rate of the material [1/s] (acoustic_damping)'))
+_ELASTIC_UPDATES = (r'v_{x}^{n+1/2} &= v_{a} v_{x}^{n-1/2} + v_{b} \left( D_{x} \sigma_{xx} + D_{y} \sigma_{xy} '
+                    r'\right)^{n} \quad \text{(v}_{y}\text{ alike)} \\ \sigma_{xx}^{n+1} &= \sigma_{xx}^{n} + \Delta t '
+                    r'\left( c_{11} D_{x} v_{x} + c_{12} D_{y} v_{y} \right)^{n+1/2} \quad \text{(}\sigma_{yy}\text{ '
+                    r'alike)} \\ \sigma_{xy}^{n+1} &= \sigma_{xy}^{n} + \Delta t \, c_{66} \left( D_{y} v_{x} + D_{x} '
+                    r'v_{y} \right)^{n+1/2} \\ v_{a} &= \frac{1 - k}{1 + k}, \quad v_{b} = \frac{\Delta t}'
+                    r'{\rho (1 + k)}, \quad k = \frac{\gamma \Delta t}{2} \\ \Delta t &= \frac{S}{c_{\mathrm{max}} '
+                    r'\sqrt{1 / \Delta x_{\mathrm{min}}^{2} + 1 / \Delta y_{\mathrm{min}}^{2}}}')
+_ELASTIC_UPDATE_SYMBOLS = (
+    (r'D_{x}, D_{y}', 'difference of the two neighbouring values divided by their distance'),
+    (r'n', 'time step number: velocities live half a step between the stresses'),
+    (r'v_{a}, v_{b}', 'update factors of a cell face, from its density and damping (rho: the mean of the two cells)'),
+    (r'S', 'Courant factor (the courant setting, at most 1)'),
+    (r'c_{\mathrm{max}}', 'the fastest wave speed the stiffness and density of any cell allow'))
+_AXISYMMETRIC_SYMBOL = ((r'x, y', 'here r and z; the ring geometry adds the hoop stress sigma_theta theta and 1 / r '
+                                  'terms, not written out'),)
+_ACOUSTIC_CPML_EQUATION = (r'\frac{\partial F}{\partial x} &\to \frac{\partial F}{\partial x} + \psi, \qquad '
+                           r'\psi^{n+1} = b \psi^{n} + a \frac{\partial F}{\partial x} \\ b &= e^{-d \Delta t}, \quad '
+                           r'a = b - 1, \quad d = d_{0} \, \delta^{2}, \quad d_{0} = \frac{3 c \, \mathrm{ln}(1 / R)}'
+                           r'{2 L}')
+_ACOUSTIC_CPML_SYMBOLS = (
+    (r'\psi', 'memory of the layer: one extra number per cell and derivative, only inside the layers'),
+    (r'\delta', 'depth into the layer, 0 at its inner edge and 1 at the model edge'),
+    (r'c', 'the fastest longitudinal speed of the materials'),
+    (r'R, L', 'the reflection a wave meets crossing the layer and back (pml_reflection), and the layer thickness'))
+_STRAIN_EQUATION = r'\mathbf{S} &= C^{-1} \sigma'
+_STRAIN_SYMBOLS = ((r'\mathbf{S}', 'strain of the cell (S_xx, S_yy, S_xy)'),
+                   (r'C', 'the stiffness matrix of the cell (c_11 ... c_66)'))
+
 
 def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piezo_drive, traces):
     """SolveMethod of the time_dependent study (AcousticPhysics.advance per step) over _memory_estimate's labels:
@@ -1203,7 +1248,8 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         'fields', 'Advance the waves by one time step (velocity-stress leap-frog)',
         f'{count}: {limit}. Each step updates the velocities on the cell faces from the stresses around them, then the '
         f'stresses in the cell centres from the new velocities, in all {cells:,} cells.',
-        terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,))]
+        terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,), equation=_ELASTIC_UPDATES,
+        symbols=_ELASTIC_UPDATE_SYMBOLS, diagram=f'leapfrog:dt={dt:.4g}' if dt else 'leapfrog')]
     pushes = []
     if velocity_sources:
         pushes.append(f"{', '.join(velocity_sources)} push the velocities")
@@ -1222,7 +1268,9 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         steps.append(MethodStep(
             'layers', 'Absorb the outgoing waves (perfectly matched layer)',
             f"In the outermost {settings_values['pml_cells']} cells at the {', '.join(absorbing)} the waves are "
-            'damped as they update, so they leave the model without reflecting.', terms=('pml',)))
+            'damped as they update, more strongly the deeper they go, so they leave the model without reflecting.',
+            terms=('pml',), equation=_ACOUSTIC_CPML_EQUATION, symbols=_ACOUSTIC_CPML_SYMBOLS,
+            diagram=f"pml:cells={int(settings_values['pml_cells'])},order=2"))
     trace_run, trace_host = (tuple(labels_) for labels_ in traces)
     if trace_run or trace_host[:1]:
         steps.append(MethodStep('record', 'Record the probes',
@@ -1232,17 +1280,20 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         'strain', 'Work out the strain when it is read',
         'The strain of each cell is computed from its stresses when a result shows it'
         + (' or the coupled optical physics reads it' if optical else '') + '; its buffers are kept from then on.',
-        creates=(strain, shear)))
+        creates=(strain, shear), equation=_STRAIN_EQUATION, symbols=_STRAIN_SYMBOLS))
     if trace_host[1:]:
         steps.append(MethodStep(
             'resonances', 'Find the resonances in the probe signals (harmonic inversion)',
             'After the run each resonance monitor fits its recorded signal by a few decaying oscillations: their '
             'frequencies and Q factors.', terms=('harmonic_inversion',),
-            creates=tuple(HeldObject(label, until='resonances') for label in trace_host[1:])))
+            creates=tuple(HeldObject(label, until='resonances') for label in trace_host[1:]),
+            equation=RESONANCE_EQUATION, symbols=RESONANCE_SYMBOLS))
     set_up = (f'The velocities and stresses sit on the {nx} x {ny} = {cells:,} cells, absorbing layers included. The '
               'build computes the density and stiffness of every cell and from them the time step: nothing is '
               'solved, the study only steps.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, equation=_ELASTIC_EQUATION,
+                       symbols=_ELASTIC_SYMBOLS + (_AXISYMMETRIC_SYMBOL if is_axisymmetric(settings_values) else ()),
+                       diagram='velocity_stress_grid')
 
 
 def _study_duration(context):
