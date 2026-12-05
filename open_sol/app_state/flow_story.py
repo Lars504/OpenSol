@@ -55,6 +55,8 @@ INTRO = ('How this model is solved, step by step in run order: what each step do
          'each method is the small label on the right of a card (open "What is ..." below a card for an '
          'explanation). The chart beside it shows the same steps as boxes: click a card to find its box, a box to '
          'find its card. During a run the step at work is marked, with the memory in use now.')
+_IDLE_BOX = ('None of the steps above is done in this box for this model; it is listed for what it holds and does '
+             'if the study uses it (its details in the chart).')
 _TITLE_BRACKET = re.compile(r'^(.*?)\s*\(([^()]*)\)\s*$')
 
 e = html.escape
@@ -319,6 +321,9 @@ def story(flow, measured_note='') -> dict:
                         + _cost_html(method_cost_rows(flow, method, index, flow_step.box not in seen_boxes)))
                 seen_boxes.add(flow_step.box)
                 cards.append(_card(number(), (flow_step.box,), box.kind, heading, where, aside, tip, body))
+            # a box of the physics no step of its method is done in (a solver job idle in this study): its own card,
+            # so every box of the chart has one
+            cards += [box_card(flow.step(key), text=_IDLE_BOX) for key in method.boxes if key not in seen_boxes]
         if not cards:   # a stage this model does not run (no boxes)
             continue
         title = flow_stage.title + (f' ({flow_stage.subtitle})' if flow_stage.subtitle else '')

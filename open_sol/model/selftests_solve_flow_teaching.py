@@ -10,7 +10,7 @@ pass. Checks:
 - one example per kind of model (physics types, study, mesh kind, solver settings: _representatives) builds its solve
   flow from the estimates, and every equation, symbol and diagram reachable from it (model-level boxes, each physics'
   governing equations, each step of its solve method, with the box's diagram context) renders; the reading path
-  (app_state.flow_story.story), every box's details (flow_view.step_html, the Qt text) and the running boxes of each
+  (app_state.flow_story.story, a card for every box), every box's details (flow_view.step_html, the Qt text) and the running boxes of each
   progress stage the flow runs build;
 - every progress stage name of the study modules (model/study*.py) maps to a solve flow stage
   (flow_story.PROGRESS_STAGES), whose title the flow builder makes.
@@ -210,11 +210,13 @@ def _flow_errors(errors, name, flow, stage_names):
             step_html(flow, step)
         except Exception as error:   # noqa: BLE001
             errors.at(f'{name} · {step.key} · details (flow_view.step_html)', error)
+    keys = {step.key for step in flow.steps}
     try:
-        story(flow)
+        cardless = sorted(keys - set(story(flow)['box_cards']))
+        if cardless:
+            errors.at(f'{name} · reading path (flow_story.story)', f'boxes without a card: {cardless}')
     except Exception as error:   # noqa: BLE001
         errors.at(f'{name} · reading path (flow_story.story)', error)
-    keys = {step.key for step in flow.steps}
     titles = {flow_stage.title for flow_stage in flow.stages if flow_stage.boxes}
     for stage in ['Building', *stage_names]:
         target = stage_target(stage)
