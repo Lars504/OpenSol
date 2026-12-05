@@ -13,10 +13,10 @@ from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
-from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_item_groups, diffusion_solve_method, diffusion_teaching,
-                              fem_diffusion_estimate, fem_solve_host_ops, fem_time_system, painted_fraction,
-                              pcg_linear_solver)
+from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
+                              cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
+                              diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
+                              painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -1068,7 +1068,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix until the coupled fields stop changing.', dict(diagram='coupling_exchange'))
+                  'matrix until the coupled fields stop changing.', coupled_repeat_teaching(words, False))
     else:
         repeat = None
     method = diffusion_solve_method(
@@ -1168,7 +1168,21 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                             ('V_{P}', 'area of cell P (per metre along the waveguide)'))))
     return SolveMethod(steps, set_up=f'The temperature is one value per cell of the window: {int(window_cells):,} '
                                      'unknowns. The build assembles the steady matrix; the noise equations are built '
-                                     'from it in the study.')
+                                     'from it in the study.', **_NOISE_EQUATIONS)
+
+
+# the fluctuation-dissipation statement thermal_noise.py evaluates (its module header), before the axial transform
+_NOISE_EQUATIONS = dict(
+    equation=(r'X\left( t \right) &= \int w\left( \mathbf{r} \right) \delta T\left( \mathbf{r}, t \right) dV \\ '
+              r'S_{X}\left( f \right) &= 4 k_{B} T_{0}^{2} \, \mathrm{Re} \int \bar{w} \, u \, dV, \quad \left( '
+              r'\mathrm{j} 2 \pi f \rho c_{p} - \nabla \cdot k \nabla \right) u = w'),
+    symbols=(('X', 'the read-out signal: a weighted average of the temperature fluctuations'),
+             (r'\delta T', 'thermal fluctuation of the temperature'),
+             ('w', 'readout weighting (from the optical modes or an expression)'),
+             ('S_{X}', 'one-sided noise spectrum of X (fluctuation-dissipation theorem)'),
+             ('u', 'response of the heat equation at frequency f to the weighting used as a heat source'),
+             ('k_{B}, T_{0}', 'Boltzmann constant, mean temperature'), ('k', 'thermal conductivity'),
+             (r'\rho c_{p}', 'density times specific heat')))
 
 
 # where heat holds T, for the Jacobi-PCG condition estimate: held temperatures, the convective losses counted as held

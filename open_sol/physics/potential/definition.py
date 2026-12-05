@@ -9,9 +9,9 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
                                      diffusion_system_estimate, window_cell_count)
 from ...core import time_estimate as te
 from ...core.time_estimate import diffusion_time_estimate
-from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_solve_method, fem_diffusion_estimate, fem_time_system, painted_fraction,
-                              pcg_linear_solver)
+from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
+                              cudss_diffusion_estimate, diffusion_solve_method, fem_diffusion_estimate,
+                              fem_time_system, painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE,
                                          DISCRETIZATION_PARAM,
@@ -1066,11 +1066,11 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
     elif refactorizes:
         repeat = ('Repeat until the coupled fields settle',
                   'A material value follows the solved fields of another physics: the matrix is rebuilt with the new '
-                  'values and the steps repeat until the fields stop changing.', dict(diagram='coupling_exchange'))
+                  'values and the steps repeat until the fields stop changing.', coupled_repeat_teaching(words, True))
     elif coupled:
         repeat = ('Solve again when a coupled source changes',
                   "A coupling changes the sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix, only when the coupled physics change them.', dict(diagram='coupling_exchange'))
+                  'matrix, only when the coupled physics change them.', coupled_repeat_teaching(words, False))
     else:
         repeat = None
     method = diffusion_solve_method(

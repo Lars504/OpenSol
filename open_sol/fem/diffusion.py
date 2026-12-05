@@ -1160,6 +1160,24 @@ class DiffusionWords:
     fields_symbols: tuple = ()
 
 
+def coupled_repeat_teaching(words, rebuilt) -> dict:
+    """Teaching fields of a diffusion solve's coupled 'repeat' step: the sources follow a coupled physics' field
+    (same matrix), or rebuilt: a material value does (the matrix is assembled again)."""
+    u = words.unknown
+    if rebuilt:
+        equation = (r'\mathbf{K}\left( \mathbf{v}^{\left( m \right)} \right) \mathbf{' + u
+                    + r'}^{\left( m+1 \right)} = \mathbf{b}')
+    else:
+        equation = (r'\mathbf{K} \mathbf{' + u + r'}^{\left( m+1 \right)} = \mathbf{b}\left( \mathbf{v}^{\left( m '
+                    r'\right)} \right)')
+    return dict(equation=equation,
+                symbols=((r'\mathbf{' + u + r'}^{\left( m \right)}', f'{words.unknown_text or "the solved field"} '
+                                                                     'after round m'),
+                         (r'\mathbf{v}^{\left( m \right)}', 'the field of the coupled physics, solved with the latest '
+                                                           'values')),
+                diagram='coupling_exchange')
+
+
 def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
     """Teaching fields (equation, symbols, diagram) per step key of a diffusion solve method: the finite-volume cell
     balance with series (harmonic-mean) face conductances of core.fv_diffusion_3d (fem_order 0), or the Galerkin
