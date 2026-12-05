@@ -646,7 +646,8 @@ def _memory_estimate(settings_values, mesh, context):
         section_text=f'the line of {line_cells} cells across it', n_modes=n_modes,
         wavelengths=study_wavelengths(settings_values, context), repeats=optimization_repeats(context),
         cache_bytes=MODE_CACHE_BYTES, stack=(stack_item[0],), modes_cache=(cache_item[0],),
-        cascade=(cascade_item[0], *(label for label, _ in sweep_items)), fields=fields, adjoint=adjoint_labels)
+        cascade=(cascade_item[0], *(label for label, _ in sweep_items)), fields=fields, adjoint=adjoint_labels,
+        polarization=settings_values['polarization'])
     # re, im, e_intensity, h_abs (ez only: hz reads |hz| from re / im), q_abs, the other polarisation's zeros
     grids = 6 if settings_values['polarization'] == 'ez' else 5
     return MemoryEstimate.from_items(((f'EME fields and q_abs ({grids} x float32)', grids * FLOAT32_BYTES * n_cells),),
