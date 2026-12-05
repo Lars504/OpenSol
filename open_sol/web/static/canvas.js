@@ -14,6 +14,10 @@
    Exports (Export plot…, export file, dpi); the drawing follows the style from GET /api/scene/figure_style (fonts,
    sizes, colours, axes or the scale bar: the 'Axes' box is the style's 'Scale bar instead of axes'). Export plot
    redraws into a display list for scene_export.py (to the export file when one is set).
+   Mesh view "Colour by" (quality): the server's per-view quality block of GET /api/scene/mesh_view&quality=<measure>
+   (app_state.mesh_quality: element polygons per colour level, a worst-per-block image for sub-pixel elements, the
+   worst elements outlined, a legend with its colour bar, histogram and explanation); an on-screen overlay, not part
+   of Export plot.
    The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
    OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
@@ -61,7 +65,8 @@
   let selection = null;             // /api/scene/selection payload
   let materialImage = null, maskImage = null;
   // the scene's mesh drawing {frame, window, polylines, viewed} + view: the lines and shade of the last
-  // /api/scene/mesh_view ({frame, sets [{path, alpha, values}], shade {alpha, shape, extent, canvas, color} | null}),
+  // /api/scene/mesh_view ({frame, sets [{path, alpha, values}], shade {alpha, shape, extent, canvas, color} | null,
+  // quality {fills [{path, color}], image canvas | null, extent, worst Float32Array, worst_color, legend} | null}),
   // drawn until the next view's land
   let meshDrawing = null;
   let meshLoading = false, meshAgain = false;      // a mesh view in flight; a newer view waits for it
@@ -73,7 +78,7 @@
   let fitted = null;                // {plane, detail, sweep} of the last fit decision (gui.canvas._view_key)
   let boxAspect = null;             // plot frame height / width of the last fit (null: fill the area; _box_aspect)
   const choices = { mode: 'geometry', view: 'xy', layer: null, cuts: {}, lastSide: null, sweep: {}, stretch: false,
-                    fieldMesh: false };
+                    fieldMesh: false, quality: '' };   // quality: 'Colour by' measure of the mesh view ('' = off)
   let nodeView = null;              // the Mesh / Results node's view while it is the shown one (gui: _node_view)
   let shownVersion = null, shownSelection = null, nodeKey = null;
   let sceneToken = 0, selectionToken = 0, fieldToken = 0;
@@ -333,21 +338,184 @@
     if (!drawing || !drawing.viewed || !view) return;
     const rect = plotRect();
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
-    const query = viewQuery({ u0, u1, v0, v1, nu: Math.max(1, Math.round(rect.w)), nv: Math.max(1, Math.round(rect.h)) });
+    const measure = shownQualityMeasure();
+    const query = viewQuery({ u0, u1, v0, v1, nu: Math.max(1, Math.round(rect.w)), nv: Math.max(1, Math.round(rect.h)),
+                              ...(measure ? { quality: measure } : {}) });
     try {
-      const [data, segments, shade] = await readReply(async () => {
+      const [data, segments, shade, quality] = await readReply(async () => {
         const reply = await OS.api('/api/scene/mesh_view' + query);
         return [reply, await Promise.all(reply.sets.map((set) => fetchArray(set.segments))),
-                reply.shade ? await fetchArray(reply.shade.image) : null];
+                reply.shade ? await fetchArray(reply.shade.image) : null,
+                reply.quality ? await qualityArrays(reply.quality) : null];
       });
       if (meshDrawing !== drawing) return;   // another scene meanwhile: its own mesh view follows
       drawing.view = { frame: data.frame, sets: data.sets.map((set, k) => meshSet(segments[k], set.alpha)),
                        shade: data.shade ? { alpha: shade, shape: data.shade.image.shape, extent: data.shade.extent,
-                                             canvas: null, color: null } : null };
+                                             canvas: null, color: null } : null,
+                       quality: quality ? qualityDrawing(data.quality, quality) : null };
+      syncQuality();
       draw();
     } catch (error) {
       if (meshDrawing === drawing) OS.showError(`Model view mesh: ${error.message || error}`);
     }
+  }
+
+  // ---------------------------------------------------------------- Colour by quality (app_state.mesh_quality)
+  // the mesh view's element fills per view come with the mesh view reply (?quality=<measure>): fills per colour level
+  // (one Path2D each, in the normalised mesh frame), the worst-per-block image of the smaller elements, the worst
+  // elements' outlines, the legend texts. Drawn under the mesh lines; left out of Export plot (an overlay, as the ROI)
+  function shownQualityMeasure() {
+    const measures = scene && scene.mode === 'mesh' && meshDrawing ? meshDrawing.quality_measures || [] : [];
+    return measures.some((m) => m.name === choices.quality) ? choices.quality : '';
+  }
+
+  async function qualityArrays(q) {
+    const [polygons, levels, image, worst, lut] = await Promise.all([fetchArray(q.polygons), fetchArray(q.levels),
+      q.image ? fetchArray(q.image) : null, fetchArray(q.worst), fetchArray(q.lut)]);
+    return { polygons, levels, image, worst, lut };
+  }
+
+  function qualityDrawing(q, arrays) {
+    const { polygons, levels, lut } = arrays, paths = new Map();
+    for (let k = 0; k < levels.length; k++) {
+      let path = paths.get(levels[k]);
+      if (!path) { path = new Path2D(); paths.set(levels[k], path); }
+      const o = 8 * k;
+      path.moveTo(polygons[o], polygons[o + 1]); path.lineTo(polygons[o + 2], polygons[o + 3]);
+      path.lineTo(polygons[o + 4], polygons[o + 5]); path.lineTo(polygons[o + 6], polygons[o + 7]); path.closePath();
+    }
+    const color = (level) => `rgb(${lut[3 * level]},${lut[3 * level + 1]},${lut[3 * level + 2]})`;
+    return { measure: q.measure, fills: [...paths].map(([level, path]) => ({ path, color: color(level) })),
+             image: arrays.image ? lutImage(arrays.image, q.image.shape, lut) : null, extent: q.extent,
+             worst: arrays.worst, worstColor: q.worst_color, legend: q.legend, color };
+  }
+
+  function drawQuality(quality, matrix, dpr) {
+    // fills under the mesh lines (each stroked in its own colour too: no seams between neighbours)
+    if (quality.image) drawImageAt(quality.image, quality.extent);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.lineWidth = 0.75 * dpr;
+    ctx.lineJoin = 'round';
+    for (const fill of quality.fills) {
+      const path = new Path2D();
+      path.addPath(fill.path, matrix);
+      ctx.fillStyle = ctx.strokeStyle = fill.color;
+      ctx.fill(path);
+      ctx.stroke(path);
+    }
+    ctx.restore();
+  }
+
+  function drawQualityWorst(quality, matrix, dpr) {
+    // the worst elements: outlined, with a ring around each so a tiny one is found at any zoom
+    const w = quality.worst;
+    if (!w.length) return;
+    const outline = new Path2D();
+    const rings = [];
+    for (let o = 0; o + 7 < w.length; o += 8) {
+      outline.moveTo(w[o], w[o + 1]);
+      for (let c = 2; c < 8; c += 2) outline.lineTo(w[o + c], w[o + c + 1]);
+      outline.closePath();
+      const cu = 0.25 * (w[o] + w[o + 2] + w[o + 4] + w[o + 6]), cv = 0.25 * (w[o + 1] + w[o + 3] + w[o + 5] + w[o + 7]);
+      rings.push([matrix.a * cu + matrix.e, matrix.d * cv + matrix.f]);
+    }
+    const path = new Path2D();
+    path.addPath(outline, matrix);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.strokeStyle = quality.worstColor;
+    ctx.lineWidth = 2 * dpr;
+    ctx.stroke(path);
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.beginPath();
+    for (const [x, y] of rings) { ctx.moveTo(x + 10 * dpr, y); ctx.arc(x, y, 10 * dpr, 0, 2 * Math.PI); }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function mountQualityLegend(q) {
+    if (!document.getElementById('os-quality-css')) {
+      const css = document.createElement('style');
+      css.id = 'os-quality-css';
+      css.textContent = `
+        .quality-legend { position: absolute; right: 8px; top: 8px; width: 236px; z-index: 2; background: var(--panel);
+          color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 8px 6px; font-size: 11px;
+          box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+        .quality-legend summary { cursor: pointer; font-weight: 600; font-size: 12px; }
+        .quality-legend canvas { display: block; width: 220px; margin-top: 4px; }
+        .quality-legend .quality-ticks { position: relative; height: 13px; color: var(--ink-2); }
+        .quality-legend .quality-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+        .quality-legend .quality-ticks span:first-child { transform: none; }
+        .quality-legend .quality-ticks span:last-child { transform: translateX(-100%); }
+        .quality-legend .quality-ends { display: flex; justify-content: space-between; color: var(--ink-2); }
+        .quality-legend .quality-explanation { color: var(--ink-2); margin-top: 3px; }`;
+      document.head.append(css);
+    }
+    Object.assign(ui, { qualityTitle: q('[data-role="quality-title"]'), qualityBar: q('[data-role="quality-bar"]'),
+                        qualityTicks: q('[data-role="quality-ticks"]'), qualityHistogram: q('[data-role="quality-histogram"]'),
+                        qualityLow: q('[data-role="quality-low"]'), qualityHigh: q('[data-role="quality-high"]'),
+                        qualitySummary: q('[data-role="quality-summary"]'),
+                        qualityExplanation: q('[data-role="quality-explanation"]') });
+    // histogram bars: the hovered bar's count and range (server texts)
+    ui.qualityHistogram.addEventListener('mousemove', (event) => {
+      const legend = ui.qualityLegend.shown;
+      if (!legend) return;
+      const tips = legend.histogram.tips, rect = ui.qualityHistogram.getBoundingClientRect();
+      const bin = Math.min(tips.length - 1, Math.max(0, Math.floor((event.clientX - rect.left) / rect.width * tips.length)));
+      ui.qualityHistogram.title = tips[bin];
+    });
+  }
+
+  function syncQuality() {
+    // the Colour by choice (the shown mesh's measures) and the legend of the drawn quality
+    if (!ui.qualityBox) return;
+    const measures = scene && scene.mode === 'mesh' && meshDrawing ? meshDrawing.quality_measures || [] : [];
+    ui.qualityBox.hidden = !measures.length;
+    const key = JSON.stringify(measures.map((m) => m.name));
+    if (ui.quality.dataset.key !== key) {
+      ui.quality.dataset.key = key;
+      ui.quality.replaceChildren(new Option('Off', ''), ...measures.map((m) => {
+        const option = new Option(m.label, m.name);
+        option.title = m.tip;
+        return option;
+      }));
+    }
+    ui.quality.value = shownQualityMeasure();
+    const shown = meshDrawing && meshDrawing.view && meshDrawing.view.quality;
+    const quality = shown && shown.measure === ui.quality.value ? shown : null;
+    ui.qualityLegend.hidden = !quality;
+    if (!quality || ui.qualityLegend.shown === quality.legend) return;
+    const legend = ui.qualityLegend.shown = quality.legend;
+    ui.qualityTitle.textContent = legend.title;
+    ui.qualitySummary.textContent = legend.summary;
+    ui.qualityExplanation.textContent = legend.explanation;
+    ui.qualityLow.textContent = legend.histogram.low;
+    ui.qualityHigh.textContent = legend.histogram.high;
+    ui.qualityTicks.replaceChildren(...legend.ticks.map(([score, text]) => {
+      const span = document.createElement('span');
+      span.style.left = `${100 * score}%`;
+      span.textContent = text;
+      return span;
+    }));
+    const dpr = window.devicePixelRatio || 1;
+    const bar = ui.qualityBar, histogram = ui.qualityHistogram;
+    for (const c of [bar, histogram]) { c.width = Math.round(220 * dpr); c.height = Math.round(Number(c.getAttribute('height')) * dpr); }
+    const bctx = bar.getContext('2d'), levels = 32;
+    for (let x = 0; x < bar.width; x++) {
+      bctx.fillStyle = quality.color(Math.round((x / Math.max(1, bar.width - 1)) * (levels - 1)));
+      bctx.fillRect(x, 0, 1, bar.height);
+    }
+    const hctx = histogram.getContext('2d'), counts = legend.histogram.counts;
+    hctx.clearRect(0, 0, histogram.width, histogram.height);
+    const top = Math.max(1, ...counts), width = histogram.width / counts.length;
+    counts.forEach((count, k) => {   // a non-empty bar keeps at least 2 px: a few poor elements stay visible
+      const height = count ? Math.max(2 * dpr, (count / top) * (histogram.height - dpr)) : 0;
+      hctx.fillStyle = quality.color(legend.histogram.levels[k]);
+      hctx.fillRect(k * width + dpr, histogram.height - height, width - 2 * dpr, height);
+    });
+    hctx.fillStyle = getComputedStyle(histogram).color;
+    hctx.fillRect(0, histogram.height - dpr, histogram.width, dpr);
   }
 
   function scheduleReload() {
@@ -753,6 +921,8 @@
     const dpr = pixelRatio();
     // normalised units -> device px (u and v scale apart with 'Stretch z'); stroked untransformed: 1 CSS px lines
     const matrix = new DOMMatrix([dpr * view.s * frame.length, 0, 0, -dpr * view.t * frame.length, dpr * ox, dpr * oy]);
+    const quality = shown && shown.quality && !rec && shown.quality.measure === shownQualityMeasure() ? shown.quality : null;
+    if (quality) drawQuality(quality, matrix, dpr);
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.lineWidth = dpr;
@@ -772,6 +942,7 @@
       }
     }
     ctx.restore();
+    if (quality) drawQualityWorst(quality, matrix, dpr);
     if (meshDrawing.polylines) strokeRun(meshDrawing.polylines, `rgba(${base},${style.grid_line_alpha})`, 1);
     if (meshDrawing.window) strokeBox(meshDrawing.window, '#606060', 1, DASHES.dash);
   }
@@ -1311,6 +1482,7 @@
     syncViewRow();
     syncSweep();
     syncTools();
+    syncQuality();
   }
 
   function syncTools() {
@@ -1998,6 +2170,7 @@
           <input data-act="low" size="7" title="Lowest colour value (empty: the field's)">
           <input data-act="high" size="7" title="Highest colour value (empty: the field's)">
         </span>
+        <label data-role="quality-box" hidden title="Colour the mesh elements by their shape quality (red: poor, blue: good)">Colour by <select data-act="quality"></select></label>
         <button type="button" data-act="browser" hidden>View in browser</button>
         <span class="num" data-role="readout" style="color:var(--ink-2);margin-left:auto;white-space:nowrap"></span>
       </div>
@@ -2013,6 +2186,14 @@
         <div data-role="wrap" tabindex="0" style="position:absolute;left:0;top:0;width:100%;height:100%;outline:none;user-select:none">
           <canvas style="position:absolute;inset:0;touch-action:none;cursor:default"></canvas>
         </div>
+        <details data-role="quality-legend" class="quality-legend" open hidden><summary data-role="quality-title"></summary>
+          <canvas data-role="quality-bar" width="220" height="12"></canvas>
+          <div data-role="quality-ticks" class="quality-ticks"></div>
+          <canvas data-role="quality-histogram" width="220" height="56"></canvas>
+          <div class="quality-ends"><span data-role="quality-low"></span><span data-role="quality-high"></span></div>
+          <div data-role="quality-summary"></div>
+          <div data-role="quality-explanation" class="quality-explanation"></div>
+        </details>
         <div data-role="info-box" style="position:absolute;left:0;right:0;bottom:0;top:100%;overflow:auto;padding:2px 6px;font-size:12px;user-select:text">
           <div data-role="hint" style="color:var(--warning)"></div>
           <div data-role="info"></div>
@@ -2043,7 +2224,10 @@
            high: q('[data-act="high"]'), modes: [],
            tool: q('[data-act="tool"]'), addObject: q('[data-act="add-object"]'), browser: q('[data-act="browser"]'),
            stretchBox: q('[data-role="stretch-box"]'),
-           stretch: q('[data-act="stretch"]') };
+           stretch: q('[data-act="stretch"]'),
+           qualityBox: q('[data-role="quality-box"]'), quality: q('[data-act="quality"]'),
+           qualityLegend: q('[data-role="quality-legend"]') };
+    mountQualityLegend(q);
     for (const [mode, label] of MODES) {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = label; button.dataset.mode = mode;
@@ -2123,6 +2307,10 @@
     // this click (popup blockers)
     ui.browser.addEventListener('click', () => OS.emit('view_in_browser_requested', {}));
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
+    ui.quality.addEventListener('change', () => {
+      choices.quality = ui.quality.value;
+      if (meshDrawing && meshDrawing.viewed) loadMeshView(); else syncQuality();
+    });
     canvas.addEventListener('contextmenu', onContextMenu);
     new ResizeObserver(placePlot).observe(area);
     watchPixelRatio();

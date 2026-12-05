@@ -54,6 +54,11 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
   front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
   canvases: keep the Qt behaviour the reference.
+- `mesh_quality` (mesh view "Colour by" quality; web only so far, the Qt canvas has no such view): every measure maps
+  to one score, 0 = worst .. 1 = best (`QualityMeasure.score`), so colours, histogram bins and "poor" thresholds read
+  the same for angles, ratios and log aspect ratios; formulas stay in `fem.quality` (`triangle_smallest_angles`,
+  `triangle_radius_ratios`, `neighbour_width_ratios`; tetrahedra: the mesh's own `quality.radius_ratio`, over the
+  elements the shown cut crosses). Tensor grids never build per-cell arrays: per-axis widths and block reductions.
 - Results panel rules (`results_*`: tabs, field, text, study = Convergence / Estimation, profile = Line profile):
   `results_profile.line_curve_fetch` returns a plan dict and `read_line_curve(session, plan)` is the worker-side read
   (both front ends run it through their worker call), so profile rules never touch a session directly;

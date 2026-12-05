@@ -152,6 +152,9 @@ class TriangleMeshLines:
     quality: dict               # fem MeshQuality.as_dict() ({} without one)
     digest: str
     thinned: bool               # above max_edges: only region-boundary, outer and curved edges kept
+    points: np.ndarray | None = None      # float64 (n_points, 2) [m] mesh nodes (element fills: quality colouring)
+    triangles: np.ndarray | None = None   # int32 (n_elements, 3) corner nodes
+    ring: np.ndarray | None = None        # bool (n_elements,): the element lies in the absorbing ring
 
 
 def triangle_mesh_lines(mesh, max_edges=MESH_LINES_MAX_EDGES) -> TriangleMeshLines:
@@ -188,7 +191,7 @@ def triangle_mesh_lines(mesh, max_edges=MESH_LINES_MAX_EDGES) -> TriangleMeshLin
         extent=(float(points[:, 0].min()), float(points[:, 0].max()), float(points[:, 1].min()),
                 float(points[:, 1].max())),
         quality=quality.as_dict() if quality is not None else {}, digest=str(getattr(mesh, 'digest', '')),
-        thinned=thinned)
+        thinned=thinned, points=points, triangles=np.asarray(mesh.triangles), ring=in_ring)
 
 
 # ---- tetrahedron meshes ----
@@ -208,6 +211,7 @@ class TetrahedronMeshData:
     smallest_quality: float     # smallest radius ratio 3 r_in / r_circ
     n_poor: int                 # elements below fem.mesh3d.POOR_RADIUS_RATIO
     digest: str
+    radius_ratio: np.ndarray | None = None   # float64 (m,) per element (quality colouring)
 
     @property
     def n_elements(self) -> int:
@@ -231,7 +235,7 @@ def tetrahedron_mesh_data(mesh) -> TetrahedronMeshData:
         window=tuple(float(value) for value in mesh.window),
         extent=tuple(float(value) for axis in range(3) for value in (points[:, axis].min(), points[:, axis].max())),
         smallest_quality=float(mesh.quality.smallest), n_poor=int(mesh.quality.n_poor),
-        digest=str(getattr(mesh, 'digest', '')))
+        digest=str(getattr(mesh, 'digest', '')), radius_ratio=np.asarray(mesh.quality.radius_ratio, dtype=np.float64))
 
 
 def tetrahedron_mesh_cut(data, axis, position, plane_axes) -> tuple:

@@ -23,6 +23,11 @@
                           a log axis, 0 for its 1..9 level) | null),
                           size: {width, height} (CSS px), legend (drawn location | 'none'), style}
      const off = plot.on('change', fn);  fn(viewState) after a view / visibility / option / data change
+     plot.on('hover', fn)   fn({name, index, x, y} | null): the nearest point under the pointer (data units) changed
+     plot.on('xrange', fn)  fn([lo, hi] | null): the USER zoomed / panned / reset x (null: automatic again); never
+                            fired by setXRange, so linked plots set each other without echoes
+     plot.setXRange([lo, hi] | null)   x view in data units (null: automatic), kept across setSeries as a user zoom
+     plot.setCursor(x | null)          a vertical line at x and a dot on each sorted-x series there (linked hover)
      plot.resetView();  plot.destroy();
    Units: widths, marker sizes in CSS px (96 per inch); style sizes in pt (viz.curve_figure.PlotStyle names, so
    viewState().style goes to the export as is). Ranges are data units; log axes keep log10 view coordinates inside.
@@ -418,12 +423,14 @@
     const view = {x: null, y: null, y2: null};   // view coordinates (log10 on a log axis)
     const auto = {x: true, y: true};    // false after a user zoom / pan: a redraw keeps the range
     const fixed = {limits: {x: [null, null], y: [null, null]}, steps: {x: 0, y: 0}};   // setAxes
-    const listeners = {change: []};
+    const listeners = {change: [], hover: [], xrange: []};
     let rect = null;                    // plot area {left, top, w, h} in CSS px (last draw)
     let drawn = {ticks: {x: null, y: null, y2: null}, labels: {x: '', y: '', y2: '', title: ''},
                  scales: {x: 1, y: 1, y2: 1}, legend: 'none', legendHits: []};
     let cssW = 0, cssH = 0, dpr = 1, frame = 0, changed = false, destroyed = false;
     let hover = null, drag = null;
+    let cursor = null;                  // setCursor: an x (data units) marked from outside (linked hover)
+    let hovered = null;                 // the last 'hover' sent: {entry, i} | null
     let theme = null;
 
     const wrap = document.createElement('div');
@@ -966,6 +973,40 @@
       return best;
     }
 
+    function drawCursor() {   // setCursor: a vertical line at the x and a dot on each visible (sorted-x) series there
+      const v = opts.xlog ? (cursor > 0 ? Math.log10(cursor) : NaN) : cursor;
+      if (!view.x || !Number.isFinite(v) || v < view.x[0] || v > view.x[1]) return;
+      const px = rect.left + (v - view.x[0]) / (view.x[1] - view.x[0]) * rect.w;
+      octx.strokeStyle = theme.muted; octx.lineWidth = 1; octx.setLineDash([3, 3]);
+      octx.beginPath(); octx.moveTo(Math.round(px) + 0.5, rect.top); octx.lineTo(Math.round(px) + 0.5, rect.top + rect.h);
+      octx.stroke(); octx.setLineDash([]);
+      for (const entry of visibleSeries()) {
+        const range = entry.axis === 'right' ? view.y2 : view.y, xs = transformed(entry, 'x');
+        if (!range || !xs.monotone || !xs.values.length) continue;
+        let i = Math.min(xs.values.length - 1, lowerBound(xs.values, v));
+        if (i > 0 && Math.abs(xs.values[i - 1] - v) < Math.abs(xs.values[i] - v)) i -= 1;
+        const y = transformed(entry, 'y').values[i];
+        if (!Number.isFinite(y)) continue;
+        const py = rect.top + (1 - (y - range[0]) / (range[1] - range[0])) * rect.h;
+        octx.fillStyle = entry.color; octx.beginPath(); octx.arc(px, py, 4, 0, 2 * Math.PI); octx.fill();
+        octx.strokeStyle = theme.bg; octx.stroke();
+      }
+    }
+
+    function emitHover() {   // 'hover' {name, index, x, y} (data units) of the nearest point, null when none
+      const hit = hover && !drag ? nearest(hover.x, hover.y) : null;
+      const same = hit && hovered ? hit.entry === hovered.entry && hit.i === hovered.i : !hit && !hovered;
+      if (same) return;
+      hovered = hit ? {entry: hit.entry, i: hit.i} : null;
+      const data = hit ? {name: hit.entry.name, index: hit.i, x: hit.entry.x[hit.i], y: hit.entry.y[hit.i]} : null;
+      for (const fn of listeners.hover.slice()) fn(data);
+    }
+
+    function emitXRange() {   // 'xrange' after a user zoom / pan / reset of x: the range in data units, null = auto
+      const range = auto.x || !view.x ? null : (opts.xlog ? view.x.map(v => Math.pow(10, v)) : view.x.slice());
+      for (const fn of listeners.xrange.slice()) fn(range);
+    }
+
     function drawOverlay() {
       octx.setTransform(1, 0, 0, 1, 0, 0);
       octx.clearRect(0, 0, overlay.width, overlay.height);
@@ -979,6 +1020,7 @@
         octx.strokeRect(x + 0.5, y + 0.5, Math.abs(drag.x1 - drag.x0), Math.abs(drag.y1 - drag.y0));
         return;
       }
+      if (!hover && cursor !== null && !drag) { drawCursor(); return; }
       if (!hover || drag) return;
       const hit = nearest(hover.x, hover.y);
       if (!hit) return;
@@ -1060,6 +1102,7 @@
       if (zone !== 'y' && zone !== 'y2') changeX(view.x, fx - fx * k, fx + (1 - fx) * k);
       if (zone !== 'x') changeY(view.y, view.y2, fy - fy * k, fy + (1 - fy) * k);
       requestDraw(true);
+      if (zone !== 'y' && zone !== 'y2') emitXRange();
     }
 
     function onPointerDown(event) {
@@ -1082,13 +1125,14 @@
     function onPointerMove(event) {
       const p = pointer(event);
       hover = p;
-      if (!drag) { requestOverlay(); return; }
+      if (!drag) { requestOverlay(); emitHover(); return; }
       drag.x1 = p.x; drag.y1 = p.y;
       if (drag.kind === 'box') { requestOverlay(); return; }
       const fx = (p.x - drag.x0) / rect.w, fy = (p.y - drag.y0) / rect.h;
       if (drag.zone !== 'y' && drag.zone !== 'y2') changeX(drag.x, -fx, 1 - fx);
       if (drag.zone !== 'x') changeY(drag.y, drag.y2, fy, 1 + fy);
       requestDraw(true);
+      if (drag.zone !== 'y' && drag.zone !== 'y2') emitXRange();
     }
 
     function onPointerUp(event) {
@@ -1102,6 +1146,7 @@
         changeX(box.x, fx0, fx1);
         changeY(box.y, box.y2, fy0, fy1);
         requestDraw(true);
+        emitXRange();
       }
       requestOverlay();
     }
@@ -1109,9 +1154,10 @@
     function onDoubleClick(event) {
       if (legendHit(pointer(event))) return;
       resetView();
+      emitXRange();
     }
 
-    function onLeave() { hover = null; requestOverlay(); }
+    function onLeave() { hover = null; requestOverlay(); emitHover(); }
 
     overlay.addEventListener('wheel', onWheel, {passive: false});
     overlay.addEventListener('pointerdown', onPointerDown);
@@ -1224,6 +1270,22 @@
       requestDraw(true);
     }
 
+    function setXRange(range) {   // [lo, hi] data units (null: automatic again); never fires 'xrange'
+      if (range === null || range === undefined) { if (!auto.x) { auto.x = true; requestDraw(true); } return; }
+      const [lo, hi] = opts.xlog ? range.map(v => (v > 0 ? Math.log10(v) : NaN)) : range;
+      if (!validRange(lo, hi, opts.xlog)) return;
+      if (view.x && !auto.x && view.x[0] === lo && view.x[1] === hi) return;
+      view.x = [lo, hi]; auto.x = false;
+      requestDraw(true);
+    }
+
+    function setCursor(x) {   // mark x (data units) with a vertical line and the series' points there; null clears
+      const next = x === null || x === undefined || !Number.isFinite(+x) ? null : +x;
+      if (next === cursor) return;
+      cursor = next;
+      requestOverlay();
+    }
+
     function destroy() {
       destroyed = true;
       if (frame) cancelAnimationFrame(frame);
@@ -1232,12 +1294,12 @@
       themeObserver.disconnect();
       schemeQuery.removeEventListener('change', onScheme);
       window.removeEventListener('resize', onScheme);
-      listeners.change.length = 0;
+      for (const list of Object.values(listeners)) list.length = 0;
       wrap.remove();
     }
 
     setOptions(options || {});
-    const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, destroy,
+    const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, setXRange, setCursor, destroy,
                   redraw: () => requestDraw(false)};
     wrap.osplot = plot;   // the instance on its element (devtools, UI checks: element.osplot.viewState())
     return plot;
