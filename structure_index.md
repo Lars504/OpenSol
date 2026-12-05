@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-87
-- open_sol/core/: lines 89-131
-- open_sol/coupling/: lines 133-160
-- open_sol/fem/: lines 162-237
-- open_sol/gui/: lines 239-274
-- open_sol/io/: lines 276-280
-- open_sol/materials/: lines 282-300
-- open_sol/mesh_study/: lines 302-312
-- open_sol/model/: lines 314-392
-- open_sol/physics/: lines 394-396
-- open_sol/physics/acoustics/: lines 398-416
-- open_sol/physics/em/: lines 418-543
-- open_sol/physics/em/solvers/: lines 545-569
-- open_sol/physics/em3d/: lines 571-623
-- open_sol/physics/eme/: lines 625-643
-- open_sol/physics/fluid/: lines 645-656
-- open_sol/physics/heat/: lines 658-683
-- open_sol/physics/magnetic/: lines 685-716
-- open_sol/physics/mechanics/: lines 718-814
-- open_sol/physics/membrane/: lines 816-834
-- open_sol/physics/nlfd/: lines 836-856
-- open_sol/physics/potential/: lines 858-875
-- open_sol/physics/semiconductor/: lines 877-890
-- open_sol/solvers/: lines 892-913
-- open_sol/viz/: lines 915-927
-- open_sol/web/: lines 929-955
+- open_sol/app_state/: lines 52-91
+- open_sol/core/: lines 93-135
+- open_sol/coupling/: lines 137-164
+- open_sol/fem/: lines 166-241
+- open_sol/gui/: lines 243-278
+- open_sol/io/: lines 280-284
+- open_sol/materials/: lines 286-304
+- open_sol/mesh_study/: lines 306-316
+- open_sol/model/: lines 318-396
+- open_sol/physics/: lines 398-400
+- open_sol/physics/acoustics/: lines 402-420
+- open_sol/physics/em/: lines 422-547
+- open_sol/physics/em/solvers/: lines 549-573
+- open_sol/physics/em3d/: lines 575-627
+- open_sol/physics/eme/: lines 629-647
+- open_sol/physics/fluid/: lines 649-660
+- open_sol/physics/heat/: lines 662-687
+- open_sol/physics/magnetic/: lines 689-720
+- open_sol/physics/mechanics/: lines 722-818
+- open_sol/physics/membrane/: lines 820-838
+- open_sol/physics/nlfd/: lines 840-860
+- open_sol/physics/potential/: lines 862-879
+- open_sol/physics/semiconductor/: lines 881-894
+- open_sol/solvers/: lines 896-917
+- open_sol/viz/: lines 919-931
+- open_sol/web/: lines 933-959
 
 ## open_sol/
 
@@ -63,6 +63,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `estimation.py`: Parameter estimation rules (StudySpec.estimation) both GUIs share: the switch-on blocker, the on / off edit, the tree label and overview, the estimation node form's Params, tips and texts, measured data parsing and the estimation edits as ...
 - `examples.py`: Examples menu catalog both GUIs share: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together); model files read only for title, description, domain and physics types (no load, no validation); thread safe ...
 - `file_rules.py`: File and folder rules both GUIs share (Qt gui.helpers / main_window / app, browser web.run_api / windows_api / app): the Save run folder (a new folder name in a 'Save in' folder; never silently into an existing non-empty folder: Overwrite ...
+- `flow_diagrams.py`: Small teaching pictures of the solve flow (MethodStep.diagram / SolveMethod.diagram): a toy mesh, a stencil, a matrix pattern, an iteration
+- `flow_diagrams_continuum.py`: Solve flow teaching pictures: continuum family (registered in app_state.flow_diagrams; its docstring is the contract).
+- `flow_diagrams_general.py`: Solve flow teaching pictures: general family (registered in app_state.flow_diagrams; its docstring is the contract).
+- `flow_diagrams_waves.py`: Solve flow teaching pictures: waves family (registered in app_state.flow_diagrams; its docstring is the contract).
 - `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
 - `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...

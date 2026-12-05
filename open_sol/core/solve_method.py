@@ -1,15 +1,29 @@
-"""Solve methods: the steps a physics' solve runs through in a study (MethodStep), the memory items each step creates
+r"""Solve methods: the steps a physics' solve runs through in a study (MethodStep), the memory items each step creates
 with how long they are held (HeldObject), and the glossary of method names the step texts use (TERMS). Declared by a
-memory estimator next to the items it books (MemoryEstimate.methods) and drawn by the solve flow. Pure Python."""
+memory estimator next to the items it books (MemoryEstimate.methods) and drawn by the solve flow. Pure Python.
+
+Teaching fields (the browser's solve flow shows them; the reader is an undergraduate who knows the equations but not
+the names of the methods):
+- `equation`: one display equation in the TeX subset below; several lines are separated by `\\` and aligned at `&`.
+- `symbols`: ((symbol TeX, meaning), ...): every symbol the equation uses, in words ('k', 'thermal conductivity').
+- `diagram`: a small picture, 'name' or 'name:key=value,key=value' (app_state.flow_diagrams.DIAGRAMS lists them).
+TeX subset (app_state.math_markup renders exactly this; anything else is refused, loudly): letters, digits,
+`+ - = < > ( ) [ ] | , . / ' !`, `^{..}` `_{..}` (or one character), `\frac{a}{b}`, `\sqrt{x}`, `\mathbf{..}`,
+`\mathrm{..}`, `\mathcal{..}`, `\text{..}`, `\hat{x}` `\tilde{x}` `\bar{x}` `\dot{x}` `\ddot{x}` `\vec{x}`,
+`\left( \right)` (also `[ ] | .`), greek letters (`\alpha` .. `\omega`, `\Gamma \Delta \Theta \Lambda \Xi \Pi
+\Sigma \Phi \Psi \Omega`, `\varepsilon \varphi`), `\partial \nabla \cdot \times \sum \prod \int \oint
+\infty \approx \neq \le \ge \ll \gg \pm \mp \to \leftarrow \Rightarrow \in \propto \cdots \ldots \quad
+\qquad \, \;`, `\\` (new line) and `&` (alignment point)."""
 from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
 class Term:
     """A method name as the literature writes it and what it means, in one or two short sentences for a user who
-    has not met it."""
+    has not met it; equation: optionally the idea as one equation (module docstring: the TeX subset)."""
     name: str
     text: str
+    equation: str = ''
 
 
 # key -> Term: one explanation per name, shared by every step text (a step lists the keys it uses). Keep them short:
@@ -168,6 +182,15 @@ TERMS = {
 }
 
 
+def _symbol_pairs(symbols, what) -> tuple:
+    """symbols as ((TeX, meaning), ...); ValueError for any other shape."""
+    pairs = tuple(tuple(pair) for pair in symbols)
+    bad = [pair for pair in pairs if len(pair) != 2 or not all(isinstance(part, str) and part for part in pair)]
+    if bad:
+        raise ValueError(f'{what}: symbols must be (TeX, meaning) pairs of non-empty texts, got {bad!r}')
+    return pairs
+
+
 @dataclass(frozen=True)
 class HeldObject:
     """A memory item a step creates: its label as the memory estimator books it (before the owner prefixes of
@@ -194,9 +217,13 @@ class MethodStep:
     creates: tuple = ()
     work: tuple = ()
     also_work: tuple = ()
+    equation: str = ''       # teaching fields: the module docstring
+    symbols: tuple = ()
+    diagram: str = ''
 
     def __post_init__(self):
         object.__setattr__(self, 'terms', tuple(self.terms))
+        object.__setattr__(self, 'symbols', _symbol_pairs(self.symbols, f"method step '{self.key}'"))
         object.__setattr__(self, 'work', tuple(str(label) for label in self.work))
         object.__setattr__(self, 'also_work', tuple(str(label) for label in self.also_work))
         object.__setattr__(self, 'creates', tuple(held if isinstance(held, HeldObject) else HeldObject(str(held))
@@ -216,9 +243,13 @@ class SolveMethod:
     owner: str = ''
     resolved: tuple = ()
     set_up: str = ''
+    equation: str = ''       # teaching fields (module docstring): the equations this physics solves, as the
+    symbols: tuple = ()      # model states them (before any mesh), shown in its set-up box
+    diagram: str = ''
 
     def __post_init__(self):
         object.__setattr__(self, 'steps', tuple(self.steps))
+        object.__setattr__(self, 'symbols', _symbol_pairs(self.symbols, 'solve method'))
         object.__setattr__(self, 'resolved', tuple(tuple(entry) for entry in self.resolved))
         keys = [step.key for step in self.steps]
         if len(set(keys)) != len(keys):
