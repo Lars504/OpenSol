@@ -249,9 +249,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
         steps.append(MethodStep(
             'materials',
             'Let the currents inside the materials follow the field' + (' (Drude, Lorentz)' if poles else ''),
-            f'In the cells of the {corrected} materials a current follows the field every step and corrects the '
-            'electric field there.' + (' Each kind of response is one small equation of its own per cell.'
-                                       if poles else ''),
+            f'In the cells of the {corrected} materials the response of the material (a current or a polarisation) '
+            'follows the field every step and corrects the electric field there.'
+            + (' Each kind of response is one small equation of its own per cell.' if poles else ''),
             terms=('drude_lorentz',) if poles else (),
             equation=r' \\ '.join(([_POLES_EQUATION] if poles else [])
                                   + ([_NONLINEAR_EQUATION] if 'nonlinear' in media else [])
