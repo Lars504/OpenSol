@@ -45,8 +45,6 @@ class RunFollower:
         self.status = RunStatus()
         self.running = False
         self.paused = False
-        self.requested_revision = None
-        self.job_model_file = None        # document path at the job's request (Save run, its default name)
         for event_type, handler in (('run_state', self._on_run_state), ('progress', self._on_progress),
                                     ('sweep_step', self._on_sweep_step), ('study_started', self._on_study_started),
                                     ('study_finished', self._on_study_finished),
@@ -59,6 +57,17 @@ class RunFollower:
             self.status.device(app.pump.device)
         if app.pump.last_memory_status is not None:
             self.status.memory_changed(app.pump.last_memory_status)
+
+    # ---- the last job's request (server _cmd_build / _cmd_compute record it under doc_lock with the submit) ----
+    @property
+    def requested_revision(self):
+        """Document revision at the last build / compute request (its build issues are listed while it holds)."""
+        return self.app.job_request[0]
+
+    @property
+    def job_model_file(self):
+        """Document path at the last build / compute request (Save run, its default name), not at a later Open."""
+        return self.app.job_request[1]
 
     # ---- payload ----
     def save_run_state(self) -> dict:
@@ -91,8 +100,6 @@ class RunFollower:
             running, paused = bool(data['running']), bool(data['paused'])
             started = running and not self.running
             if started:
-                self.requested_revision = app.document.revision
-                self.job_model_file = app.document.path
                 self.status.start_job(data['job'], _JOB_LABELS.get(data['job'], 'Running…'))
             elif paused != self.paused:
                 self.status.paused_changed(paused, running)
@@ -195,9 +202,10 @@ def register(app):
         with app.doc_lock:
             state = follower.save_run_state()
             path = app.document.path
+            model_file = follower.job_model_file
         folder = app.app_settings.start_directory('run', path)[0]
         return {**state, 'folder': os.path.normpath(folder or os.getcwd()),
-                'name': default_run_name(follower.job_model_file)}
+                'name': default_run_name(model_file)}
 
     def save(_app, req):
         directory = str(_body(req, 'directory')['directory'])

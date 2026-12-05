@@ -17,9 +17,13 @@ there and in `static/` together.
 - Payloads go through `jsonify.to_jsonable`: ndarrays become `{'$array': id, shape, dtype}` references into the LRU
   `ArrayStore` (bytes at `/array/<id>`, little-endian); never send arrays as JSON lists. An unknown type raises
   TypeError (an `error` event): extend `to_jsonable`, do not stringify. Non-finite floats become null.
-- Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else -> HTTP 500 + an `error` SSE event + stderr.
-- Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._origin_allowed`) guard against
-  other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel. Origin must equal
+- Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else (a reply JSON cannot hold too) -> HTTP 500 + an
+  `error` SSE event + stderr. Refuse with an explicit `raise` in open_sol code: a ValueError / KeyError the
+  interpreter or a library raised (a missing dict key, numpy) is still a refusal but logs its traceback to stderr.
+- Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._refusal`) guard against
+  other web pages driving the server (it can open, save and run files), for every `--host`; on a non-loopback one the
+  Host may also be an IP address or this machine's name (DNS rebinding needs another name), and programs that reach
+  the port are not stopped. Remote use: SSH tunnel. Origin must equal
   Host (another loopback port is another site), `Sec-Fetch-Site: cross-site` is refused for every method (GETs read
   files too), and a request refused or failed before its body was read closes the connection (`Connection: close`):
   the unread body would otherwise be parsed as the next keep-alive request. JSON bodies refuse NaN / Infinity.
@@ -298,7 +302,10 @@ there and in `static/` together.
   (`app.mesh_store`, the Qt GUI's rules): its worker calls are asynchronous pump calls (never `worker_call`), worker
   events reach it through `app.on_event` hooks that take doc_lock and skip `current: false`, its auto-preview timer
   runs under doc_lock. Server-side, so no tab or several tabs never change the counts. Its signals are SSE
-  `mesh_store` / `notice` / `log`.
+  `mesh_store` / `notice` / `log`. `current` is the broadcast's: a hook runs later, so the session-reading ones
+  (built, study_finished / failed) also skip while `pump.results_stale` under doc_lock (a New / Open in between).
+- `GET /api/estimates` computes the whole study's estimates under doc_lock: mesh.js reads it only while the Estimates
+  panel is on screen, a change while hidden is read once when it shows (ResizeObserver / `shown`).
 - Mesh kinds reach JS as `element` (bool), never a kind string. Mesh-view segments arrive as float32 `(2k, 2)` end
   points already normalised by the scene's `mesh.frame` ((p - origin) / length): the canvas strokes one Path2D per
   set in that frame (canvas transforms are float32 in some browsers: metre coordinates x a large scale lose
@@ -419,7 +426,10 @@ there and in `static/` together.
   New window / Open in new window / Duplicate start `python -m open_sol.web --port 0 --no-browser` (Duplicate writes
   the model to `file_rules.window_copy_directory()` and passes `--copy`, as gui.app). Every process registers
   {url, port, model, started} under its pid in app_settings `web_windows` (dead pids pruned on read); the page opens
-  the new tab before the request (a later `window.open` is a blocked popup).
+  the new tab before the request (a later `window.open` is a blocked popup). Its output goes to
+  `<tempdir>/open_sol_web_window_*.log`, deleted by the window at a clean exit (`--window-log`, not on Windows).
+- Build issues' revision and Save run's model file are `app.job_request`, recorded by `_cmd_build` / `_cmd_compute`
+  under doc_lock with the submit (MainWindow._start_job), never read in a hook (an Open may land before it).
 - `POST /api/shutdown` = Quit: stops the job, waits for the worker (`shutdown` events {state: 'waiting' |
   'stopped'}, Force quit = `{force: true}`), withdraws the registry entry, then stops the HTTP server. The page asks
   the discard question first; the browser's own beforeunload question covers closing the tab while modified.
@@ -444,8 +454,15 @@ there and in `static/` together.
   `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
   `run` (a page function) and `key` (shortcut text).
 - Shortcuts follow the Qt actions except keys the browser keeps: New Alt+N, New window Alt+Shift+N, Duplicate
-  Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Matched on `e.code`
-  (keyboard-layout independent for Alt combinations). Undo / redo stay the browser's inside a text field.
+  Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Alt combinations are
+  matched on `e.code` (Alt+letter types other characters on some layouts), Ctrl / Cmd ones on the typed letter `e.key`
+  as Qt (QWERTZ / AZERTY), `e.code` only when the layout types no Latin letter. Undo / redo stay the browser's inside a
+  text field.
+- An Escape app.js uses (closing a dialog, What's this, a menu) is `preventDefault`ed; plugins act on Escape only when
+  not `defaultPrevented` (flow / compare Focus). app.js adds its document keydown listener before any panel mounts
+  (same-target listeners run in the order added): keep it so.
+- A successful command / tree action refetches the state only when no refetch was sent meanwhile (`refreshAfter`):
+  the SSE event it caused usually refetched first; with the SSE connection down none comes.
 - Layout: pane sizes, hidden panes and moved tabs are app_settings `layout` (`tree_width`, `settings_width`,
   `bottom_height`, `<pane>_hidden`, `area_<panel>` = index into AREAS; a null entry removes the key: the default).
   `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
@@ -453,11 +470,20 @@ there and in `static/` together.
   is app_settings `front_tabs` ({area: panel id}; not localStorage: every window is its own origin), shared by every
   window.
 - `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
-  modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical).
+  modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical). Save mode adds
+  the first filter suffix to a name typed without one before its Replace question, which lists the target's own
+  folder (a typed `sub/name` or full path included); a bare name with no folder listed is refused, never sent as a
+  relative path.
+- Dialogs stack (app.js `openModal` -> handle {close, open}): one opened over another (a question, the file browser
+  over Save run, an SSE alert / shutdown) covers it and the covered one shows again when it closes; never re-open a
+  covered dialog yourself, and close your own through its handle after an await (`closeModal` closes the top one).
 - The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
-  arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it). A selection by
+  arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it); it scrolls to
+  the selected row only when the selection changed. A selection by
   click or by key raises Settings, on the Results node the results (Qt shows both docks side by side; here they share
   the middle column).
+- Messages: a reconnect's `job_log` adds only the replay's lines after the longest start of it that ends the lines
+  already received (job_log / log / error events, compared by level + message): no duplicates, the gap filled.
 - What's this prefers `data-whatsthis` (a Param's `help`, sent as field `help`) over `title` (the tooltip).
 - An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
   MessageEvents, or every disconnect would show as a server `error` event.
