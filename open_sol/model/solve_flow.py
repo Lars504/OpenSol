@@ -381,6 +381,10 @@ class FlowMethod:
     objects: tuple
     unclaimed: tuple = ()
     unclaimed_time: tuple = ()
+    equation: str = ''     # the SolveMethod's teaching fields: the equations the physics solves (core.solve_method)
+    symbols: tuple = ()
+    diagram: str = ''
+    set_up: str = ''       # SolveMethod.set_up: what the build already fixes for the solve
 
     @property
     def feature_memory(self) -> tuple:
@@ -948,7 +952,7 @@ class _Builder:
             for role, name, text in method.resolved:
                 notes += self._resolve_setting(physics, role, name, text)
             methods.append(FlowMethod(physics, tuple(study_boxes), tuple(steps), tuple(objects), unclaimed,
-                                      unclaimed_time))
+                                      unclaimed_time, method.equation, method.symbols, method.diagram, method.set_up))
         return tuple(methods), notes
 
     def place_set_up_actions(self):

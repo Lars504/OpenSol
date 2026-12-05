@@ -3,8 +3,12 @@ texts elided here by a character-count estimate, the full texts in each box's <t
 clicked step or of the totals. Measured values only while the last build / run is of the current model
 (flow_view.measured_inputs).
 
-  GET  /api/flow[?key=<step key>]  {svg, details, selected, keys, intro, css}: the chart and the details of `key` (the
-                                   totals when absent or no longer a step)
+  GET  /api/flow[?key=<step key>]  {svg, details, selected, keys, intro, css, story}: the chart, the details of `key`
+                                   (the totals when absent or no longer a step) and the reading path
+                                   (app_state.flow_story.story: numbered cards with MathML equations and SVG
+                                   diagrams, cached with the chart)
+  GET  /api/flow/running           {keys, text}: the boxes at work in the running job (flow_story.running_boxes of
+                                   app.run_status's flow_stage; nothing while the worker is idle)
   GET  /api/flow/details?key=      {details, selected}: the details of a step of the current chart ('' : the totals)
   GET  /api/flow/picture.svg      the chart as saved (no selection, PICTURE_MARGIN around the items)
   POST /api/flow/picture {path, png?}  writes the chart: a .svg path gets picture.svg, a .png path the PNG bytes the
@@ -17,6 +21,7 @@ import os
 import re
 import threading
 
+from ..app_state.flow_story import running_boxes, story
 from ..app_state.flow_view import (BAR_TRACK_RGBA, BORDER_COLOR, BOX_RADIUS, DETAILS_CSS, INTRO, LOOP_COLOR,
                                    MEASURED_COLOR, PADDING, PICTURE_MARGIN, SCENE_MARGIN, SELECTED_COLOR,
                                    SUBTEXT_COLOR, TAG_COLOR, TAG_POINTS, TEXT_COLOR, TEXT_POINTS, TITLE_POINTS,
@@ -37,6 +42,7 @@ def register(app):
     app.flow_lock = threading.Lock()     # one chart computation at a time (taken before doc_lock)
     app.route('GET', '/api/flow', lambda app_, req: _get_flow(app_, req), exact=True)
     app.route('GET', '/api/flow/details', lambda app_, req: _get_details(app_, req), exact=True)
+    app.route('GET', '/api/flow/running', lambda app_, req: _get_running(app_), exact=True)
     app.route('GET', '/api/flow/picture.svg',
               lambda app_, req: ('image/svg+xml', _picture_svg(app_), {'Cache-Control': 'no-store'}), exact=True)
     app.route('POST', '/api/flow/picture', lambda app_, req: _post_picture(app_, req), exact=True)
@@ -57,7 +63,8 @@ def _chart(app) -> dict:
             flow = document_flow(document, build_record, study_summary)
             layout = flow_layout(flow, document.spec)
             cache.clear()
-            cache.update(inputs=inputs, flow=flow, layout=layout, svg=flow_svg(layout, SCENE_MARGIN), note=note)
+            cache.update(inputs=inputs, flow=flow, layout=layout, svg=flow_svg(layout, SCENE_MARGIN), note=note,
+                         story=story(flow, note))
         return dict(cache)
 
 
@@ -73,7 +80,18 @@ def _get_flow(app, req):
     chart = _chart(app)
     details, selected = _details(chart, (req.query or {}).get('key'))
     return {'svg': chart['svg'], 'details': details, 'selected': selected,
-            'keys': [box.key for box in chart['layout'].boxes], 'intro': INTRO, 'css': scoped_css(DETAILS_CSS)}
+            'keys': [box.key for box in chart['layout'].boxes], 'intro': INTRO, 'css': scoped_css(DETAILS_CSS),
+            'story': chart['story']}
+
+
+def _get_running(app):
+    """The boxes of the cached chart at work now (none while the worker is idle)."""
+    if not app.pump.busy:
+        return {'keys': [], 'text': ''}
+    with app.doc_lock:
+        stage = dict(app.run_status.snapshot()['flow_stage'])
+    keys, text = running_boxes(_chart(app)['flow'], stage['phase'], stage['stage'])
+    return {'keys': list(keys), 'text': text}
 
 
 def _get_details(app, req):

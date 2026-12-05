@@ -494,7 +494,8 @@ def sparsity(params, context):
                                                                             None),
                                      'unknowns': (_positive_int, None)})
     dim = _dimension_of(context, p['dim'])
-    stencil = p['stencil'] or {1: '3', 2: '5', 3: '7'}[dim]
+    element = {'triangles': 'fem', 'tetrahedra': '27'}.get(context.get('mesh_kind'))
+    stencil = p['stencil'] or element or {1: '3', 2: '5', 3: '7'}[dim]
     if dim == 1:
         nx, ny, nz = min(_ctx_int(context, 'nx') or 16, 16), 1, 1
     elif dim == 2:
@@ -755,11 +756,12 @@ def multigrid(params, context):
     for index, (x, y) in enumerate(points):
         bottom = index == levels - 1
         parts.append(_circle(x, y, 5.5 if bottom else 4.0, DG4 if bottom else DG1))
-    parts.append(_text(x0 + half, y0 + depth + 18, 'solve exactly', SMALL, DG4, 'middle'))
-    parts.append(_text(x0 - 6, y0 + depth + 18, '↘ smooth, coarsen', SMALL, DG2))
-    parts.append(_text(x0 + width + 6, y0 + depth + 18, 'correct, smooth ↗', SMALL, DG3, 'end'))
-    parts.append(_text(x0 + half, y0 - 8, 'one round (V-cycle)', SMALL, INK, 'middle', '600'))
-    return _svg(340, 172, parts, 'multigrid V-cycle')
+    parts.append(_text(x0 + half, y0 + depth + 17, 'solve exactly (tiny grid)', SMALL, DG4, 'middle'))
+    parts.append(_text(x0 - 6, y0 - 8, 'smooth, coarsen ↘', SMALL, DG2))
+    parts.append(_text(x0 + width + 6, y0 - 8, '↗ correct, smooth', SMALL, DG3, 'end'))
+    parts.append(_text(x0 + half, y0 + depth + 33, 'one round of the iteration (a V-cycle)', SMALL, INK, 'middle',
+                       '600'))
+    return _svg(340, 186, parts, 'multigrid V-cycle')
 
 
 @diagram('newton', 'Newton iteration on one equation F(u) = 0: from a guess follow the tangent to zero, take that as '
