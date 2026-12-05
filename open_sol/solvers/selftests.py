@@ -1447,9 +1447,10 @@ def _check_study_default_fit(results_by_name):
 
 
 # cells per axis of the gpu heat transient: its cuDSS factor (n log2 n) outgrows pcg multigrid (~n) above ~400 x 400
-# cells (2026-12 estimates: 920 vs 972 B / cell at the default 200 x 200, ~1100 vs 972 here), where the guard has a
-# lighter plain solver to switch to; estimates only, nothing is allocated
-_DEVICE_FIT_CELLS = 2000
+# cells (2026-12 estimates: 920 vs 972 B / cell at the default 200 x 200, ~1100 vs 972 at 2000 x 2000), where the
+# guard has a lighter plain solver to switch to; at most 1414 x 1414: above, the 2e6 host SuperLU size limit
+# (SPLU_LIMIT_UNKNOWNS) switches the no-cuDSS run too; estimates only, nothing is allocated
+_DEVICE_FIT_CELLS = 1000
 _HOST_FIT_CELLS = 1000   # cells per axis of the size-limit model: 2 x 1001^2 solid unknowns > SPLU_LIMIT_UNKNOWNS,
                          # while its 1e6 window cells pass the 1-unknown-per-cell rule
 
