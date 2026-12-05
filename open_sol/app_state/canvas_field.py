@@ -10,7 +10,8 @@ import numpy as np
 
 from ..viz.common import color_limits, time_unit
 from ..viz.visualization import DARK_CMAPS
-from ..model.display_reduce import plans_reduction, reduce_to_pixels
+from ..model.field_data import DISPLAY_REDUCTIONS, display_data
+from ..viz.display_reduce import plans_reduction, reduce_to_pixels
 from .canvas_scene import DISPLAY_PIXELS_MAX, display_reduction
 from .form_text import display_label
 from .mesh_texts import field_mesh_name, several_meshes
@@ -182,7 +183,7 @@ def _axis_window(edges, centers, uniform, lo, hi, screen):
 
 def view_image(field_data, cells, window):
     """(values (n_x, n_y), DisplayReduction or None) of a FieldWindow: the cells reduced per pixel by
-    model.display_reduce (the cells' mode; a pixel inside one cell: that cell); the reduction is the field's own
+    viz.display_reduce (the cells' mode; a pixel inside one cell: that cell); the reduction is the field's own
     (FieldData.reduction, e.g. the worker's) followed by this image's (field_title shows it)."""
     x0, x1, y0, y1 = window.extent
     u_plan, v_plan = cells.plans(x0, x1, y0, y1, *window.shape)
@@ -219,7 +220,7 @@ def field_moment(field_data):
 
 
 def reduction_text(reduction):
-    """'1 px ≈ 3×3 cells (peak)' of a model.display_reduce DisplayReduction ('≤' when per_pixel is a bound: graded
+    """'1 px ≈ 3×3 cells (peak)' of a viz.display_reduce DisplayReduction ('≤' when per_pixel is a bound: graded
     cells, element-mesh nodes); '' for None."""
     if reduction is None:
         return ''
@@ -255,7 +256,8 @@ def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID):
 
 
 def field_readout(field_data, values, extent, native, x, y):
-    """'label = value unit' of the field under (x, y) [m] (native cells: the containing cell), '' outside."""
+    """'label = value unit' of the field under (x, y) [m] (native cells: the containing cell), '' outside; a shown
+    display image (model.field_data.display_data: peak / mean pixels, no cell values) adds its reduction_text."""
     x0, x1, y0, y1 = extent
     if not (x0 <= x <= x1 and y0 <= y <= y1):
         return ''
@@ -267,7 +269,9 @@ def field_readout(field_data, values, extent, native, x, y):
         value = values[min(int((x - x0) / (x1 - x0) * n_x), n_x - 1), min(int((y - y0) / (y1 - y0) * n_y), n_y - 1)]
     info = field_data.info
     unit = f' {info.unit}' if info.unit and info.unit != '1' else ''
-    return f'{info.label} = {float(value):.4g}{unit}'
+    reduction = display_data(field_data).reduction
+    reduced = f'  ({reduction_text(reduction)})' if reduction is not None and reduction.mode in DISPLAY_REDUCTIONS else ''
+    return f'{info.label} = {float(value):.4g}{unit}{reduced}'
 
 
 # ---- colour bar ticks ----

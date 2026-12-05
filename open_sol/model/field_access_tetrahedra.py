@@ -41,6 +41,10 @@ class TetrahedraAccess(ElementAccess):
         """The sample-lattice cut (its own resolution: nothing to reduce)."""
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """The sample-lattice cut, as field() (shown as it is)."""
+        return self._field_data(physics, component, self.view.renderer(physics), plane)
+
     def _plane(self, renderer, component, axis, index) -> np.ndarray:
         """Host float32 (n_u, n_v) samples of the lattice plane normal to axis ('x' | 'y' | 'z') at lattice index
         `index` (NaN outside the elements)."""

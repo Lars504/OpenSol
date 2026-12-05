@@ -51,7 +51,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Canvas display grid (`app_state.canvas_scene.display_grid`, also web's field images): non-uniform cells (graded,
   native snapshots) and uniform fields above DISPLAY_PIXELS_MAX keep `NativeCells` (edges from
   `viz.common.edges_from_centers`, never midpoints of centres: wrong on graded cells); the image and the detail image
-  are `model.display_reduce` reductions of them (peak by default), hover, colour limits and drawn profiles read the
+  are `viz.display_reduce` reductions of them (peak by default), hover, colour limits and drawn profiles read the
   native cells (`containing_cells`, the rule of line_profile). The title names any reduction
   (`canvas_field.field_title` via `canvas_scene.display_reduction`).
 - Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
@@ -158,7 +158,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `select`) is the one record; form and ROI stay the current node's, the tree stays SingleSelection
   (`_sync_current_item` marks the group). Hover highlight flows one way, panels -> canvas (`hover_entities`,
   `set_hover_node`), never from canvas hover.
-- Canvas fields are display grids: `Session.display_field` reduces per pixel (model.display_reduce, peak by default;
+- Canvas fields are display grids: `Session.display_field` reduces per pixel (viz.display_reduce, peak by default;
   `FieldData.native_shape` and `reduction` set; polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.

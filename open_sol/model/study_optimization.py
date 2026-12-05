@@ -2,14 +2,13 @@
 em_eme / em_fdfd_nonlinear physics and the steady diffusion physics (heat, electric_currents, electrostatics:
 core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient."""
 import math
-import time
 
 import numpy as np
 
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
-                    _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress)
+                    _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
@@ -109,7 +108,7 @@ class _DesignProblem:
         self.n_evaluations = 0
         self.last = None              # (densities, J, dJ/d densities) of the state the solvers hold
         self.snapshot_current = False   # the last snapshot shows the state the solvers hold
-        self.wall_start = time.perf_counter()
+        self.wall_start = run_clock()
 
     @property
     def n_cells(self):

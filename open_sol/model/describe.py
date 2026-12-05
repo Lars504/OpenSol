@@ -1249,8 +1249,10 @@ _RESULTS_NOTES = (
         'snapshots [{time, label, fields {key: {extent, info, time_label, native_shape ([nx, ny] window cells when '
         'resampled, else null), plane, axes (names of the value axes), unfolded (already mirrored over the mirror '
         'faces: parity-sector '
-        'snapshots), mesh, reduction ({mode, per_pixel, unit, exact} when a pixel reduces several cells / nodes, '
-        'else null)}}, cuts [fields per stored cut], segments {curve name: {physics, component, start, end, '
+        'snapshots), mesh, reduction ({mode, per_pixel, unit, exact} when a pixel stands for several cells / nodes, '
+        'else null), display ({reduction} of the display image saved as the array <prefix><key>/display: uniform '
+        'pixels over the same extent, the peak of the cells per pixel; null when the values are shown as they are, '
+        'and in older saves)}}, cuts [fields per stored cut], segments {curve name: {physics, component, start, end, '
         'info, time_label}}}]}; plane ["z", cut height in m] of a 3D model, else null; mesh = the name of the mesh '
         'the field lives on (fields of a triangle mesh are saved as their raster over the window); tuples come back '
         'as lists, non-finite floats outside arrays as "nan", "inf", "-inf".',
@@ -1308,7 +1310,8 @@ _RESULTS_NOTES = (
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
-        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share), '
+        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share; '
+        'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
@@ -1398,8 +1401,10 @@ _RESULTS_NOTES = (
         'Stored states (live, closed and loaded alike): snapshots() -> [(time, label, [physics.component keys])] '
         '(frequency_domain: one per wavelength, field() holds only the last); snapshot_field(index, name, '
         'physics=None, plane=None) -> FieldData of one snapshot, float32 on the native window cells (x_centers / '
-        'y_centers set, graded meshes included) up to 250,000 window cells, else reduced per pixel on a uniform '
-        'grid over extent (x_centers None, native_shape and reduction set: see Snapshots); 3D: plane None = the mid-height z cut, (axis, position '
+        'y_centers set, graded meshes included) up to 250,000 window cells, else the cell under each pixel centre '
+        'of a uniform grid over extent (x_centers None, native_shape set, reduction mode "nearest"; its display '
+        'image, the peak per pixel, in FieldData.display: see Snapshots); 3D: plane None = the mid-height z cut, '
+        '(axis, position '
         "[m]) = the StudySpec.stored_cuts plane on that axis nearest position, an int = that stored cut; "
         'sweep_result(physics, feature) or '
         "sweep_result('physics.feature') -> [result dict, or None for a failed value] in summary()['sweep']"
@@ -1777,14 +1782,17 @@ def _spec_notes():
             'stationary the final state, frequency_domain one per wavelength ("lambda = <nm> nm"), mode_analysis one '
             'per mode ("mode <k>: n_eff = <value>"), eigenfrequency one per resonance ("resonance <k>: lambda = <nm> '
             'nm, Q = <value>"). A snapshot holds the native window cells (x_centers / y_centers set) up to 250,000 '
-            'cells; a larger window is reduced onto uniform pixels (per axis one per finest cell, both axes shrunk by '
-            'one factor to 250,000 pixels; native_shape set, x_centers None, FieldData.reduction {mode, per_pixel '
-            '(native cells per pixel along u, v), unit, exact}): each pixel the peak of the cells it overlaps (the '
-            'maximum; a signed field the value of largest magnitude with its sign), so a one-cell feature survives; '
-            'Session.display_field(reduction=) also takes "mean" (area mean) or "nearest" (the cell under the pixel '
-            'centre). Triangle meshes: the raster pixel centre combined with the display nodes inside the pixel. '
-            'Polar / spherical windows: the cell under each pixel centre. 3D: the mid-height z cut plus each '
-            'StudySpec.stored_cuts plane.',
+            'cells; a larger window holds cell samples: the cell under each pixel centre of square pixels of '
+            'max(finest cell, sqrt(window area / 250,000)) (native_shape set, x_centers None, FieldData.reduction '
+            '{mode "nearest", per_pixel, unit, exact}), the values profiles, curve errors and exports read, which can '
+            'skip features finer than a pixel; FieldData.display holds the image the GUIs show: uniform pixels (per '
+            'axis one per finest cell, both axes shrunk by one factor to 250,000 pixels), each the peak of the cells '
+            'it overlaps (the maximum; a signed field the value of largest magnitude with its sign), so a one-cell '
+            'feature survives. Session.display_field (live frames) gives such images, its reduction= also "mean" '
+            '(area mean) or "nearest". Triangle meshes: the raster of FE values at the pixel centres, displayed '
+            'with the display nodes inside each pixel reduced into it. Polar / spherical windows: the cell under '
+            'each pixel centre, displayed with the cells centred in each pixel reduced into it. 3D: the mid-height z '
+            'cut plus each StudySpec.stored_cuts plane.',
             'A physics type lists the studies it supports; a study with a background study (e.g. frequency_domain: '
             'stationary) also accepts the physics that support only that one and solves them first as background '
             'physics. Heat is solved as a steady state in every study except time_dependent.',

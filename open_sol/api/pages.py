@@ -9,6 +9,7 @@ from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, image_sign, mirror_faces, unfold_faces
 from ..core.wavelengths import wavelength_label
 from ..model.definition_helpers import is_axisymmetric
+from ..model.field_data import display_data
 from ..model.geometry import domain_map
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
@@ -71,9 +72,16 @@ def _gradient_flow(potential, magnitude):
     return ViewerVectors(x=-grad_x, y=-grad_y, u_centres=u_centres, v_centres=v_centres)
 
 
+def _shown(field_data, partner):
+    """The FieldData a page layer draws: its display image (model.field_data.display_data) unless a phasor partner
+    animates it with its own samples (Re / Im combine linearly on the same cell samples only)."""
+    return field_data if partner is not None else display_data(field_data)
+
+
 def _samples_like(layer, field_data):
     """float64 values of field_data on the samples of a 2D ViewerLayer (its display triangulation nodes, else its
-    raster), None when they are not the same samples."""
+    raster: the field's cell samples or its display image, whichever the layer shows), None when they are not the
+    same samples."""
     if layer.triangulation is not None:
         if getattr(field_data, 'triangulation', None) is None:
             return None
@@ -81,8 +89,11 @@ def _samples_like(layer, field_data):
         if len(companion.triangulation[0]) != len(layer.triangulation[0]):
             return None
         return np.asarray(companion.values, dtype=np.float64)
-    values = np.asarray(field_data.values, dtype=np.float64)
-    return values if values.shape == np.shape(layer.values) else None
+    for candidate in (field_data, display_data(field_data)):
+        values = np.asarray(candidate.values, dtype=np.float64)
+        if values.shape == np.shape(layer.values):
+            return values
+    return None
 
 
 def _hide_void(frames, stiffness, mirror_sides=()):
@@ -312,7 +323,7 @@ class ResultsPages:
                                      'their planes cannot be placed in 3D')
                 partners = [None] * len(fields) if partner_fields is None else partner_fields[index]
                 label = snapshot.label or fields[0].time_label or time_label(snapshot.time)
-                frames.append(ViewerFrame([layer_from_field(field_data, other, partner_sign)
+                frames.append(ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
                                            for field_data, other in zip(fields, partners, strict=True)], label,
                                           float(snapshot.time)))
             sources = [snapshot.fields for snapshot in stored]
@@ -322,7 +333,7 @@ class ResultsPages:
         else:
             fields = self._state_fields(key, planes)
             partners = [None] * len(fields) if partner is None else self._state_fields(partner, planes)
-            frames = [ViewerFrame([layer_from_field(field_data, other, partner_sign)
+            frames = [ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
                                    for field_data, other in zip(fields, partners, strict=True)],
                                   fields[0].time_label or '', float(fields[0].time))]
             frame_kind = 'labelled'

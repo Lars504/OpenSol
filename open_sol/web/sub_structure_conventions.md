@@ -58,7 +58,7 @@ there and in `static/` together.
   the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
 - Field images reach the browser on uniform cells through the Qt canvas' rule (`app_state.canvas_scene.display_grid`):
   native non-uniform cells (graded snapshots) and fields above DISPLAY_PIXELS_MAX are reduced server-side per pixel
-  (model.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
+  (viz.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
   centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`); `resampled` says
   whether the image is not the field's cells (hover and colour levels then read the native cells).
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.

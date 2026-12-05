@@ -1,7 +1,7 @@
 """Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` /
 `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the cells of a shown field (`field_cells`,
 the source of the canvases' view images) and the uniform display grid of the Results field image (native cells reduced
-per pixel by model.display_reduce) with its reduction, 3D layer slabs, outer-face texts, feature
+per pixel by viz.display_reduce) with its reduction, 3D layer slabs, outer-face texts, feature
 glyph geometry, the highlight request of a node and the click hit tests. numpy only; a `model` argument is any evaluated view with the
 attributes each function names (gui.canvas._EvaluatedModel, web.scene_api._Scene)."""
 import math
@@ -11,10 +11,11 @@ import numpy as np
 
 from ..core.domain import containing_cell
 from ..core.mesh import has_uniform_spacing
+from ..model.field_data import display_data
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, expand_entities, line_orientation, outline, point_z,
                               z_extent)
 from ..model.schema import fill_defaults, known_physics
-from ..model.display_reduce import axis_plan, default_reduction, display_plans, plans_reduction, reduce_to_pixels
+from ..viz.display_reduce import axis_plan, default_reduction, display_plans, plans_reduction, reduce_to_pixels
 from ..model.spec import outer_faces
 from ..viz.common import containing_cells, edges_from_centers
 from .document import harmonic_channel_polarizations
@@ -148,7 +149,7 @@ class NativeCells:
     """The cells a shown FieldData lives on (field_cells): values (nx, ny) (float64 kept, else float32), centres and
     edges [m] (graded: viz.common.edges_from_centers, outer edges = the extent; the field's own centres), extent (x0,
     x1, y0, y1) [m] of the cells, per axis whether its cells are uniform, and the display reduction
-    (model.display_reduce mode; signed: peak keeps the sign of the largest magnitude)."""
+    (viz.display_reduce mode; signed: peak keeps the sign of the largest magnitude)."""
     values: np.ndarray
     x_centers: np.ndarray
     y_centers: np.ndarray
@@ -178,7 +179,9 @@ class NativeCells:
 def field_cells(field_data) -> NativeCells:
     """NativeCells of a FieldData (2D values; float64 stays float64: DFT maps ~1e-35 would underflow float32, others
     float32), the field's default_reduction: what the canvases reduce their view images from (canvas_field
-    .view_window), read the hover value and the colour limits of."""
+    .view_window), read the hover value and the colour limits of. A FieldData of cell samples gives its display
+    image's cells (model.field_data.display_data)."""
+    field_data = display_data(field_data)
     values = np.asarray(field_data.values)
     values = values.astype(np.float64 if values.dtype == np.float64 else np.float32, copy=False)
     if values.ndim != 2:
@@ -209,6 +212,7 @@ def display_grid(field_data):
 def display_reduction(field_data):
     """DisplayReduction of the image display_grid shows of field_data: the field's own (FieldData.reduction, e.g. the
     worker's) followed by display_grid's; None when no pixel shows more than one cell."""
+    field_data = display_data(field_data)
     own = getattr(field_data, 'reduction', None)
     shape = np.shape(field_data.values)
     if len(shape) != 2:
