@@ -439,7 +439,7 @@
       const css = document.createElement('style');
       css.id = 'os-quality-css';
       css.textContent = `
-        .quality-legend { position: absolute; right: 8px; top: 8px; width: 236px; z-index: 2; background: var(--panel);
+        .quality-legend { float: right; margin: 4px 0 4px 10px; width: 236px; background: var(--panel);
           color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 8px 6px; font-size: 11px;
           box-shadow: 0 1px 4px rgba(0,0,0,.18); }
         .quality-legend summary { cursor: pointer; font-weight: 600; font-size: 12px; }
@@ -2186,7 +2186,8 @@
         <div data-role="wrap" tabindex="0" style="position:absolute;left:0;top:0;width:100%;height:100%;outline:none;user-select:none">
           <canvas style="position:absolute;inset:0;touch-action:none;cursor:default"></canvas>
         </div>
-        <details data-role="quality-legend" class="quality-legend" open hidden><summary data-role="quality-title"></summary>
+        <div data-role="info-box" style="position:absolute;left:0;right:0;bottom:0;top:100%;overflow:auto;padding:2px 6px;font-size:12px;user-select:text">
+          <details data-role="quality-legend" class="quality-legend" open hidden><summary data-role="quality-title"></summary>
           <canvas data-role="quality-bar" width="220" height="12"></canvas>
           <div data-role="quality-ticks" class="quality-ticks"></div>
           <canvas data-role="quality-histogram" width="220" height="56"></canvas>
@@ -2194,7 +2195,6 @@
           <div data-role="quality-summary"></div>
           <div data-role="quality-explanation" class="quality-explanation"></div>
         </details>
-        <div data-role="info-box" style="position:absolute;left:0;right:0;bottom:0;top:100%;overflow:auto;padding:2px 6px;font-size:12px;user-select:text">
           <div data-role="hint" style="color:var(--warning)"></div>
           <div data-role="info"></div>
           <div data-role="sweep" hidden style="padding:4px 0">

@@ -211,7 +211,8 @@ there and in `static/` together.
   per-element values are cached per mesh object (`app.mesh_quality`, keyed by identity: a new evaluation is a new
   mesh), the view block follows the mesh view rules (visible range + VIEW_MARGIN, elements at least
   QUALITY_FILL_MIN_PX as polygons per colour level, smaller ones as a worst-per-block image). It is an on-screen
-  overlay (skipped while `rec` records an export), as the Qt canvas has no quality view.
+  overlay (skipped while `rec` records an export), as the Qt canvas has no quality view. Its legend (colour bar,
+  histogram, texts) floats in the info box under the plot, never over it: it would hide the circled worst element.
 - Stretch z: the view has two scales (`view.s`, `view.t` px per metre); mesh Path2Ds are transformed with a DOMMatrix
   into device pixels and stroked untransformed (an anisotropic canvas transform would distort line widths).
 - Server-event reloads (`scheduleReload`: scene_sweep, mesh_store, issues, results_meshes) never cancel a scene load
