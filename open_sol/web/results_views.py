@@ -292,6 +292,8 @@ class View:
     empty_text: str = 'compute first'
     raw_profile: str = ''            # 'Raw profile…' file name (export_profile of the same request); '' = none
     extra: dict = dataclasses.field(default_factory=dict)
+    series_color: object = None      # (name, xy, position, series) -> colour (None: SERIES_COLORS by position)
+    series_dash: object = None       # (name, xy, position, series) -> plot.js dash name (None: 'solid')
 
 
 def _line(name, x, y, color, series=None, group=None, dash=_DASH, width=1.5):
@@ -724,8 +726,13 @@ def view_payload(app, view, compared=(), unmatched_files=()):
             series.append({'name': str(series_name), 'group': group_of[series_name],
                            'x': shared_x if own_x is None else store(series_display_x(xy, series_name)),
                            'y': store(values), 'n': int(values.size),
-                           'color': REFERENCE_COLOR if reference else SERIES_COLORS[position % len(SERIES_COLORS)],
-                           'dash': _REFERENCE_DASH if reference else 'solid', 'width': 2.5 if reference else 1.5,
+                           'color': REFERENCE_COLOR if reference else (
+                               SERIES_COLORS[position % len(SERIES_COLORS)] if view.series_color is None
+                               else view.series_color(name, xy, position, series_name)),
+                           'dash': _REFERENCE_DASH if reference else (
+                               'solid' if view.series_dash is None
+                               else view.series_dash(name, xy, position, series_name)),
+                           'width': 2.5 if reference else 1.5,
                            'marker': POINT_MARKER[0] if markers else '', 'markerSize': POINT_MARKER[1],
                            'empty': not bool(np.any(np.isfinite(values)))})
         group_json, compared_json, compared_errors = [], [], {}

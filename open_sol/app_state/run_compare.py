@@ -18,9 +18,10 @@ from ..model.analytic import result_curves
 from ..model.geometry import GEOMETRY_KINDS
 from ..model.result_views import curve_xy
 from ..model.schema import MESH_PARAMS, PRECISIONS, SOLVER_ROLES, fill_defaults
-from .form_text import NO_VALUE, display_number, param_label, value_text
+from .form_text import NO_VALUE, display_number, format_quantity, param_label, value_text
 from .node_forms import (CONFORMAL_BOUNDARIES, DOMAIN_PARAMS, SOLVER_BACKEND, SOLVER_PRECISION,
                          SUBPIXEL_SMOOTHING)
+from .results_plots import COMPARED_DASHES
 from .study_form import SWEEP_FORM_PARAMS
 
 NOT_IN_RUN = 'not in this run'
@@ -43,10 +44,51 @@ SECTION_TIPS = {
             'to the reference run (the first one); the bars compare the runs of one row.',
     'derived': 'Numbers computed from each run\'s results, with the difference to the reference run (the first '
                'one) and, where the model gives an exact value, the error against it.',
-    'curves': 'The same result of every run drawn in one plot, one colour per run (the colours of the run list).',
+    'curves': 'The same result of every run drawn in one plot, one colour per run (the colours of the run list); a '
+              'result with several series draws each in its own line style, the same for every run.',
     'fields': 'One field of every run side by side on one shared colour scale, and below each its difference to the '
               'reference run (run minus reference).',
 }
+SECTION_TITLES = {'differs': 'What differs', 'solvers': 'How the solvers ran', 'cost': 'What it cost',
+                  'derived': 'What it gave: derived values', 'curves': 'What it gave: curves',
+                  'fields': 'What it gave: fields'}
+NONE_TEXTS = {   # a section (or the run list) with nothing to show
+    'solvers': 'No run records its solvers.',
+    'cost': 'No run records its cost.',
+    'derived': 'No run holds derived values.',
+    'curves': 'None of these runs holds a curve (a sweep, a derived curve or a line result).',
+    'fields': 'None of these runs saved a field.',
+    'one_run': 'Add another run to compare it with this reference.',
+}
+DIFFERENCE_CAPTION = 'Difference to the reference (run − reference), one symmetric colour scale'
+RESAMPLED_NOTE = 'Fields on unequal or triangle cells are drawn on uniform display cells.'
+INFO_SEPARATOR = ' · '
+
+
+def added_runs_text(added, already):
+    """'Added 2 runs.' / 'Added 1 run (3 already in the list).' of a picked run folder."""
+    text = f"Added {added} run{'' if added == 1 else 's'}"
+    return f'{text} ({already} already in the list).' if already else f'{text}.'
+
+
+def run_info_text(title, status, problem):
+    """The run list's line beside a run's name: its problem, else 'model title · status'."""
+    return problem or INFO_SEPARATOR.join(text for text in (title, status) if text)
+
+
+def read_problem_text(file_name, exc_text):
+    """A run whose model.json / results.npz cannot be read: 'Its results.npz is not readable: <reason>'."""
+    return f'Its {file_name} is not readable: {exc_text}'
+
+
+def field_caption(title):
+    """Caption of the side-by-side row: '<field title>: every run on one colour scale'."""
+    return f'{title}: every run on one colour scale'
+
+
+def difference_heading(label, reference_label):
+    """Heading of one difference map: 'run − reference'."""
+    return f'{label} − {reference_label}'
 
 
 # ---- labels ----
@@ -433,7 +475,7 @@ def _signed_text(value):
 
 
 def derived_rows(summaries):
-    """[{name, cells: [{value, delta, relative, error}]}] of every derived value of the runs: its value, the
+    """[{name, cells: [{value, delta, relative, sub, error}]}] of every derived value of the runs: its value, the
     difference to the reference run (absolute and relative) and the relative error against the exact value when the
     model gives one (summary derived_error); NO_VALUE where a run has none."""
     summaries = [summary or {} for summary in summaries]
@@ -452,6 +494,7 @@ def derived_rows(summaries):
                 cell['delta'] = f'Δ {_signed_text(difference)}'
                 if reference:
                     cell['relative'] = f'{100.0 * difference / abs(reference):+.3g} %'
+            cell['sub'] = INFO_SEPARATOR.join(text for text in (cell['delta'], cell['relative']) if text)
             cells.append(cell)
         rows.append({'name': name, 'cells': cells})
     return rows
@@ -556,6 +599,29 @@ def compare_curves(choice_id, labels, summaries, results=None):
     return out, list(dict.fromkeys(notes))
 
 
+def _series_per_run(xy, run_count):
+    """Series each run has in a compare_curves plot: the series come run by run, each run with every series of the
+    plot. ValueError when the plot does not split into run_count equal shares (two runs' series that read the same
+    name)."""
+    per_run, rest = divmod(len(xy['series']), run_count)
+    if rest or not per_run:
+        raise ValueError(f"a compare curve plot of {len(xy['series'])} series does not split into {run_count} runs: "
+                         'two of its series have the same name')
+    return per_run
+
+
+def curve_series_run(xy, run_count, position):
+    """Run index of series `position` of a compare_curves plot (its colour is the run list's)."""
+    return position // _series_per_run(xy, run_count)
+
+
+def curve_series_dash(xy, run_count, position):
+    """Line style of series `position` of a compare_curves plot: a run's first series solid, its further ones
+    COMPARED_DASHES in turn, so the same series has the same style in every run (the colour says which run)."""
+    index = position % _series_per_run(xy, run_count)
+    return 'solid' if index == 0 else COMPARED_DASHES[(index - 1) % len(COMPARED_DASHES)]
+
+
 # ---- what it gave: fields ----
 def field_choices(summaries):
     """[{key, text, runs: count}] of the saved fields of the runs (summary 'fields'), those every run has first."""
@@ -641,12 +707,15 @@ def field_difference(reference, other):
     """Difference map other - reference of two FieldDatas: {field: FieldData of the difference (signed, 'RdBu_r'),
     same_cells, max_abs, rms, range (the reference's finite value range), note}. Identical cells: the difference of
     the cell values; else both resampled (bilinear between cell centres) onto common_grid over the overlap (note
-    says so). field None and the note when the fields do not overlap or are cut on different planes."""
+    says so). field None and the note when the fields do not overlap or are cut normal to different axes; cuts at
+    different positions along the same axis are compared and the note names both positions."""
     from ..model.field_data import display_data
     from .canvas_scene import field_cells
-    if (reference.plane is None) != (other.plane is None) or tuple(reference.axes) != tuple(other.axes):
+    if ((reference.plane is None) != (other.plane is None) or tuple(reference.axes) != tuple(other.axes)
+            or (reference.plane is not None and reference.plane[0] != other.plane[0])):
         return {'field': None, 'note': 'Not compared: the fields are cut on different planes.'}
     first, second = field_cells(reference), field_cells(other)
+    cut_note = _cut_position_note(reference.plane, other.plane, first.extent)
     finite = np.asarray(first.values, dtype=np.float64)
     finite = finite[np.isfinite(finite)]
     value_range = float(finite.max() - finite.min()) if finite.size else math.nan
@@ -680,7 +749,23 @@ def field_difference(reference, other):
     max_abs = float(np.max(np.abs(values))) if values.size else math.nan
     rms = float(np.sqrt(np.mean(values * values))) if values.size else math.nan
     return {'field': diff_field, 'same_cells': same, 'max_abs': max_abs, 'rms': rms, 'range': value_range,
-            'note': note}
+            'note': note + cut_note}
+
+
+def _cut_position_note(reference_plane, other_plane, extent):
+    """'' when two 3D cuts (normal axis, cell-centre position) lie at the same position (to 1e-9 of the in-plane
+    extent) or the fields are 2D; else a note naming both positions: a saved 3D field is the cut through the cell
+    centre nearest mid-height, so runs of another height or cell count are cut elsewhere (up to half a cell apart for
+    the same domain) and the difference also holds the change between the two planes."""
+    if reference_plane is None:
+        return ''
+    span = max(extent[1] - extent[0], extent[3] - extent[2], 1e-300)
+    axis, position, other = reference_plane[0], float(reference_plane[1]), float(other_plane[1])
+    if abs(position - other) <= 1e-9 * span:
+        return ''
+    return (f' The runs are cut at different positions ({axis} = {format_quantity(position, "m", 6)} in the '
+            f'reference, {format_quantity(other, "m", 6)} in this run): the difference also holds the change between '
+            'the two planes.')
 
 
 def difference_text(difference, unit):

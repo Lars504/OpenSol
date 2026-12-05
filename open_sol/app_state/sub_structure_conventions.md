@@ -63,8 +63,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `results_profile.line_curve_fetch` returns a plan dict and `read_line_curve(session, plan)` is the worker-side read
   (both front ends run it through their worker call), so profile rules never touch a session directly;
   `ProfileRefused.error` says whether a refusal is an error (plot error line) or an info text.
-  `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, which the Qt axes use; web
-  plot.js mirrors it and plot_export refuses a differing label). `results_field.field_element_edges` takes the
+  `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, with the decimals the step
+  needs: `tick_places`; web plot.js mirrors it and plot_export refuses a differing label; the Qt axes still draw
+  pyqtgraph's own tickStrings, which differ only for user steps like 2.5). `results_field.field_element_edges` takes the
   tetrahedron cut as a callable so each front end keeps its own `canvas_model.TetrahedronCutCache`.
 - Field moments: ONE time text (`canvas_field.time_text`, zero '0 fs' as main's Qt GUI; `moment_text` rewrites a
   solver's own 't = ...' label with it) for titles, snapshot labels, replay rates and the probes' iteration axis. A

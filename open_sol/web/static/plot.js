@@ -62,7 +62,8 @@
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
   const BEST_SAMPLES = 400;   // 'best' legend: points sampled along a shorter curve (gui _BEST_SAMPLES)
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
-                       'legend', 'polar'];
+                       'legend', 'polar', 'xinteger'];
+  const BOOLEAN_OPTIONS = ['xlog', 'ylog', 'legend', 'polar', 'xinteger'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
   const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // pyqtgraph: [texts drawn, fill]
   const LINE_HEIGHT = 1.17;   // Qt font line height per pixel size (ascent + descent)
@@ -176,6 +177,12 @@
     return start;
   }
 
+  function atMostOneFinite(values) {   // stops at the second finite value (no filtered copy of a long curve)
+    let n = 0;
+    for (let i = 0; i < values.length; i++) if (Number.isFinite(values[i]) && ++n > 1) return false;
+    return true;
+  }
+
   function lowerBound(values, target) {   // first index whose value >= target (a NaN prefix counts as below)
     let lo = 0, hi = values.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (!(values[mid] >= target)) lo = mid + 1; else hi = mid; }
@@ -219,9 +226,22 @@
     return trimmed(value.toFixed(5 - power));
   }
 
+  const TICK_EXTRA_PLACES = 3;   // results_plots.TICK_EXTRA_PLACES
+
+  function tickPlaces(step) {   // results_plots.tick_places: the decimals of the step itself (2.5 -> 1)
+    if (!(step > 0)) return 0;
+    let places = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
+    for (let extra = 0; extra < TICK_EXTRA_PLACES; extra++) {
+      const scaled = step * Math.pow(10, places);
+      if (Math.abs(scaled - Math.round(scaled)) <= 1e-6 * scaled) break;
+      places++;
+    }
+    return places;
+  }
+
   function linearLabel(value, step) {   // value and step in shown units (x scale)
     step = Math.abs(step);
-    const places = step > 0 ? Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)) : 0;
+    const places = tickPlaces(step);
     if (Math.abs(value) < 1e-6 * step) value = 0;
     const abs = Math.abs(value);
     return value === 0 || abs < 1e-3 || abs >= 1e4 ? gFormat(value) : value.toFixed(places);
@@ -574,17 +594,22 @@
       const step = fixed.steps[info.axis === 'x' ? 'x' : 'y'];   // shown unit -> data units
       const ticks = computeTicks(info.range[0], info.range[1], px, info.log, info.log ? 1 : info.scale, text,
                                  style.minor_ticks, !info.log && info.axis !== 'y2' && step > 0 ? step / info.scale : 0);
-      return info.axis === 'x' && opts.xinteger && !info.log ? integerTicks(ticks) : ticks;
+      return info.axis === 'x' && opts.xinteger && !info.log ? integerTicks(ticks, info.scale) : ticks;
     }
 
-    function integerTicks(ticks) {   // option xinteger (counts: iteration / solve numbers): whole-number ticks only
+    // option xinteger (counts: iteration / solve numbers): whole-number ticks only, each level's step at least 1 and
+    // its drawn labels formatted again at that step ('2', not '2.0'), so viewState's steps format to the drawn labels
+    function integerTicks(ticks, scale) {
       const whole = v => Math.abs(v - Math.round(v)) < 1e-9 * Math.max(1, Math.abs(v));
       const keep = ticks.major.map(whole), keepMinor = ticks.minor.map(whole);
       const pick = (values, flags) => values.filter((_, i) => flags[i]);
-      return {...ticks, major: pick(ticks.major, keep), majorLabels: pick(ticks.majorLabels, keep),
-              minor: pick(ticks.minor, keepMinor), minorLabels: pick(ticks.minorLabels, keepMinor),
-              minorSteps: pick(ticks.minorSteps, keepMinor), minorLevels: pick(ticks.minorLevels, keepMinor),
-              step: Math.max(ticks.step, 1)};
+      const relabel = (labels, values, steps) => labels.map((text, i) => (text ? linearLabel(values[i] * scale,
+                                                                                               steps[i] * scale) : ''));
+      const step = Math.max(ticks.step, 1), major = pick(ticks.major, keep), minor = pick(ticks.minor, keepMinor);
+      const minorSteps = pick(ticks.minorSteps, keepMinor).map(s => Math.max(s, 1));
+      return {...ticks, major, majorLabels: relabel(pick(ticks.majorLabels, keep), major, major.map(() => step)),
+              minor, minorLabels: relabel(pick(ticks.minorLabels, keepMinor), minor, minorSteps),
+              minorSteps, minorLevels: pick(ticks.minorLevels, keepMinor), step};
     }
 
     function legendEntries() { return series.filter(entry => entry.label); }
@@ -884,6 +909,17 @@
       return [x, y];
     }
 
+    function finiteCount(entry) {   // finite (x, y) view-coordinate pairs, cached with the entry's view arrays
+      const key = `finite${opts.xlog ? 'log' : 'lin'}${opts.ylog ? 'log' : 'lin'}`;
+      if (entry.cache[key] === undefined) {
+        const xv = transformed(entry, 'x').values, yv = transformed(entry, 'y').values;
+        let n = 0;
+        for (let i = 0; i < xv.length; i++) if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) n++;
+        entry.cache[key] = n;
+      }
+      return entry.cache[key];
+    }
+
     function bestCorner(size, visible, X, Ys) {
       // the corner whose legend box plus gap, from the plot edge, covers the fewest points sampled along the visible
       // curves (gui plot_controls._best_corner: a long segment through a corner counts too; ties keep CORNERS order)
@@ -901,8 +937,7 @@
       for (const entry of visible) {
         const xs = transformed(entry, 'x'), xv = xs.values, yv = transformed(entry, 'y').values;
         const Y = Ys[entry.axis] || Ys.left;
-        let n = 0;
-        for (let i = 0; i < xv.length; i++) if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) n++;
+        const n = finiteCount(entry);
         if (n >= BEST_SAMPLES || n < 2) {   // sorted x: only the points over the plot can be under a corner box
           const i0 = xs.monotone ? lowerBound(xv, view.x[0]) : 0;
           const i1 = xs.monotone ? Math.min(xv.length, lowerBound(xv, view.x[1]) + 1) : xv.length;
@@ -1193,7 +1228,7 @@
       checkKeys(changes, OPTION_KEYS, 'option');
       for (const [key, value] of Object.entries(changes)) {
         if (key === 'style') { checkStyle(value); continue; }
-        if (['xlog', 'ylog', 'legend', 'polar'].includes(key)) {
+        if (BOOLEAN_OPTIONS.includes(key)) {
           if (typeof value !== 'boolean') fail(`option ${key} must be a boolean`);
         } else if (typeof value !== 'string') fail(`option ${key} must be a string`);
       }
@@ -1310,7 +1345,8 @@
       wrap.remove();
     }
 
-    setOptions(options || {});
+    try { setOptions(options || {}); }
+    catch (error) { destroy(); throw error; }   // a bad option: no element or observers left behind
     const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, setXRange, setCursor, destroy,
                   redraw: () => requestDraw(false)};
     wrap.osplot = plot;   // the instance on its element (devtools, UI checks: element.osplot.viewState())
@@ -1616,7 +1652,7 @@
       return series.map(entry => {
         if (!entry.name) return Object.assign({}, entry, {width: D.curve_defaults.line_width * PX_PER_PT});
         const settings = settingsOf(entry.name);
-        const single = entry.y && Array.prototype.filter.call(entry.y, Number.isFinite).length <= 1;
+        const single = entry.y && atMostOneFinite(entry.y);
         let marker = entry.marker || '';
         if (settings.marker) marker = settings.marker === 'none' ? '' : settings.marker;
         else if (!marker && single) marker = 'o';   // a one-row table: no line to join, keep it visible

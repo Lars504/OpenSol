@@ -282,10 +282,12 @@ there and in `static/` together.
   (plot name) and not saved. Owners call `controls.apply(plot, context, series)` instead of `setSeries`.
 - Export plot series go binary (`OSPlot.encodeArray`: base64 little-endian float64), not as JSON number lists.
 - Tick texts: plot.js draws them per frame with a mirror of `app_state.results_plots.axis_tick_strings` (pyqtgraph's
-  rule, the Qt axes'); viewState ticks carry the major `step` and `minor_steps` (each label is formatted at the step of
-  its tick level), plot_export writes the Python texts and refuses (400) an export whose drawn labels differ, so a
-  change to either side shows at the first export. Axis SI prefixes follow pyqtgraph 0.14: a unitless axis is scaled
-  ('(x0.001)') only when its largest value is at most 1 or from 1e9.
+  rule with the decimals the step itself needs, `tick_places` / `tickPlaces`: a user step 2.5 labels '2.5', where Qt's
+  pyqtgraph rounds the tie); viewState ticks carry the major `step` and `minor_steps` (each label is formatted at the
+  step of its tick level; `xinteger` raises them to 1 and labels again), plot_export writes the Python texts and
+  refuses (400) an export whose drawn labels differ, so a change to either side shows at the first export. Axis SI
+  prefixes follow pyqtgraph 0.14: a unitless axis is scaled ('(x0.001)') only when its largest value is at most 1 or
+  from 1e9.
 - Tick placement and density are pyqtgraph 0.14's (`computeTicks`: AxisItem.tickSpacing levels, tickValues,
   logTickValues, generateDrawSpecs' textFillLimits labelling finer levels while they fit) plus gui `_ArticleAxis`'s
   uncrowded major step; a change to the Qt axes' tick rule belongs in both.
@@ -387,7 +389,9 @@ there and in `static/` together.
   choices, common-grid differences and their notes) is `app_state.run_compare`; compare.js lays out and draws only.
   The run set is the browser's (localStorage `open_sol.compare_runs`, shared with the `/?view=compare` tab through
   the storage event), never the model's: every request carries `runs`, and a run that cannot be read is a column
-  with its problem text (`_Problem`), not an HTTP error.
+  with its problem text (`_Problem`), not an HTTP error; so is a model.json / results.npz read that fails with one of
+  `compare_api._READ_ERRORS` (a curve run's problem joins the plot note). Section titles, empty texts and captions
+  come from the server too (`GET /api/compare` texts, the field reply).
 - Saved runs are cached per (path, summary.json mtime_ns and size), RUNS_KEPT of them; model.json and each
   results.npz entry are read on first use through `io.results_io.ResultsArchive` (one entry per read, never the
   whole archive) and kept per run up to FIELDS_KEPT_PER_RUN / RESULTS_KEPT_PER_RUN. 'This run' is read on the worker
@@ -395,11 +399,14 @@ there and in `static/` together.
   of the results bridge's spec / summaries; a busy job or no run is a refusal text, never a stale read.
 - Curves reuse the Results PlotView (`OS.ResultsPlotView` with `api: '/api/compare'`): the compare routes answer
   `view` / `export_curves` in the results_views payload shape, so unit / series selectors, Compare data, curve
-  export and the plot style come for free. Series follow run order (missing runs get all-NaN series) so a run keeps
-  its colour; the run list colours are the overview's `runs[].color` (SERIES_COLORS), never chosen in JS.
+  export and the plot style come for free. Series follow run order, every run with each series of the plot (missing
+  ones all-NaN), and are coloured by run (`View.series_color` -> `run_compare.curve_series_run`), the colours of the
+  run list (overview `runs[].color`, SERIES_COLORS by run index), never chosen in JS; the series of one run differ
+  by line style (`View.series_dash` -> `run_compare.curve_series_dash`: the first solid, then COMPARED_DASHES).
 - Fields: one colour scale over every run (`shared_range`), one symmetric scale over every difference map; the
   difference is direct on identical cells, else both runs are resampled onto a common grid over their overlap
-  (`common_grid`, at most COMMON_GRID_PIXELS) and the note says so. Images and colour bars follow the results image
+  (`common_grid`, at most COMMON_GRID_PIXELS) and the note says so; 3D cuts at other positions along the same axis
+  (another height or cell count) are differenced and the note names both positions. Images and colour bars follow the results image
   rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
   names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
 

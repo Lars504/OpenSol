@@ -6,19 +6,22 @@ modification time and size), at most RUNS_KEPT of them: summary.json first, mode
 of results.npz only when a view asks for it (io.results_io.ResultsArchive), a few per run kept. 'This run' is read
 once per finished run on the worker (api.run_pipeline.session_run_data) and dropped with the next one.
 
-  GET  /api/compare                      {texts, session: {available, message}}: the view's fixed texts and whether
-                                         'This run' can be added now
-  POST /api/compare/runs {path}          {paths, problem}: the run folders a picked folder adds (itself, else every
-                                         sub-folder holding a summary.json, by name); remembers the folder for the
-                                         dialog (kind 'run')
-  POST /api/compare/overview {runs}      {runs: [{label, kind, title, status, problem, path, color}], differences,
-                                         solvers, cost, derived, curves: [{id, label}], fields: [{key, text, runs}]}
-                                         (summaries and models only; color: the run's curve colour)
+  GET  /api/compare                      {texts, session: {available, message}}: the view's fixed texts (section
+                                         titles, tips, empty texts) and whether 'This run' can be added now
+  POST /api/compare/runs {path, known}   {paths, added, problem, message}: the run folders a picked folder holds
+                                         (itself, else every sub-folder holding a summary.json, by name), those not
+                                         among `known` (the list's folder paths) and the text saying so; remembers
+                                         the folder for the dialog (kind 'run')
+  POST /api/compare/overview {runs}      {runs: [{label, kind, title, status, problem, info, path, color}],
+                                         differences, solvers, cost, derived, curves: [{id, label}], fields: [{key,
+                                         text, runs}]} (summaries and models only; color: the run's curve colour)
   POST /api/compare/view {runs, plot, compared?}   one curve choice of every run as a Results curve view payload
-                                         (results_views.view_payload: series per run, compared data as there)
+                                         (results_views.view_payload: series per run, each in its run's colour,
+                                         compared data as there)
   POST /api/compare/export_curves {request, all, plot, path}   Export curve data of that view (.npz / .csv)
-  POST /api/compare/field {runs, field}  {images: [image | {label, message}], levels, differences: [image + text,
-                                         note | {label, message} | null (the reference)], diff_levels}; image =
+  POST /api/compare/field {runs, field}  {images: [image | {label, message}], levels, differences: [image + heading,
+                                         text, note | {label, heading, message} | null (the reference)],
+                                         diff_levels, caption, difference_caption, note}; image =
                                          {label, array_id, shape, dtype, extent, axes, title, resampled}: the run's
                                          field on uniform display cells (app_state.canvas_scene.display_grid), levels
                                          ONE colour scale over every run (results_field.field_color_levels: plain /
@@ -27,6 +30,8 @@ once per finished run on the worker (api.run_pipeline.session_run_data) and drop
 import collections
 import os
 import threading
+import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +51,9 @@ RESULTS_KEPT_PER_RUN = 8   # feature results of one run held for the Curves sect
 SESSION_LABEL = 'This run'
 _TABLE_SUFFIXES = ('.npz', '.csv')
 _SUMMARY_FILE = 'summary.json'
+# expected failures reading a saved run's model.json / results.npz (missing, damaged, foreign): the run's problem
+# text; anything else is a bug and fails the request
+_READ_ERRORS = (OSError, ValueError, EOFError, zipfile.BadZipFile, zlib.error)
 
 
 def register(app):
@@ -129,7 +137,10 @@ class _SavedRun(_Run):
             path = Path(self.path) / name if name else None
             if path is None or not path.is_file():
                 return None
-            self._archive = ResultsArchive(path)
+            try:
+                self._archive = ResultsArchive(path)
+            except KeyError as exc:   # an .npz without open_sol's metadata entry
+                raise ValueError(f'{path} is not an open_sol results archive (no {exc} entry)') from exc
         return self._archive
 
     def _read_field(self, key):
@@ -268,13 +279,18 @@ class _CompareRoutes:
     def texts(self, app, req):
         _bridge, refusal = self._session_state()
         return {'texts': {'empty': run_compare.EMPTY_TEXT, 'tips': run_compare.SECTION_TIPS,
-                          'differences_empty': run_compare.DIFFERENCES_EMPTY, 'session_label': SESSION_LABEL},
+                          'titles': run_compare.SECTION_TITLES, 'none': run_compare.NONE_TEXTS,
+                          'differences_empty': run_compare.DIFFERENCES_EMPTY, 'session_label': SESSION_LABEL,
+                          'reference': run_compare.REFERENCE_TEXT},
                 'session': {'available': not refusal, 'message': refusal}}
 
     def runs(self, app, req):
-        path = (req.json or {}).get('path')
+        body = req.json or {}
+        path, known = body.get('path'), body.get('known', [])
         if not path or not isinstance(path, str) or not os.path.isabs(path):
             raise ValueError(f'runs needs an absolute folder path, got {path!r}')
+        if not isinstance(known, list) or not all(isinstance(entry, str) for entry in known):
+            raise ValueError(f'runs needs known: the folder paths already in the list, got {known!r}')
         if not os.path.isdir(path):
             raise NotADirectoryError(f'{path} is not a folder')
         if os.path.isfile(os.path.join(path, _SUMMARY_FILE)):
@@ -288,7 +304,10 @@ class _CompareRoutes:
                          name='open_sol-web-remember-compare', daemon=True).start()
         problem = '' if paths else (f'{path} holds no saved run: a run folder has a summary.json (written by Save '
                                     'run or python -m open_sol run).')
-        return {'paths': paths, 'problem': problem}
+        known = set(known)
+        added = [entry for entry in paths if entry not in known]
+        return {'paths': paths, 'added': added, 'problem': problem,
+                'message': run_compare.added_runs_text(len(added), len(paths) - len(added)) if paths else ''}
 
     # ---- POST overview ----
     def overview(self, app, req):
@@ -301,16 +320,20 @@ class _CompareRoutes:
             try:
                 specs.append(run.spec)
                 problems.append(getattr(run, 'message', ''))
-            except (OSError, ValueError) as exc:
+            except _READ_ERRORS as exc:
                 specs.append(None)
-                problems.append(f'Its model.json is not readable: {error_message(exc)}')
+                problems.append(run_compare.read_problem_text('model.json', error_message(exc)))
         parameters = [None if summary is None else summary.get('parameters') for summary in summaries]
+        runs_json = []
+        for index, (run, label, summary, problem) in enumerate(zip(runs, labels, summaries, problems)):
+            title = (summary or {}).get('model', {}).get('title') or ''
+            status = (summary or {}).get('status') or ''
+            runs_json.append({'label': label, 'kind': run.kind if not isinstance(run, _Problem) else 'problem',
+                              'title': title, 'status': status, 'problem': problem,
+                              'info': run_compare.run_info_text(title, status, problem),
+                              'path': getattr(run, 'path', ''), 'color': _run_color(index)})
         return {
-            'runs': [{'label': label, 'kind': run.kind if not isinstance(run, _Problem) else 'problem',
-                      'title': (summary or {}).get('model', {}).get('title') or '',
-                      'status': (summary or {}).get('status') or '', 'problem': problem,
-                      'path': getattr(run, 'path', ''), 'color': SERIES_COLORS[index % len(SERIES_COLORS)]}
-                     for index, (run, label, summary, problem) in enumerate(zip(runs, labels, summaries, problems))],
+            'runs': runs_json,
             'differences': run_compare.model_differences(specs, registry, parameters),
             'solvers': run_compare.solver_rows(summaries, registry),
             'cost': run_compare.cost_rows(summaries),
@@ -323,13 +346,26 @@ class _CompareRoutes:
         runs, labels = self._runs(body)
         choice = str(body.get('plot') or '')
         key = run_compare.curve_needs_results(choice)
-        results = None if key is None else [run.result(key) for run in runs]
+        results, problems = None, []
+        if key is not None:
+            results = []
+            for run, label in zip(runs, labels):
+                try:
+                    results.append(run.result(key))
+                except _READ_ERRORS as exc:   # this run's curve stays empty, its problem joins the note
+                    results.append(None)
+                    problems.append(f"{label}: {run_compare.read_problem_text('results.npz', error_message(exc))}")
         plots, notes = run_compare.compare_curves(choice, labels, [run.summary for run in runs], results)
-        note = ' '.join(notes)
+        note = ' '.join(problems + notes)
         points = choice.startswith('sweep:')
+        run_count = len(runs)
         return View(plots, markers=lambda name, xy, series: points, note=lambda name, xy: note,
                     export_stem=lambda name: f"compare_{(name or choice).replace(':', '_')}",
-                    empty_text='add runs that hold this result')
+                    empty_text='add runs that hold this result',
+                    series_color=lambda name, xy, position, series: _run_color(
+                        run_compare.curve_series_run(xy, run_count, position)),
+                    series_dash=lambda name, xy, position, series: run_compare.curve_series_dash(
+                        xy, run_count, position))
 
     def view(self, app, req):
         body = req.json or {}
@@ -377,39 +413,70 @@ class _CompareRoutes:
         if not key or not isinstance(key, str):
             raise ValueError('field needs field="physics.component"')
         runs, labels = self._runs(body)
-        fields = [run.field(key) for run in runs]
+        fields, problems = [], []
+        for run in runs:
+            try:
+                fields.append(run.field(key))
+                problems.append(getattr(run, 'message', ''))
+            except _READ_ERRORS as exc:   # a column with its problem text, as an unreadable run
+                fields.append(None)
+                problems.append(run_compare.read_problem_text('results.npz', error_message(exc)))
         shown = [field for field in fields if field is not None]
         if not shown:
             return {'available': False, 'message': f'No run holds the field {key}.'}
         signed = bool(shown[0].info.signed)
         value_range = run_compare.shared_range(shown)
         levels = field_color_levels(None, signed, value_range if value_range is not None else [0.0, 1.0])
+        specs = [_title_spec(run) for run in runs]
         images = []
-        for run, label, field in zip(runs, labels, fields):
+        for label, field, problem, spec in zip(labels, fields, problems, specs):
             if field is None:
                 images.append({'label': label, 'available': False,
-                               'message': getattr(run, 'message', '') or f'{label} has no field {key}.'})
+                               'message': problem or f'{label} has no field {key}.'})
             else:
-                images.append(self._image(app, label, field, run.spec or _spec_stub()))
+                images.append(self._image(app, label, field, spec))
         differences, largest = [None], 0.0
         reference = fields[0]
-        for run, label, field in zip(runs[1:], labels[1:], fields[1:]):
+        for label, field, spec in zip(labels[1:], fields[1:], specs[1:]):
+            heading = run_compare.difference_heading(label, labels[0])
             if reference is None or field is None:
-                differences.append({'label': label, 'available': False,
+                differences.append({'label': label, 'heading': heading, 'available': False,
                                     'message': 'No difference: the reference run or this run lacks the field.'})
                 continue
             difference = run_compare.field_difference(reference, field)
             if difference['field'] is None:
-                differences.append({'label': label, 'available': False, 'message': difference['note']})
+                differences.append({'label': label, 'heading': heading, 'available': False,
+                                    'message': difference['note']})
                 continue
-            image = self._image(app, label, difference['field'], run.spec or _spec_stub())
-            image.update(text=run_compare.difference_text(difference, reference.info.unit), note=difference['note'])
+            image = self._image(app, label, difference['field'], spec)
+            image.update(heading=heading, text=run_compare.difference_text(difference, reference.info.unit),
+                         note=difference['note'])
             differences.append(image)
             if np.isfinite(difference['max_abs']):
                 largest = max(largest, difference['max_abs'])
         diff_levels = field_color_levels(None, True, [-largest, largest] if largest else [-1.0, 1.0])
+        first = next(image for image in images if image['available'])
+        resampled = any(image['available'] and image['resampled'] for image in images)
         return {'available': True, 'field': key, 'signed': signed, 'images': images, 'levels': levels,
-                'differences': differences, 'diff_levels': diff_levels}
+                'differences': differences, 'diff_levels': diff_levels,
+                'caption': run_compare.field_caption(first['title']),
+                'difference_caption': run_compare.DIFFERENCE_CAPTION,
+                'note': run_compare.RESAMPLED_NOTE if resampled else ''}
+
+
+def _run_color(index):
+    """Curve / run list colour of the run at `index` (results_plots.SERIES_COLORS by run order)."""
+    return SERIES_COLORS[index % len(SERIES_COLORS)]
+
+
+def _title_spec(run):
+    """The run's ModelSpec for field titles; the stub when it has none or its model.json cannot be read (the overview
+    shows that problem in the run list)."""
+    try:
+        spec = run.spec
+    except _READ_ERRORS:
+        spec = None
+    return spec if spec is not None else _spec_stub()
 
 
 def _spec_stub():
