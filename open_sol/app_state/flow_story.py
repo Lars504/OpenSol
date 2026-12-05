@@ -19,6 +19,7 @@ from ..core.gpu_memory import format_bytes
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from . import flow_diagrams
+from .flow_view import totals_html
 from .math_markup import tex_to_mathml
 
 # progress stage name (model.study* _*_STAGE constants, Progress.stages) -> the FlowStage title it runs
@@ -55,6 +56,12 @@ INTRO = ('How this model is solved, step by step in run order: what each step do
          'each method is the small label on the right of a card (open "What is ..." below a card for an '
          'explanation). The chart beside it shows the same steps as boxes: click a card to find its box, a box to '
          'find its card. During a run the step at work is marked, with the memory in use now.')
+DETAILS_HINT = ('<p class="note">Click a box of the chart (or a card) for its bookkeeping: the memory items it holds, '
+                'its run-time items and the steps of its solve method. The totals and the largest memory items are '
+                'the last section of the steps (Totals).</p>')
+TOTALS_TITLE = 'Totals and the largest memory items'
+# measured run-time counts of a step (TimeItem.unit -> diagram context key, app_state.flow_diagrams docstring)
+_MEASURED_UNITS = {'step': 'measured_steps', 'iteration': 'measured_iterations', 'solve': 'measured_solves'}
 _IDLE_BOX = ('None of the steps above is done in this box for this model; it is listed for what it holds and does '
              'if the study uses it (its details in the chart).')
 _TITLE_BRACKET = re.compile(r'^(.*?)\s*\(([^()]*)\)\s*$')
@@ -76,7 +83,7 @@ def running_boxes(flow, phase, stage) -> tuple:
     study_keys = tuple(step.key for step in flow.steps if step.kind in _STUDY_KINDS)
     if target and target != STUDY:
         stage_boxes = next((tuple(flow_stage.boxes) for flow_stage in flow.stages if flow_stage.title == target), None)
-        if stage_boxes is not None:
+        if stage_boxes:   # a stage without boxes of its own (no physics of it here): the study's boxes
             return stage_boxes, f'Running now: {target}'
     with_boxes = [flow_stage for flow_stage in flow.stages if flow_stage.boxes]
     if len(with_boxes) == 1 and not target:
@@ -155,6 +162,16 @@ def _measured(text) -> str:
     return f' <span class="measured">measured {text}</span>'
 
 
+def _pair(estimate, measured) -> str:
+    """Two small bars, estimated over measured, to scale (nothing unless both are positive)."""
+    if not (estimate and measured and estimate > 0 and measured > 0):
+        return ''
+    largest = max(estimate, measured)
+    return (f'<span class="pair" title="estimated (upper) and measured (lower), to scale">'
+            f'<span class="bar est" style="width:{100 * estimate / largest:.0f}%"></span>'
+            f'<span class="bar mea" style="width:{100 * measured / largest:.0f}%"></span></span>')
+
+
 def box_cost_rows(flow, step) -> list:
     """Cost rows of a whole box: the memory it holds at its peak (card arrays + factors, processor), its time;
     measured values beside them after a run."""
@@ -172,14 +189,15 @@ def box_cost_rows(flow, step) -> list:
             if step.factor_bytes:
                 value += f' <span class="part">({format_bytes(step.factor_bytes)} of it the solver\'s factors)</span>'
             if flow.measured and measured_parts:
-                value += _measured(format_bytes(sum(measured_parts)))
+                value += _measured(format_bytes(sum(measured_parts))) + _pair(card, sum(measured_parts))
             rows.append(('mem', card_word, value))
         if step.host_bytes:
             rows.append(('host', host_word, f'<b>{format_bytes(step.host_bytes)}</b>'))
     if step.time or step.measured_seconds is not None:
         value = f'≈ <b>{format_seconds(step.time_seconds)}</b>' if step.time else 'not estimated'
         if flow.measured and step.measured_seconds is not None:
-            value += _measured(format_seconds(step.measured_seconds))
+            value += _measured(format_seconds(step.measured_seconds)) + _pair(step.time_seconds,
+                                                                              step.measured_seconds)
         rows.append(('time', 'Time', value))
     return rows
 
@@ -217,18 +235,44 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
     if flow_step.time:
         value = f'≈ <b>{format_seconds(seconds)}</b>'
         if flow.measured and measured:
-            value += _measured(format_seconds(sum(measured)))
+            value += _measured(format_seconds(sum(measured))) + _pair(seconds, sum(measured))
         rows.append(('time', 'Time', value))
     if first_of_box and flow.measured:
         box = flow.step(flow_step.box)
         measured_card = [value for value in (box.measured_pool_bytes, box.reported_factor_bytes) if value is not None]
+        if measured_card:
+            estimate = box.pool_bytes + box.factor_bytes
+            rows.append(('box', 'Whole box', f'{format_bytes(estimate)} on the card'
+                         + _measured(format_bytes(sum(measured_card))) + _pair(estimate, sum(measured_card))))
+        if box.measured_seconds is not None:
+            rows.append(('box', 'Whole box', (f'≈ {format_seconds(box.time_seconds)}' if box.time else 'time')
+                         + _measured(format_seconds(box.measured_seconds))
+                         + _pair(box.time_seconds, box.measured_seconds)))
         if measured_card or box.measured_seconds is not None:
-            parts = ([f'{format_bytes(sum(measured_card))} on the card'] if measured_card else []) + (
-                [format_seconds(box.measured_seconds)] if box.measured_seconds is not None else [])
-            rows.append(('box', 'Whole box', f'<span class="measured">measured {e(" · ".join(parts))}</span> '
-                                             f'<span class="part">({e(box.title)}: memory and time are measured per '
-                                             'box, not per step)</span>'))
+            rows.append(('box', '', f'<span class="part">{e(box.title)}: memory and time are measured per box, not '
+                                    'per step</span>'))
     return rows
+
+
+def measured_context(flow, flow_step, context) -> dict:
+    """The diagram context of a solve-method step with its measured run-time counts after a run (measured_steps,
+    measured_iterations, measured_solves: summed over its time entries by unit; estimated_solves when only the
+    estimate counts the solves)."""
+    if not flow.measured:
+        return context
+    measured, estimated_solves = {}, 0.0
+    for _box, entry in flow_step.time:
+        unit = getattr(entry.item, 'unit', '')
+        if unit == 'solve':
+            estimated_solves += entry.count
+        if unit in _MEASURED_UNITS and entry.measured_count is not None:
+            key = _MEASURED_UNITS[unit]
+            measured[key] = measured.get(key, 0.0) + float(entry.measured_count)
+    if not measured:
+        return context
+    if 'measured_iterations' in measured and 'measured_solves' not in measured and estimated_solves > 0:
+        measured['estimated_solves'] = estimated_solves
+    return {**context, **measured}
 
 
 def _card(number, boxes, kind, title, where, aside, aside_tip, body) -> dict:
@@ -316,7 +360,8 @@ def story(flow, measured_note='') -> dict:
                     f'solver job: {box.title}' if box.kind == 'solver' else f"the physics '{method.physics}' at work")
                 tip = ' '.join(f'{TERMS[name].name}: {TERMS[name].text}' for name in method_step.terms)
                 body = (_paragraph(method_step.text)
-                        + _teaching(method_step.equation, method_step.symbols, method_step.diagram, context)
+                        + _teaching(method_step.equation, method_step.symbols, method_step.diagram,
+                                    measured_context(flow, flow_step, context))
                         + terms_html(method_step.terms, explained)
                         + _cost_html(method_cost_rows(flow, method, index, flow_step.box not in seen_boxes)))
                 seen_boxes.add(flow_step.box)
@@ -331,13 +376,42 @@ def story(flow, measured_note='') -> dict:
     # results and anything unplaced
     tail = [box_card(step) for step in flow.steps if step.kind in ('output', 'unplaced')]
     sections.append({'title': 'After the run: results', 'text': '', 'cards': tail})
+    totals = {'id': 'card-totals', 'boxes': [],
+              'html': f'<article class="card kind-totals" id="card-totals"><div class="totals">'
+                      f'{totals_html(flow, measured_note)}</div></article>'}
+    sections.append({'id': 'totals', 'title': TOTALS_TITLE, 'text': '', 'cards': [totals]})
     box_cards = {}
+    numbers = {}
     for section in sections:
         for card in section['cards']:
             for key in card['boxes']:
                 box_cards.setdefault(key, []).append(card['id'])
+    for section in sections:
+        for card in section['cards']:
+            if card['id'] != 'card-totals':
+                numbers[card['id']] = int(card['id'].split('-')[1])
+    told = {'box_cards': box_cards, 'numbers': numbers}
+    running = {'build': running_view(told, *running_boxes(flow, 'build', '')),
+               'study': running_view(told, *running_boxes(flow, 'study', '')),
+               'stages': {stage: running_view(told, *running_boxes(flow, 'study', stage))
+                          for stage in PROGRESS_STAGES if stage != 'Building'}}
     return {'intro': INTRO, 'summary': summary_html(flow, measured_note), 'sections': sections,
-            'box_cards': box_cards}
+            'box_cards': box_cards, 'numbers': numbers, 'running': running}
+
+
+def running_view(told, keys, text) -> dict:
+    """{keys, cards, text} of running boxes for the page (told: a story's box_cards and card numbers): the cards of
+    those boxes in run order and the banner text 'Now running: step 5 · Eigen solve' ('steps 5-9')."""
+    cards = sorted({card for key in keys for card in told['box_cards'].get(key, ())},
+                   key=lambda card: told['numbers'].get(card, 0))
+    if not keys:
+        return {'keys': [], 'cards': [], 'text': ''}
+    what = text.removeprefix('Running now: ')
+    numbers = [told['numbers'][card] for card in cards if card in told['numbers']]
+    where = ''
+    if numbers:
+        where = (f'step {numbers[0]}' if numbers[0] == numbers[-1] else f'steps {numbers[0]}–{numbers[-1]}') + ' · '
+    return {'keys': list(keys), 'cards': cards, 'text': f'Now running: {where}{what}'}
 
 
 def summary_html(flow, measured_note='') -> str:

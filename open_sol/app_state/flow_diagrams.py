@@ -28,6 +28,10 @@ Contract of a diagram function (registered with @diagram(name, description)):
     iterations     optimization: the iteration limit
     tolerance      the tolerance of the physics' first solver job that has one (or of its nonlinear solve)
     residuals      after a run, when the summary records one: the residual of each round (nonlinear_solve)
+    measured_steps measured_iterations measured_solves estimated_solves
+                   after a run, on a solve-method step's card only: the counts the run measured for the step's
+                   run-time items (time_check, by TimeItem.unit 'step' / 'iteration' / 'solve'; estimated_solves:
+                   the estimate's solves when the run counts no solves) - draw them as measured
 - returns one `<svg viewBox="0 0 W H" ...>` element, W <= 360, H <= 220, no width/height attributes (the page
   scales it), text >= 10 units, no scripts, no external references. Colours only through the page's CSS variables:
   var(--ink) var(--ink-2) var(--ink-3) var(--rule) var(--panel) var(--panel-2) var(--accent) and the four diagram

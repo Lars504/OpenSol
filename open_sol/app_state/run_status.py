@@ -259,6 +259,8 @@ class RunStatus:
         self.stage_name = stage_name
         if stage_name == 'Building':   # model.study's build progress (a sweep value's build too)
             self.phase = 'build'
+        elif stage_name and self.phase == 'build':   # a study stage after a sweep value's build
+            self.phase = 'study'
         stage_fraction = fraction if progress.stage_fraction is None else unit_interval(progress.stage_fraction)
         stage_elapsed = progress.wall_elapsed if progress.stage_elapsed is None else progress.stage_elapsed
         several_stages = len(stages) > 1 and stage_index is not None   # 'Stage i/n' texts need a valid index

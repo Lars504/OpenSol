@@ -655,6 +655,16 @@ def nested_dissection(params, context):
 
 # ---- solvers --------------------------------------------------------------------------------------------------------
 
+def _measured_rounds(context):
+    """Rounds per solve of the last run (context measured_iterations over measured_solves, else estimated_solves);
+    None without a measured count."""
+    iterations = _ctx_float(context, 'measured_iterations')
+    solves = _ctx_float(context, 'measured_solves') or _ctx_float(context, 'estimated_solves') or 1.0
+    if not iterations or iterations <= 0:
+        return None
+    return max(1, min(int(round(iterations / solves)), 5000))
+
+
 _TYPICAL_RATES = {'cg': 0.62, 'jacobi': 0.93, 'multigrid': 0.12, 'gmres': 0.55, 'anderson': 0.45,
                   'fixed_point': 0.7}
 
@@ -690,7 +700,16 @@ def iteration(params, context):
         raise ValueError(f"flow diagram 'iteration': tol must be between 0 and 1, got {tolerance}")
     measured = [float(value) for value in context.get('residuals') or () if isinstance(value, (int, float))
                 and value > 0 and math.isfinite(value)]
-    values = measured or _typical_residuals(p['method'], tolerance)
+    rounds_run = _measured_rounds(context) if not measured else None
+    if measured:
+        values = measured
+    elif rounds_run:   # the measured number of rounds, the shape of the method's curve
+        typical = _typical_residuals(p['method'], tolerance)
+        scale = (len(typical) - 1) / rounds_run
+        values = [typical[min(int(round(k * scale)), len(typical) - 1)] for k in range(rounds_run + 1)]
+        values[-1] = min(values[-1], tolerance * 0.9)
+    else:
+        values = _typical_residuals(p['method'], tolerance)
     x0, y0, width, height = 46.0, 16.0, 270.0, 132.0
     low = min(min(values), tolerance) * 0.5
     top_decade, low_decade = math.ceil(math.log10(max(values))), math.floor(math.log10(low))
@@ -715,9 +734,13 @@ def iteration(params, context):
         for index, value in enumerate(values):
             parts.append(_circle(x_of(index), y_of(value), 2.2, DG1))
     rounds = len(values) - 1
-    parts.append(_text(x0 + width / 2, y0 + height + 16, f'round (here {rounds})', SMALL, INK2, 'middle'))
-    parts.append(_text(x0 + width, y0 + 10, 'measured in your last run' if measured else 'typical curve', SMALL,
-                       INK if measured else INK3, 'end', '600'))
+    if rounds_run:
+        label, corner = f'round ({_count(rounds_run)} per solve in your last run)', 'rounds measured, shape typical'
+    else:
+        label = f'round (here {rounds})'
+        corner = 'measured in your last run' if measured else 'typical curve'
+    parts.append(_text(x0 + width / 2, y0 + height + 16, label, SMALL, INK2, 'middle'))
+    parts.append(_text(x0 + width, y0 + 10, corner, SMALL, INK if measured or rounds_run else INK3, 'end', '600'))
     parts.append(f'<text x="12" y="{_n(y0 + height / 2)}" font-size="{SMALL}" fill="{INK2}" text-anchor="middle" '
                  f'transform="rotate(-90 12 {_n(y0 + height / 2)})">remaining error</text>')
     return _svg(330, 172, parts, f'convergence of {p["method"]}')
@@ -901,7 +924,10 @@ def time_steps(params, context):
     dt, steps, duration = _ctx_float(context, 'dt'), _ctx_int(context, 'steps'), _ctx_float(context, 'duration')
     if dt:
         numbers.append(f'Δt = {_seconds(dt)}')
-    if steps:
+    measured_steps = _ctx_int(context, 'measured_steps')
+    if measured_steps:
+        numbers.append(f'{_count(measured_steps)} steps (measured)')
+    elif steps:
         numbers.append(f'{_count(steps)} steps')
     elif dt and duration:
         numbers.append(f'≈ {_count(math.ceil(duration / dt))} steps')

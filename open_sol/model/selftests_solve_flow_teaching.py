@@ -10,7 +10,7 @@ pass. Checks:
 - one example per kind of model (physics types, study, mesh kind, solver settings: _representatives) builds its solve
   flow from the estimates, and every equation, symbol and diagram reachable from it (model-level boxes, each physics'
   governing equations, each step of its solve method, with the box's diagram context) renders; the reading path
-  (app_state.flow_story.story, a card for every box), every box's details (flow_view.step_html, the Qt text) and the running boxes of each
+  (app_state.flow_story.story, a card for every box, the running map of every progress stage), every box's details (flow_view.step_html, the Qt text) and the running boxes of each
   progress stage the flow runs build;
 - every progress stage name of the study modules (model/study*.py) maps to a solve flow stage
   (flow_story.PROGRESS_STAGES), whose title the flow builder makes.
@@ -35,6 +35,8 @@ _TENSOR_CONTEXT = {'dimension': 2, 'mesh_kind': 'tensor', 'nx': 100, 'ny': 40, '
                    'x_widths': (2e-8,) * 4 + (1e-8,) * 12, 'padding_x': 4, 'cells': 4000, 'dt': 2e-17,
                    'backend': 'gpu', 'study': 'time_dependent', 'duration': 1e-13, 'steps': 5000, 'tolerance': 1e-8,
                    'residuals': (1.0, 0.1, 0.004, 1e-5, 3e-9)}
+_MEASURED_CONTEXT = {**{key: value for key, value in _TENSOR_CONTEXT.items() if key != 'residuals'},
+                     'measured_steps': 4900, 'measured_iterations': 580.0, 'estimated_solves': 10.0}
 _ELEMENT_CONTEXT = {'dimension': 3, 'mesh_kind': 'tetrahedra', 'cells': 12000, 'elements': 12000, 'nodes': 2500,
                     'edges': 15000, 'faces': 26000, 'h_min': 1e-7, 'h_max': 4e-7, 'backend': 'cpu',
                     'study': 'eigenfrequency', 'wanted': 6, 'frequencies': 3}
@@ -149,7 +151,7 @@ def _diagram_checks(add):
     names = diagrams()
     for name in names:
         for label, context in (('no context', {}), ('tensor context', _TENSOR_CONTEXT),
-                               ('element context', _ELEMENT_CONTEXT)):
+                               ('measured context', _MEASURED_CONTEXT), ('element context', _ELEMENT_CONTEXT)):
             _diagram_errors(errors, f'registry · {label}', name, context)
         try:
             if render(name, _TENSOR_CONTEXT) != render(name, _TENSOR_CONTEXT):
@@ -212,9 +214,16 @@ def _flow_errors(errors, name, flow, stage_names):
             errors.at(f'{name} · {step.key} · details (flow_view.step_html)', error)
     keys = {step.key for step in flow.steps}
     try:
-        cardless = sorted(keys - set(story(flow)['box_cards']))
+        told = story(flow)
+        cardless = sorted(keys - set(told['box_cards']))
         if cardless:
             errors.at(f'{name} · reading path (flow_story.story)', f'boxes without a card: {cardless}')
+        running = told['running']
+        for label, entry in [('build', running['build']), ('study', running['study']),
+                             *running['stages'].items()]:
+            if (not entry['keys'] or not set(entry['keys']) <= keys or not entry['cards']
+                    or not set(entry['cards']) <= set(told['numbers']) or not entry['text']):
+                errors.at(f'{name} · reading path running map {label!r}', entry)
     except Exception as error:   # noqa: BLE001
         errors.at(f'{name} · reading path (flow_story.story)', error)
     titles = {flow_stage.title for flow_stage in flow.stages if flow_stage.boxes}

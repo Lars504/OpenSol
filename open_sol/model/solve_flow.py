@@ -457,8 +457,8 @@ class SolveFlow:
 
     def context_of(self, key) -> dict:
         """The diagram context (app_state.flow_diagrams docstring) of a box: a physics' boxes (set-up, work, its
-        solver jobs) that of the physics, a mesh / materials box that of its mesh, any other box that of the first
-        mesh ({} without one)."""
+        solver jobs) that of the physics (a solver job after a run with its measured counts, solver_counts_context),
+        a mesh / materials box that of its mesh, any other box that of the first mesh ({} without one)."""
         contexts = dict(self.contexts)
         kind, _, rest = key.partition(':')
         if kind in ('physics', 'work'):
@@ -467,6 +467,8 @@ class SolveFlow:
             name = rest.rsplit(':', 1)[0]
         else:
             name = ''
+        if key in contexts and kind == 'solver':   # a solver job with measured counts
+            return contexts[key]
         if name and f'physics:{name}' in contexts:
             return contexts[f'physics:{name}']
         if kind in ('mesh', 'materials') and f'mesh:{rest}' in contexts:
@@ -578,6 +580,10 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
         mesh_name = builder.mesh_of_physics.get(name)
         contexts[f'physics:{name}'] = physics_context(contexts.get(f'mesh:{mesh_name}', {}), builder.study_counts,
                                                       backend, builder.tolerances.get(name), study_summary, name)
+        for (physics, role), key in builder.solver_keys.items():
+            measured = solver_counts_context(study_summary, physics, role) if physics == name else {}
+            if measured:
+                contexts[key] = {**contexts[f'physics:{name}'], **measured}
     return SolveFlow(builder.finished_steps(), tuple(builder.rows), lanes, loops, links, totals, tuple(notes), backend,
                      measured, _model_memory(backend, memory, study_summary), noun[0], builder.repeat_labels, methods,
                      tuple(builder.stages), study_rest, tuple(contexts.items()))
@@ -1716,6 +1722,30 @@ def physics_context(mesh, counts, backend, tolerance, study_summary, physics) ->
         context['residuals'] = tuple(float(value) for value in record['residual_history'])
         if isinstance(record.get('tolerance'), (int, float)):
             context['tolerance'] = float(record['tolerance'])
+    return context
+
+
+# iteration counters of the solver runtimes (summary solvers.<physics>.roles.<role>.counters; core.time_estimate
+# SolverWork.counter paths), any of them the job's rounds
+_ITERATION_COUNTERS = ('cg_iterations', 'gmres_iterations', 'iterations')
+
+
+def solver_counts_context(study_summary, physics, role) -> dict:
+    """measured_iterations / measured_solves of a solver job from the run summary's role counters ({} without a
+    run or counters)."""
+    if not isinstance(study_summary, dict):
+        return {}
+    counters = (((study_summary.get('solvers') or {}).get(physics) or {}).get('roles') or {}).get(role, {})
+    counters = counters.get('counters') if isinstance(counters, dict) else None
+    if not isinstance(counters, dict):
+        return {}
+    context = {}
+    iterations = next((counters[name] for name in _ITERATION_COUNTERS
+                       if isinstance(counters.get(name), (int, float)) and counters[name] > 0), None)
+    if iterations is not None:
+        context['measured_iterations'] = float(iterations)
+        if isinstance(counters.get('solves'), (int, float)) and counters['solves'] > 0:
+            context['measured_solves'] = float(counters['solves'])
     return context
 
 

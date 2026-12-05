@@ -52,6 +52,32 @@ OTHER_BOX_COLOR = '#7a828c'   # solve steps another box does (details panel)
 GRID_COLORS = ('#8fbbe6', '#f0b46e', '#c3c9d1')
 LINK_COLOR = '#8a4fbf'
 LOOP_COLOR = '#7a5c2e'
+CHART_BACKGROUND = '#ffffff'
+BAR_TRACK_DARK_RGBA = (255, 255, 255, 30)
+# the browser chart follows the page theme: each fixed chart colour above is a CSS variable there
+# (CHART_VARIABLES, chart_palette_css) with this dark value; the Qt window and the saved picture keep the light ones
+CHART_DARK = {**dict(zip((KIND_COLORS[kind] for kind in KIND_COLORS),
+                         ('#22344d', '#1d3c38', '#30401f', '#243f29', '#2b4a26', '#4a3620', '#372c4b', '#34373b',
+                          '#4d2424'))),
+              OTHER_KIND_COLOR: '#303338', BORDER_COLOR: '#8b95a1', SELECTED_COLOR: '#6ea0ff',
+              TEXT_COLOR: '#e7eaee', SUBTEXT_COLOR: '#b3bbc5', MEMORY_BAR_COLOR: '#6ea0ff',
+              TIME_BAR_COLOR: '#f0a35a', TAG_COLOR: '#9aa4ae', MEASURED_COLOR: '#6fd08f', LINK_COLOR: '#b48ce6',
+              LOOP_COLOR: '#c9a46a', CHART_BACKGROUND: '#1b1e22'}
+CHART_VARIABLES = {color: f'--fc-{index}' for index, color in enumerate(CHART_DARK)}
+
+
+def chart_palette_css(scope) -> str:
+    """CSS of the chart colour variables inside `scope`: the light values, the dark ones under the page's dark
+    theme (data-theme='dark', or the system's dark scheme without a theme set)."""
+    def block(selector, dark):
+        body = ' '.join(f'{name}: {CHART_DARK[color] if dark else color};' for color, name in CHART_VARIABLES.items())
+        track = BAR_TRACK_DARK_RGBA if dark else BAR_TRACK_RGBA
+        body += ' --fc-track: rgba({},{},{},{:.3f});'.format(*track[:3], track[3] / 255.0)
+        body += f' --fc-background: {CHART_DARK[CHART_BACKGROUND] if dark else CHART_BACKGROUND};'
+        return f'{selector} {{ {body} }}'
+    return '\n'.join((block(scope, False), block(f':root[data-theme="dark"] {scope}', True),
+                      '@media (prefers-color-scheme: dark) { '
+                      + block(f':root:not([data-theme="light"]) {scope}', True) + ' }'))
 
 
 INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, materials, the set-up of each physics, '
@@ -390,7 +416,14 @@ def _story_html(flow) -> str:
 
 
 def overview_html(flow, measured_note='') -> str:
-    parts = [_story_html(flow), '<h3>Solve flow totals</h3>',
+    """The Qt window's overview: the run as a list (the browser shows it as app_state.flow_story's cards) and
+    totals_html."""
+    return _story_html(flow) + totals_html(flow, measured_note)
+
+
+def totals_html(flow, measured_note='') -> str:
+    """The estimate totals, the largest memory items, the measured note, the notes and how to read them."""
+    parts = ['<h3>Solve flow totals</h3>',
              _totals_table(flow) if flow.totals else '<p>No estimates.</p>', _largest_html(flow)]
     if flow.study_rest is not None and not any(step.study_rest is not None for step in flow.steps):
         # several physics: the untimed study time is no single box's

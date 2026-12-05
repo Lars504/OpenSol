@@ -307,11 +307,21 @@ there and in `static/` together.
 - The reading path (numbered cards beside the chart) is `app_state.flow_story.story`, sent with the chart (same
   cache) as server HTML (MathML, inline SVG, every model text escaped there); flow.js only places it, keeps the
   scroll position and open expanders across a redraw, and links cards and boxes through `story.box_cards` (a box
-  click scrolls to its first card, a card click selects its box and pans it into view). Diagram SVGs use the page's
-  CSS variables, so they follow the theme; the chart SVG keeps its fixed light palette (shared with the Qt window).
-- Running step: on each change of the `run_status` event's `flow_stage` (phase, progress stage: `RunStatus`) the
-  page fetches `/api/flow/running` (`flow_story.running_boxes`) and marks those boxes / cards, with the run status'
-  memory gauge text in a banner; an unknown progress stage is an HTTP 400 shown as an error, never a silent blank.
+  click scrolls to its first card, a card click selects its box and pans it into view; j / k and the arrow keys walk
+  the cards when the reading path has focus). The totals and largest items are the story's last section ('Totals');
+  the details pane without a box shows `flow_story.DETAILS_HINT` (Qt's overview list would repeat the cards).
+- Layout: below NARROW_PX the cards alone, the chart behind 'Show chart' (a separate wide / narrow choice). Focus
+  moves the panel's root into a fixed overlay on `document.body` (Esc returns); the panel element stays in its area,
+  so the overlay works whatever area or tab state. 'Open in its own tab' opens `/?view=flow`: the whole app with the
+  panel in focus for good (same server, SSE, theme); its beforeunload is swallowed (the main tab asks about edits).
+- Chart theme: the page's SVG is `flow_svg(themed=True)`: every chart colour is `var(--fc-N)` from
+  `flow_view.CHART_VARIABLES`, defined light / dark by `chart_palette_css` in the reply's css; picture.svg, the PNG
+  and Qt keep the fixed light colours. A new chart colour needs its dark value in `flow_view.CHART_DARK`.
+- Running step: `story.running` maps each run status `flow_stage` (build, study, each PROGRESS_STAGES name) to
+  {keys, cards, text}, so every `run_status` event marks at once (no fetch to race); a stage made at run time
+  ('Mesh level 2') asks `/api/flow/running`, and an unknown stage is an HTTP 400 shown as an error. The last step
+  stays marked RUN_HOLD_MS after the job's phase clears, so a short stage is seen; the bar shows the run status'
+  memory gauge and elapsed time and jumps to the card.
 
 ## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
 

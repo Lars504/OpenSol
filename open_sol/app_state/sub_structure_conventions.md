@@ -123,3 +123,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   of a step lives in the estimator / solve_steps / solve_flow, never in flow_story or flow.js. `running_boxes` maps
   `RunStatus.flow_stage` to boxes through `PROGRESS_STAGES` and raises for an unknown progress stage: a new study
   stage name needs its entry (the `solve_flow_teaching` selftest reads every stage constant of model/study*.py).
+  `RunStatus.phase` is 'build' from a job's start and on a 'Building' progress stage (each sweep value's build),
+  'study' from study_started and on any other named stage; the browser keeps marks client side from
+  `story['running']` (`running_view`).
+- Measured pictures: after a run a solve-method card's diagram context carries the step's measured counts
+  (`flow_story.measured_context`, from its time entries: needs a machine profile) and a solver job's box context the
+  role counters of the summary (`model.solve_flow.solver_counts_context`: iterations, solves); diagrams draw them as
+  measured (`iteration`: the measured rounds per solve, `time_steps`: the steps run).
