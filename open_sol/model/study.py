@@ -2193,6 +2193,7 @@ def _selftest_cases():
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
+    from .selftests_canvas_view import CANVAS_VIEW_SELFTEST_CASES   # app_state canvas view images / mesh views
     from .selftests_display import DISPLAY_SELFTEST_CASES   # display_reduce and its users
     from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
@@ -2215,7 +2216,7 @@ def _selftest_cases():
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
-            *PROGRESS_SELFTEST_CASES)
+            *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES)
 
 
 def register(registry):

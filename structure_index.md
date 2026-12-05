@@ -14,24 +14,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/io/: lines 276-280
 - open_sol/materials/: lines 282-300
 - open_sol/mesh_study/: lines 302-312
-- open_sol/model/: lines 314-391
-- open_sol/physics/: lines 393-395
-- open_sol/physics/acoustics/: lines 397-415
-- open_sol/physics/em/: lines 417-542
-- open_sol/physics/em/solvers/: lines 544-568
-- open_sol/physics/em3d/: lines 570-622
-- open_sol/physics/eme/: lines 624-642
-- open_sol/physics/fluid/: lines 644-655
-- open_sol/physics/heat/: lines 657-682
-- open_sol/physics/magnetic/: lines 684-715
-- open_sol/physics/mechanics/: lines 717-813
-- open_sol/physics/membrane/: lines 815-833
-- open_sol/physics/nlfd/: lines 835-855
-- open_sol/physics/potential/: lines 857-874
-- open_sol/physics/semiconductor/: lines 876-889
-- open_sol/solvers/: lines 891-912
-- open_sol/viz/: lines 914-926
-- open_sol/web/: lines 928-954
+- open_sol/model/: lines 314-392
+- open_sol/physics/: lines 394-396
+- open_sol/physics/acoustics/: lines 398-416
+- open_sol/physics/em/: lines 418-543
+- open_sol/physics/em/solvers/: lines 545-569
+- open_sol/physics/em3d/: lines 571-623
+- open_sol/physics/eme/: lines 625-643
+- open_sol/physics/fluid/: lines 645-656
+- open_sol/physics/heat/: lines 658-683
+- open_sol/physics/magnetic/: lines 685-716
+- open_sol/physics/mechanics/: lines 718-814
+- open_sol/physics/membrane/: lines 816-834
+- open_sol/physics/nlfd/: lines 836-856
+- open_sol/physics/potential/: lines 858-875
+- open_sol/physics/semiconductor/: lines 877-890
+- open_sol/solvers/: lines 892-913
+- open_sol/viz/: lines 915-927
+- open_sol/web/: lines 929-955
 
 ## open_sol/
 
@@ -55,7 +55,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `canvas_edit.py`: Model-canvas editing rules both GUIs share (Qt `gui.canvas_interaction`, browser `web.scene_api` + canvas.js): the canvas tools and Add object kinds, the editable ROI of the current object (target, handles, read-back with the half-pixel ...
 - `canvas_field.py`: Field image of the model canvas, shared by both GUIs (Qt `gui.canvas_field_image`, browser `web.scene_api`): the colour scale of a shown FieldData (symmetric limits, a replay's fixed range, the user's colour limits, log scale), its image ...
 - `canvas_model.py`: Evaluated model of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): the CPU evaluation of the document (or of its sweep-value estimates) for one view (3D: Top layer, Front / Side cut, a field's ...
-- `canvas_scene.py`: Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` / `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the uniform display grid of a field image (native cells reduced ...
+- `canvas_scene.py`: Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` / `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the cells of a shown field (`field_cells`, the source of the ...
 - `canvas_sweep.py`: Sweep sliders of the model canvas, shared by both GUIs (Qt `gui.canvas_sweep`, browser `web.scene_api`): the swept parameters and their values (one slider each), the sweep value the canvas shows (a running sweep's, the shown results', else ...
 - `canvas_texts.py`: Texts of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): titles, banner, legend lines of the geometry / mesh views, the mesh badge, the cursor readouts and the element-mesh status
 - `defaults.py`: Start-up defaults and app-wide names both GUIs share: the template a new window shows when no model file is given (or it fails to open), the About and What's this texts, the settings store's names and the errors that are the user's (shown ...
@@ -243,7 +243,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app.py`: GUI entry point: Qt application set-up, uncaught exceptions routed to the Messages tab, and the document / worker bridge / main window wiring.
 - `canvas.py`: ModelCanvas: geometry, mesh and field views of a ModelDocument (pyqtgraph) with editable ROIs and draw tools
 - `canvas_common.py`: Canvas names shared by ModelCanvas and its mixins (canvas_sweep, canvas_field_image, canvas_interaction): the side-view edit hint, the display pixel limit and _PassiveScatter.
-- `canvas_field_image.py`: Canvas field image layer (a ModelCanvas mixin): the shown FieldData's display image, colour bar levels and the zoomed detail image resampled after a zoom or pan (GUI thread, numpy only)
+- `canvas_field_image.py`: Canvas field image layer (a ModelCanvas mixin): the shown FieldData's view image (the visible window at the view's pixel size, made again after a zoom or pan settles), colour bar levels and title (GUI thread, numpy only)
 - `canvas_interaction.py`: Canvas editing interaction (a ModelCanvas mixin): the editable ROI of the current object, clicks and hit tests, the draw tools (rubber band, polygon) and the line profile ROI (GUI thread).
 - `canvas_sweep.py`: Canvas sweep sliders (a ModelCanvas mixin): one slider per swept parameter above the legend, the shown sweep value, its estimates (document.at_sweep_values) and status line, and Build mesh at that value (GUI thread)
 - `document.py`: Re-export of the Qt-free model document (open_sol.app_state.document), so gui modules keep `from .document import`; the document and its node helpers live there.
@@ -346,6 +346,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_3d_core.py`: Self-test of the B1 3D model core (spec v2, 3D geometry, mesh estimate, dimension validation, per-slab material painting on a Domain3D); no model run (specs() is empty, check({}) builds a bare Domain3D through builder internals).
 - `selftests_adaptation.py`: Self-tests of the S7.7 mesh refinement levels: CPU checks of the stop rule, Richardson fit, report, indicators (interpolation, Kelly face jumps, energy-weighted EM, a cpu-backend heat solve; triangles: residual / flux jumps, edge-element ...
 - `selftests_analytic.py`: Self-tests of the post-processing calculus of model.analytic on synthetic 1D results (CPU, no model run): derived-curve gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record; ...
+- `selftests_canvas_view.py`: Self-tests of the canvases' per-view rules (app_state, no model run): the field view image window (canvas_field.view_window / view_image: viewport-sized, snapped to uniform cells, graded pixel bound, pixel cap) and the mesh view ...
 - `selftests_conformal.py`: Self-tests of solver_defaults.conformal_boundaries: exact cut geometry and the conformal PEC operators of a disk cavity (CPU) and the heat cut cells at a held curved edge (GPU model run); the insulated-ring spec is graded in ...
 - `selftests_conformal_cuts.py`: Self-tests of the later cut-cell parts of solver_defaults.conformal_boundaries: outline pieces and dual-cell cuts (CPU), perimeter heat_flux / convection on a drawn curved edge and insulated walls, static and following k(T) (GPU heat ...
 - `selftests_conformal_polar.py`: Self-tests of solver_defaults.conformal_boundaries on polar / spherical domains (symmetry 2.16 item 3): outline pieces and staircased perimeter weights on the logical (r, phi) cells (CPU), held cut-cell edges and a perimeter heat flux of ...

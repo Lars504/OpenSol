@@ -36,12 +36,13 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
   `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
   uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one), `defaults`
-  (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field `display_grid` / `NativeCells` /
-  `display_reduction`, reductions only through viz.display_reduce, 3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
-  `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data, fit keys, scale bar lengths),
+  (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field's `field_cells` (`NativeCells`) and the
+  Results `display_grid` / `display_reduction`, reductions only through viz.display_reduce, 3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
+  `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data and the per-view `mesh_view`, fit
+  keys, scale bar lengths, the text box share INFO_BOX_MAX_FRACTION, composite `label_point`),
   `canvas_texts` (legend, banner, mesh badge, titles, readouts, the canvas / 3D preview control tooltips: plain
   text, the Qt canvas escapes it; badge /
-  materials lines are rich text), `canvas_field` (colour scale, detail window, field title / readout, colour bar
+  materials lines are rich text), `canvas_field` (colour scale, view window / image, field title / readout, colour bar
   ticks; field moments: "Field moments" below), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `canvas_edit` (canvas tools, Add object
   kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line, Edit > Delete node
   target `delete_target`: scene units, `pixel` = one screen pixel in scene units), `mesh_store` (`ElementMeshStore`: built

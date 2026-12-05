@@ -188,7 +188,7 @@ def view_image(field_data, cells, window):
     x0, x1, y0, y1 = window.extent
     u_plan, v_plan = cells.plans(x0, x1, y0, y1, *window.shape)
     values = reduce_to_pixels(cells.values, u_plan, v_plan, cells.mode, cells.signed)
-    own = getattr(field_data, 'reduction', None)
+    own = display_data(field_data).reduction   # the cells are its display image's (field_cells)
     reduction = plans_reduction(u_plan, v_plan, cells.mode)
     return values, (reduction if own is None else own.then(reduction))
 
