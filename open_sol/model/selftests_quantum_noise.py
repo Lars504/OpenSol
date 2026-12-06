@@ -130,16 +130,16 @@ _DRIVE_FEATURES = {'em': (FeatureSpec('drive', 'cavity_drive',
                                               'external_linewidth': _DRIVE_LINEWIDTH, 'power': _DRIVE_POWER,
                                               'detuning': 0.0, 'detuning_unit': 'mechanical',
                                               'detuning_scan': [-1.0]}),
-                          FeatureSpec('phase', 'quantum_readout',
+                          FeatureSpec('phase_readout', 'quantum_readout',
                                       params={'detection_efficiency': 1.0, 'quadrature': 'fixed',
                                               'quadrature_angle': 90.0}),
-                          FeatureSpec('squeezing', 'quantum_readout',
+                          FeatureSpec('optimal_readout', 'quantum_readout',
                                       params={'detection_efficiency': _SQUEEZE_EFFICIENCY, 'quadrature': 'optimal',
                                               'quadrature_angle': 90.0})),
                    'solid': (FeatureSpec('bath', 'mechanical_bath',
                                          params={'first_mode': 1, 'n_modes': 1, 'bath_temperature': _BATH_TEMPERATURE,
                                                  'quality_factor': _BATH_QUALITY}),
-                             FeatureSpec('cold', 'feedback_cooling', params={'readout': 'squeezing',
+                             FeatureSpec('cold', 'feedback_cooling', params={'readout': 'optimal_readout',
                                                                               'mechanical_mode': 1}))}
 
 
@@ -171,7 +171,7 @@ def _check_drive(results_by_name):
     results = results_by_name['drive']
     checks = SubChecks()
     drive, bath = results.result('em', 'drive'), results.result('solid', 'bath')
-    phase, squeezing, cold = (results.result(*key) for key in (('em', 'phase'), ('em', 'squeezing'),
+    phase, squeezing, cold = (results.result(*key) for key in (('em', 'phase_readout'), ('em', 'optimal_readout'),
                                                                ('solid', 'cold')))
     frequency, linewidth, external = drive['frequency'], drive['linewidth'], drive['external_linewidth']
     kappa, kappa_ex, omega = 2.0 * math.pi * linewidth, 2.0 * math.pi * external, 2.0 * math.pi * frequency
@@ -305,10 +305,11 @@ def _check_drive_validation(results_by_name):
         next(item for item in physics[name].features if item.name == feature).params.update(values)
 
     issues = variant(lambda physics: without(physics, 'em', 'drive'))
-    checks.add('readout_needs_drive', _drive_issue(issues, ('feature', 'em', 'phase'), 'needs an enabled cavity_drive'))
+    checks.add('readout_needs_drive', _drive_issue(issues, ('feature', 'em', 'phase_readout'),
+                                                   'needs an enabled cavity_drive'))
     checks.add('feedback_needs_drive', _drive_issue(issues, ('feature', 'solid', 'cold'),
                                                     'needs an enabled cavity_drive'))
-    issues = variant(lambda physics: without(physics, 'em', 'phase', 'squeezing'))
+    issues = variant(lambda physics: without(physics, 'em', 'phase_readout', 'optimal_readout'))
     checks.add('feedback_needs_readout', _drive_issue(issues, ('feature', 'solid', 'cold'),
                                                       'needs an enabled quantum_readout'))
     issues = variant(lambda physics: without(physics, 'solid', 'bath', 'cold'))
@@ -354,10 +355,12 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     f'mechanical frequency), a {_BATH_TEMPERATURE:g} K bath of vibration mode 1 (Q '
                     f'{_BATH_QUALITY:g}), a phase readout (eta 1) and an optimal-quadrature readout (eta '
                     f'{_SQUEEZE_EFFICIENCY:g}) feeding feedback_cooling of mode 1, analysis 1e8-1e10 Hz. Checks: '
-                    f'photon number on resonance vs 4 kappa_ex P / (hbar omega kappa^2) (relative {_PHOTON_TOLERANCE:g}); '
+                    'photon number on resonance vs 4 kappa_ex P / (hbar omega kappa^2) (relative '
+                    f'{_PHOTON_TOLERANCE:g}); '
                     'on the red sideband optical damping > 0, occupation below n_th and equal to the rate equation '
                     f'(Gamma_m n_th + A_+) / (Gamma_m + A_- - A_+) from the table g0, kappa, Omega, Q, T (relative '
-                    f'{_RATE_TOLERANCE:g}); 2 sqrt(imprecision x backaction) / sql = 1 (max |. - 1| {_SQL_TOLERANCE:g}); '
+                    f'{_RATE_TOLERANCE:g}); 2 sqrt(imprecision x backaction) / sql = 1 (max |. - 1| '
+                    f'{_SQL_TOLERANCE:g}); '
                     'the optimal readout noise vs open_sol.quantum.optomechanics built directly from the result '
                     f'numbers (relative {_DIRECT_TOLERANCE:g}: the unit chain); the feedback minimum vs the '
                     f'rotating-wave optimum ({_FEEDBACK_TOLERANCE:g}), the conditional occupation vs its closed form '
