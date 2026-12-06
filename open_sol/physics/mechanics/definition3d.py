@@ -39,14 +39,14 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES_3D, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
-                                displacement_param, eigen_search_issues, electrode_result, follow_held_values,
-                                follow_load, following, free_body_allowed, frequency_probe_feature, material_issues,
-                                materials_setting, mixed_formulation, modal_kept_count, modal_resonance_count,
-                                modal_study_issues, model_mirror_issues, nonlinear_state_infos, outer_faces,
-                                piezo_material_issues, plain_value, pml_crossing_issues, prestress_issues,
-                                register_support, resonance_table_feature, solid_linear_solver, solid_study,
-                                stiffness_follows_state, support_holders, support_result, symmetry_issues,
-                                thermoelastic_damping_feature, union_masks)
+                                displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
+                                electrode_result, follow_held_values, follow_load, following, free_body_allowed,
+                                frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
+                                modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
+                                nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
+                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
+                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
+                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
@@ -1328,7 +1328,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
                                                 stress_stiffening=False), mesh, context)
-        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, 1.0, 'exact',
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        solves = 1.0 + duffing_static_solves(context, settings_values.get('load_steps'))
+        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, solves, 'exact',
                                                 False)))
     if context.study.type in MODAL_STUDIES:
         eigenpairs = (int(context.count('eigenpairs', 1) or 1) + EXTRA_EIGENVALUES
@@ -2223,7 +2225,10 @@ _FEATURES = (
                             + SYMMETRY_HELP.format(
                                 own_results=', squeeze-film gas_damping / gas_stiffness (gamma_gas and q_gas are '
                                             'ratios: unfolded) and the mode_shapes surface (the plane face '
-                                            'included)',
+                                            'included), the duffing_coefficients table (modal_mass, '
+                                            'modal_stiffness, the quadratic / cubic coefficients and samples; x 2 per '
+                                            'plane unfolded, kappa and critical_amplitude are unfolded) and the '
+                                            'duffing_response drive_force',
                                 own_errors=', an optomechanical_coupling (its rings about the optical axis need the '
                                            'whole body), a squeeze film whose gap side is the plane; at run time a '
                                            'squeeze film whose rim on the plane is vented (vents must seal that '
@@ -2327,6 +2332,7 @@ _FEATURES = (
     mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
                                                  'piezoelectric solid with temperature_physics)'),
     feedback_cooling_feature((TETRAHEDRON_MESH,)),
+    *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '
@@ -2453,6 +2459,7 @@ def _selftest_cases():
     """The 3D solid SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
+    from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
@@ -2470,7 +2477,7 @@ def _selftest_cases():
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
-            + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + SQUEEZE_FILM_CASES
+            + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES)
 
 

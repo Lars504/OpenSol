@@ -49,7 +49,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES,
                                 STRESS_STIFFENING_PARAM, SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
-                                apply_temperature_change, background_context, displacement_param, eigen_search_issues,
+                                apply_temperature_change, background_context, displacement_param,
+                                duffing_features, duffing_static_solves, eigen_search_issues,
                                 electrode_result, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
@@ -2075,7 +2076,9 @@ def _fem_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once; its tangent replaces K + K_sigma), then the linear recipe
         linear = _fem_time_estimate(dict(settings_values, geometric_nonlinearity=False, stress_stiffening=False), mesh,
                                     context)
-        return te.combine((linear, newton(1.0, 'exact', False)))
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        load_steps = settings_values.get('load_steps')
+        return te.combine((linear, newton(1.0 + duffing_static_solves(context, load_steps), 'exact', False)))
     prestress = partial(_fem_prestress_time, settings_values, context, unknowns, entries, assembly_ops, io_ops)
     if study in MODAL_STUDIES:   # optomechanics: the same solve_eigenfrequencies (its overlap tables not estimated)
         n_resonances = modal_resonance_count(context)
@@ -2361,7 +2364,10 @@ _FEATURES = (
                             'of guided modes and U_phi of an azimuthal order free), the mirror image of a body '
                             'deforming symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
-                                own_results='; inputs are those of the drawn part too (thickness, the generalized '
+                                own_results=', the duffing_coefficients table (modal_mass, modal_stiffness, the '
+                                            'quadratic / cubic coefficients and samples; x 2 per plane unfolded, '
+                                            'kappa and critical_amplitude are unfolded) and the duffing_response '
+                                            'drive_force; inputs are those of the drawn part too (thickness, the generalized '
                                             'plane strain axial_force and bending moments). Optomechanics: m_eff '
                                             '(and so g0) of the unfolded body, x 2 per mirror plane (planar optics '
                                             'mirror the face themselves; em_fdfd_bor optics need a pec / pmc wall '
@@ -2486,6 +2492,8 @@ _FEATURES = (
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
     feedback_cooling_feature(_BOTH_GRIDS),
+    *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
+                                         '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
     BRILLOUIN_SCATTERING_FEATURE,
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', allow_interior=False,
@@ -2682,6 +2690,7 @@ def _selftest_cases(registry):
     from .selftests_guided_modes import GUIDED_MODES_CASES
     from .selftests_azimuthal import AZIMUTHAL_CASES
     from .selftests_bloch2d import BLOCH_2D_CASES
+    from .selftests_duffing import DUFFING_CASES
     from .selftests_nonlinear import NONLINEAR_CASES
     from .selftests_piezo import PIEZO_CASES
     from .selftests_pml2d import PML_2D_CASES
@@ -2699,7 +2708,8 @@ def _selftest_cases(registry):
                             if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
-            + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
+            + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
+            + REDUCED_SWEEP_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + optomechanics_cases(em_types)
             + backend_cases(em_types))

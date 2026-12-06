@@ -108,6 +108,17 @@ class PrestressSolver(Protocol):
 
 
 @runtime_checkable
+class ModalNonlinearitySolver(Protocol):
+    """Optional on an EigenfrequencySolver (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra: feature
+    duffing_coefficients): duffing_features (list; empty = none); with any, the eigenfrequency study calls
+    solve_duffing_coefficients(progress) -> [(log level, text)] after the resonance snapshots (progress(done, total)
+    per static solve; it may raise Cancelled). The hook leaves the shown resonance, the modes and the static state as
+    they were, since snapshots and results read them afterwards."""
+    duffing_features: list
+    def solve_duffing_coefficients(self, progress=None): ...
+
+
+@runtime_checkable
 class NonlinearSolver(Protocol):
     """nonlinear_frequency_domain: the cascaded solve of every channel, then channels selected by name."""
     channels: list

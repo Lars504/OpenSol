@@ -1513,6 +1513,9 @@ PHYSICS_DRIVE_FEATURES = ('brillouin_scattering',)
 # coupling may differ in azimuthal_order (azimuthal_order_issues; brillouin_scattering: the solid orders 0 and 2 of one
 # em_fdfd_bor beam, no field passes between them)
 ORDER_SPLIT_READERS = {PHYSICS_DRIVE_FEATURES[0]: 'optical_physics'}
+# features solved through solver_hooks.ModalNonlinearitySolver by the eigenfrequency study after its resonance
+# snapshots (the solve flow lists their step: solve_flow._has_modal_nonlinearity); a new such feature joins it
+MODAL_NONLINEARITY_FEATURES = ('duffing_coefficients',)
 
 
 def azimuthal_order_of(settings_values):

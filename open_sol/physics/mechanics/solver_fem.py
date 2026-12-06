@@ -224,6 +224,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
+        self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         # physics drives (brillouin_drive.BrillouinDrive of brillouin_scattering features, added in every study; only
         # the frequency_response study binds them: bind_physics_drives) and the extra drive columns solved so far
         self.physics_drives = []
@@ -433,6 +434,17 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if prescribed is None and thermal_stress is None:
             return None
         return StressField(prescribed=prescribed, thermal=thermal_stress)
+
+    def _solid_dof_points(self):
+        """FEMSolidCommon hook: (n_dofs, 2) points of the solid map's dofs (axisymmetric: r, z)."""
+        return self.system.dofs.dof_points()
+
+    def _duffing_depth(self) -> tuple:
+        """FEMSolidCommon hook: (factor, per m of depth) of the Duffing coefficients: planar thickness (None: 1, per m
+        of depth); axisymmetric whole rings (1, False)."""
+        if self._axisymmetric:
+            return 1.0, False
+        return (1.0, True) if self.thickness is None else (self.thickness, False)
 
     def _newton_layout(self) -> tuple:
         """FEMSolidCommon._nonlinear_state hook: (held bool (n_dofs, 2) on the solid map, None: no inactive dofs)."""

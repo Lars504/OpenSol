@@ -62,11 +62,12 @@ def ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, 
 
 
 def solve_from_start(start, with_loads, newton, load_steps, propose_for, scale, external, target,
-                     on_cold_ramp=None, active=None) -> tuple:
+                     on_cold_ramp=None, active=None, cold_fallback=True) -> tuple:
     """(state (n,), (converged, warning, Newton iterations, origin text)): the Newton ramp from start.candidate (the
     warm ramp starts at its load and held values; active: bool (n,), a candidate's u zeroed off it), on failure
     (unconverged or raising) on_cold_ramp() and the cold ramp from u = 0 (the failed attempt's unconverged count is
-    taken back); a converged state is remembered."""
+    taken back); a converged state is remembered. cold_fallback False (duffing_coefficients: a cold ramp may land on
+    another equilibrium branch): a failed warm start returns unconverged with origin FAILED_START, no cold ramp."""
     external = np.asarray(external, dtype=np.float64).reshape(-1)
     target = np.asarray(target, dtype=np.float64).reshape(-1)
     size = external.size
@@ -83,13 +84,15 @@ def solve_from_start(start, with_loads, newton, load_steps, propose_for, scale, 
         try:
             converged, warning = ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, external,
                                       target)
-        except _WARM_FAILURES:
-            converged = False
+        except _WARM_FAILURES as error:
+            converged, warning = False, f'{type(error).__name__}: {error}'
         if converged:
             start.remember(with_loads, state, external, target)
             return state, (True, None, newton.total_iterations - iterations_before, origin)
-        newton.n_unconverged = unconverged_before   # the cold ramp decides convergence
+        newton.n_unconverged = unconverged_before   # the cold ramp (or the caller, without one) decides convergence
         origin = FAILED_START
+        if not cold_fallback:
+            return state, (False, warning, newton.total_iterations - iterations_before, origin)
         if on_cold_ramp is not None:
             on_cold_ramp()
     state = np.zeros(size)
