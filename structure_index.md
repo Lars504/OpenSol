@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-97
-- open_sol/core/: lines 99-142
-- open_sol/coupling/: lines 144-171
-- open_sol/fem/: lines 173-249
-- open_sol/gui/: lines 251-286
-- open_sol/io/: lines 288-294
-- open_sol/materials/: lines 296-314
-- open_sol/mesh_study/: lines 316-326
-- open_sol/model/: lines 328-413
-- open_sol/physics/: lines 415-417
-- open_sol/physics/acoustics/: lines 419-437
-- open_sol/physics/em/: lines 439-564
-- open_sol/physics/em/solvers/: lines 566-590
-- open_sol/physics/em3d/: lines 592-644
-- open_sol/physics/eme/: lines 646-664
-- open_sol/physics/fluid/: lines 666-677
-- open_sol/physics/heat/: lines 679-704
-- open_sol/physics/magnetic/: lines 706-737
-- open_sol/physics/mechanics/: lines 739-835
-- open_sol/physics/membrane/: lines 837-855
-- open_sol/physics/nlfd/: lines 857-877
-- open_sol/physics/potential/: lines 879-896
-- open_sol/physics/semiconductor/: lines 898-911
-- open_sol/solvers/: lines 913-934
-- open_sol/viz/: lines 936-948
-- open_sol/web/: lines 950-980
+- open_sol/app_state/: lines 52-98
+- open_sol/core/: lines 100-143
+- open_sol/coupling/: lines 145-172
+- open_sol/fem/: lines 174-250
+- open_sol/gui/: lines 252-287
+- open_sol/io/: lines 289-295
+- open_sol/materials/: lines 297-315
+- open_sol/mesh_study/: lines 317-327
+- open_sol/model/: lines 329-414
+- open_sol/physics/: lines 416-418
+- open_sol/physics/acoustics/: lines 420-438
+- open_sol/physics/em/: lines 440-565
+- open_sol/physics/em/solvers/: lines 567-591
+- open_sol/physics/em3d/: lines 593-645
+- open_sol/physics/eme/: lines 647-665
+- open_sol/physics/fluid/: lines 667-678
+- open_sol/physics/heat/: lines 680-705
+- open_sol/physics/magnetic/: lines 707-738
+- open_sol/physics/mechanics/: lines 740-836
+- open_sol/physics/membrane/: lines 838-856
+- open_sol/physics/nlfd/: lines 858-878
+- open_sol/physics/potential/: lines 880-897
+- open_sol/physics/semiconductor/: lines 899-912
+- open_sol/solvers/: lines 914-935
+- open_sol/viz/: lines 937-949
+- open_sol/web/: lines 951-981
 
 ## open_sol/
 
@@ -71,6 +71,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
 - `layout_export.py`: File > Export layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields for a model (which apply to which fab format of io.fab_export and to which layer choice, their defaults: the cut height at mid-height of a ...
+- `layout_import.py`: File > Import layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields (the file unit and GDS cell per chosen file kind, the target fields per target: move into the current model or the margin of a new one, ...
 - `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...
 - `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
 - `math_markup.py`: Equations of the solve flow (core.solve_method teaching fields) from the TeX subset its module docstring defines to MathML Core (`tex_to_mathml`: the browser renders it natively, no script library) and to one readable Unicode text ...
@@ -963,7 +964,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `forms_schema.py`: Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms): GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies one field edit ...
 - `iterations_api.py`: Iterations routes of the browser GUI (the Results tab 'Iterations'): the worker's core.iteration_log of the running or last build / run job as plot groups (app_state.results_iterations: titles, legends, readings), every curve packed into ...
 - `jsonify.py`: JSON conversion of backend data for the browser: numpy arrays never become JSON lists, they go to the bounded ArrayStore and the JSON holds {'$array': id, 'shape', 'dtype'} (bytes at GET /array/<id>, little-endian, C order).
-- `layout_api.py`: Export layout routes of the browser GUI (File > Export layout…): fabrication files of the document's geometry through api.export_layout (CPU, numpy: run on the request thread, as the 3D preview's scene_figure), the dialog's fields, texts ...
+- `layout_api.py`: Export and import layout routes of the browser GUI (File > Export layout… / Import layout…): fabrication files of the document's geometry through api.export_layout, and model geometry from fabrication files through api.import_layout (both ...
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.

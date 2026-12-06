@@ -69,6 +69,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | File > Save, Save As…, dirty mark, discard prompt | done (agent-verified) |
 | File > Save run… | done (agent-verified) |
 | File > Export layout… (fab files, `layout_api`; web only, no Qt counterpart) | partial: not yet driven in the browser |
+| File > Import layout… (fab files into the model or a new one, `layout_api`; web only, no Qt counterpart) | partial: not yet driven in the browser |
 | File > Quit | done (agent-verified) |
 | Edit > Undo / Redo, enabled state | done (agent-verified) |
 | Edit > Delete node (tree + canvas focus only) | done (agent-verified) |

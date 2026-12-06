@@ -120,6 +120,11 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   and the answer check (`export_arguments` reads only the fields that apply to the file's ending and layer choice),
   so a new option is one field entry plus its argument there; format and layer labels are checked against
   `io.fab_export.FAB_FORMATS` / `model.fab_layout.LAYER_MODES` at import.
+- `layout_import` (browser File > Import layout…): `file_fields` / `target_fields` are both the dialog and the answer
+  check (`read_arguments` / `import_arguments` read only what applies to the chosen files and target), as the export.
+  Heights apply in a 3D model ('add') or always for a new model ('replace': any height or a solid layer makes it 3D,
+  then every flat layer needs both); expressions use the model's parameters only for 'add' (a new model has none).
+  `import_edit` copies every ModelSpec dataclass field, so a new spec field needs nothing here.
 - `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
   http(s) / mailto, a lone '~' stays a tilde.
 - Solve flow teaching (`math_markup`, `flow_diagrams*`, `flow_story`; content rules: model sub file "Solve flow

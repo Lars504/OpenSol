@@ -803,6 +803,197 @@ async function exportLayout() {
   update();
 }
 
+/* ---- Import layout… (model geometry from fabrication files: api.import_layout via web/layout_api.py). Every field,
+   text and rule is app_state.layout_import's (GET /api/layout/import_info): a file field shows while a chosen file
+   ends in one of its suffixes, a target field for its targets (solid ones only while a solid layer is imported), the
+   height columns when the target model is 3D or new. Read layers (POST /api/layout/import_layers) lists the files'
+   layers; changing the files or the GDS cell drops the list until it is read again. Replacing the model asks about
+   unsaved changes first (confirmDiscard, as File > New / Open); a refusal stays in the dialog's red line, the
+   imported layers and notes go to Messages. ---- */
+async function importLayout() {
+  await flushEdits();
+  let info;
+  try { info = await getJSON('/api/layout/import_info'); }
+  catch (e) { showError('Import layout failed', e.message, e.traceback); return; }
+  let files = [], layers = null, layerInputs = [], readStatus = '', readToken = 0, busy = false;
+  const suffixOf = (path) => { const match = /\.[^.]*$/.exec(baseName(path)); return match ? match[0].toLowerCase() : ''; };
+  const fileList = el('div', { class: 'files', title: info.files_tip });
+  const status = el('div', { class: 'full hint' }), err = el('div', { class: 'err', hidden: true });
+  const readButton = el('button', { text: info.read_label, title: info.read_tip });
+  const importButton = el('button', { class: 'primary', text: 'Import' });
+  const table = el('table', { class: 'layertable', hidden: true }), zHint = el('div', { class: 'hint', hidden: true });
+  const fileInputs = {}, fileRows = [], targetInputs = {}, fieldInputs = {}, fieldRows = [];
+  const fieldRow = (f, input) => [el('label', { text: f.label, title: f.tip }), el('div', { class: 'field', title: f.tip }, input)];
+  for (const f of info.file_fields) {
+    let input;
+    if (f.kind === 'choice') {
+      input = el('select', { title: f.tip }, f.choices.map(([key, label]) => el('option', { value: key, text: label })));
+      input.value = f.value;
+    } else if (f.kind === 'text') {
+      input = el('input', { type: 'text', title: f.tip });
+      input.value = f.value;
+      input.addEventListener('input', () => stale());   // another cell holds other layers
+    } else throw new Error(`Import layout: unknown field kind '${f.kind}' of '${f.key}'`);
+    fileInputs[f.key] = input;
+    fileRows.push([f, fieldRow(f, input)]);
+  }
+  const targetRows = info.targets.map(([key, label, tip, problem]) => {
+    const input = el('input', { type: 'radio', name: 'importLayoutTarget', value: key, disabled: !!problem });
+    input.checked = key === info.target;
+    input.addEventListener('change', () => update());
+    targetInputs[key] = input;
+    return el('label', { class: 'full check', title: problem || tip }, input, el('span', { text: label }));
+  });
+  if (!Object.values(targetInputs).some((input) => input.checked)) throw new Error(`Import layout: no target '${info.target}'`);
+  const target = () => Object.keys(targetInputs).find((key) => targetInputs[key].checked);
+  for (const f of info.target_fields) {
+    if (f.kind !== 'text') throw new Error(`Import layout: unknown field kind '${f.kind}' of '${f.key}'`);
+    const input = el('input', { type: 'text', title: f.tip });
+    input.value = f.value;
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    fieldInputs[f.key] = input;
+    fieldRows.push([f, fieldRow(f, input)]);
+  }
+
+  const update = () => {
+    const suffixes = files.map(suffixOf), t = target();
+    for (const [f, nodes] of fileRows) {
+      const shown = suffixes.some((suffix) => f.suffixes.includes(suffix));
+      for (const node of nodes) node.hidden = !shown;
+    }
+    const zShown = t === 'replace' || info.three_d;
+    for (const cell of table.querySelectorAll('[data-col="z0"], [data-col="z1"]')) cell.hidden = !zShown;
+    zHint.textContent = info.z_hints[t];
+    zHint.hidden = layers === null || !zShown;
+    const solid = layerInputs.some(({ row, include }) => row.solid && include.checked);
+    for (const [f, nodes] of fieldRows) {
+      const shown = f.targets.includes(t) && (!f.solid || solid);
+      for (const node of nodes) node.hidden = !shown;
+    }
+    status.textContent = !files.length ? info.no_files : layers === null ? info.stale : readStatus;
+    readButton.disabled = busy || !files.length;
+    importButton.disabled = busy || layers === null;
+  };
+  const drawLayers = () => {
+    layerInputs = [];
+    table.hidden = layers === null;
+    if (layers === null) { table.replaceChildren(); return; }
+    const keys = ['include', 'layer', 'kind', 'file', 'material', 'z0', 'z1'];
+    const head = el('tr', {}, keys.map((key) => el('th', { text: info.columns[key], title: info.column_tips[key], dataset: { col: key } })));
+    const rows = layers.map((row) => {
+      const include = el('input', { type: 'checkbox', checked: true, title: info.column_tips.include });
+      const text = (key, value) => {
+        const input = el('input', { type: 'text', title: info.column_tips[key] });
+        input.value = value;
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+        return input;
+      };
+      const material = text('material', row.material);
+      const z0 = row.solid ? null : text('z0', ''), z1 = row.solid ? null : text('z1', '');   // solids have their own z
+      include.addEventListener('change', () => {
+        for (const input of [material, z0, z1]) if (input) input.disabled = !include.checked;
+        update();
+      });
+      layerInputs.push({ row, include, material, z0, z1 });
+      return el('tr', {}, el('td', {}, include), el('td', { text: row.name }), el('td', { text: row.kind }),
+                el('td', { text: row.file_text, title: row.file }), el('td', {}, material),
+                el('td', { dataset: { col: 'z0' } }, z0), el('td', { dataset: { col: 'z1' } }, z1));
+    });
+    table.replaceChildren(el('thead', {}, head), el('tbody', {}, rows));
+  };
+  // the files or the GDS cell changed: the layers read no longer belong to the answers
+  const stale = () => { readToken++; layers = null; readStatus = ''; drawLayers(); update(); };
+  const drawFiles = () => {
+    fileList.replaceChildren(...files.map((path) => el('div', { class: 'entry' },
+      el('span', { class: 'grow', text: path, title: path }),
+      el('button', { text: info.remove_file, onclick: () => { files = files.filter((p) => p !== path); drawFiles(); stale(); } }))));
+  };
+  const addFiles = el('button', { text: info.add_files, title: info.files_tip, onclick: async () => {
+    const picked = await fileDialog({ mode: 'open_many', title: info.title, kind: 'import', filter: info.suffixes,
+                                      startDir: files.length ? dirName(files[files.length - 1]) : info.folder });
+    show();
+    if (picked === null) return;
+    for (const path of picked) if (!files.includes(path)) files.push(path);
+    drawFiles();
+    stale();
+  } });
+
+  const readAnswers = () => {
+    const body = { files: [...files] };
+    for (const f of info.file_fields) body[f.key] = fileInputs[f.key].value;
+    return body;
+  };
+  const answers = () => {
+    const body = readAnswers();
+    body.target = target();
+    body.layers = layerInputs.map(({ row, include, material, z0, z1 }) => ({ name: row.name, solid: row.solid,
+      include: include.checked, material: material.value, z0: z0 ? z0.value : '', z1: z1 ? z1.value : '' }));
+    for (const f of info.target_fields) body[f.key] = fieldInputs[f.key].value;
+    return body;
+  };
+  const read = async () => {
+    if (busy || !files.length) return;
+    const mine = ++readToken;
+    busy = true;
+    err.hidden = true;
+    readButton.textContent = 'Reading…';
+    update();
+    let reply;
+    try { reply = await postRefusable('/api/layout/import_layers', readAnswers()); }
+    catch (e) { closeModal(); showError('Import layout failed', e.message, e.traceback); return; }
+    finally { busy = false; readButton.textContent = info.read_label; update(); }
+    if (mine !== readToken) return;   // the files changed while reading: read again
+    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }
+    for (const [level, text] of reply.value.lines) logLine(level, text);
+    layers = reply.value.layers;
+    readStatus = reply.value.status;
+    drawLayers();
+    update();
+  };
+  const submit = async () => {
+    if (busy || importButton.disabled) return;
+    const body = answers();
+    if (body.target === 'replace') {   // File > New / Open's question about unsaved changes
+      const replace = await confirmDiscard();
+      show();
+      if (!replace) return;
+    }
+    busy = true;
+    err.hidden = true;
+    importButton.textContent = 'Importing…';
+    update();
+    let reply;
+    try { reply = await postRefusable('/api/layout/import', body); }
+    catch (e) { closeModal(); showError('Import layout failed', e.message, e.traceback); return; }
+    finally { busy = false; importButton.textContent = 'Import'; update(); }
+    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }   // the dialog stays: fix and retry
+    closeModal();
+    for (const [level, text] of reply.value.lines) logLine(level, text);
+    notice(reply.value.status);
+    refresh();
+  };
+  readButton.addEventListener('click', read);
+  importButton.addEventListener('click', submit);
+  const nodes = [el('header', {}, el('span', { text: info.title }), el('span', { class: 'grow' }),
+                    el('button', { text: 'Close', onclick: closeModal })),
+                 el('div', { class: 'form import' }, el('p', { class: 'intro', text: info.intro }),
+                   el('div', { class: 'grid' },
+                     el('label', { text: info.files_label, title: info.files_tip }),
+                     el('div', { class: 'field' }, fileList, el('div', { class: 'row' }, addFiles, readButton)),
+                     fileRows.flatMap(([, row]) => row), status),
+                   table, zHint,
+                   el('div', { class: 'grid' }, el('label', { class: 'full', text: info.target_label }), targetRows,
+                      fieldRows.flatMap(([, row]) => row))),
+                 err,
+                 el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
+                    importButton)];
+  const show = () => openModal(nodes, null);
+  show();
+  drawFiles();
+  update();
+  addFiles.focus();
+}
+
 /* ========================================================================================== menu bar (Qt menus) */
 const SEP = { separator: true };
 const item = (label, runFn, opts = {}) => ({ label, run: runFn, enabled: opts.enabled ?? !!runFn, reason: opts.tip || '',
@@ -851,6 +1042,8 @@ async function fileMenu() {
       : saveRunState.reason }),
     item('Export layout…', exportLayout, { tip: 'Write the shapes of the model as fabrication files: a chip layout '
       + '(GDSII), a drawing for CAD programs (DXF), a picture (SVG), circuit-board files (Gerber) or solids (STL)' }),
+    item('Import layout…', importLayout, { tip: 'Read the layers of fabrication files (GDSII, DXF, SVG, Gerber, STL) '
+      + 'into the model as objects painted by one material per layer, or into a new model' }),
     SEP,
     item('Quit', quit, { key: 'Alt+Q', tip: 'Close open_sol: stops the running study and this window\'s server' }),
   ];

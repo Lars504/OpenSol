@@ -38,8 +38,9 @@ Each extension's routes are listed in its module docstring; Compare runs (saved 
 side, `/?view=compare` alone in a tab): compare_api, GET /api/compare and POST /api/compare/{runs, overview, view,
 export_curves, field}; the canvas field's animation and movie export: animation_api, GET /api/animation/{choices,
 frame_image}, POST /api/animation and /api/animation/movie, GET /static/video.js (page_common.js's recorder as
-window.OSVideo; an exact route, so it wins over the '/static' prefix); File > Export layout… (fabrication files of
-the geometry): layout_api, GET /api/layout/info and POST /api/layout/export.
+window.OSVideo; an exact route, so it wins over the '/static' prefix); File > Export layout… / Import layout…
+(fabrication files of the geometry, and geometry from them): layout_api, GET /api/layout/info, POST
+/api/layout/export, GET /api/layout/import_info, POST /api/layout/import_layers and /api/layout/import.
 
 Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imported at start-up and given
 `register(app)`; any failure, a missing module included, stops the start):

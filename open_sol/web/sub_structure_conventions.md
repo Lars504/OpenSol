@@ -420,7 +420,7 @@ there and in `static/` together.
   rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
   names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
 
-## Run status, Save run, windows, Quit, Export layout (`run_api`, `windows_api`, `layout_api`)
+## Run status, Save run, windows, Quit, Export / Import layout (`run_api`, `windows_api`, `layout_api`)
 
 - Every text of the run status line (beside the menus), Progress tab, memory gauge, build / study log lines and status messages is
   `app_state.run_status.RunStatus` (the Qt MainWindow uses the same object): `run_api.RunFollower` feeds it from the
@@ -453,6 +453,15 @@ there and in `static/` together.
   field list and ignores those that do not apply. `api.export_layout` runs on the request thread (CPU only, as the 3D
   preview), never on the worker. A refusal stays in the dialog's red line (fix and retry); the written files and notes
   are Messages lines of the page (`logLine`), not `log` events: they are no job's lines (app.job_log, Save run's log).
+- File > Import layout… (`layout_api`, app.js `importLayout`; web only): texts, fields and checks are
+  `app_state.layout_import`, the same split as the export (file fields by chosen suffixes, target fields by target);
+  Read layers and the import run `io.fab_import.read_layout` / `api.import_layout` on the request thread outside
+  doc_lock. 'Replace' is File > New / Open's path: the page asks `confirmDiscard` first, the route calls
+  `document.set_spec(model, path=None)` (replaced -> new document_generation). 'Add' is ONE `mutate('all',
+  layout_import.import_edit(model), 'Import layout')` (undo / dirty as any edit), refused when `document.revision`
+  moved during the import (it was made from that revision's copy). The layer rows the page echoes (`solid`) are the
+  last Read layers': `check_imported` refuses a result whose layers differ (files changed since), so a layer the
+  dialog never showed is never imported.
 
 ## Front end (`static/`)
 

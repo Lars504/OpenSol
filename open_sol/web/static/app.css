@@ -354,6 +354,18 @@ body.whats-this, body.whats-this * { cursor: help !important; }
 .dialog .form .grid > .format.bad { color: var(--error); }
 .dialog .form .grid > label.check { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 13px; }
 .dialog .form .grid input[type="checkbox"] { width: auto; }
+.dialog .form .grid input[type="radio"] { width: auto; }
+/* File > Import layout… (app.js importLayout): the chosen files, their layer table; the form scrolls */
+.dialog .form.import { overflow: auto; min-height: 0; }
+.dialog .form.import .grid + .grid { margin-top: 10px; }
+.dialog .form .files .entry { display: flex; gap: 6px; align-items: center; padding: 1px 0; }
+.dialog .form .files .entry .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog .form .field .row { display: flex; gap: 6px; margin-top: 4px; }
+.dialog .form .layertable { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 12px; }
+.dialog .form .layertable th { text-align: left; font-weight: 500; color: var(--ink-3); padding: 3px 6px;
+                               border-bottom: 1px solid var(--rule); }
+.dialog .form .layertable td { padding: 2px 6px; border-bottom: 1px solid var(--rule); }
+.dialog .form .layertable input[type="text"] { width: 100%; min-width: 70px; }
 
 .tree .ticon { width: 14px; height: 14px; flex: none; background: currentColor; opacity: 0.6;
                -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
