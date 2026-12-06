@@ -2,15 +2,16 @@
 (uniformly lossy closed cavity: all absorption; leaky Fabry-Perot slab: radiation, two plane-wave ports, uniform loss
 tangent), em_fdfd_bor (microdisk: budget identity) and em_modes (ring form of a lossy strip), stored_photons (a
 plane wave: photons per watt), nonlinear_mode_coupling (Kerr and chi2 rates of PEC box modes, the threshold / SHG
-identity) and squeezing_transfer (a lossy section: eta V + 1 - eta); no physics imports."""
+identity), squeezing_transfer (a lossy section: eta V + 1 - eta) and parametric_source (degenerate squeezing of the
+slab resonance and of the chi2 box from a pump power, against the closed form; its validation); no physics imports."""
 import cmath
 import math
 
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR
-from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, SelfTestCase
-from ...model.selftest_helpers import PERIODIC_Y, float_list, tolerance_units_result, vertical_line
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.selftest_helpers import PERIODIC_Y, float_list, no_runs, tolerance_units_result, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from .selftests_bor import microdisk_bor_eigenmodes_spec
@@ -626,6 +627,157 @@ def _check_transfer(results_by_name):
     return tolerance_units_result(errors, dict(_TRANSFER_TOLERANCES), details)
 
 
+# ---- parametric_source (quantum_noise study): the leaky slab and the chi2 box ----
+# A degenerate source below threshold at pump parameter sigma, detected with efficiency eta_det through a port of
+# escape efficiency eta_esc = kappa_port / kappa: S_min(f) = 1 - eta 4 sigma / ((1 + sigma)^2 + (2 f / linewidth)^2)
+# and S_max(f) = 1 + eta 4 sigma / ((1 - sigma)^2 + (2 f / linewidth)^2), eta = eta_esc eta_det
+# (quantum.dpo_spectrum_reference, exact for the linear model); S_min(0) = 1 - 4 eta sigma / (1 + sigma)^2. With
+# pump_power on the chi2 box: sigma = sqrt(P / P_th), P_th the coupling table's threshold for the same rates (the
+# source's linewidth overrides equal the coupling's).
+_SOURCE = 'squeezer'
+_SOURCE_READOUT = 'detector'
+_SOURCE_SIGMA = 0.5
+_SOURCE_DETECTION = 0.9
+_SOURCE_PORT = 'port_right'
+_SOURCE_FREQUENCIES = [1e6, 1e11, 1e12, 2.5e12, 5e12, 2e13]   # Hz, around the slab linewidth (~2.4 THz)
+# W: below the chi2 box threshold at _THRESHOLD_LINEWIDTHS (~1e-8 W from the continuum overlap: sigma ~ 0.2)
+_SOURCE_PUMP_POWER = 5e-10
+_SOURCE_TOLERANCES = {
+    'spectrum closed form': 1e-9,       # the one-mode linear model vs its closed form: round-off of a 2 x 2 solve
+    'zero frequency': 1e-9,             # S_min at 1 MHz vs S_min(0): (2 f / linewidth)^2 ~ 1e-12 plus round-off
+    'squeezed angle': 1e-6,             # deg, | |optimal_angle| - 90 |: the P quadrature of the gain frame
+    'threshold identity': 1e-12,        # source threshold_power vs the table's: the same formula on the same rates
+    'pump parameter': 1e-12,            # sigma vs sqrt(P / P_th): arithmetic
+}
+
+
+def _source_spec(base, features, physics=_PHYSICS):
+    """base (a ModelSpec) under the quantum_noise study at _SOURCE_FREQUENCIES with `features` added to `physics`."""
+    spec = base
+    spec.study = StudySpec(type=QUANTUM_NOISE_STUDY, settings={'n_optical_resonances': _N_RESONANCES,
+                                                               'frequencies': list(_SOURCE_FREQUENCIES)})
+    owner = next(item for item in spec.physics if item.name == physics)
+    owner.features = list(owner.features) + list(features)
+    return spec
+
+
+def _slab_source_spec():
+    """The lossless leaky slab with a degenerate parametric_source (pump parameter, port_right) and its readout."""
+    return _source_spec(_slab_spec(False), [
+        FeatureSpec(_SOURCE, 'parametric_source', params={
+            'process': 'degenerate', 'pump': 'pump_parameter', 'pump_parameter': _SOURCE_SIGMA, 'optical_mode': 1,
+            'port': _SOURCE_PORT, 'readout': _SOURCE_READOUT}),
+        FeatureSpec(_SOURCE_READOUT, 'quantum_readout', params={
+            'port': _SOURCE_PORT, 'detection_efficiency': _SOURCE_DETECTION, 'quadrature': 'optimal',
+            'quadrature_angle': 90.0})])
+
+
+def _box_source_spec():
+    """The chi2 box (threshold linewidths) with a degenerate pump_power source on its coupling (external port)."""
+    spec = _source_spec(_chi2_box_spec(_THRESHOLD_LINEWIDTHS), [FeatureSpec(_SOURCE, 'parametric_source', params={
+        'process': 'degenerate', 'pump': 'pump_power', 'coupling': _NONLINEAR_FEATURE,
+        'pump_power': _SOURCE_PUMP_POWER, 'optical_mode': 1, 'port': '',
+        'linewidth': _THRESHOLD_LINEWIDTHS['linewidth'],
+        'external_linewidth': _THRESHOLD_LINEWIDTHS['external_linewidth']})], _FUND)
+    spec.study.settings['n_optical_resonances'] = _NONLINEAR_BOX_RESONANCES
+    return spec
+
+
+def _source_specs():
+    return cpu_specs({'slab': _slab_source_spec(), 'box': _box_source_spec()})
+
+
+def _check_source(results_by_name):
+    from ...quantum import dpo_spectrum_reference
+    errors, details = {}, {}
+
+    def add(item, value):
+        errors[item] = max(errors.get(item, 0.0), float(value))
+
+    def spectra(run, source, sigma, eta):
+        frequencies = np.asarray(source['x'], dtype=np.float64)
+        for key, quadrature in (('squeezed_noise', 'squeezed'), ('antisqueezed_noise', 'antisqueezed')):
+            reference = dpo_spectrum_reference(frequencies, source['linewidth'], sigma, eta, quadrature)
+            add('spectrum closed form', np.max(np.abs(np.asarray(source['series'][key]) / reference - 1.0)))
+        angles = np.abs(np.asarray(source['series']['optimal_angle'], dtype=np.float64))
+        add('squeezed angle', np.max(np.abs(angles - 90.0)))
+        details[run] = {key: source[key] for key in ('pump_parameter', 'threshold_power', 'escape_efficiency',
+                                                     'total_efficiency', 'linewidth', 'best_squeezing_db')}
+
+    slab = results_by_name['slab']
+    source, readout = slab.result(_PHYSICS, _SOURCE), slab.result(_PHYSICS, _SOURCE_READOUT)
+    eta = source['escape_efficiency'] * _SOURCE_DETECTION
+    spectra('slab', source, _SOURCE_SIGMA, eta)
+    add('zero frequency', abs(float(np.asarray(source['series']['squeezed_noise'])[0])
+                              - (1.0 - 4.0 * eta * _SOURCE_SIGMA / (1.0 + _SOURCE_SIGMA) ** 2)))
+    wiring = {
+        'readout is the source minimum': bool(np.array_equal(np.asarray(readout['series']['output_noise']),
+                                                             np.asarray(source['series']['squeezed_noise']))),
+        'readout names its source': readout.get('source') == _SOURCE,
+        'total efficiency': source['total_efficiency'] == eta,
+        'escape near one half': 0.3 < source['escape_efficiency'] < 0.7,
+        'summary entry': any(entry.get('feature') == _SOURCE and entry.get('best_squeezing_db')
+                             == source['best_squeezing_db'] for entry in slab.summary()['quantum']['parametric']),
+        'conservation numbers': (source['uncertainty_margin'] >= -1e-9 and source['commutator_residual'] < 1e-9
+                                 and source['output_commutator_error'] < 1e-9)}
+    box = results_by_name['box'].result(_FUND, _SOURCE)
+    table = _rows(results_by_name['box'], _FUND, _NONLINEAR_FEATURE)[0]
+    sigma = math.sqrt(_SOURCE_PUMP_POWER / float(table['threshold_power']))
+    add('threshold identity', abs(box['threshold_power'] / float(table['threshold_power']) - 1.0))
+    add('pump parameter', abs(box['pump_parameter'] / sigma - 1.0))
+    spectra('box', box, box['pump_parameter'], box['escape_efficiency'])
+    wiring['box escape is the overrides'] = abs(box['escape_efficiency'] - 0.6) < 1e-12
+    wiring['box below threshold'] = 0.0 < box['pump_parameter'] < 1.0
+    errors.update({f'wiring: {name}': 0.0 if passed else math.inf for name, passed in wiring.items()})
+    tolerances = {item: _SOURCE_TOLERANCES.get(item, 1.0) for item in errors}
+    details['wiring'] = wiring
+    return tolerance_units_result(errors, tolerances, details)
+
+
+def _source_issue(issues, text, feature=_SOURCE):
+    return any(issue.level == 'error' and tuple(issue.path) == ('feature', _PHYSICS, feature) and text in issue.message
+               for issue in issues)
+
+
+def _check_source_validation(results_by_name):
+    """The slab source spec (optical only, the readout named by the source, no cavity_drive) validates without errors;
+    kerr_pair, kerr with a pump parameter, a pump parameter at threshold, a port-less source without
+    external_linewidth, an unknown readout, pump_power without a coupling, a cavity_drive on the source's resonance
+    and two sources naming one readout are errors at the source."""
+    import copy
+
+    from ...model.schema import get_registry
+    from ...model.selftest_helpers import SubChecks
+    from ...model.validate import validate
+    registry, checks = get_registry(), SubChecks()
+    base = _slab_source_spec()
+    errors = [issue.message for issue in validate(base, registry) if issue.level == 'error']
+    checks.add('source_spec_valid', not errors, value=errors)
+
+    def variant(params=None, extra=()):
+        spec = copy.deepcopy(base)
+        owner = next(item for item in spec.physics if item.name == _PHYSICS)
+        next(item for item in owner.features if item.name == _SOURCE).params.update(params or {})
+        owner.features = list(owner.features) + list(extra)
+        return validate(spec, registry)
+
+    for name, params, text in (
+            ('kerr_pair_refused', {'process': 'kerr_pair'}, 'kerr_pair is not supported'),
+            ('kerr_needs_pump_power', {'process': 'kerr'}, 'no oscillation threshold'),
+            ('pump_parameter_at_threshold', {'pump_parameter': 1.0}, 'at or above the oscillation threshold'),
+            ('portless_needs_external', {'port': ''}, 'no solved port'),
+            ('unknown_readout', {'readout': 'nowhere'}, 'is no enabled quantum_readout'),
+            ('pump_power_needs_coupling', {'pump': 'pump_power'}, 'needs one enabled chi2_degenerate')):
+        checks.add(name, _source_issue(variant(params), text))
+    drive = FeatureSpec('drive', 'cavity_drive', params={'port': 'port_left', 'optical_mode': 1, 'power': 1e-6})
+    checks.add('drive_on_source_resonance', _source_issue(variant(extra=[drive]), 'drives the same resonance'))
+    twin = FeatureSpec('twin', 'parametric_source', params={'process': 'degenerate', 'pump_parameter': 0.3,
+                                                            'optical_mode': 2, 'port': _SOURCE_PORT,
+                                                            'readout': _SOURCE_READOUT})
+    checks.add('readout_named_twice', _source_issue(variant(extra=[twin]), 'also named by'))
+    return checks.result()
+
+
 QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_loss_budget_closed_cavity',
@@ -769,4 +921,35 @@ QUANTUM_EM_SELFTEST_CASES = (
                     '1e-9 dB. measured = error = the worst item in tolerance units, tolerance 1.',
         specs=_transfer_specs,
         check=_check_transfer),
+    SelfTestCase(
+        name='em_fdfd_parametric_source',
+        label='EM FDFD: parametric source on the leaky slab and the chi2 box',
+        description='quantum_noise study (analysis frequencies 1 MHz to 20 THz). Run slab: the lossless leaky slab of '
+                    'em_fdfd_loss_budget_leaky_slab with a degenerate parametric_source (pump_parameter '
+                    f"{_SOURCE_SIGMA:g}, resonance 1, port '{_SOURCE_PORT}') read by a quantum_readout (optimal "
+                    f'quadrature, detection efficiency {_SOURCE_DETECTION:g}): squeezed / antisqueezed noise vs the '
+                    'closed form 1 -+ eta 4 sigma / ((1 +- sigma)^2 + (2 f / linewidth)^2), eta = the reported escape '
+                    'efficiency x the detection efficiency, linewidth the reported one (relative 1e-9: the one-mode '
+                    'model is exact, round-off only), S_min at 1 MHz vs 1 - 4 eta sigma / (1 + sigma)^2 (1e-9: (2 f / '
+                    'linewidth)^2 ~ 1e-12), optimal angle +-90 deg (the squeezed P quadrature of the gain frame, '
+                    '1e-6 deg), the readout result equal to the source minimum and naming it, the summary entry, '
+                    'conservation numbers. Run box: the chi2 box of em_fdfd_nonlinear_threshold_identity (its '
+                    f'linewidth overrides) with a pump_power source ({_SOURCE_PUMP_POWER:g} W, external port of '
+                    'the same linewidths): threshold_power = the table threshold_power and pump_parameter = sqrt(P / '
+                    'P_th) to 1e-12 (arithmetic on the same rates), the spectra vs the closed form at escape 0.6 '
+                    '(1e-9). measured = error = the worst item in tolerance units (wiring items 0 or inf), '
+                    'tolerance 1.',
+        specs=_source_specs,
+        check=_check_source),
+    SelfTestCase(
+        name='em_fdfd_parametric_source_validation',
+        label='EM FDFD: parametric source validation',
+        description='Validation only: the slab source spec of em_fdfd_parametric_source (optical only, no '
+                    'cavity_drive, its readout named by the source) has no error; errors at the source for kerr_pair '
+                    '(no pump-idler cross-Kerr), kerr with a pump parameter, pump_parameter 1 at zero detuning, port '
+                    'empty without external_linewidth, an unknown readout, pump_power without a chi2_degenerate '
+                    'coupling, a cavity_drive on the source resonance and a second source naming the same readout. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_source_validation),
 )

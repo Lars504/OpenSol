@@ -3,7 +3,8 @@ optomechanics run (same g0 table, same snapshots) and adds the analysis frequenc
 validation refuses a model without optical / mechanical roles and a decreasing frequency range, and validates the
 optomechanics templates as the optomechanics study does; the cavity drive, quantum readout and feedback cooling of the
 disk against closed forms and a direct open_sol.quantum build; the seam's sign, frame, stability and optical-only
-paths; the drive / readout / feedback validation. CPU only; the template specs are built inside the cases."""
+paths and its squeezed-light sources (degenerate, pump-power chain, non-degenerate, Kerr) against closed forms; the
+drive / readout / feedback validation. CPU only; the template specs are built inside the cases."""
 import copy
 import math
 
@@ -275,6 +276,132 @@ def _check_seam(results_by_name):
     return checks.result()
 
 
+_SOURCE_LINEWIDTH = 1e8       # Hz, kappa / (2 pi) of the seam source toy (190 THz)
+_SOURCE_ESCAPE = 0.8          # kappa_ex / kappa (the rest internal loss)
+_SOURCE_DETECTION = 0.9
+_SOURCE_SIGMA = 0.5
+_SOURCE_CLOSED_FORM = 1e-10   # relative: one- and two-mode linear models vs their closed forms (round-off)
+_KERR_SHIFT = -2.0 * math.pi * 1e3   # rad/s per photon (n2 > 0: negative)
+
+
+def _source_mode(mode=1, port='external'):
+    from .quantum_seam import OpticalModeData
+    kappa = 2.0 * math.pi * _SOURCE_LINEWIDTH
+    return OpticalModeData('em', mode, 2.0 * math.pi * 1.9e14, kappa, _SOURCE_ESCAPE * kappa, port=port)
+
+
+def _kerr_power(optical, photons, detuning):
+    """Pump power [W] that holds `photons` at detuning [rad/s] from the Kerr-shifted resonance (the seam's balance n
+    omega_L = kappa_ex P / (hbar (Delta^2 + kappa^2 / 4)) solved for P)."""
+    laser = optical.omega + _KERR_SHIFT * photons + detuning
+    return photons * HBAR * laser * (detuning ** 2 + 0.25 * optical.kappa ** 2) / optical.kappa_external
+
+
+def _kerr_reference(optical, photons, detuning, efficiency):
+    """Least detected noise at f = 0 of the Kerr mode with one port at the full kappa (escape 1): r_out = T r_in, T =
+    -(I + kappa A^-1), A = [[-kappa / 2, -Delta], [-(-Delta + 2 K n), -kappa / 2]] (H = (1/2) r^T diag(-Delta + 2 K n,
+    -Delta) r); vacuum in: S = T T^T, eta lambda_min + 1 - eta."""
+    import numpy as np
+    kappa, gain = optical.kappa, -detuning + 2.0 * _KERR_SHIFT * photons
+    drift = np.array([[-0.5 * kappa, -detuning], [-gain, -0.5 * kappa]])
+    transfer = -(np.eye(2) + kappa * np.linalg.inv(drift))
+    return efficiency * float(np.linalg.eigvalsh(transfer @ transfer.T)[0]) + 1.0 - efficiency
+
+
+def _check_seam_sources(results_by_name):
+    """Without a run: model.quantum_seam.parametric_squeezing / kerr_squeezing against the closed forms (degenerate,
+    the pump-power chain, non-degenerate joint quadratures, Kerr at zero analysis frequency) and the refusals at
+    threshold / on the unstable Kerr branch."""
+    import numpy as np
+
+    from .. import quantum
+    from .quantum_seam import OpticalModeData, PumpData, ReadoutData, kerr_squeezing, parametric_squeezing
+    checks = SubChecks()
+    frequencies = np.array([0.0, 1e6, 1e7, 5e7, 1e8, 3e8])
+    signal, eta = _source_mode(), _SOURCE_ESCAPE * _SOURCE_DETECTION
+    detection = ReadoutData('homodyne', 0.5 * math.pi, _SOURCE_DETECTION)
+    degenerate = parametric_squeezing(signal, detection, frequencies, 'degenerate', pump_parameter=_SOURCE_SIGMA)
+    for key, quadrature in (('squeezed_noise', 'squeezed'), ('antisqueezed_noise', 'antisqueezed')):
+        reference = quantum.dpo_spectrum_reference(frequencies, _SOURCE_LINEWIDTH, _SOURCE_SIGMA, eta, quadrature)
+        checks.add_error(f'degenerate_{quadrature}', float(np.max(np.abs(degenerate[key] / reference - 1.0))),
+                         _SOURCE_CLOSED_FORM)
+    checks.add_error('degenerate_zero_frequency', abs(float(degenerate['squeezed_noise'][0])
+                                                      - (1.0 - 4.0 * eta * _SOURCE_SIGMA / (1.0 + _SOURCE_SIGMA) ** 2)),
+                     _SOURCE_CLOSED_FORM)
+    checks.add_error('phase_quadrature_squeezed', float(np.max(np.abs(np.abs(degenerate['optimal_angle'])
+                                                                      - 0.5 * math.pi))), 1e-9)
+    checks.add_error('readout_angle_is_squeezed', float(np.max(np.abs(degenerate['output_noise']
+                                                                      - degenerate['squeezed_noise']))), 1e-12)
+    checks.add_relative('total_efficiency', degenerate['total_efficiency'], eta, 1e-12)
+    checks.add_bound('degenerate_uncertainty_margin', degenerate['uncertainty_margin'], _MARGIN_FLOOR, at_least=True)
+    checks.add_error('degenerate_output_commutator', degenerate['output_commutator_error'], 1e-10)
+    # pump power chain: P = P_th / 4 gives sigma 1/2 (P_th = hbar omega_p kappa_p^2 kappa_s^2 / (64 g^2 kappa_pe))
+    kappa_p, coupling = 2.0 * math.pi * 2e8, 2.0 * math.pi * 1e3
+    omega_p = 2.0 * signal.omega
+    threshold = HBAR * omega_p * kappa_p ** 2 * signal.kappa ** 2 / (64.0 * coupling ** 2 * 0.75 * kappa_p)
+    pump = PumpData(omega_p, kappa_p, 0.75 * kappa_p, coupling, 0.25 * threshold)
+    powered = parametric_squeezing(signal, detection, frequencies, 'degenerate', pump=pump)
+    checks.add_relative('pump_power_sigma', powered['pump_parameter'], 0.5, 1e-12)
+    checks.add_relative('pump_power_threshold', powered['threshold_power'], threshold, 1e-12)
+    checks.add_error('pump_power_spectrum', float(np.max(np.abs(powered['squeezed_noise']
+                                                                / degenerate['squeezed_noise'] - 1.0))), 1e-12)
+    detuned = parametric_squeezing(signal, detection, frequencies, 'degenerate',
+                                   pump=PumpData(omega_p, kappa_p, 0.75 * kappa_p, coupling, 0.25 * threshold,
+                                                 0.5 * kappa_p))
+    checks.add_relative('pump_detuning_sigma', detuned['pump_parameter'],
+                        0.5 * math.sqrt(0.5 * omega_p / (omega_p + 0.5 * kappa_p)), 1e-12)
+
+    def at_threshold():
+        try:
+            parametric_squeezing(signal, detection, frequencies, 'degenerate',
+                                 pump=PumpData(omega_p, kappa_p, 0.75 * kappa_p, coupling, 1.01 * threshold))
+        except ValueError as error:
+            if 'W' in str(error) and 'threshold' in str(error):
+                raise
+            raise RuntimeError(f'threshold refused without the powers: {error}') from None
+    checks.add_raises('pump_power_at_threshold_refused', at_threshold)
+    checks.add_raises('pump_parameter_at_threshold_refused',
+                      lambda: parametric_squeezing(signal, detection, frequencies, 'degenerate', pump_parameter=1.0))
+    detuned_signal = parametric_squeezing(signal, detection, frequencies, 'degenerate', pump_parameter=1.2,
+                                          signal_detuning=signal.kappa)
+    checks.add_relative('detuned_threshold', detuned_signal['threshold_pump_parameter'], math.sqrt(5.0), 1e-12)
+    # non-degenerate, equal kappa, zero detuning: (X_s - X_i) / sqrt 2 has the DPO S_P, E_N = ln(1 + sigma)
+    pair = parametric_squeezing(signal, detection, frequencies, 'nondegenerate', pump_parameter=_SOURCE_SIGMA,
+                                idler=_source_mode(2))
+    reference = quantum.dpo_spectrum_reference(frequencies, _SOURCE_LINEWIDTH, _SOURCE_SIGMA, eta, 'squeezed')
+    checks.add_error('pair_joint_squeezed', float(np.max(np.abs(pair['joint_squeezed_noise'] / reference - 1.0))),
+                     _SOURCE_CLOSED_FORM)
+    checks.add_error('pair_duan', float(np.max(np.abs(pair['duan_sum'] / (2.0 * reference) - 1.0))),
+                     _SOURCE_CLOSED_FORM)
+    checks.add_relative('pair_log_negativity', pair['log_negativity'], math.log1p(_SOURCE_SIGMA), 1e-10)
+    checks.add_bound('pair_signal_alone_not_squeezed', float(np.min(pair['squeezed_noise'])), 1.0 - 1e-12,
+                     at_least=True)
+    # Kerr: lossless one-port, K n = -0.15 kappa, Delta = 0.2 kappa (stable), detected with eta_det
+    kerr_mode = OpticalModeData('em', 1, 2.0 * math.pi * 1.9e14, signal.kappa, signal.kappa)
+    photons, detuning = 0.15 * kerr_mode.kappa / abs(_KERR_SHIFT), 0.2 * kerr_mode.kappa
+    kerr = kerr_squeezing(kerr_mode, _KERR_SHIFT, _kerr_power(kerr_mode, photons, detuning), detuning, detection,
+                          frequencies)
+    checks.add_relative('kerr_photon_number', kerr['photon_number'], photons, 1e-12)
+    checks.add_relative('kerr_zero_frequency', float(kerr['squeezed_noise'][0]),
+                        _kerr_reference(kerr_mode, photons, detuning, _SOURCE_DETECTION), _SOURCE_CLOSED_FORM)
+    checks.add_relative('kerr_onset', kerr['threshold_power'],
+                        HBAR * kerr_mode.omega * kerr_mode.kappa ** 3 / (3.0 * math.sqrt(3.0) * abs(_KERR_SHIFT)
+                                                                         * kerr_mode.kappa), 1e-12)
+    checks.add_bound('kerr_uncertainty_margin', kerr['uncertainty_margin'], _MARGIN_FLOOR, at_least=True)
+    unstable_photons, unstable_detuning = kerr_mode.kappa / abs(_KERR_SHIFT), -kerr_mode.kappa
+
+    def unstable_branch():
+        try:
+            kerr_squeezing(kerr_mode, _KERR_SHIFT, _kerr_power(kerr_mode, unstable_photons, unstable_detuning),
+                           unstable_detuning, detection, frequencies)
+        except ValueError as error:
+            if 'unstable middle branch' in str(error) and ' W' in str(error):
+                raise
+            raise RuntimeError(f'unstable Kerr branch refused without the power: {error}') from None
+    checks.add_raises('kerr_unstable_branch_refused', unstable_branch)
+    return checks.result()
+
+
 def _drive_issue(issues, path, text):
     return any(issue.level == 'error' and tuple(issue.path) == path and text in issue.message for issue in issues)
 
@@ -383,6 +510,28 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     'error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_seam),
+    SelfTestCase(
+        name='quantum_noise_seam_sources',
+        label='Quantum noise seam: parametric and Kerr squeezed-light sources',
+        description='No run: model.quantum_seam on a 190 THz source toy (linewidth '
+                    f'{_SOURCE_LINEWIDTH:g} Hz, escape {_SOURCE_ESCAPE:g}, detection {_SOURCE_DETECTION:g}). '
+                    f'Degenerate at pump parameter {_SOURCE_SIGMA:g}: squeezed / antisqueezed noise vs 1 -+ eta 4 '
+                    'sigma / ((1 +- sigma)^2 + (2 f / linewidth)^2) and S(0) = 1 - 4 eta sigma / (1 + sigma)^2 '
+                    f'(relative {_SOURCE_CLOSED_FORM:g}: exact model, round-off), the squeezed quadrature at +-90 deg '
+                    'of the gain frame and the 90 deg readout on it, total efficiency, uncertainty margin, output '
+                    'commutators; the pump-power chain: P = P_th / 4 gives sigma 0.5 and threshold_power = P_th (P_th '
+                    '= hbar omega_p kappa_p^2 kappa_s^2 / (64 g^2 kappa_pe), 1e-12), a pump detuned by kappa_p / 2 '
+                    'gives sigma 0.5 sqrt(omega_p / (2 omega_L)) (1e-12); refusals above threshold (pump power, '
+                    'naming the powers) and at pump parameter 1, a detuned signal threshold sqrt(5) at Delta_s = '
+                    'kappa. Non-degenerate, equal kappa: the joint (X_s - X_i) / sqrt 2 equals the degenerate closed '
+                    'form, the Duan sum twice it, the log negativity ln(1 + sigma) (1e-10), the signal alone not '
+                    'squeezed. Kerr (lossless one-port, K n = -0.15 kappa, Delta = 0.2 kappa): the photon number of '
+                    'the power balance (1e-12), the least noise at f = 0 vs eta lambda_min(T T^T) + 1 - eta, T = -(I + '
+                    'kappa A^-1) of the 2 x 2 drift built here, the bistability onset hbar omega kappa^3 / (3 sqrt 3 '
+                    '|K| kappa_ex); the unstable middle branch (K n = -kappa, Delta = -kappa) is refused naming the '
+                    'power. error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_seam_sources),
     SelfTestCase(
         name='quantum_noise_drive_validation',
         label='Quantum noise: drive, readout and feedback validation',

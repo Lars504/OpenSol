@@ -1241,9 +1241,9 @@ _PARAMETRIC_SOURCE_DESCRIPTION = (
     '(chi2) or pump_power [W] and pump_detuning [Hz] with a nonlinear_mode_coupling of this physics (chi2: |alpha_p|^2 '
     '= kappa_pe P / (hbar omega_L (kappa_p^2 / 4 + Delta_p^2)), gain eps = 2 |g| |alpha_p| (non-degenerate g '
     '|alpha_p|), sigma = eps / (kappa_s / 2) = sqrt(P / P_th), P_th the coupling table threshold for the same rates; '
-    'kerr: n intracavity photons of the drive at detuning Delta from the Kerr-shifted resonance, linearised H = (-Delta '
-    '+ K n) a^dag a + (K n / 2)(a^dag^2 + a^2)). Detection: the quantum_readout named in readout (efficiency, fixed or '
-    "optimal quadrature, port), else ideal. Result 'xy' vs analysis frequency [Hz]: "
+    'kerr: n intracavity photons of the drive at detuning Delta from the Kerr-shifted resonance, linearised H = '
+    '(-Delta + K n) a^dag a + (K n / 2)(a^dag^2 + a^2)). Detection: the quantum_readout named in readout '
+    "(efficiency, fixed or optimal quadrature, port), else ideal. Result 'xy' vs analysis frequency [Hz]: "
     f"{', '.join(name for name, _unit in PARAMETRIC_SERIES[:5])} (output_noise, output_noise_db at the readout angle "
     'with a fixed-quadrature readout) [shot-noise units: 1 = vacuum, below 1 squeezed; dB = 10 log10, negative = below '
     'shot noise], optimal_angle [deg, (-90, 90]] of the squeezed quadrature; pairs add '

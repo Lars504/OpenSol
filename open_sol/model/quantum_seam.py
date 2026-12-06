@@ -25,7 +25,7 @@ linearisation (naming the detuning and the largest growth rate) or a source abov
 # quadrature) and turned into the intracavity frame by its carrier phase arg(i Delta_eff - kappa / 2); a readout angle
 # is measured from the amplitude quadrature of the OUTPUT carrier of its port (carrier_phases; a port with no carrier
 # keeps the intracavity frame).
-# Unit table of the squeezed-light sources (parametric_squeezing / kerr_squeezing; open_sol.quantum.parametric takes Hz):
+# Unit table of the squeezed-light sources (parametric_squeezing / kerr_squeezing; quantum.parametric takes Hz):
 #   quantity                      record (in)        open_sol.quantum call             seam result (out)
 #   signal / idler kappa, ports   rad/s              DecayChannel(linewidth = / 2 pi)  escape_efficiency 1
 #   signal detuning Delta_s       rad/s              *_oscillator(detuning = / 2 pi)   -
@@ -701,15 +701,16 @@ def kerr_squeezing(optical, kerr_shift, power, detuning, readout, frequencies) -
     Delta [rad/s] from the Kerr-shifted resonance (omega_L = omega_c + K n + Delta), kerr_shift K [rad/s per photon,
     signed; negative for n2 > 0], detected at readout.port ('' = the pump port) with readout.efficiency, readout.angle
     from that port's output carrier amplitude quadrature, analysis frequencies f [Hz] -> dict as parametric_squeezing
-    for one mode ('optimal_angle' in the output carrier frame, 'carrier_phase' [rad] of the detected port, 'pump_parameter'
-    |K n| / (kappa / 2), 'threshold_pump_parameter' None, 'threshold_power' = the bistability onset kerr_onset_power)
-    plus 'photon_number' n (n omega_L = kappa_ex P / (hbar (Delta^2 + kappa^2 / 4)), the positive root) and
-    'detuning_bare' Delta + K n [rad/s] (from the cold resonance). ValueError on the unstable middle branch (Delta (2 K
-    n - Delta) >= kappa^2 / 4), naming the power and the onset."""
+    for one mode ('optimal_angle' in the output carrier frame, 'carrier_phase' [rad] of the detected port,
+    'pump_parameter' |K n| / (kappa / 2), 'threshold_pump_parameter' None, 'threshold_power' = the bistability onset
+    kerr_onset_power) plus 'photon_number' n (n omega_L = kappa_ex P / (hbar (Delta^2 + kappa^2 / 4)), the positive
+    root) and 'detuning_bare' Delta + K n [rad/s] (from the cold resonance). ValueError on the unstable middle branch
+    (Delta (2 K n - Delta) >= kappa^2 / 4), naming the power and the onset."""
     label = 'Kerr source'
     _require(isinstance(readout, ReadoutData), f'{label}: readout must be ReadoutData, got {readout!r}')
     _require(_finite(kerr_shift) and kerr_shift != 0.0,
-             f'{label}: Kerr shift {kerr_shift!r} rad/s per photon must be finite and non-zero (the n2 of the coupling)')
+             f'{label}: Kerr shift {kerr_shift!r} rad/s per photon must be finite and non-zero (the n2 of the '
+             'coupling)')
     _require(_finite(power) and power > 0.0, f'{label}: pump power {power!r} W must be finite > 0')
     _require(_finite(detuning), f'{label}: detuning {detuning!r} rad/s must be finite')
     frequencies = _analysis_frequencies(frequencies, label)

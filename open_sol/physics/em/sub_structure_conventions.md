@@ -840,7 +840,7 @@ type's vocabulary and refusals are in its help texts and validation.
   alone; T in (1, 1 + 1e-6] is used as 1 with a note, larger stops. Physics reaches `model.quantum_seam` only inside
   the result function.
 
-## Cavity drive and quantum readout (definition_quantum_em; run side model/study_quantum_noise)
+## Cavity drive, quantum readout, parametric source (definition_quantum_em; run side model/study_quantum_noise)
 - One factory per kind (`cavity_drive_feature(kind)`, `quantum_readout_feature(kind)`, kinds `DRIVE_KINDS`),
   category 'monitor'. The drive's apply requests the loss budget of its port (fdfd: the mode_monitor of that index,
   'external' = no solved port; bor / modes: no ports, external_linewidth required); the study, not the feature,
@@ -848,6 +848,14 @@ type's vocabulary and refusals are in its help texts and validation.
 - kappa (study `_drive_optical_mode`) = the solved total with the drive port's solved rate (0 for an unsolved
   'external' port: then added on top) replaced by kappa_ex (external_linewidth, else the solved port rate); the
   linewidth Param overrides the total. Never add a rate the budget already carries (em_modes rings list 'external').
+- parametric_source (`parametric_source_feature()`, fdfd only: em_fdfd_bor / em_modes not registered) requests the
+  budget as the fdfd drive; the study computes it. The source owns the signal / idler rates (its linewidth Params);
+  the coupling gives |g|, the pump omega and its partner_kappa / partner_kappa_external (`rates`, rad/s; missing ->
+  run error naming what to set) or the self-Kerr. Its validate checks the matching coupling on the same spec
+  (`_source_couplings`: process via `definition_quantum.PARAMETRIC_COUPLING_PROCESS`, same optical_mode / idler_mode);
+  the cross-feature rules (drives, readouts) live in the study. kerr_pair is a listed choice refused in validation (no
+  pump-idler cross-Kerr in the table); kerr is the drive of its own mode (pump_power, pump_detuning from the shifted
+  resonance), never together with a cavity_drive on it.
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:

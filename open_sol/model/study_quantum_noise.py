@@ -17,6 +17,9 @@ from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SE
                                  DRIVE_MODE_SERIES, DRIVE_PORT_PARAM, DRIVE_SERIES, FEEDBACK_COOLING_FEATURE,
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
                                  hz_to_rad, mode_series_name)
+from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
+                                 PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_SERIES,
+                                 PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT)
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -53,8 +56,11 @@ class QuantumRun:
     # coupled MechanicalModeData]), 'drive' (DriveData, main detuning first), 'cooling' (the seam's cooling dict)};
     # None before it or without a cavity_drive
     drive: dict | None = None
-    # the readout stage's quantum_seam.ReadoutData per quantum_readout feature name (feedback / later stages reuse it)
+    # the readout stage's quantum_seam.ReadoutData per quantum_readout feature name (feedback / later stages reuse it);
+    # a readout named by a parametric_source is not in it (it detects no driven resonance)
     readouts: dict = field(default_factory=dict)
+    # _parametric_numbers per parametric_source feature name (computed once: its readout and its own stage read it)
+    parametric: dict = field(default_factory=dict)
 
     def solver(self, name):
         """The solver of physics `name`."""
@@ -304,11 +310,16 @@ def _readout_reference(record, mechanical) -> int:
 
 def _solve_quantum_readout(run, records):
     """Quantum stage of QUANTUM_READOUT_FEATURE: per record model.quantum_seam.readout_spectra at the main detuning over
-    the analysis frequencies; fills the 'xy' result, run.readouts and the summary 'readouts'."""
+    the analysis frequencies (a readout named by a parametric_source: that source's numbers, _sourced_readout); fills
+    the 'xy' result, run.readouts and the summary 'readouts'."""
     from .quantum_seam import ReadoutData, readout_spectra
     entries = []
     for record in records:
         run.checkpoint()
+        source = _readout_source(run, record)
+        if source is not None:
+            entries.append(_sourced_readout(run, record, source))
+            continue
         if run.drive is None or run.drive['record'].physics != record.physics:
             raise ValueError(f"{QUANTUM_READOUT_FEATURE} '{record.feature}': no enabled {CAVITY_DRIVE_FEATURE} on "
                              f"'{record.physics}' (the readout detects the driven resonance)")
@@ -421,17 +432,266 @@ def _solve_feedback_cooling(run, records):
     run.summary['feedback'] = entries
 
 
+# --- parametric source stage (squeezed light; quantum_seam.parametric_squeezing / kerr_squeezing) ---
+def _source_label(record) -> str:
+    return f"{PARAMETRIC_SOURCE_FEATURE} '{record.feature}'"
+
+
+def _readout_source(run, readout) -> object:
+    """The parametric_source record on the readout's physics naming it in its readout value, None without one;
+    ValueError when two name it."""
+    sources = [record for record in run.records_of(PARAMETRIC_SOURCE_FEATURE)
+               if record.physics == readout.physics and record.values.get(READOUT_PARAM) == readout.feature]
+    if len(sources) > 1:
+        raise ValueError(f"{QUANTUM_READOUT_FEATURE} '{readout.feature}' is named by {len(sources)} parametric "
+                         f"sources ({', '.join(record.feature for record in sources)}): one detector per source")
+    return sources[0] if sources else None
+
+
+def _source_readout(run, record) -> object:
+    """The quantum_readout record a parametric_source names (None for '' = ideal detection); ValueError when no
+    readout of its physics has that name."""
+    name = record.values.get(READOUT_PARAM) or ''
+    if not name:
+        return None
+    for readout in run.records_of(QUANTUM_READOUT_FEATURE):
+        if readout.physics == record.physics and readout.feature == name:
+            return readout
+    raise ValueError(f"{_source_label(record)}: readout '{name}' is no enabled {QUANTUM_READOUT_FEATURE} of "
+                     f"'{record.physics}'")
+
+
+def _source_coupling(run, record) -> object:
+    """The evaluated nonlinear_mode_coupling record a pump_power source reads (its coupling value, or the only one of
+    the matching process on its physics) with its modes checked; ValueError otherwise."""
+    values, label = record.values, _source_label(record)
+    wanted, name = PARAMETRIC_COUPLING_PROCESS[values['process']], values.get(COUPLING_PARAM) or ''
+    couplings = [coupling for coupling in run.records_of(NONLINEAR_COUPLING_FEATURE)
+                 if coupling.physics == record.physics and coupling.values.get('process') == wanted
+                 and (not name or coupling.feature == name)]
+    if len(couplings) != 1:
+        raise ValueError(f"{label}: pump_power needs {'the' if name else 'one'} {wanted} {NONLINEAR_COUPLING_FEATURE} "
+                         f"{repr(name) + ' ' if name else ''}of '{record.physics}' (found {len(couplings)})")
+    coupling = couplings[0]
+    if coupling.result is None or 'rates' not in coupling.result:
+        raise RuntimeError(f"{label}: the {NONLINEAR_COUPLING_FEATURE} '{coupling.feature}' was not evaluated before "
+                           'the quantum stages')
+    rates = coupling.result['rates']
+    pairs = [(OPTICAL_MODE_PARAM, 'mode')]
+    if values['process'] in PARAMETRIC_PAIR_PROCESSES:
+        pairs.append(('idler_mode', 'idler_mode'))
+    for own, theirs in pairs:
+        if int(rates.get(theirs, 0)) != int(values[own]):
+            raise ValueError(f"{label}: the coupling '{coupling.feature}' reads {own} {rates.get(theirs, 0)}, the "
+                             f'source {values[own]}: they must be the same resonance')
+    return coupling
+
+
+def _pump_data(record, coupling):
+    """quantum_seam.PumpData of a chi2 pump_power source from its coupling's rates (rad/s); ValueError naming what to
+    set when the pump decay rates are unknown."""
+    from .quantum_seam import PumpData
+    rates, values = coupling.result['rates'], record.values
+    missing = [key for key in ('partner_omega', 'partner_kappa', 'partner_kappa_external', 'coupling_rate')
+               if key not in rates]
+    if missing:
+        raise ValueError(f"{_source_label(record)}: the coupling '{coupling.feature}' has no {', '.join(missing)}: set "
+                         'its partner_linewidth / partner_external_linewidth, or add a loss_budget with a port on the '
+                         f"pump physics '{rates.get('partner_physics')}'")
+    return PumpData(float(rates['partner_omega']), float(rates['partner_kappa']),
+                    float(rates['partner_kappa_external']), float(rates['coupling_rate']),
+                    float(values[PUMP_POWER_INPUT]), hz_to_rad(values['pump_detuning']))
+
+
+def _coupling_notes(record, coupling, signal, numbers) -> list:
+    """chi2 pump_power: a solved frequency mismatch above the signal linewidth (reported, not applied) and a table
+    threshold differing from the source's (other signal / idler linewidths in the coupling) at zero detunings."""
+    rates, values, notes = coupling.result['rates'], record.values, []
+    if abs(rates['frequency_mismatch']) > signal.kappa:
+        notes.append(f"the solved frequency mismatch of '{coupling.feature}' ({_hz(rates['frequency_mismatch']):.6g} "
+                     f"Hz) exceeds the signal linewidth and is not applied: the signal detuning is "
+                     f"{values['signal_detuning']:.6g} Hz (a real device is tuned to the double resonance)")
+    table = rates.get('threshold_power')
+    if (table is not None and values['pump_detuning'] == 0.0 and values['signal_detuning'] == 0.0
+            and abs(numbers['threshold_power'] / table - 1.0) > 1e-9):
+        notes.append(f"the threshold of '{coupling.feature}' ({table:.6g} W) differs from this source's "
+                     f"({numbers['threshold_power']:.6g} W): the coupling uses its own signal linewidth "
+                     f"({_hz(rates.get('kappa', math.nan)):.6g} Hz against {rad_to_hz(signal.kappa):.6g} Hz here) or "
+                     'idler linewidth; the source uses its own')
+    return notes
+
+
+def _parametric_numbers(run, record) -> dict:
+    """The seam numbers of one parametric_source record, computed once per run (run.parametric): {'numbers' (the
+    quantum_seam dict), 'signal' / 'idler' (OpticalModeData, idler None), 'readout' (the named quantum_readout record or
+    None), 'detection' (ReadoutData), 'coupling' (record or None), 'notes'}."""
+    if record.feature in run.parametric:
+        return run.parametric[record.feature]
+    from .quantum_seam import ReadoutData, kerr_squeezing, parametric_squeezing
+    values, label = record.values, _source_label(record)
+    process = values['process']
+    if record.physics not in run.optical:
+        raise ValueError(f"{label}: physics '{record.physics}' was not solved as optical physics")
+    if process == PARAMETRIC_KERR_PAIR:
+        raise ValueError(f'{label}: kerr_pair is not supported (no pump-idler cross-Kerr in the coupling table)')
+    readout_record = _source_readout(run, record)
+    if readout_record is None:
+        detection = ReadoutData('homodyne', 0.0, 1.0)
+    else:
+        readout_values = readout_record.values
+        detection = ReadoutData('homodyne', math.radians(readout_values['quadrature_angle']),
+                                float(readout_values['detection_efficiency']), 1,
+                                readout_values.get(DRIVE_PORT_PARAM) or '')
+    signal = _drive_optical_mode(run, record)
+    idler = (_drive_optical_mode(run, record, values['idler_mode'], 'idler_linewidth', 'idler_external_linewidth')
+             if process in PARAMETRIC_PAIR_PROCESSES else None)
+    coupling = _source_coupling(run, record) if values['pump'] == PUMP_POWER_INPUT else None
+    notes = []
+    if process == PARAMETRIC_KERR:
+        if coupling is None:
+            raise ValueError(f'{label}: kerr needs pump = pump_power with a kerr {NONLINEAR_COUPLING_FEATURE}')
+        numbers = kerr_squeezing(signal, float(coupling.result['rates']['self_kerr']), float(values[PUMP_POWER_INPUT]),
+                                 hz_to_rad(values['pump_detuning']), detection, run.frequencies)
+    else:
+        pump = None if coupling is None else _pump_data(record, coupling)
+        numbers = parametric_squeezing(signal, detection, run.frequencies, process,
+                                       None if pump is not None else float(values['pump_parameter']), pump, idler,
+                                       hz_to_rad(values['signal_detuning']))
+        if coupling is not None:
+            notes += _coupling_notes(record, coupling, signal, numbers)
+    run.parametric[record.feature] = point = {'numbers': numbers, 'signal': signal, 'idler': idler,
+                                              'readout': readout_record, 'detection': detection, 'coupling': coupling,
+                                              'notes': notes}
+    return point
+
+
+def _sourced_readout(run, record, source) -> dict:
+    """Fill the 'xy' result of a quantum_readout named by a parametric_source from the source's numbers (as a driven
+    readout: output_noise at the angle or the minimum, with optimal output_noise_max and optimal_angle) -> its summary
+    'readouts' entry."""
+    point = _parametric_numbers(run, source)
+    numbers, values = point['numbers'], record.values
+    optimal = values['quadrature'] == 'optimal'
+    if optimal:
+        series = {'output_noise': numbers['squeezed_noise'], 'output_noise_db': numbers['squeezed_db'],
+                  'output_noise_max': numbers['antisqueezed_noise'],
+                  'optimal_angle': np.degrees(numbers['optimal_angle'])}
+    else:
+        series = {'output_noise': numbers['output_noise'], 'output_noise_db': numbers['output_noise_db']}
+    port = point['detection'].port or point['signal'].port
+    kerr = source.values['process'] == PARAMETRIC_KERR
+    record.result = {
+        'kind': 'xy', 'x': run.frequencies.copy(), 'x_label': 'Analysis frequency', 'x_unit': 'Hz',
+        'y_label': 'Noise', 'series': series,
+        'series_units': {name: unit for name, unit in OUTPUT_NOISE_SERIES if name in series},
+        'log_x': bool(run.frequencies[0] > 0.0 and run.values.get('log_spacing', True)),
+        'quadrature': values['quadrature'], 'quadrature_angle': float(values['quadrature_angle']),
+        'detection_efficiency': float(values['detection_efficiency']), 'port': port, 'source': source.feature,
+        'detuning': float(source.values['pump_detuning'] if kerr else source.values['signal_detuning']),
+        'photon_number': float(numbers['photon_number']) if kerr else 0.0,
+        'carrier_phase': math.degrees(numbers['carrier_phase']), 'mechanical_mode': None,
+        'uncertainty_margin': float(numbers['uncertainty_margin']),
+        'commutator_residual': float(numbers['commutator_residual']),
+        'output_commutator_error': float(numbers['output_commutator_error']),
+        'notes': [f"detects the parametric source '{source.feature}' ("
+                  + ('angles from the output carrier amplitude quadrature' if kerr else
+                     'no carrier: angles in the gain frame, 0 = amplified, 90 deg = squeezed') + ')']}
+    best = int(np.argmin(series['output_noise']))
+    entry = {'feature': record.feature, 'port': port, 'min_output_noise_db': float(series['output_noise_db'][best]),
+             'frequency_of_min': float(run.frequencies[best])}
+    run.emit(LogEvent('info', f"{record.physics}: quantum readout '{record.feature}' of source '{source.feature}' "
+                              f"(port '{port}', {values['quadrature']} quadrature, eta = "
+                              f"{values['detection_efficiency']:.4g}): least noise "
+                              f"{entry['min_output_noise_db']:.4g} dB re shot noise at {entry['frequency_of_min']:.4g} "
+                              'Hz'))
+    return entry
+
+
+def _solve_parametric_source(run, records):
+    """Quantum stage of PARAMETRIC_SOURCE_FEATURE: per record _parametric_numbers (signal / idler from the loss budget
+    and the overrides, pump from pump_parameter or pump_power and the coupling's rates, detection from the named
+    readout or ideal); fills the 'xy' result and the summary 'parametric'."""
+    entries = []
+    for record in records:
+        run.checkpoint()
+        point = _parametric_numbers(run, record)
+        numbers, signal, idler, values = point['numbers'], point['signal'], point['idler'], record.values
+        process, readout, coupling = values['process'], point['readout'], point['coupling']
+        series = {name: numbers[name] for name in ('squeezed_noise', 'squeezed_db', 'antisqueezed_noise',
+                                                   'antisqueezed_db')}
+        series['optimal_angle'] = np.degrees(numbers['optimal_angle'])
+        if readout is not None and readout.values['quadrature'] == 'fixed':
+            series.update(output_noise=numbers['output_noise'], output_noise_db=numbers['output_noise_db'])
+        pair, kerr, power = (process in PARAMETRIC_PAIR_PROCESSES, process == PARAMETRIC_KERR,
+                             values['pump'] == PUMP_POWER_INPUT)
+        if pair:
+            series.update({name: numbers[name] for name, _unit in PARAMETRIC_PAIR_SERIES})
+        best = int(np.argmin(numbers['squeezed_noise']))
+        notes = list(point['notes'])
+        record.result = {
+            'kind': 'xy', 'x': run.frequencies.copy(), 'x_label': 'Analysis frequency', 'x_unit': 'Hz',
+            'y_label': 'Noise', 'series': series,
+            'series_units': {name: unit for name, unit in PARAMETRIC_SERIES + PARAMETRIC_PAIR_SERIES if name in series},
+            'log_x': bool(run.frequencies[0] > 0.0 and run.values.get('log_spacing', True)),
+            'process': process, 'pump': values['pump'], 'pump_parameter': float(numbers['pump_parameter']),
+            'threshold_pump_parameter': numbers['threshold_pump_parameter'],
+            'threshold_power': numbers['threshold_power'],
+            'pump_power': float(values[PUMP_POWER_INPUT]) if power else None,
+            'pump_detuning': float(values['pump_detuning']) if power else None,
+            'escape_efficiency': float(numbers['escape_efficiency']),
+            'detection_efficiency': float(point['detection'].efficiency),
+            'total_efficiency': float(numbers['total_efficiency']),
+            'best_squeezing_db': float(numbers['squeezed_db'][best]), 'frequency_of_best': float(run.frequencies[best]),
+            'frequency': rad_to_hz(signal.omega), 'linewidth': rad_to_hz(signal.kappa),
+            'external_linewidth': rad_to_hz(signal.kappa_external),
+            'signal_detuning': None if kerr else float(values['signal_detuning']),
+            'port': point['detection'].port or signal.port, 'readout': '' if readout is None else readout.feature,
+            'coupling': '' if coupling is None else coupling.feature,
+            'angle_reference': ('output carrier amplitude quadrature' if kerr else
+                                'gain frame: 0 = amplified quadrature, 90 deg = squeezed at zero signal detuning'),
+            'sources': [list(item) for item in signal.sources],
+            'uncertainty_margin': float(numbers['uncertainty_margin']),
+            'commutator_residual': float(numbers['commutator_residual']),
+            'output_commutator_error': float(numbers['output_commutator_error']), 'notes': notes}
+        if pair:
+            record.result['idler'] = {'mode': idler.mode, 'frequency': rad_to_hz(idler.omega),
+                                      'linewidth': rad_to_hz(idler.kappa),
+                                      'external_linewidth': rad_to_hz(idler.kappa_external),
+                                      'sources': [list(item) for item in idler.sources]}
+            record.result['log_negativity'] = float(numbers['log_negativity'])
+        if kerr:
+            record.result.update(photon_number=float(numbers['photon_number']),
+                                 detuning_bare=rad_to_hz(numbers['detuning_bare']))
+        entries.append({'feature': record.feature, 'physics': record.physics, 'process': process,
+                        'pump_parameter': record.result['pump_parameter'],
+                        'threshold_power': record.result['threshold_power'],
+                        'best_squeezing_db': record.result['best_squeezing_db'],
+                        'frequency_of_best': record.result['frequency_of_best']})
+        threshold = numbers['threshold_power']
+        run.emit(LogEvent('info', f"{record.physics}: parametric source '{record.feature}' ({process}, resonance "
+                                  f"{signal.mode}): pump parameter {numbers['pump_parameter']:.4g}"
+                                  + ('' if threshold is None else f', threshold {threshold:.4g} W')
+                                  + f", escape efficiency {numbers['escape_efficiency']:.4g}; best squeezing "
+                                  f"{record.result['best_squeezing_db']:.4g} dB at "
+                                  f"{record.result['frequency_of_best']:.4g} Hz"))
+        for note in notes:
+            run.emit(LogEvent('warning', f"{record.physics}: parametric source '{record.feature}': {note}"))
+    run.summary['parametric'] = entries
+
+
 # --- extension points ------------------------------------------------------------------------------------------------
 # Quantum stages in run order: (feature kind, handler(run: QuantumRun, records: its QuantumFeatureRecords)) -> None. A
 # handler fills record.result of every record it gets (the run raises RuntimeError otherwise), may add notes and
 # entries to run.summary, raises ValueError for a run-time impossibility (unstable detuning, missing Q: integration
 # design B4.2) and calls run.checkpoint() between records. Order: the bath first (the bath numbers every later stage
 # reads), then the drive (run.drive: the operating point; it appends the quantum columns to the bath tables), the
-# readout (run.readouts), the feedback (reads both); WP5b adds (PARAMETRIC_SOURCE_FEATURE, ...) after them. The handlers
-# call model.quantum_seam (imported inside them: classical runs never load open_sol.quantum).
+# readout (run.readouts), the feedback (reads both), then the parametric sources (run.parametric: computed once, by the
+# readout stage first when a readout detects a source). The handlers call model.quantum_seam (imported inside them:
+# classical runs never load open_sol.quantum).
 _QUANTUM_STAGES = ((MECHANICAL_BATH_FEATURE, _solve_mechanical_bath), (CAVITY_DRIVE_FEATURE, _solve_cavity_drive),
                    (QUANTUM_READOUT_FEATURE, _solve_quantum_readout),
-                   (FEEDBACK_COOLING_FEATURE, _solve_feedback_cooling))
+                   (FEEDBACK_COOLING_FEATURE, _solve_feedback_cooling),
+                   (PARAMETRIC_SOURCE_FEATURE, _solve_parametric_source))
 # Kinds whose records the solver (or the feature's result callback) fills without a quantum stage: WP2
 # LOSS_BUDGET_FEATURE (LossBudgetSolver after the optical eigen-solve), WP5a NONLINEAR_COUPLING_FEATURE
 # (ModeCouplingSolver.evaluate_mode_couplings, called by this run after the optical stage).
@@ -592,11 +852,14 @@ def _validate_quantum_noise(vctx, values):
         issues.append(Issue('error', feature_path(physics, feature),
                             f"a second {CAVITY_DRIVE_FEATURE} (the first is '{first}'): the {STUDY_NAME} study drives "
                             'one optical mode per model'))
-    if not drives:
+    sources = [(physics, feature) for physics, feature in enabled if feature.type == PARAMETRIC_SOURCE_FEATURE]
+    if not drives and not sources:
         issues.append(Issue('info', ('study',), f'no enabled {CAVITY_DRIVE_FEATURE}: the {STUDY_NAME} study solves the '
                                                 'optical and mechanical modes and the g0 tables (as optomechanics) '
                                                 'and no driven quantum noise figure'))
-    return issues + _drive_relation_issues(vctx, enabled, drives[0] if drives else None)
+    sourced = _sourced_readouts(vctx, sources)
+    return (issues + _drive_relation_issues(vctx, enabled, drives[0] if drives else None, sourced)
+            + _parametric_relation_issues(vctx, enabled, sources, drives, sourced))
 
 
 def _feature_values(vctx, physics, feature):
@@ -609,12 +872,16 @@ def _feature_values(vctx, physics, feature):
     return vctx.values(feature_type.params, feature.params if isinstance(feature.params, dict) else {})
 
 
-def _drive_relation_issues(vctx, enabled, drive) -> list:
+def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     """Errors for a quantum_readout / feedback_cooling without a cavity_drive, a readout on another physics, a
     feedback naming no (or an ambiguous) readout or a solid not coupled to the drive; for a solid coupled to the
     driven physics through another optical_mode or without a mechanical_bath; for detuning_unit 'mechanical' or a
-    readout mechanical_physics without a coupled solid."""
+    readout mechanical_physics without a coupled solid. A readout in sourced (_sourced_readouts: it detects a
+    parametric_source) has no drive rule."""
+    sourced = sourced or {}
     readouts = [(physics, feature) for physics, feature in enabled if feature.type == QUANTUM_READOUT_FEATURE]
+    readout_names = [feature.name for physics, feature in readouts]
+    readouts = [(physics, feature) for physics, feature in readouts if (physics.name, feature.name) not in sourced]
     feedbacks = [(physics, feature) for physics, feature in enabled if feature.type == FEEDBACK_COOLING_FEATURE]
     issues = []
     if drive is None:
@@ -649,7 +916,6 @@ def _drive_relation_issues(vctx, enabled, drive) -> list:
     if drive_values.get('detuning_unit') == 'mechanical' and not coupled:
         issues.append(Issue('error', feature_path(drive_physics, drive_feature),
                             "detuning_unit 'mechanical' needs a solid coupled to the driven resonance"))
-    readout_names = [feature.name for physics, feature in readouts]
     for physics, feature in readouts:
         path = feature_path(physics, feature)
         if physics.name != drive_physics.name:
@@ -676,6 +942,81 @@ def _drive_relation_issues(vctx, enabled, drive) -> list:
         if physics.name not in coupled:
             issues.append(Issue('error', path, f"'{physics.name}' is not coupled to the driven resonance of "
                                                f"'{drive_physics.name}' (no {_COUPLING_FEATURE} naming it)"))
+    return issues
+
+
+def _sourced_readouts(vctx, sources) -> dict:
+    """{(physics name, readout name): [names of the parametric_sources naming it]} of the enabled sources."""
+    sourced = {}
+    for physics, feature in sources:
+        name = (_feature_values(vctx, physics, feature) or {}).get(READOUT_PARAM)
+        if name:
+            sourced.setdefault((physics.name, name), []).append(feature.name)
+    return sourced
+
+
+def _source_coupling_spec(vctx, physics, values):
+    """Resolved values of the enabled nonlinear_mode_coupling a pump_power source of `physics` reads (named, or the
+    only one of its process), None when it does not resolve (the feature validation reports that)."""
+    wanted, name = PARAMETRIC_COUPLING_PROCESS.get(values.get('process')), values.get(COUPLING_PARAM) or ''
+    found = []
+    for feature in physics.features:
+        if feature.enabled and feature.type == NONLINEAR_COUPLING_FEATURE and (not name or feature.name == name):
+            coupling = _feature_values(vctx, physics, feature)
+            if coupling is not None and coupling.get('process') == wanted:
+                found.append(coupling)
+    return found[0] if len(found) == 1 else None
+
+
+def _parametric_relation_issues(vctx, enabled, sources, drives, sourced) -> list:
+    """Errors for a parametric_source whose resonance a cavity_drive also drives (a kerr source is its own drive; a
+    seeded chi2 oscillator is not modelled), a cavity_drive on the pump resonance of the coupling a chi2 pump_power
+    source reads (the source's pump_power is that pump: never entered twice), a readout named by two sources, and a
+    feedback_cooling measuring with a source's readout (no driven resonance, no motion in it)."""
+    issues = []
+    driven = []
+    for physics, feature in drives:
+        values = _feature_values(vctx, physics, feature) or {}
+        driven.append((physics.name, values.get(OPTICAL_MODE_PARAM), feature.name))
+    for physics, feature in sources:
+        path = feature_path(physics, feature)
+        values = _feature_values(vctx, physics, feature)
+        if values is None:
+            continue
+        kerr = values['process'] == PARAMETRIC_KERR
+        for name, mode, drive in driven:
+            if name == physics.name and mode == values[OPTICAL_MODE_PARAM]:
+                issues.append(Issue('error', path, f"the {CAVITY_DRIVE_FEATURE} '{drive}' drives the same resonance "
+                                                   f'{mode}: '
+                                                   + ('a kerr source is its own drive (pump_power, pump_detuning): '
+                                                      'disable the cavity_drive' if kerr else
+                                                      'a seeded parametric oscillator is not modelled')))
+        if values['pump'] == PUMP_POWER_INPUT and not kerr:
+            coupling = _source_coupling_spec(vctx, physics, values) or {}
+            pump = (coupling.get(PARTNER_PHYSICS_PARAM), coupling.get(PARTNER_MODE_PARAM))
+            for name, mode, drive in driven:
+                if (name, mode) == pump:
+                    issues.append(Issue('error', path, f"the {CAVITY_DRIVE_FEATURE} '{drive}' drives the pump "
+                                                       f"resonance {mode} of '{name}': this source's pump_power is "
+                                                       'that pump (enter it once, here)'))
+        names = sourced.get((physics.name, values.get(READOUT_PARAM)), [])
+        if len(names) > 1:
+            issues.append(Issue('error', path, f"readout '{values[READOUT_PARAM]}' is also named by "
+                                               f"{', '.join(name for name in names if name != feature.name)}: one "
+                                               'detector per source'))
+    readouts = [(physics, feature) for physics, feature in enabled if feature.type == QUANTUM_READOUT_FEATURE]
+    for physics, feature in enabled:
+        if feature.type != FEEDBACK_COOLING_FEATURE:
+            continue
+        name = (_feature_values(vctx, physics, feature) or {}).get(READOUT_PARAM) or (
+            readouts[0][1].name if len(readouts) == 1 else '')
+        hits = [f'{owner.name}.{readout.name}' for owner, readout in readouts
+                if readout.name == name and (owner.name, readout.name) in sourced]
+        if hits:
+            issues.append(Issue('error', feature_path(physics, feature),
+                                f"readout '{name}' detects a {PARAMETRIC_SOURCE_FEATURE} ({', '.join(hits)}), not "
+                                'the driven resonance: feedback_cooling needs a readout of the '
+                                f'{CAVITY_DRIVE_FEATURE}'))
     return issues
 
 
@@ -728,10 +1069,14 @@ _DESCRIPTION = (
     '{feature, physics, optical_mode, frequency, linewidth, external_linewidth [Hz], power [W], main_detuning [Hz], '
     'photon_number, modes [{physics, mode, cooperativity, optical_damping [Hz], occupation}]}, readouts [{feature, '
     'port, min_output_noise_db, frequency_of_min [Hz]}], feedback [{feature, physics, mode, optimal_damping [Hz], '
-    'minimum_occupation, conditional_occupation}]}. Quantum stages: cavity_drive (one; every solid coupled to the '
-    'driven resonance needs a mechanical_bath; an unstable detuning fails the run naming it), quantum_readout (on the '
-    'driven physics, at the main detuning) and feedback_cooling (on a coupled solid, from a named readout) need the '
-    'drive; their results are cleared at the start of each run.')
+    'minimum_occupation, conditional_occupation}], parametric [{feature, physics, process, pump_parameter, '
+    'threshold_power [W] (None without a pump power), best_squeezing_db, frequency_of_best [Hz]}]}. Quantum stages: '
+    'cavity_drive (one; every solid coupled to the driven resonance needs a mechanical_bath; an unstable detuning '
+    'fails the run naming it), quantum_readout (on the driven physics, at the main detuning) and feedback_cooling (on '
+    'a coupled solid, from a named readout) need the drive; parametric_source (any number, optical only: no drive '
+    'needed) squeezes its own resonance, a quantum_readout it names detects it instead of a drive (no feedback from '
+    'it), a cavity_drive on its resonance or on the pump resonance of its coupling is an error, at or above threshold '
+    'fails the run; results are cleared at the start of each run.')
 
 
 def _time_counts(values):
