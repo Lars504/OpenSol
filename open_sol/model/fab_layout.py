@@ -61,7 +61,7 @@ def arc_segments(radius, tolerance) -> int:
 class _Geometry:
     """Resolved geometry, domain, mirror faces and options of one layout; notes collected once each, in order."""
 
-    def __init__(self, spec, parameters, tolerance, unfold, clip):
+    def __init__(self, spec, parameters, tolerance, unfold, clip, solid):
         if spec.dimensions == 1:
             raise ValueError('a 1D model has no layout: its geometry is the x axis')
         if not (tolerance is not None and tolerance > 0.0):
@@ -74,6 +74,8 @@ class _Geometry:
         self.size_z = domain_size_z(spec, parameters) if self.three_d else None
         domain = domain_map(spec, parameters)
         self.faces = mirror_faces(spec) if unfold else {}
+        if not solid:   # a plane cut of a z-mirrored device equals the run's cut: z faces play no part
+            self.faces = {face: value for face, value in self.faces.items() if not face.startswith('z')}
         if self.faces and domain.mapped:
             raise ValueError(f'mirror planes of a {domain.kind} domain are not unfolded: export with unfold off')
         for lo, hi in (('x_lo', 'x_hi'), ('y_lo', 'y_hi'), ('z_lo', 'z_hi')):
@@ -103,7 +105,7 @@ def plane_layout(spec, parameters, layers='material', z=None, tolerance=DEFAULT_
     'all' = the window, only with background) or 'object' (each top-level domain object as drawn). tolerance [m]:
     chord error of curved outlines; unfold: mirror planes add the mirror image of the run's half; clip: cut to the
     simulated window. ValueError for a 1D model, a missing / stray z or a bad option."""
-    geo = _Geometry(spec, parameters, tolerance, unfold, clip)
+    geo = _Geometry(spec, parameters, tolerance, unfold, clip, solid=False)
     if geo.three_d:
         if z is None:
             raise ValueError('a 3D model is cut at a height: give z [m]')
@@ -129,7 +131,7 @@ def solid_layout(spec, parameters, layers='material', thickness=None, tolerance=
     3D model's objects in z slices (module header); layers, tolerance, background, unfold and clip as plane_layout
     (clip: also the z range of a 3D model). ValueError for a 1D model, a missing / stray thickness, a bad option, or
     an intersection / difference of spheres, tapered or x / y extruded prisms."""
-    geo = _Geometry(spec, parameters, tolerance, unfold, clip)
+    geo = _Geometry(spec, parameters, tolerance, unfold, clip, solid=True)
     if not geo.three_d:
         if thickness is None or not float(thickness) > 0.0:
             raise ValueError('a 2D model is extruded into a solid: give thickness > 0 [m]')
@@ -173,6 +175,7 @@ def _layer_sources(geo, mode, background) -> list:
             continue
         entities = selections[index]
         if 'all' in entities and not background:
+            geo.note(f"material '{name}' fills the background (selection 'all'): not exported (background off)")
             continue
         own = ['all'] if 'all' in entities else _domain_objects(geo, name, entities)
         higher = [entity for entities in later for entity in _domain_objects(geo, None, entities)]
@@ -309,9 +312,11 @@ def _solid_layer_triangles(geo, name, own, higher) -> list:
     parts = _sliced_triangles(geo, sliced_own, sliced_higher, unfold=True) if sliced_own else []
     if drawn:
         geo.note(f"layer '{name}': {', '.join(repr(entity) for entity in drawn)} exported as drawn closed shells (no "
-                 'paint order or clipping; on mirror planes a mirrored copy is added)')
-        shells = [triangles for entity in drawn for triangles in _object_triangles(geo, entity)]
-        parts.append(_mirrored(geo, np.concatenate(shells) if shells else np.zeros((0, 3, 3))))
+                 'paint order or clipping; on mirror planes a mirrored copy is added, none for a shell symmetric '
+                 'about the plane)')
+        shells = [(entity, triangles) for entity in drawn for triangles in _object_triangles(geo, entity)
+                  if len(triangles)]
+        parts += [triangles for _, triangles in _mirrored(geo, shells)]
     return parts
 
 
@@ -387,7 +392,8 @@ def _object_triangles(geo, name) -> list:
         geo.note(f"object '{name}' is a cad_solid (its shape lives in the CAD file): not exported")
         return []
     if shape.kind == 'sphere':
-        return [_sphere_triangles(shape.values, arc_segments(shape.values['r'], geo.tolerance))]
+        # half the tolerance per direction: a facet's centre is off the sphere by both sagittas
+        return [_sphere_triangles(shape.values, arc_segments(shape.values['r'], 0.5 * geo.tolerance))]
     return [_prism_triangles(geo, shape)]
 
 
@@ -412,10 +418,10 @@ def _prism_triangles(geo, shape) -> np.ndarray:
 
 
 def _sphere_triangles(values, n_segments) -> np.ndarray:
-    """Outward triangles of a closed lat-long sphere (n_segments around, a third as many rows; the poles and the seam
-    are shared vertices, so the shell is closed exactly)."""
+    """Outward triangles of a closed lat-long sphere (n_segments around, half as many rows: equal polar and azimuth
+    steps; the poles and the seam are shared vertices, so the shell is closed exactly)."""
     n_around = max(8, int(n_segments))
-    n_rows = max(4, n_around // 3)
+    n_rows = max(4, n_around // 2)
     polar = np.linspace(0.0, math.pi, n_rows + 1)[1:-1, None]
     azimuth = (2.0 * math.pi / n_around) * np.arange(n_around)[None, :]
     centre = np.array([values['cx'], values['cy'], values['cz']])
@@ -438,16 +444,44 @@ def _sphere_triangles(values, n_segments) -> np.ndarray:
     return triangles
 
 
-def _mirrored(geo, triangles) -> np.ndarray:
-    """triangles plus their mirror images across each mirror face (winding reversed)."""
+def _mirrored(geo, shells) -> list:
+    """shells [(entity, triangles)] plus, per mirror face, the mirror image (winding reversed) of each shell on the
+    run's side of the face; a shell symmetric about the face is its own image; ValueError for one crossing it
+    otherwise (the run sees only its half: a drawn shell cannot be cut)."""
     planes = {'x_lo': (0, 0.0), 'x_hi': (0, geo.size_x), 'y_lo': (1, 0.0), 'y_hi': (1, geo.size_y),
               'z_lo': (2, 0.0), 'z_hi': (2, geo.size_z)}
+    slack = geo.tolerance
     for face in geo.faces:
         axis, plane = planes[face]
-        image = triangles[:, ::-1].copy()
-        image[..., axis] = 2.0 * plane - image[..., axis]
-        triangles = np.concatenate([triangles, image])
-    return triangles
+        sign = 1.0 if face.endswith('_lo') else -1.0   # run side: sign * (coordinate - plane) >= 0
+        images = []
+        for entity, triangles in shells:
+            distance = sign * (triangles[..., axis] - plane)
+            if distance.min() >= -slack:
+                image = triangles[:, ::-1].copy()
+                image[..., axis] = 2.0 * plane - image[..., axis]
+                images.append((entity, image))
+            elif distance.max() <= slack:
+                geo.note(f"object '{entity}' lies beyond the mirror plane {face}, outside the simulated region: not "
+                         'mirrored')
+            elif not _symmetric(triangles, axis, plane, geo.tolerance):
+                raise ValueError(f"object '{entity}' crosses the mirror plane {face} and is no z-extruded shape, so "
+                                 'its mirrored device cannot be cut from it: export with unfold off, or move it to '
+                                 'one side of the plane or centre it on the plane')
+        shells = shells + images
+    return shells
+
+
+def _symmetric(triangles, axis, plane, tolerance) -> bool:
+    """True when the shell's vertex set maps onto itself (on a tolerance grid) when mirrored across the plane."""
+    points = triangles.reshape(-1, 3)
+    image = points.copy()
+    image[:, axis] = 2.0 * plane - image[:, axis]
+
+    def grid(values):
+        return np.unique(np.round(values / tolerance).astype(np.int64), axis=0)
+
+    return np.array_equal(grid(points), grid(image))
 
 
 def _non_degenerate(triangles) -> np.ndarray:

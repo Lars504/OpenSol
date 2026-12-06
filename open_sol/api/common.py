@@ -99,8 +99,10 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
         layout = plane_layout(model_spec, values, z=z, **options)
     records = write_layout(layout, path, unit=unit, database_unit=database_unit, layer_numbers=layer_numbers,
                            cell=cell)
+    collapsed = [f"layer '{record['layer']}': {record['collapsed']} polygon(s) narrower than the file's grid "
+                 'collapsed to no area: not written' for record in records if record.get('collapsed')]
     return {'files': list(dict.fromkeys(record['file'] for record in records)), 'layers': records,
-            'notes': list(layout.notes)}
+            'notes': list(layout.notes) + collapsed}
 
 
 # ---- shared helpers ----

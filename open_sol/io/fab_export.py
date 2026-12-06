@@ -25,6 +25,7 @@ _GERBER_LIMIT = 10 ** 10       # |coordinate| < 10^4 mm in steps of 1e-6 mm (4 i
 _INT32_LIMIT = 2 ** 31 - 1
 _GDS_LAYER_LIMIT = 32767
 # DXF $INSUNITS codes of the units a reader knows (others: 0, unitless)
+_DXF_NAME_LENGTH = 31   # R12 layer names
 _DXF_UNIT_CODES = ((1e-9, 12), (1e-6, 13), (1e-3, 4), (1e-2, 5), (1e-1, 14), (1.0, 6), (0.0254, 1), (0.3048, 2))
 _PALETTE = ('#4c72b0', '#dd8452', '#55a868', '#c44e52', '#8172b3', '#937860', '#da8bc3', '#8c8c8c', '#ccb974',
             '#64b5cd')
@@ -47,10 +48,12 @@ def fab_format(path) -> str:
 def write_layout(layout, path, unit=None, database_unit=GDS_DATABASE_UNIT, layer_numbers=None, cell='TOP',
                  max_points=GDS_MAX_POINTS) -> list:
     """Write layout to path in the format of its suffix -> [{'layer', 'file', 'items' (polygons, loops or
-    triangles), 'gds_layer' ((number, datatype), GDS only)}] per layer. unit [m] = one file length unit (default
+    triangles), 'collapsed' (GDS / Gerber: polygons with no area left on the grid, not written), 'gds_layer'
+    ((number, datatype), GDS only)}] per layer. unit [m] = one file length unit (default
     DEFAULT_UNIT; Gerber is always millimetres); GDS: database_unit [m], layer_numbers {layer: number or (number,
     datatype)} (others numbered from 1 up, skipping taken numbers), cell = structure name, max_points per boundary
-    (larger polygons halved). Creates the parent directory; ValueError for a format the layout does not fit."""
+    (larger polygons halved; a layer_numbers name the layout has no layer of is refused). Creates the parent
+    directory; ValueError for a format the layout does not fit."""
     path = Path(path)
     suffix = fab_format(path)
     if layout.solid != (suffix in SOLID_FORMATS):
@@ -96,10 +99,11 @@ def _write_gds(layout, path, unit, database_unit, layer_numbers, cell, max_point
     records = []
     for layer in layout.layers:
         number, datatype = numbers[layer.name]
-        written = 0
+        written = collapsed = 0
         for polygon in hole_free_polygons(list(layer.loops), int(max_points)):
             points = _grid_points(polygon, database_unit, _INT32_LIMIT, 'GDS database_unit')
             if points is None:
+                collapsed += 1
                 continue
             closed = np.concatenate([points, points[:1]]).astype('>i4')
             stream += _gds_record(_BOUNDARY, b'')
@@ -108,7 +112,8 @@ def _write_gds(layout, path, unit, database_unit, layer_numbers, cell, max_point
             stream += _gds_record(_XY, closed.tobytes())
             stream += _gds_record(_ENDEL, b'')
             written += 1
-        records.append({'layer': layer.name, 'file': str(path), 'items': written, 'gds_layer': (number, datatype)})
+        records.append({'layer': layer.name, 'file': str(path), 'items': written, 'collapsed': collapsed,
+                        'gds_layer': (number, datatype)})
     stream += _gds_record(_ENDSTR, b'')
     stream += _gds_record(_ENDLIB, b'')
     _write_atomic(path, lambda partial: partial.write_bytes(bytes(stream)))
@@ -117,6 +122,10 @@ def _write_gds(layout, path, unit, database_unit, layer_numbers, cell, max_point
 
 def _gds_layer_numbers(layout, layer_numbers) -> dict:
     """{layer name: (number, datatype)}: the given ones, the rest numbered 1, 2, ... past the taken numbers."""
+    unknown = sorted(set(layer_numbers) - {layer.name for layer in layout.layers})
+    if unknown:
+        raise ValueError(f"GDS layer numbers given for {', '.join(map(repr, unknown))}, which the layout has no layer "
+                         f"of (its layers: {', '.join(repr(layer.name) for layer in layout.layers) or 'none'})")
     numbers = {}
     for name, value in layer_numbers.items():
         number, datatype = (value, 0) if isinstance(value, (int, np.integer)) else tuple(value)
@@ -186,13 +195,19 @@ def _grid_points(polygon, step, limit, what):
     if len(points) < 3:
         return None
     following = np.roll(points, -1, axis=0)
-    twice_area = np.sum(points[:, 0] * following[:, 1] - following[:, 0] * points[:, 1])
+    terms = points[:, 0].astype(np.float64) * following[:, 1] - following[:, 0].astype(np.float64) * points[:, 1]
+    if abs(float(terms.sum())) > 1e-9 * float(np.abs(terms).sum()):
+        return points
+    # (nearly) no area in floats: decide exactly (int64 products overflow beyond 2^31 steps)
+    xs, ys = points[:, 0].tolist(), points[:, 1].tolist()
+    twice_area = sum(x * y_next - x_next * y for x, y, x_next, y_next in zip(xs, ys, xs[1:] + xs[:1], ys[1:] + ys[:1]))
     return points if twice_area != 0 else None
 
 
 # ---- DXF (R12, ASCII) ----
 def _write_dxf(layout, path, unit) -> list:
-    names = _unique_names([layer.name for layer in layout.layers], r'[^A-Za-z0-9_$-]', upper=True)
+    names = _unique_names([layer.name for layer in layout.layers], r'[^A-Za-z0-9_$-]', upper=True,
+                          max_length=_DXF_NAME_LENGTH)
     code = next((dxf_code for length, dxf_code in _DXF_UNIT_CODES if math.isclose(unit, length, rel_tol=1e-9)), 0)
     corners = np.concatenate([ring for layer in layout.layers for ring in layer.loops]) / unit
     lines = []
@@ -271,10 +286,11 @@ def _write_gerber(layout, path) -> list:
     for layer, name, target in zip(layout.layers, names, _layer_paths(path, names)):
         lines = [f'G04 open_sol layout, layer {name}*', f'%TF.FileFunction,Other,{name}*%',
                  '%TF.FilePolarity,Positive*%', '%FSLAX46Y46*%', '%MOMM*%', '%LPD*%', 'G01*']
-        written = 0
+        written = collapsed = 0
         for polygon in hole_free_polygons(list(layer.loops)):
             points = _grid_points(polygon, _GERBER_RESOLUTION, _GERBER_LIMIT, 'Gerber')
             if points is None:
+                collapsed += 1
                 continue
             lines.append('G36*')
             lines.append(f'X{points[0, 0]}Y{points[0, 1]}D02*')
@@ -284,7 +300,7 @@ def _write_gerber(layout, path) -> list:
             written += 1
         lines.append('M02*')
         _write_atomic(target, lambda partial, text='\n'.join(lines) + '\n': partial.write_text(text, encoding='ascii'))
-        records.append({'layer': layer.name, 'file': str(target), 'items': written})
+        records.append({'layer': layer.name, 'file': str(target), 'items': written, 'collapsed': collapsed})
     return records
 
 
@@ -311,18 +327,19 @@ def _write_stl(layout, path, unit) -> list:
 
 
 # ---- shared ----
-def _unique_names(names, forbidden, upper=False) -> list:
-    """names with every character matching the forbidden pattern replaced by '_' (upper case for upper), made unique
-    by a numeric suffix; an empty name becomes 'layer'."""
+def _unique_names(names, forbidden, upper=False, max_length=None) -> list:
+    """names with every character matching the forbidden pattern replaced by '_' (upper case for upper), cut to
+    max_length, made unique by a numeric suffix (within max_length); an empty name becomes 'layer'."""
     result, seen = [], set()
     for name in names:
         cleaned = re.sub(forbidden, '_', str(name)) or 'layer'
         if upper:
             cleaned = cleaned.upper()
-        candidate, count = cleaned, 1
+        candidate, count = cleaned[:max_length], 1
         while candidate in seen:
             count += 1
-            candidate = f'{cleaned}_{count}'
+            suffix = f'_{count}'
+            candidate = (cleaned if max_length is None else cleaned[:max_length - len(suffix)]) + suffix
         seen.add(candidate)
         result.append(candidate)
     return result

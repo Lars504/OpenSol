@@ -111,13 +111,16 @@ def boolean(positive, negative=(), mode='any') -> Trapezoids:
     scale = max(float(np.abs(x_lo).max()), float(np.abs(x_hi).max()), float(np.abs(y_lo).max()),
                 float(np.abs(y_hi).max())) or 1.0
     snap = _SNAP * scale
-    ys = _with_crossings(np.unique(np.concatenate([y_lo, y_hi])), x_lo, y_lo, x_hi, y_hi, _CROSSING * scale)
+    ys, crossings = _with_crossings(np.unique(np.concatenate([y_lo, y_hi])), x_lo, y_lo, x_hi, y_hi,
+                                    _CROSSING * scale)
 
     edge, slab = _incidences(ys, y_lo, y_hi)
     exact_bottom = ys[slab] == y_lo[edge]
     exact_top = ys[slab + 1] == y_hi[edge]
     bottom = _x_at(x_lo[edge], y_lo[edge], x_hi[edge], y_hi[edge], ys[slab])
     top = _x_at(x_lo[edge], y_lo[edge], x_hi[edge], y_hi[edge], ys[slab + 1])
+    bottom, top, exact_bottom, exact_top = _at_crossings(ys, edge, slab, bottom, top, exact_bottom, exact_top,
+                                                         crossings)
     middle = 0.5 * (bottom + top)   # unsnapped: the x order inside the slab
     bottom, top = _snapped(slab, bottom, top, exact_bottom, exact_top, snap)
     order = np.lexsort((middle, slab))
@@ -206,20 +209,23 @@ def _incidences(ys, y_lo, y_hi) -> tuple:
     return edge, np.repeat(first, counts) + offsets
 
 
-def _with_crossings(ys, x_lo, y_lo, x_hi, y_hi, tolerance):
-    """ys plus every height strictly inside a slab where two edges cross (their x order differs at its two lines by
-    more than tolerance)."""
+def _with_crossings(ys, x_lo, y_lo, x_hi, y_hi, tolerance) -> tuple:
+    """(ys plus every height strictly inside a slab where two edges cross (their x order differs at its two lines by
+    more than tolerance), crossings (heights, xs, edge_a, edge_b)): a crossing's x is taken on the more upright of
+    its two edges and given to both at that line (`_at_crossings`), since x of a nearly horizontal edge at the
+    rounded height may miss the other edge's by more than the snap."""
+    none = (np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64))
     edge, slab = _incidences(ys, y_lo, y_hi)
     if not len(edge):
-        return ys
+        return ys, none
     bottom = _x_at(x_lo[edge], y_lo[edge], x_hi[edge], y_hi[edge], ys[slab])
     top = _x_at(x_lo[edge], y_lo[edge], x_hi[edge], y_hi[edge], ys[slab + 1])
     order = np.lexsort((top, bottom, slab))
-    slab, bottom, top = slab[order], bottom[order], top[order]
+    edge, slab, bottom, top = edge[order], slab[order], bottom[order], top[order]
     disordered = (slab[1:] == slab[:-1]) & (top[1:] < top[:-1] - tolerance)
     if not disordered.any():
-        return ys
-    extra = []
+        return ys, none
+    heights_parts, a_parts, b_parts = [], [], []
     for crossing_slab in np.unique(slab[1:][disordered]):
         lo, hi = np.searchsorted(slab, crossing_slab), np.searchsorted(slab, crossing_slab, side='right')
         below, above = bottom[lo:hi], top[lo:hi]
@@ -229,8 +235,35 @@ def _with_crossings(ys, x_lo, y_lo, x_hi, y_hi, tolerance):
         y_bottom, y_top = ys[crossing_slab], ys[crossing_slab + 1]
         fraction = bottom_gap[left, right] / (bottom_gap[left, right] - top_gap[left, right])
         heights = y_bottom + (y_top - y_bottom) * fraction
-        extra.append(heights[(heights > y_bottom) & (heights < y_top)])
-    return np.unique(np.concatenate([ys, *extra]))
+        inner = (heights > y_bottom) & (heights < y_top)
+        heights_parts.append(heights[inner])
+        a_parts.append(edge[lo:hi][left[inner]])
+        b_parts.append(edge[lo:hi][right[inner]])
+    heights, edge_a, edge_b = (np.concatenate(parts) for parts in (heights_parts, a_parts, b_parts))
+    slant = np.abs((x_hi - x_lo) / (y_hi - y_lo))   # |dx / dy|: the x error per height error
+    upright = np.where(slant[edge_a] <= slant[edge_b], edge_a, edge_b)
+    xs = _x_at(x_lo[upright], y_lo[upright], x_hi[upright], y_hi[upright], heights)
+    return np.unique(np.concatenate([ys, heights])), (heights, xs, edge_a, edge_b)
+
+
+def _at_crossings(ys, edge, slab, bottom, top, exact_bottom, exact_top, crossings) -> tuple:
+    """(bottom, top, exact_bottom, exact_top) with both edges of every crossing at its line set to the crossing's x,
+    marked exact (so the snap keeps it)."""
+    heights, xs, edge_a, edge_b = crossings
+    if not len(heights):
+        return bottom, top, exact_bottom, exact_top
+    n_lines = len(ys)
+    line = np.searchsorted(ys, heights)   # the heights are entries of ys
+    keys, first = np.unique(np.concatenate([edge_a, edge_b]) * n_lines + np.tile(line, 2), return_index=True)
+    values = np.tile(xs, 2)[first]
+    result = []
+    for x, exact, lines in ((bottom, exact_bottom, slab), (top, exact_top, slab + 1)):
+        query = edge * n_lines + lines
+        where = np.minimum(np.searchsorted(keys, query), len(keys) - 1)
+        hit = keys[where] == query
+        result.append((np.where(hit, values[where], x), exact | hit))
+    (bottom, exact_bottom), (top, exact_top) = result
+    return bottom, top, exact_bottom, exact_top
 
 
 def _snapped(slab, bottom, top, exact_bottom, exact_top, tolerance) -> tuple:
@@ -542,11 +575,12 @@ def ear_clipped(ring) -> np.ndarray:
 
 
 def _convex(points) -> bool:
-    """True for a counter-clockwise ring turning left (or straight) at every vertex."""
+    """True for a counter-clockwise ring turning strictly left at every vertex (a straight-through vertex would make a
+    zero-area fan triangle, dropped by writers, leaving its edge unmatched: the ear loop handles those)."""
     before, after = np.roll(points, 1, axis=0), np.roll(points, -1, axis=0)
     turn = (points[:, 0] - before[:, 0]) * (after[:, 1] - points[:, 1]) - (points[:, 1] - before[:, 1]) * (
         after[:, 0] - points[:, 0])
-    return bool(np.all(turn >= 0.0))
+    return bool(np.all(turn > 0.0))
 
 
 def _in_triangle(points, a, b, c) -> np.ndarray:

@@ -41,7 +41,8 @@ def _relative(value, expected):
 
 # ---- booleans ----
 def _boolean_checks(add):
-    """Touching squares, a square hole, corner contact, a plus sign, a hexagram (crossing edges), circles."""
+    """Touching squares, a square hole, corner contact, a plus sign, a hexagram (crossing edges), circles, a nearly
+    horizontal crossing."""
     from .polygon_booleans import boolean, loops
 
     union = boolean([[_square(0, 0, 1)], [_square(1, 0, 1)]])
@@ -91,6 +92,16 @@ def _boolean_checks(add):
     same = boolean([[_square(0, 0, 1)], [_square(0, 0, 1)]])
     add('identical_copies', same.area() == 1.0 and len(loops(same)) == 1)
     add('empty_intersection', boolean([[_square(0, 0, 1)], [_square(2, 0, 1)]], mode='all').empty)
+    # a nearly horizontal edge (dx / dy = 1.5e5) crossing a vertical one: both take one crossing x
+    shallow = [(0.5, 0.5), (2.0, 0.50001), (2.0, 0.6), (0.5, 0.6)]
+    notched = boolean([[_square(0, 0, 1)]], [[shallow]])
+    expected = 1.0 - 0.05 + 1e-5 / 1.5 * 0.125
+    try:
+        notch_loops = len(loops(notched))
+    except RuntimeError as exc:
+        notch_loops = str(exc)
+    add('shallow_crossing', notch_loops == 1 and _relative(notched.area(), expected) <= 1e-9,
+        {'loops': notch_loops, 'area': notched.area(), 'expected': expected})
 
 
 def _keyhole_checks(add):
@@ -125,8 +136,9 @@ def _watertight(triangles) -> tuple:
 
 
 def _extrusion_checks(add):
-    """Extrusions of a framed square and of a crescent (crossing circles) are closed, outward and of exact volume."""
-    from .polygon_booleans import boolean, extrusion
+    """Extrusions of a framed square and of a crescent (crossing circles) are closed, outward and of exact volume;
+    ear clipping past a straight-through vertex."""
+    from .polygon_booleans import boolean, ear_clipped, extrusion
 
     framed = boolean([[_square(0, 0, 3)]], [[_square(1, 1, 1)]])
     closed, volume = _watertight(extrusion(framed, 0.0, 2.0))
@@ -135,6 +147,12 @@ def _extrusion_checks(add):
     closed, volume = _watertight(extrusion(crescent, -0.5, 0.25))
     add('extruded_crescent', closed and _relative(volume, 0.75 * crescent.area()) <= _EXACT,
         {'closed': closed, 'volume': volume, 'expected': 0.75 * crescent.area()})
+    straight = np.array([(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)])   # a straight-through vertex
+    caps = straight[ear_clipped(straight)]
+    first, second = caps[:, 1] - caps[:, 0], caps[:, 2] - caps[:, 0]
+    cap_areas = 0.5 * (first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0])
+    add('cap_straight_vertex', len(caps) == 3 and bool(np.all(cap_areas > 0.0)) and cap_areas.sum() == 2.0,
+        cap_areas.tolist())
 
 
 # ---- layouts of models ----
@@ -207,7 +225,7 @@ def _plane_checks(add):
 
 def _solid_checks(add):
     """2D extrusion; a 3D stack: substrate box, z prism pillar, a slab with array holes painted over, a tapered
-    rectangle and a sphere as drawn shells, the z cut of a plane layout."""
+    rectangle and a sphere as drawn shells, the z cut of a plane layout; drawn shells on a mirror plane."""
     from .fab_layout import arc_segments, plane_layout, solid_layout
 
     tolerance = 1e-9
@@ -261,6 +279,20 @@ def _solid_checks(add):
     spec.geometry.append(GeometrySpec('carved', 'difference', {'base': 'ball', 'subtract': ['pillar']}))
     spec.materials.append(MaterialSpec('metal', selection=['carved']))
     add('3d_boolean_refused', _raises(lambda: solid_layout(spec, {}, tolerance=tolerance)))
+
+    # drawn shells on a mirror plane: a sphere centred on it is its own image, one beside it gains a copy
+    mirrored = ModelSpec(title='Self-test: fab layout mirror', domain=DomainSpec(size_x=2 * _UM, size_y=2 * _UM,
+                                                                                 size_z=2 * _UM))
+    mirrored.geometry = [GeometrySpec('centred', 'sphere', {'cx': 0.0, 'cy': 1 * _UM, 'cz': 1 * _UM, 'r': 0.4 * _UM}),
+                         GeometrySpec('beside', 'sphere', {'cx': 1.2 * _UM, 'cy': 1 * _UM, 'cz': 1 * _UM,
+                                                           'r': 0.4 * _UM})]
+    mirrored.materials = [MaterialSpec('gold', selection=['centred']), MaterialSpec('silver', selection=['beside'])]
+    mirrored.physics = [PhysicsSpec('em', 'em_fdtd_ez', settings={'bc_x_lo': 'symmetric'})]
+    layout = solid_layout(mirrored, {}, tolerance=tolerance)
+    volumes = [_watertight(layer.triangles)[1] / (4.0 / 3.0 * math.pi * 0.4e-6 ** 3) for layer in layout.layers]
+    add('mirrored_shells', len(volumes) == 2 and 0.97 < volumes[0] < 1.0 and 1.94 < volumes[1] < 2.0, volumes)
+    mirrored.geometry[0].params['cx'] = 0.1 * _UM
+    add('straddling_shell_refused', _raises(lambda: solid_layout(mirrored, {}, tolerance=tolerance)))
 
 
 def _raises(call) -> bool:
@@ -378,14 +410,16 @@ FAB_LAYOUT_SELFTEST_CASES = (
             'plus sign (union 5 with 12 vertices, intersection 1, difference two arms), a hexagram of crossing '
             f'triangles (union sqrt(3) / 3 with 12 vertices, hexagon sqrt(3) / 6, relative {_EXACT:g}), {_N_CIRCLE}-gon '
             'circles and an annulus (exact polygon areas), the lens of two unit circles (3e-3 of the circle value), '
-            'identical copies; keyholed polygons keep the area, an island in a hole stays apart, bisection keeps '
+            'identical copies, a nearly horizontal edge crossing a vertical one (one closed loop, exact area); '
+            'keyholed polygons keep the area, an island in a hole stays apart, bisection keeps '
             'each piece <= 20 vertices; extrusions are closed (every directed edge has one reverse) with exact '
-            'volumes. Layouts (model.fab_layout): material paint order (array holes painted over a slab, a ring '
+            'volumes; a cap with a straight-through vertex has no zero-area triangle. Layouts (model.fab_layout): material paint order (array holes painted over a slab, a ring '
             'difference, the background), object layers, clipping, mirror unfolding on a symmetric x_lo face (a '
             'half cut off, the rest mirrored); solids: a 2D extrusion, a 3D stack in slices (box, z cylinder, slab '
             'with an array of holes) plus a tapered ridge (prismatoid volume) and a sphere (within 3 % below the '
             'ball) as drawn shells, all '
-            'closed, the cut at a height, a 3D difference with a sphere refused. Files (io.fab_export) read back: '
+            'closed, the cut at a height, a 3D difference with a sphere refused; on a symmetric x_lo face a sphere '
+            'centred on it is not doubled, one beside it gains a copy, one crossing it off-centre is refused. Files (io.fab_export) read back: '
             'GDSII records, real8 values, units, closed keyholed boundaries and layer numbers, the frame area on the '
             '1 nm grid; DXF polylines and layers; SVG paths; one Gerber file per layer with one region each; the STL '
             'triangles closed with the volume. error = failed sub-checks, tolerance 0.'),
