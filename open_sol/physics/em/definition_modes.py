@@ -141,7 +141,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'maximum element size thick, pml_* stretch, pec outer side (pml_kappa_max 1 suits leaky modes, the '
                'default 15 evanescent tails); pec_domain removes its elements (E = 0 on their outline). On triangles '
                'periodic faces, bend_radius, shg_overlap, bend_overlap, a line_block shifted solver and thermal_noise '
-               '/ optomechanics studies are validation errors; no subpixel smoothing or conformal boundaries.',
+               '/ optomechanics / quantum_noise studies are validation errors; no subpixel smoothing or conformal '
+               'boundaries.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + bloch_params(
@@ -149,8 +150,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     'exp(-j k L) per meshed period L along the axis (fields ~ exp(j (omega t - beta z))), e.g. a photonic-crystal '
     'fibre supercell or a waveguide array at phase step k L; k and k + 2 pi / L are the same state. Phased operator '
     'wrap entries (same cost, operator no longer symmetric); displayed centre fields carry the phase across the wrap. '
-    'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics studies '
-    '(overlaps assume k = 0). Typical: pi / L (first zone edge).',
+    'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics / '
+    'quantum_noise studies (overlaps assume k = 0). Typical: pi / L (first zone edge).',
     'Phase step of the mode from one period of the cross-section to the next along {axis}, in radians per metre, '
     'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.')
 

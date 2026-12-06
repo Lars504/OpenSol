@@ -111,7 +111,7 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                f'(cusolver_qr unused), cudss / cudss_mixed or {HOST_DIRECT_NAMES}, the analysis reused. Only '
                'point_source, field_probe (in-plane components from the element gradient), pec_domain and '
                'resonance_table work on triangles; other features, periodic / Bloch faces and the optimization / '
-               'optomechanics / thermal_noise studies are validation errors.',
+               'optomechanics / quantum_noise / thermal_noise studies are validation errors.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + fdfd_bloch_params()

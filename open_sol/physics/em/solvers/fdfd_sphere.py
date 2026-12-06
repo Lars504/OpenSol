@@ -505,9 +505,10 @@ class SpherePhysics(PhysicsSolver):
     def work_counters(self):
         counters = {'solves': self.n_solves, 'term_solves': self.n_term_solves,
                     'trap_force_evaluations': sum(monitor.force_evaluations for monitor in self.monitors
-                                                  if isinstance(monitor, SphereOpticalTrap)),
-                    'bead_information_patterns': sum(monitor.information_patterns for monitor in self.monitors
-                                                     if isinstance(monitor, LevitatedBead))}
+                                                  if isinstance(monitor, SphereOpticalTrap))}
+        beads = [monitor for monitor in self.monitors if isinstance(monitor, LevitatedBead)]
+        if beads:   # only with a levitated_bead (its time item reads it): other runs keep their counter set
+            counters['bead_information_patterns'] = sum(bead.information_patterns for bead in beads)
         for solver in self._private_solvers:
             counters.update(solver.work_counters())
         return counters

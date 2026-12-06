@@ -192,7 +192,7 @@ _PIEZOELECTRIC_PARAM = Param(
          'as amplitudes (losses mechanical_loss_factor, dielectric_loss_tangent), the admittance feature fits Y(f). '
          'Outputs electric_potential, electric_field_x / _y; stress includes -e^T E (stress_zz with piezo_e13 / _e23). '
          "A {'model': 'crystal'} entry sets c_ij, piezo_e*, eps_dc*. Not with axial_wavenumber or the optomechanics "
-         'study.',
+         '/ quantum_noise studies.',
     tip='Turns on the piezoelectric effect: the electric potential is solved together with the deformation, and '
         'electrodes apply voltages or measure charges.\n\nNeeds at least one Electrode with a fixed voltage (the '
         'ground). In an eigenfrequency study, fixed-voltage electrodes are shorted and floating ones open.')
@@ -203,8 +203,8 @@ _GEOMETRY_PARAM = geometry_param(
     "forces and reactions are in N (a support's F_y = the axial force on its ring area, F_x = the integral of its "
     'radial traction, not a net force). _zz outputs are hoop components (stress_zz = sigma_theta theta, '
     'elastic_strain_zz = u_r / r - alpha_zz dT), _yy axial. Only u_z needs a support per solid region (the one rigid '
-    'motion). out_of_plane unused; not with piezoelectric or axial_wavenumber; optomechanics only on triangles with '
-    'em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: azimuthal_order)',
+    'motion). out_of_plane unused; not with piezoelectric or axial_wavenumber; optomechanics / quantum_noise only on '
+    'triangles with em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: azimuthal_order)',
     'forces are per metre of depth.',
     'Forces and support reactions are those of the whole ring, in newtons.',
     axis_text='u_r = 0 is held there automatically; a support or load selecting x_lo acts on a line without area: '
@@ -223,7 +223,8 @@ _OUT_OF_PLANE_PARAM = Param(
          'axial_force (0 = free ends), e1 / e2 (setting bending) by bending_moment_x / _y: thermal stress of a long '
          'waveguide or fibre with free ends; superposition (one extra solve per free term and assembly), force and '
          'moment conditions exact; outputs stress_zz, elastic_strain_zz = eps_zz - alpha_zz dT. Piezoelectric, '
-         'axial_wavenumber and optomechanics need plane_strain; eigenfrequency plane_strain or plane_stress.',
+         'axial_wavenumber, optomechanics and quantum_noise need plane_strain; eigenfrequency plane_strain or '
+         'plane_stress.',
     tip='What happens along the depth of the drawing.\n\n'
         '- Plane strain: a long structure held at its ends (a waveguide cross-section).\n'
         '- Plane stress: a thin plate lying in the drawing (seen from the top).\n'
