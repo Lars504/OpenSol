@@ -348,6 +348,12 @@ body.whats-this, body.whats-this * { cursor: help !important; }
 .dialog .msg p { margin: 0 0 8px; white-space: pre-wrap; }
 .dialog .form .field.row { display: flex; gap: 6px; }
 .dialog .form .hint { margin-top: 8px; word-break: break-all; }
+/* File > Export layout… (app.js exportLayout): intro, the format line under the file, checkbox rows */
+.dialog .form .intro { margin: 0 0 10px; color: var(--ink-2); }
+.dialog .form .grid > .format { color: var(--ink-3); font-size: 12px; }
+.dialog .form .grid > .format.bad { color: var(--error); }
+.dialog .form .grid > label.check { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 13px; }
+.dialog .form .grid input[type="checkbox"] { width: auto; }
 
 .tree .ticon { width: 14px; height: 14px; flex: none; background: currentColor; opacity: 0.6;
                -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }

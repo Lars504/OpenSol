@@ -420,7 +420,7 @@ there and in `static/` together.
   rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
   names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
 
-## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
+## Run status, Save run, windows, Quit, Export layout (`run_api`, `windows_api`, `layout_api`)
 
 - Every text of the run status line (beside the menus), Progress tab, memory gauge, build / study log lines and status messages is
   `app_state.run_status.RunStatus` (the Qt MainWindow uses the same object): `run_api.RunFollower` feeds it from the
@@ -447,6 +447,12 @@ there and in `static/` together.
 - `POST /api/shutdown` = Quit: stops the job, waits for the worker (`shutdown` events {state: 'waiting' |
   'stopped'}, Force quit = `{force: true}`), withdraws the registry entry, then stops the HTTP server. The page asks
   the discard question first; the browser's own beforeunload question covers closing the tab while modified.
+- File > Export layout… (`layout_api`, app.js `exportLayout`; web only, no Qt counterpart): fields, texts and which
+  field applies to which file ending / layer choice are `app_state.layout_export` (app.js only shows a field while
+  the ending is in its `formats` and the layer choice in its `layers`); the server checks the answers through the same
+  field list and ignores those that do not apply. `api.export_layout` runs on the request thread (CPU only, as the 3D
+  preview), never on the worker. A refusal stays in the dialog's red line (fix and retry); the written files and notes
+  are Messages lines of the page (`logLine`), not `log` events: they are no job's lines (app.job_log, Save run's log).
 
 ## Front end (`static/`)
 

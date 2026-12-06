@@ -709,6 +709,100 @@ async function saveRun() {
   update();
 }
 
+/* ---- Export layout… (fabrication files of the geometry: api.export_layout via web/layout_api.py). Every field, text
+   and rule (which field applies to which file ending and layer choice) is app_state.layout_export's, sent by GET
+   /api/layout/info; a refusal stays in the dialog's red line, the written files and notes go to Messages. ---- */
+async function exportLayout() {
+  await flushEdits();
+  let info;
+  try { info = await getJSON('/api/layout/info'); }
+  catch (e) { showError('Export layout failed', e.message, e.traceback); return; }
+  if (!info.available) { notice(info.reason, true); return; }
+  const file = el('input', { type: 'text', title: info.file_tip });
+  file.value = info.path;
+  const format = el('div', { class: 'full format' }), err = el('div', { class: 'err', hidden: true });
+  const exportButton = el('button', { class: 'primary', text: 'Export' });
+  const inputs = {}, rows = [];
+  for (const f of info.fields) {
+    let input;
+    if (f.kind === 'choice') {
+      input = el('select', { title: f.tip }, f.choices.map(([key, label]) => el('option', { value: key, text: label })));
+      input.value = f.value;
+    } else if (f.kind === 'text') {
+      input = el('input', { type: 'text', title: f.tip });
+      input.value = f.value;
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    } else if (f.kind === 'check') {
+      input = el('input', { type: 'checkbox', checked: f.value });
+    } else if (f.kind === 'fixed') {
+      input = el('span', { text: f.text });
+    } else throw new Error(`Export layout: unknown field kind '${f.kind}' of '${f.key}'`);
+    inputs[f.key] = input;
+    rows.push([f, f.kind === 'check'
+      ? [el('label', { class: 'full check', title: f.tip }, input, el('span', { text: f.label }))]
+      : [el('label', { text: f.label, title: f.tip }), el('div', { class: 'field', title: f.tip }, input)]]);
+  }
+  if (!inputs.layers) throw new Error("Export layout: the server sent no 'layers' field");
+  // a field shows while the file's ending is one of its formats and the layer choice one of its layers (null: any)
+  const update = () => {
+    const match = /\.[^.]*$/.exec(baseName(file.value.trim()));
+    const suffix = match ? match[0].toLowerCase() : '';
+    const known = info.suffixes.includes(suffix);
+    format.textContent = known ? info.formats[suffix] : info.no_format;
+    format.classList.toggle('bad', !known);
+    for (const [f, nodes] of rows) {
+      const shown = known && f.formats.includes(suffix) && (!f.layers || f.layers.includes(inputs.layers.value));
+      for (const node of nodes) node.hidden = !shown;
+    }
+    exportButton.disabled = !known;
+  };
+  const answers = () => {
+    const body = { path: file.value };
+    for (const f of info.fields) {
+      if (f.kind === 'check') body[f.key] = inputs[f.key].checked;
+      else if (f.kind !== 'fixed') body[f.key] = inputs[f.key].value;
+    }
+    return body;
+  };
+  let busy = false;
+  const submit = async () => {
+    if (busy || exportButton.disabled) return;
+    busy = true;
+    err.hidden = true;
+    exportButton.disabled = true;
+    exportButton.textContent = 'Exporting…';
+    let reply;
+    try { reply = await postRefusable('/api/layout/export', answers()); }
+    catch (e) { closeModal(); showError('Export layout failed', e.message, e.traceback); return; }
+    finally { busy = false; exportButton.textContent = 'Export'; update(); }
+    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }   // the dialog stays: fix and retry
+    closeModal();
+    for (const [level, text] of reply.value.lines) logLine(level, text);
+    notice(reply.value.status);
+  };
+  exportButton.addEventListener('click', submit);
+  file.addEventListener('input', update);
+  file.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  inputs.layers.addEventListener('change', update);
+  const browse = el('button', { text: 'Browse…', onclick: async () => {
+    const picked = await fileDialog({ mode: 'save', title: info.title, kind: 'export', startDir: dirName(file.value.trim()) || null,
+                                      initialName: baseName(file.value.trim()), filter: info.suffixes });
+    show();
+    if (picked !== null) { file.value = picked; update(); }
+  } });
+  const nodes = [el('header', {}, el('span', { text: info.title }), el('span', { class: 'grow' }),
+                    el('button', { text: 'Close', onclick: closeModal })),
+                 el('div', { class: 'form' }, el('p', { class: 'intro', text: info.intro }), el('div', { class: 'grid' },
+                   el('label', { text: info.file_label, title: info.file_tip }), el('div', { class: 'field row' }, file, browse),
+                   format, rows.flatMap(([, row]) => row))),
+                 err,
+                 el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
+                    exportButton)];
+  const show = () => { openModal(nodes, null); file.focus(); };
+  show();
+  update();
+}
+
 /* ========================================================================================== menu bar (Qt menus) */
 const SEP = { separator: true };
 const item = (label, runFn, opts = {}) => ({ label, run: runFn, enabled: opts.enabled ?? !!runFn, reason: opts.tip || '',
@@ -755,6 +849,8 @@ async function fileMenu() {
     item('Save run…', saveRun, { enabled: saveRunState.enabled, tip: saveRunState.enabled
       ? 'Save the last computed run (summary.json, log, model, result arrays) into a folder, as the command-line run does'
       : saveRunState.reason }),
+    item('Export layout…', exportLayout, { tip: 'Write the shapes of the model as fabrication files: a chip layout '
+      + '(GDSII), a drawing for CAD programs (DXF), a picture (SVG), circuit-board files (Gerber) or solids (STL)' }),
     SEP,
     item('Quit', quit, { key: 'Alt+Q', tip: 'Close open_sol: stops the running study and this window\'s server' }),
   ];

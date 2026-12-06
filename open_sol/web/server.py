@@ -38,7 +38,8 @@ Each extension's routes are listed in its module docstring; Compare runs (saved 
 side, `/?view=compare` alone in a tab): compare_api, GET /api/compare and POST /api/compare/{runs, overview, view,
 export_curves, field}; the canvas field's animation and movie export: animation_api, GET /api/animation/{choices,
 frame_image}, POST /api/animation and /api/animation/movie, GET /static/video.js (page_common.js's recorder as
-window.OSVideo; an exact route, so it wins over the '/static' prefix).
+window.OSVideo; an exact route, so it wins over the '/static' prefix); File > Export layout… (fabrication files of
+the geometry): layout_api, GET /api/layout/info and POST /api/layout/export.
 
 Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imported at start-up and given
 `register(app)`; any failure, a missing module included, stops the start):
@@ -108,7 +109,7 @@ from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'animation_api', 'mesh_api', 'plot_export',
               'settings_api', 'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api',
-              'compare_api')
+              'compare_api', 'layout_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped

@@ -576,7 +576,7 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
-  groups, model tree and its menus, solve
+  groups, model tree and its menus, layout export dialog, solve
   flow teaching (MathML subset and Chromium quirks, diagram contract, reading path, running stages).
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

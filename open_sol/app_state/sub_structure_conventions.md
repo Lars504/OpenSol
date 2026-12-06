@@ -116,6 +116,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`check_run_folder`: never enters an existing folder, `next_free_name`, `folder_name_problem`), the window-copy
   files of Duplicate (`write_window_copy`, `copy_arguments`, `copy_path_problem`) and their texts. Times come from
   the injected clock (`RunStatus(clock=...)`), so tests can drive ETAs.
+- `layout_export` (browser File > Export layout…, web.layout_api): `dialog_fields` is both the dialog the page draws
+  and the answer check (`export_arguments` reads only the fields that apply to the file's ending and layer choice),
+  so a new option is one field entry plus its argument there; format and layer labels are checked against
+  `io.fab_export.FAB_FORMATS` / `model.fab_layout.LAYER_MODES` at import.
 - `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
   http(s) / mailto, a lone '~' stays a tilde.
 - Solve flow teaching (`math_markup`, `flow_diagrams*`, `flow_story`; content rules: model sub file "Solve flow
