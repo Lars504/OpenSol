@@ -9,7 +9,7 @@ from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, image_sign, mirror_faces, unfold_faces
 from ..core.wavelengths import wavelength_label
 from ..model.definition_helpers import is_axisymmetric
-from ..model.field_data import display_data
+from ..model.field_data import display_data, phase_animates, phasor_partner
 from ..model.geometry import domain_map
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
@@ -304,7 +304,7 @@ class ResultsPages:
                                  'those planes need live Results')
             if missing:   # live: the current state is there on any plane
                 stored, note = [], f", the snapshots hold no {' / '.join(missing)} cut"
-        partner, partner_sign = self._phasor_partner(key)
+        partner, partner_sign = phasor_partner(key, self.field_names())   # the canvas animation's rule too
         if len(stored) > 1:
             frames = []
             three_d = self.spec is not None and self.spec.domain.size_z is not None
@@ -343,7 +343,7 @@ class ResultsPages:
             source = ('current state' if self.is_live else 'saved state') + note
         quantity = ViewerQuantity(label=info.label, unit=info.unit, signed=bool(info.signed),
                                   phase=str(info.parity or '').startswith('phase_'))
-        if not quantity.signed or quantity.phase:   # a '_re' / '_im' name on a field the phase cannot animate
+        if not phase_animates(info):   # a '_re' / '_im' name on a field the phase cannot animate
             for frame in frames:
                 for layer in frame.layers:
                     layer.quadrature = None
@@ -534,19 +534,6 @@ class ResultsPages:
                 return None
             out.append(others)
         return out
-
-    def _phasor_partner(self, key):
-        """(partner key, sign) of a phasor field '<physics>.<base>_re' / '_im' whose partner is a field too: the Im
-        part with sign -1, the Re part with +1 (the page animates Re / Im[(re + j im) exp(j wt)], time exp(+j wt));
-        (None, 1.0) for any other field."""
-        physics, _, component = key.partition('.')
-        base, _, part = component.rpartition('_')
-        if not base or part not in ('re', 'im'):
-            return None, 1.0
-        partner = f"{physics}.{base}_{'im' if part == 're' else 're'}"
-        if partner not in self.field_names():
-            return None, 1.0
-        return partner, (-1.0 if part == 're' else 1.0)
 
     def _viewer_volumes(self, key, snapshots=None):
         """ViewerVolumes (reduced to the page's lattice) of the 3D field key for the page's frames: the live state

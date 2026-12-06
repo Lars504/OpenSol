@@ -22,6 +22,8 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   POST /api/results/export_profile {request, path}   Raw profile of a Line profile view request
   POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
   POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
+For the other modules (register): app.read_results_field (scene_api's canvas field), app.read_results_frames /
+results_replay_count / results_session_refusal (animation_api's canvas animation), app.results_bridge (every view).
 """
 import collections
 import copy
@@ -48,7 +50,8 @@ from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colorm
                                        plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
                                        results_sweep_value,
-                                       snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
+                                       snapshot_label, snapshot_moment, snapshot_plane, snapshot_start,
+                                       stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
 from ..app_state.results_plots import EXPORT_ERRORS, compared_file_choices, curve_data_export
 from ..app_state.results_profile import NO_PROFILE, PROFILE_CHOICE_TIP, ProfileRefused, profile_choices, profile_result
@@ -98,6 +101,9 @@ _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=S
 def register(app):
     routes = _ResultsRoutes(app)
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
+    app.read_results_frames = routes.read_shown_frames  # animation_api's replay: the Field tab's Play frames
+    app.results_replay_count = routes.replay_count      # animation_api's choices: (count, timed) without a read
+    app.results_session_refusal = lambda: _session_refusal(_bridge_snapshot(app), routes._state)   # None: readable
     app.results_state = routes._state                  # _bridge_snapshot: whose session the bridge holds
     # THE read of the bridge state for every other module (server /api/state, run_api, flow_api, mesh_api, scene_api):
     # app.results_bridge() -> {results_spec, last_build_summary, last_study_summary, busy}, None-s for a replaced model
@@ -132,6 +138,25 @@ class _Refused(Exception):
 
 
 FieldRefused = _Refused   # public name of the refusal app.read_results_field raises (str(exc) = the message)
+_NO_REPLAY_TEXT = 'A live frame or a DFT map has no snapshots to replay.'
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class ReplayFrames:
+    """app.read_results_frames: the replay of a Field tab query (the frames GET /api/results/frames holds)."""
+    frames: list          # labelled FieldData per snapshot, folded: the held replay's own list (never modify it)
+    unfold: object        # frame -> the frame unfolded as the query asks (the _unfolded rule; identity without unfold)
+    color_range: object   # [min, max] over every frame as unfold gives it (frames_range), None without finite values
+    labels: list          # each frame's moment as the snapshot slider names it (results_field.snapshot_moment)
+    timed: bool           # the snapshots carry no labels: time frames (not modes, sweep points, ...)
+    note: str             # why the frames are not unfolded although asked ('' otherwise)
+
+
+def field_query(body):
+    """The parsed Field tab query (namespace physics, component, plane (axis, position) | None, snapshot, kept,
+    unfold, mesh, live, dft, frequency, intensity) of a body as POST /api/scene/field keeps it; ValueError for a bad
+    one."""
+    return _field_body(body)
 
 
 class _ResultsRoutes:
@@ -322,19 +347,78 @@ class _ResultsRoutes:
             raise _Refused(problem)
         return self._unfolded(bridge, field, query)
 
+    def read_shown_frames(self, body):
+        """app.read_results_frames: ReplayFrames of a Field tab query body (as read_shown_field's) with the frames of
+        the Field tab's Play (_replay_frames: the held replay when it matches, else every frame read and held for the
+        Field tab too). Unfolding stays per frame (`unfold`: no unfolded copy of every frame is kept); the colour range
+        is of the unfolded frames (each unfolded once here, then dropped). Raises FieldRefused when it cannot be read
+        now; ValueError for a bad body. Never call it holding app.doc_lock (worker reads)."""
+        app = self._state._app
+        query = _field_body(body)
+        if query.live is not None or query.dft is not None:
+            raise _Refused(_NO_REPLAY_TEXT)
+        bridge = _bridge_snapshot(app)
+        replay = self._replay_frames(app, bridge, query)
+        frames = replay['frames']
+        times, labels = _snapshot_list(bridge.last_study_summary, query.kept)
+        if len(times) != len(frames):   # labelled_field and the slider index snapshots by the same position
+            raise RuntimeError(f'replay of {len(frames)} frames for {len(times)} snapshots of '
+                               f'{query.physics}.{query.component}')
+        rule = self._unfold_rule(bridge, query.physics) if query.unfold else None
+        note, color_range = '', replay['range']
+        if rule is not None:
+            lows, highs = [], []
+            for frame in frames:   # one unfolded frame at a time: never every unfolded copy at once
+                unfolded, frame_note = rule(frame)
+                note = note or frame_note
+                part = frames_range([unfolded])
+                if part is not None:
+                    lows.append(float(part[0]))
+                    highs.append(float(part[1]))
+            color_range = np.array([min(lows), max(highs)]) if lows else None
+        return ReplayFrames(frames, (lambda frame: frame) if rule is None else (lambda frame: rule(frame)[0]),
+                            color_range,
+                            [snapshot_moment(times, labels, index) for index in range(len(times))],
+                            not any(labels), note)
+
+    def replay_count(self, body):
+        """app.results_replay_count: (count, timed) of the replay read_shown_frames would give for a Field tab query
+        body, without reading a frame (cheap: the summary's snapshot lists); its refusals as FieldRefused."""
+        app = self._state._app
+        query = _field_body(body)
+        if query.live is not None or query.dft is not None:
+            raise _Refused(_NO_REPLAY_TEXT)
+        bridge = _bridge_snapshot(app)
+        self._replay_source(bridge, query)
+        times, labels = _snapshot_list(bridge.last_study_summary, query.kept)
+        return len(times), not any(labels)
+
     def _unfolded(self, bridge, field, query):
         """(field unfolded over the mirror faces when asked, note: why not)."""
         if not query.unfold:
             return field, ''
+        return self._unfold_rule(bridge, field.physics)(field)
+
+    def _unfold_rule(self, bridge, physics):
+        """field -> (field unfolded over the mirror faces of physics, note: why not), the spec and faces resolved once
+        (a replay unfolds every frame by it)."""
         from ..core.mirror import unfold_faces, unfold_field
         spec = bridge.results_spec
         if spec is None:
             with self._state._app.doc_lock:
                 spec = self._state._app.document.spec.copy()
         try:
-            return unfold_field(field, unfold_faces(spec, field.physics)), ''
-        except ValueError as exc:   # a field of unknown parity: shown folded, said so
-            return field, f'Not unfolded: {exc}'
+            faces = unfold_faces(spec, physics)
+        except ValueError as exc:
+            note = f'Not unfolded: {exc}'
+            return lambda field: (field, note)
+
+        def unfold(field):
+            try:
+                return unfold_field(field, faces), ''
+            except ValueError as exc:   # a field of unknown parity: shown folded, said so
+                return field, f'Not unfolded: {exc}'
+        return unfold
 
     def _field_json(self, app, bridge, field, query, color_range=None):
         field, note = self._unfolded(bridge, field, query)
@@ -435,11 +519,9 @@ class _ResultsRoutes:
                 return None
         return replay if query is None or replay['key'] == self._replay_key(query) else None
 
-    def _replay_frames(self, app, bridge, query):
-        """{key, frames (labelled FieldData), range, build, study} of a replay query: the held one, else read."""
-        replay = self._held_replay(bridge, query)
-        if replay is not None:
-            return replay
+    def _replay_source(self, bridge, query):
+        """(kept Snapshots | None: the session's, plane) of a replay query, its refusals raised (no snapshots, the
+        field or vertical cut not stored, no session to read the session's snapshots from); reads nothing."""
         study = bridge.last_study_summary
         kept = kept_snapshots(study, query.kept)
         times = ((study or {}).get('snapshot_times') or []) if kept is None else kept
@@ -451,6 +533,17 @@ class _ResultsRoutes:
         plane = snapshot_plane(study, query.plane, query.physics, 'all', kept is not None)
         if query.plane is not None and plane is None:
             raise _Refused(unstored_cut_message(query.plane[0]))
+        if kept is None:
+            _refuse_session(bridge, self._state)
+        return kept, plane
+
+    def _replay_frames(self, app, bridge, query):
+        """{key, frames (labelled FieldData), range, build, study} of a replay query: the held one, else read."""
+        replay = self._held_replay(bridge, query)
+        if replay is not None:
+            return replay
+        study = bridge.last_study_summary
+        kept, plane = self._replay_source(bridge, query)
         key = f'{query.physics}.{query.component}'
         if kept is not None:
             from ..model.session import nearest_snapshot_cut
@@ -459,7 +552,6 @@ class _ResultsRoutes:
             except (KeyError, IndexError) as exc:
                 raise _Refused(f'Replay failed: {error_message(exc)}') from None
         else:
-            _refuse_session(bridge, self._state)
             frames = app.worker_call(_snapshot_frames, key, plane)
         frames = [labelled_field(frame, study, index, kept) for index, frame in enumerate(frames)]
         replay = {'key': self._replay_key(query), 'frames': frames, 'range': frames_range(frames),
@@ -863,6 +955,15 @@ def _bridge_snapshot(app):
             study = closed[1]   # its session closed: the bridge dropped the summary, the views keep it (gui)
         return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
                                      last_study_summary=study, busy=bool(state.busy))
+
+
+def _snapshot_list(study, kept_index):
+    """(times, labels) of the session's snapshots (kept_index None) or of kept sweep value kept_index's."""
+    kept = kept_snapshots(study, kept_index)
+    if kept is None:
+        return (study or {}).get('snapshot_times') or [], (study or {}).get('snapshot_labels') or []
+    times, labels, _live = kept_snapshot_list(kept)
+    return times, labels
 
 
 def _level_text(bridge, field, spec):
