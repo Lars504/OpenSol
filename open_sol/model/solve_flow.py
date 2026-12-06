@@ -1674,10 +1674,12 @@ def _has_physics_drives(spec):
 
 
 def _has_modal_nonlinearity(spec):
-    """True when a physics has an enabled feature the eigenfrequency study solves after its resonance snapshots
-    (solver_hooks.ModalNonlinearitySolver: definition_helpers.MODAL_NONLINEARITY_FEATURES)."""
+    """True when a physics the study solves (StudySpec.solved_physics) has an enabled feature the eigenfrequency study
+    solves after its resonance snapshots (solver_hooks.ModalNonlinearitySolver:
+    definition_helpers.MODAL_NONLINEARITY_FEATURES; a background solid's features are not run)."""
     return any(feature.enabled and feature.type in MODAL_NONLINEARITY_FEATURES
-               for physics_spec in spec.physics for feature in physics_spec.features)
+               for physics_spec in spec.physics if spec.study.solves(physics_spec.name)
+               for feature in physics_spec.features)
 
 
 def _has_background(spec, registry, study_name):

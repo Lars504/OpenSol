@@ -192,8 +192,13 @@ def _check_unit(_):
 # Galerkin cubic coefficient of the immovable-end Euler-Bernoulli beam, alpha = E A (int phi'^2 dx)^2 / (2 L) with the
 # clamped mode phi = cosh bx - cos bx - s (sinh bx - sin bx), b L = 4.730040744862704, s = (cosh bL - cos bL) / (sinh bL
 # - sin bL), phi(L / 2) = 1 (the stretching is axially quasi-static: that is what the condensation keeps); A = h x
-# thickness (2D) or w h. The beam is point-symmetric, so beta ~ 0. Tolerances: alpha 3e-2 (shear and continuum terms
-# ~ (h / L)^2, P2 with two elements over h), m 2e-2 against rho A int phi^2, the closed-form items 1e-9.
+# thickness (2D) or w h. The beam is point-symmetric, so beta ~ 0. alpha is compared after renormalising the measured
+# mode to the reference's: the solver scales it to a peak nodal |u| of 1, which is not the centre-line midspan
+# deflection (3D: anticlastic curvature lifts the width edges ~0.5 %, and alpha ~ norm^4), so the check uses
+# alpha (m_ref / m)^2, invariant to the mode's scale (m ~ norm^2, alpha ~ norm^4; rotary inertia moves m by
+# ~(h / L)^2 / 10 only). Left: Timoshenko shear and continuum terms of the shape, ~(h / L)^2 x a few (~1 % in 3D at
+# L / h = 20, ~0.3 % in 2D at 40), and P2 with two elements over h. Tolerances: that alpha 3e-2, m 2e-2 against
+# rho A int phi^2 (it carries the normalisation, ~1 % in 3D), the closed-form items 1e-9.
 _BEAM_2D = (4.0 * UM, 0.1 * UM)
 _BEAM_3D = (2.0 * UM, 0.2 * UM, 0.1 * UM)   # L, w (y), h (z): mode 1 bends along z
 _BEAM_THICKNESS = 0.2 * UM
@@ -262,7 +267,7 @@ def _beam_2d_reference():
     return _beam_reference(length, area, _BEAM_THICKNESS * height ** 3 / 12.0)
 
 
-def _beam_2d_spec(features=None, study='eigenfrequency', triangles=True, **settings):
+def _beam_2d_spec(features=None, study=EIGENFREQUENCY_STUDY, triangles=True, **settings):
     """The 2D beam model (+ physics settings); features None = the case's."""
     length, height = _BEAM_2D
     youngs_modulus, poisson_ratio, density = _BEAM_MATERIAL
@@ -279,8 +284,7 @@ def _beam_2d_spec(features=None, study='eigenfrequency', triangles=True, **setti
         meshes=[MeshSpec(name='triangles' if triangles else 'cells', kind=TRIANGLE_MESH if triangles else TENSOR_MESH,
                          mode='uniform', dx=_BEAM_CELL)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=EIGENFREQUENCY_STUDY if study == 'eigenfrequency' else STATIONARY_STUDY,
-                        settings={'n_resonances': 2} if study == 'eigenfrequency' else {}))
+        study=StudySpec(type=study, settings={'n_resonances': 2} if study == EIGENFREQUENCY_STUDY else {}))
 
 
 def _beam_3d_reference():
@@ -301,7 +305,8 @@ def _beam_3d_specs():
 
 
 def _beam_errors(results, reference, units):
-    """(errors, tolerances, details) of one beam run: alpha and m against the Galerkin reference, beta ~ 0, the fit
+    """(errors, tolerances, details) of one beam run: alpha (renormalised by the modal mass to the reference's mode
+    scale) and m against the Galerkin reference, beta ~ 0, the fit
     residual and k check, kappa / critical_amplitude against their closed forms of the table's own k, beta, alpha, the
     units, and the response: backbone, peak F Q / k at f0 (1 + kappa a_p^2), bistable above F_c."""
     from .duffing import backbone_coefficient, backbone_frequencies, critical_amplitude
@@ -311,7 +316,8 @@ def _beam_errors(results, reference, units):
     stiffness, quadratic, cubic = row['modal_stiffness'], row['quadratic_coefficient'], row['cubic_coefficient']
     kappa = backbone_coefficient(stiffness, quadratic, cubic)
     largest = max(abs(row['amplitude_min']), abs(row['amplitude_max']))
-    errors = {'alpha vs Galerkin': abs(cubic / cubic_expected - 1.0),
+    normalisation = row['modal_mass'] / mass_expected   # (measured peak scale / centre-line scale)^-2
+    errors = {'alpha (m_ref / m)^2 vs Galerkin': abs(cubic / normalisation ** 2 / cubic_expected - 1.0),
               'modal mass vs rho A int phi^2': abs(row['modal_mass'] / mass_expected - 1.0),
               'beta share': abs(quadratic) / (abs(cubic) * largest),
               'fit residual': row['fit_residual'],
@@ -320,7 +326,7 @@ def _beam_errors(results, reference, units):
               'critical amplitude': abs(row['critical_amplitude'] / critical_amplitude(kappa, _QUALITY) - 1.0),
               'hardening': 0.0 if row['nonlinearity'] == 'hardening' and row['resonance_number'] == 1 else math.inf,
               'units': 0.0 if list(table['units'][2:6]) == units else math.inf}
-    tolerances = {'alpha vs Galerkin': _ALPHA_TOLERANCE, 'modal mass vs rho A int phi^2': _MASS_TOLERANCE,
+    tolerances = {'alpha (m_ref / m)^2 vs Galerkin': _ALPHA_TOLERANCE, 'modal mass vs rho A int phi^2': _MASS_TOLERANCE,
                   'beta share': _QUADRATIC_SHARE_TOLERANCE, 'fit residual': _RESIDUAL_TOLERANCE,
                   'k check': _LINEAR_STIFFNESS_TOLERANCE, 'kappa closed form': _EXACT_TOLERANCE,
                   'critical amplitude': _EXACT_TOLERANCE, 'hardening': 1.0, 'units': 1.0}
@@ -338,7 +344,8 @@ def _beam_errors(results, reference, units):
         'bistable above F_c': 0.0 if response['bistable'] and drive > response['critical_drive_force'] else math.inf})
     tolerances.update({'peak F Q / k': _EXACT_TOLERANCE, 'peak frequency': _EXACT_TOLERANCE,
                        'backbone': _EXACT_TOLERANCE, 'bistable above F_c': 1.0})
-    details = {'row': row, 'alpha_expected': cubic_expected, 'mass_expected': mass_expected, 'kappa': kappa,
+    details = {'row': row, 'alpha_expected': cubic_expected, 'mass_expected': mass_expected,
+               'alpha_raw_ratio': cubic / cubic_expected, 'mass_ratio': normalisation, 'kappa': kappa,
                'peak_amplitude': peak, 'drive_force': drive}
     return errors, tolerances, details
 
@@ -379,7 +386,7 @@ def _check_refusals(_):
         'drive without Q': (_beam_2d_spec(features=supports + [
             coefficients(), FeatureSpec('response', 'duffing_response', [], {'drive_force': 1.0})]), 'error',
             'drive_force needs the quality_factor'),
-        'stationary study': (_beam_2d_spec(study='stationary'), 'warning', 'is solved only by an eigenfrequency'),
+        'stationary study': (_beam_2d_spec(study=STATIONARY_STUDY), 'warning', 'is solved only by an eigenfrequency'),
     }
     errors, tolerances, found = {}, {}, {}
     for name, (spec, level, text) in checks.items():
@@ -413,9 +420,11 @@ DUFFING_CASES = (
         description=('A stress-free clamped-clamped beam (L 4 um, h 100 nm, plane stress, thickness 200 nm, E 250 GPa, '
                      'nu 0.23, rho 3100; Fixed end faces; P2 triangles of 50 nm, CPU), eigenfrequency study with '
                      'geometric_nonlinearity and duffing_coefficients of mode 1 (Q 1e4) plus a duffing_response at '
-                     f'{_DRIVE_OVER_CRITICAL:g} x the critical drive: the fitted alpha against the single-mode '
-                     'Galerkin E A (int phi\'^2)^2 / (2 L) of the clamped Euler-Bernoulli mode (A = h x thickness) '
-                     f'within {_ALPHA_TOLERANCE:g}, the modal mass against rho A int phi^2 within '
+                     f'{_DRIVE_OVER_CRITICAL:g} x the critical drive: the fitted alpha, renormalised to the reference '
+                     'mode scale by (m_ref / m)^2 (the solver scales the mode to a peak nodal |u| of 1), against the '
+                     'single-mode Galerkin E A (int phi\'^2)^2 / (2 L) of the clamped Euler-Bernoulli mode (A = h x '
+                     f'thickness; shear and continuum terms leave ~0.3 %) within {_ALPHA_TOLERANCE:g}, the modal mass '
+                     f'against rho A int phi^2 within '
                      f'{_MASS_TOLERANCE:g}, |beta| / (alpha q_max) within {_QUADRATIC_SHARE_TOLERANCE:g} (point '
                      f'symmetry), fit residual within {_RESIDUAL_TOLERANCE:g}, k_lin / k - 1 within '
                      f'{_LINEAR_STIFFNESS_TOLERANCE:g}, the thickness-scaled units, kappa and critical_amplitude '
@@ -442,9 +451,11 @@ DUFFING_3D_CASES = (
         description=('A stress-free clamped-clamped beam (L 2 um, 200 x 100 nm, E 250 GPa, nu 0.23, rho 3100; Fixed '
                      'end faces; builtin P2 tetrahedra of 50 nm, CPU), eigenfrequency study with geometric_nonlinearity '
                      'and duffing_coefficients of mode 1 (bending across the 100 nm, Q 1e4) plus a duffing_response '
-                     f'at {_DRIVE_OVER_CRITICAL:g} x the critical drive: alpha against the single-mode Galerkin E A '
-                     f"(int phi'^2)^2 / (2 L) (A = w h) within {_ALPHA_TOLERANCE:g}, the modal mass within "
-                     f'{_MASS_TOLERANCE:g}, and the items of solid_fem_duffing_beam. measured = error in tolerance '
-                     'units, tolerance 1.'),
+                     f'at {_DRIVE_OVER_CRITICAL:g} x the critical drive: alpha renormalised by (m_ref / m)^2 against '
+                     f"the single-mode Galerkin E A (int phi'^2)^2 / (2 L) (A = w h) within {_ALPHA_TOLERANCE:g} (the "
+                     'renormalisation removes the anticlastic lift of the peak node, ~0.5 % in scale, ~2 % in alpha; '
+                     'Timoshenko shear and continuum terms leave ~1 % at L / h = 20), the modal mass within '
+                     f'{_MASS_TOLERANCE:g} (it carries that scale), and the items of solid_fem_duffing_beam. '
+                     'measured = error in tolerance units, tolerance 1.'),
         specs=_beam_3d_specs, check=_check_beam_3d, heavy=True),
 )

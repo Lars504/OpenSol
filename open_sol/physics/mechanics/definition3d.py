@@ -1326,9 +1326,10 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
                                                 stress_stiffening=False), mesh, context)
-        # + the duffing_coefficients ramps (eigenfrequency), each solve a ramp of load_steps like the static state
-        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales,
-                                                1.0 + duffing_static_solves(context), 'exact', False)))
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        solves = 1.0 + duffing_static_solves(context, settings_values.get('load_steps'))
+        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, solves, 'exact',
+                                                False)))
     if context.study.type in MODAL_STUDIES:
         eigenpairs = (int(context.count('eigenpairs', 1) or 1) + EXTRA_EIGENVALUES
                       + _estimated_rigid_motions(settings_values, context))
@@ -2215,7 +2216,10 @@ _FEATURES = (
                             + SYMMETRY_HELP.format(
                                 own_results=', squeeze-film gas_damping / gas_stiffness (gamma_gas and q_gas are '
                                             'ratios: unfolded) and the mode_shapes surface (the plane face '
-                                            'included)',
+                                            'included), the duffing_coefficients table (modal_mass, '
+                                            'modal_stiffness, the quadratic / cubic coefficients and samples; x 2 per '
+                                            'plane unfolded, kappa and critical_amplitude are unfolded) and the '
+                                            'duffing_response drive_force',
                                 own_errors=', an optomechanical_coupling (its rings about the optical axis need the '
                                            'whole body), a squeeze film whose gap side is the plane; at run time a '
                                            'squeeze film whose rim on the plane is vented (vents must seal that '

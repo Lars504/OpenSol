@@ -7,9 +7,10 @@ from dataclasses import replace
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (conducting_fraction, eigen_search, enabled_feature_entities, evaluates_to,
-                                         material_follows_state, merged_materials, mirror_feature_issues,
-                                         optional_material_param, reports_model_checks)
+from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
+                                         enabled_feature_entities, evaluates_to, material_follows_state,
+                                         merged_materials, mirror_feature_issues, optional_material_param,
+                                         reports_model_checks)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY,
@@ -1059,20 +1060,21 @@ def thermoelastic_damping_feature(grids, where_text):
 
 
 # ---- duffing_coefficients / duffing_response features (both FEM types; physics/mechanics/duffing.py) ----
-DUFFING_FEATURE = 'duffing_coefficients'
+DUFFING_FEATURE = MODAL_NONLINEARITY_FEATURES[0]   # 'duffing_coefficients' (the solve flow lists its step by it)
 DUFFING_RESPONSE_FEATURE = 'duffing_response'
 DUFFING_PARAMS = (
     Param('mode_numbers', 'float_list', [1.0], label='Modes', unit='1', min=1.0, max=1000.0,
           help='Resonance numbers whose Duffing model is fitted: distinct integers >= 1, the 1-based rows of the '
                'eigenfrequency solve (resonance_table: nearest the target first, frequency order for search targets / '
-               'band), each at most the resonances the study keeps. Each mode costs about 2 n_amplitudes + 6 '
-               'nonlinear static solves.',
+               'band), each at most the resonances the study keeps. Each mode costs about 2 n_amplitudes + 8 '
+               'nonlinear static solves of one load step each.',
           tip='Which vibration modes to analyse, by their number in the resonance list (1 = the first one found).'),
     Param('nonlinear_ratio', 'float', 0.1, label='Nonlinear force share', unit='1', min=0.0, min_exclusive=True,
           max=0.3,
           help='How far each mode is pushed: the largest modal force f_max is searched (from a deflection of about 0.1 '
-               'x the smallest side of the solid, warm-started solves) until the nonlinear share |f - k q| / (k q) at '
-               'f_max lies within 0.7 - 1.4 x this value; the ramps then sample +-f_max. Larger: coefficients of '
+               'x the smallest side of the solid, solves of +f and -f from the static state) until the larger nonlinear '
+               'share |f - k q| / (k q) of the two lies within 0.7 - 1.4 x this value; the ramps then sample '
+               '+-f_max. Larger: coefficients of '
                'larger amplitudes (the higher-order terms reach alpha more, more Newton iterations); smaller: closer to '
                'the small-amplitude limit, but the nonlinear force is a smaller difference (Newton tolerance noise '
                'about nonlinear_tolerance / nonlinear_ratio). 0.05 - 0.2 typical; at most 0.3 (a softening mode has a '
@@ -1081,8 +1083,9 @@ DUFFING_PARAMS = (
           tip='How far the mode is pushed into the nonlinear range while measuring: the share of the restoring force '
               'that is nonlinear at the largest amplitude.\n\n0.1 is a good default.'),
     Param('n_amplitudes', 'int', 6, label='Amplitudes per sign', min=3, max=50,
-          help='Static solves per sign of the modal force (f_max j / n, j = 1..n, each warm-started from the previous): '
-               '2 n samples of the least-squares fit of beta, alpha and two nuisance terms (q^4, q^5 in f).',
+          help='Static solves per sign of the modal force (f_max j / n, j = 1..n, each one Newton load step '
+               'warm-started from the previous; load_steps is not used: raise n_amplitudes when a ramp step does not '
+               'converge): 2 n samples of the least-squares fit of beta, alpha and two nuisance terms (q^4, q^5 in f).',
           tip='Number of amplitudes measured in each direction; more makes the fit more robust and costs one '
               'nonlinear static solve each.'),
     Param('quality_factor', 'float', None, label='Quality factor', unit='1', min=0.0, min_exclusive=True,
@@ -1106,7 +1109,9 @@ _DUFFING_RESPONSE_PARAMS = (
           min_exclusive=True, optional=True,
           help="Modal drive amplitude F of m q'' + (m omega0 / Q) q' + k q + beta q^2 + alpha q^3 = F cos(Omega t): F "
                'is the work of the physical force amplitude against the mode shape (peak nodal |u| = 1; a point force '
-               "P at the mode's peak node, along it: F = P), in the table's force_unit (planar 2D: N per m of depth, N "
+               "P at the mode's peak node, along it: F = P; with mirror planes F is that of the drawn part, like m and "
+               'k: the unfolded body\'s F / 2 per plane), in the table\'s force_unit (planar 2D: '
+               'N per m of depth, N '
                'with thickness set; axisymmetric and 3D: N). Empty: the backbone alone. Needs the quality_factor of '
                'the coefficients feature. The peak amplitude is F Q / k; above critical_drive_force = k a_c / Q the '
                'response has three branches. Refused at read when |kappa| (F Q / k)^2 > 0.5 (outside the one-mode '
@@ -1221,20 +1226,23 @@ def _validate_duffing_response(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _duffing_memory(values, n_selected_cells, mesh):
-    """Host vectors of one mode at a time (heuristic, P2 count): the mode, M mode, the modal load, the static state
-    and its warm-start copies, the solved state and the ramp's work vectors. The Newton tangent and its factor are the
-    physics' 'static state' items, reused after the eigen pencil is released (one factor at a time)."""
+def _duffing_memory(values, n_selected_cells, mesh, context):
+    """Host vectors of one mode at a time (heuristic, the solid's own dof count: P1 nodes, P2 nodes + edges): the
+    mode, M mode, the modal load, the static state and its warm-start copies, the solved state and the ramp's work
+    vectors. The Newton tangent and its factor are the physics' 'static state' items, reused after the eigen pencil is
+    released (one factor at a time)."""
     components = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-    unknowns = components * (int(mesh.n_nodes) + int(mesh.n_edges))
+    edges = int(mesh.n_edges) if element_order(_solid_settings(context, context.physics_spec)) == 2 else 0
+    unknowns = components * (int(mesh.n_nodes) + edges)
     return MemoryEstimate.from_items(host_items=(
         ('duffing_coefficients mode vectors (mode, M mode, load, static and solved states, warm-start copies)',
          8 * 10 * unknowns),))
 
 
-def duffing_static_solves(context) -> float:
-    """Nonlinear static solves of the solid's enabled duffing_coefficients features in an eigenfrequency study (a
-    guess: duffing.solves_per_mode per listed mode; 0 elsewhere), for the Newton time recipes of both estimators."""
+def duffing_static_solves(context, load_steps) -> float:
+    """The solid's enabled duffing_coefficients features in an eigenfrequency study as static solves of load_steps
+    increments (the unit of the Newton time recipes of both estimators): each Duffing solve is one load step, so
+    duffing.solves_per_mode per listed mode / load_steps (a guess; 0 elsewhere)."""
     from .duffing import solves_per_mode
     context = background_context(context, context.physics_spec)
     if context.spec.study.type != EIGENFREQUENCY_STUDY:
@@ -1248,7 +1256,7 @@ def duffing_static_solves(context) -> float:
         except (KeyError, ValueError, TypeError):   # reported by validate
             continue
         total += len(values['mode_numbers'] or ()) * solves_per_mode(values['n_amplitudes'])
-    return float(total)
+    return total / max(int(load_steps or 1), 1)
 
 
 def duffing_features(grids, where_text) -> tuple:
@@ -1265,7 +1273,8 @@ def duffing_features(grids, where_text) -> tuple:
             f'Sound Vib. 2008), {where_text}; eigenfrequency study with geometric_nonlinearity, after its resonances. '
             'Each mode phi (of the tangent K_T about the nonlinear static state u0 of every load; peak nodal |u| = 1 m, '
             'largest component positive) is pushed by static modal forces f, the dead load f M phi / m on the free '
-            'dofs added to every static load (warm-started Newton solves of both signs): q = phi^T M (u - u0) / m with '
+            'dofs added to every static load (warm-started Newton solves of both signs, one load step each): q = phi^T '
+            'M (u - u0) / m with '
             'm = phi^T M phi, and f(q) = k q + beta q^2 + alpha q^3 + c3 q^4 + c4 q^5 is fitted by least squares with '
             'k = omega0^2 m pinned (exact for the linear part; checked by a pair of small loads, '
             'linear_stiffness_error = k_lin / k - 1). The other modes follow statically (the stretching of a beam or '
@@ -1279,10 +1288,13 @@ def duffing_features(grids, where_text) -> tuple:
             'validity range of the fit). Extras sample_amplitudes / sample_forces per row, force_unit, '
             'nonlinear_ratio, quality_factor, selected_resonance. Not with complex modes (mechanical_loss_factor, '
             'elastic PML, Bloch cells) or without a nonlinear static state (free body, azimuthal_order >= 1). About 2 '
-            'n_amplitudes + 6 nonlinear static solves per mode. kappa versus a parameter: a derived value with source '
-            "'<physics>.<this feature>', expression backbone_coefficient, operation at, at = 0 (the first listed "
-            'mode).'),
+            'n_amplitudes + 8 nonlinear static solves per mode. With mirror planes (feature symmetry) the mode, m, k, '
+            'beta, alpha and the forces are those of the drawn part (x 2 per plane for the unfolded body); kappa and '
+            'critical_amplitude are those of the unfolded structure. kappa versus a parameter: a derived value with '
+            "source '<physics>.<this feature>', expression backbone_coefficient, operation at, at = 0 (the first "
+            'listed mode).'),
         apply=_apply_duffing, result=_duffing_result, validate=_validate_duffing, memory_estimate=_duffing_memory,
+        memory_estimate_context=True,
         grids=grids)
     response = FeatureType(
         DUFFING_RESPONSE_FEATURE, 'Nonlinear mode response (Duffing)', 'monitor', None,

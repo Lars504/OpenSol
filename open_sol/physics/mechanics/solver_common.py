@@ -16,7 +16,7 @@ from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
-from .nonlinear_start import solve_from_start
+from .nonlinear_start import LAST_START, solve_from_start
 from .tangent_update import newton_proposer
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
@@ -473,7 +473,7 @@ class FEMSolidCommon(HostInputCache):
         return self._harmonic_pair(shear, bulk, eta, frequency)
 
     # --- geometric nonlinearity (total-Lagrangian Newton, both kinds) ----------
-    def _nonlinear_state(self, with_loads=True, extra_load=None):
+    def _nonlinear_state(self, with_loads=True, extra_load=None, load_steps=None, cold_fallback=True):
         """(displacement (n_dofs, c), residual f_int - f_ext (c n_dofs,)) of the geometrically nonlinear static state
         over the Newton unknowns (_newton_layout; triangles: the solid map, tetrahedra: the full map): Newton on
         f_int(u) = int (B + B_NL)^T S dV = f_ext (S = C E(u) + sigma0 - beta dT) over load_steps increments of the dead
@@ -483,7 +483,8 @@ class FEMSolidCommon(HostInputCache):
         (_newton_assembler; tangent_update: a factorisation per iteration, or kept while the residual falls fast;
         newton_proposer). Start
         (nonlinear_start): a sweep seed or the last converged state of this assembly, ramped from its load and held
-        values (the cold ramp from u = 0 when it fails), else u = 0."""
+        values (the cold ramp from u = 0 when it fails; cold_fallback False: none, the record unconverged), else u = 0.
+        load_steps None: the setting (duffing_coefficients passes 1: its increments are already small)."""
         system = self.system
         held, active = self._newton_layout()
         n_vector = held.size
@@ -506,9 +507,11 @@ class FEMSolidCommon(HostInputCache):
         propose_for = newton_proposer(policy, assembler, system, fixed_stress, held.reshape(-1), system.free, scale,
                                       floor, latest)
         self._take_full_seed()
-        state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton,
-                                                         self.load_steps, propose_for, scale, external, target,
-                                                         on_cold_ramp=policy.reset, active=active)
+        steps = self.load_steps if load_steps is None else int(load_steps)
+        state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton, steps,
+                                                         propose_for, scale, external, target,
+                                                         on_cold_ramp=policy.reset, active=active,
+                                                         cold_fallback=cold_fallback)
         policy.reset()            # release the held tangent values
         if latest and np.array_equal(latest['state'], state):
             force = latest['force']
@@ -575,16 +578,26 @@ class FEMSolidCommon(HostInputCache):
                     load_shape = np.where(free, weighted / modal_mass, 0.0)   # load of a unit modal force
                     stiffness = float(resonance.omega) ** 2 * modal_mass
 
-                    def solve(force, weighted=weighted, modal_mass=modal_mass, load_shape=load_shape, number=number):
+                    def solve(force, weighted=weighted, modal_mass=modal_mass, load_shape=load_shape):
+                        # one load step from the warm start (the increments are already small), no cold ramp (it
+                        # may land on another equilibrium branch): a failed or raising solve is a failed sample (the
+                        # search retries smaller, a ramp raises with the advice), its unconverged count taken back
                         unconverged = newton.n_unconverged
-                        state, _ = self._nonlinear_state(with_loads=True, extra_load=force * load_shape)
+                        try:
+                            state, _ = self._nonlinear_state(with_loads=True, extra_load=force * load_shape,
+                                                             load_steps=1, cold_fallback=False)
+                            converged, warning, _, origin = self._nonlinear_record
+                        except (ArithmeticError, RuntimeError) as error:   # non-finite update, singular factor
+                            state, converged, warning, origin = None, False, f'{type(error).__name__}: {error}', ''
                         done[0] += 1
                         if progress is not None:
                             progress(min(done[0], total), max(total, done[0]))
-                        converged, warning = self._nonlinear_record[:2]
-                        if not converged:   # the search retries smaller, a ramp raises: no unconverged count
+                        if not converged:
                             newton.n_unconverged = unconverged
                             return None, warning
+                        if origin != LAST_START:   # restart() always leaves a warm start: a cold start is a bug
+                            raise RuntimeError(f'{label}: a duffing_coefficients solve started from {origin!r}, not '
+                                               'the warm start')
                         return float(weighted @ (state.reshape(-1) - static_state)) / modal_mass, ''
 
                     samples = sample_mode(solve, restart, stiffness, start_amplitude, runtime.nonlinear_ratio,

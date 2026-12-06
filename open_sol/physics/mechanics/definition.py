@@ -2032,8 +2032,9 @@ def _fem_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once; its tangent replaces K + K_sigma), then the linear recipe
         linear = _fem_time_estimate(dict(settings_values, geometric_nonlinearity=False, stress_stiffening=False), mesh,
                                     context)
-        # + the duffing_coefficients ramps (eigenfrequency), each solve a ramp of load_steps like the static state
-        return te.combine((linear, newton(1.0 + duffing_static_solves(context), 'exact', False)))
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        load_steps = settings_values.get('load_steps')
+        return te.combine((linear, newton(1.0 + duffing_static_solves(context, load_steps), 'exact', False)))
     prestress = partial(_fem_prestress_time, settings_values, context, unknowns, entries, assembly_ops, io_ops)
     if study in MODAL_STUDIES:   # optomechanics: the same solve_eigenfrequencies (its overlap tables not estimated)
         n_resonances = modal_resonance_count(context)
@@ -2319,7 +2320,10 @@ _FEATURES = (
                             'of guided modes and U_phi of an azimuthal order free), the mirror image of a body '
                             'deforming symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
-                                own_results='; inputs are those of the drawn part too (thickness, the generalized '
+                                own_results=', the duffing_coefficients table (modal_mass, modal_stiffness, the '
+                                            'quadratic / cubic coefficients and samples; x 2 per plane unfolded, '
+                                            'kappa and critical_amplitude are unfolded) and the duffing_response '
+                                            'drive_force; inputs are those of the drawn part too (thickness, the generalized '
                                             'plane strain axial_force and bending moments). Optomechanics: m_eff '
                                             '(and so g0) of the unfolded body, x 2 per mirror plane (planar optics '
                                             'mirror the face themselves; em_fdfd_bor optics need a pec / pmc wall '

@@ -29,13 +29,13 @@ from dataclasses import dataclass
 import numpy as np
 
 START_FRACTION = 0.1        # first trial amplitude / the smallest side of the solid's bounding box
-SEARCH_STEPS = 12           # amplitude search solves before giving up
+SEARCH_STEPS = 12           # amplitude search steps (a +f and a -f solve each) before giving up
 ACCEPTED_SHARE = (0.7, 1.4)  # accepted nonlinear force share at the largest amplitude / nonlinear_ratio
 SCALE_LIMITS = (0.25, 4.0)  # amplitude change per search step
 SHARE_FLOOR = 1e-12         # shares below this are taken as numerical noise (the scale limit then rules)
 FORCE_FACTOR_FLOOR = 0.5    # a softening search never aims below k q x this
 LINEAR_FRACTION = 1e-3      # the symmetric pair of loads that checks k, relative to the largest load
-SEARCH_SOLVES_GUESS = 4     # amplitude search solves per mode (time estimate; the search stops when accepted)
+SEARCH_SOLVES_GUESS = 6     # amplitude search solves per mode (time estimate: ~3 steps of +-f; stops when accepted)
 RESPONSE_WINDOW = 6.0       # the response spans the peak and the linear resonance +- this many gamma
 MAX_BACKBONE_SHIFT = 0.5    # |kappa| a^2 above this is outside the one-mode model (frequency shift of 50 %)
 BACKBONE_POINTS = 201
@@ -184,11 +184,11 @@ def fit_mode(number, frequency, mass, stiffness, samples, depth=1.0) -> ModalFit
 # ---- sampling ----
 def sample_mode(solve, restart, stiffness, start_amplitude, nonlinear_ratio, n_amplitudes, label) -> tuple:
     """(amplitudes (2n,), modal forces (2n,), k_lin) of one mode from static solves: solve(f) -> (q, '') or (None,
-    warning) for a modal force f (unconverged: None), restart() puts the warm start back to the static state u0.
-    The search (from u0, warm-started along its forces) finds the force whose nonlinear share |f - k q| / (k |q|)
-    lies in ACCEPTED_SHARE x nonlinear_ratio; then the symmetric pair at +-LINEAR_FRACTION of it (k_lin) and the
-    ramps 0 -> +-that force in n_amplitudes equal steps (each warm-started from the last). ValueError when the search
-    finds no such force or a ramp solve does not converge."""
+    warning) for a modal force f (unconverged or failed: None; one load step from the warm start), restart() puts the
+    warm start back to the static state u0. The search (each solve from u0) finds the force whose larger nonlinear
+    share of +-f, |f - k q| / (k |q|), lies in ACCEPTED_SHARE x nonlinear_ratio; then the symmetric pair at
+    +-LINEAR_FRACTION of it (k_lin) and the ramps 0 -> +-that force in n_amplitudes equal steps (each warm-started
+    from the last). ValueError when the search finds no such force or a ramp solve does not converge."""
     if not 0.0 < nonlinear_ratio < 1.0:
         raise ValueError(f'{label}: nonlinear_ratio must be in (0, 1), got {nonlinear_ratio!r}')
     if int(n_amplitudes) < 3:
@@ -221,37 +221,47 @@ def _required(solve, force, label, what):
     amplitude, warning = solve(force)
     if amplitude is None:
         raise ValueError(f'{label}: the static solve at modal force {force:.6g} ({what}) did not converge ({warning}); '
-                         'lower nonlinear_ratio or raise load_steps')
+                         'lower nonlinear_ratio or raise n_amplitudes (smaller load increments)')
     return amplitude
 
 
 def _searched_force(solve, restart, stiffness, start_amplitude, nonlinear_ratio, label) -> float:
-    """The positive modal force whose solve has a nonlinear share in ACCEPTED_SHARE x nonlinear_ratio (cubic
-    extrapolation of the share, steps limited to SCALE_LIMITS; an unconverged solve restarts 4x smaller)."""
+    """The positive modal force f whose larger nonlinear share of the solves at +f and -f lies in ACCEPTED_SHARE x
+    nonlinear_ratio (a quadratic beta mode reaches its limit point on one side only; cubic extrapolation of the +f
+    share, steps limited to SCALE_LIMITS; an unconverged or failed solve restarts 4x smaller)."""
     low, high = (bound * nonlinear_ratio for bound in ACCEPTED_SHARE)
-    amplitude, guess = float(start_amplitude), 0.0   # target q and the expected signed share there
+    amplitude, guess = float(start_amplitude), 0.0   # target q and the expected signed +f share there
     history = []
     for _ in range(SEARCH_STEPS):
         force = stiffness * amplitude * max(1.0 + guess, FORCE_FACTOR_FLOOR)
-        measured, warning = solve(force)
-        if measured is None:
+        shares, failed = [], ''
+        for sign in (1.0, -1.0):
             restart()
-            history.append(f'f {force:.4g}: not converged')
+            measured, warning = solve(sign * force)
+            if measured is None:
+                failed = f'f {sign * force:.4g}: not converged ({warning})'
+                break
+            if not sign * measured > 0.0:
+                raise ValueError(f'{label}: the modal force {sign * force:.6g} moved the mode by q = {measured:.6g} m '
+                                 '(not along it): the static state may be unstable or the force beyond a limit '
+                                 'point; lower nonlinear_ratio')
+            shares.append((measured, (sign * force - stiffness * measured) / (stiffness * measured)))   # > 0 hardening
+        if failed:
+            history.append(failed)
             amplitude, guess = amplitude * SCALE_LIMITS[0], guess * SCALE_LIMITS[0] ** 2
             continue
-        if not measured > 0.0:
-            raise ValueError(f'{label}: the modal force {force:.6g} moved the mode by q = {measured:.6g} m (not along '
-                             'it): the static state may be unstable or the force beyond a limit point; lower '
-                             'nonlinear_ratio')
-        share = (force - stiffness * measured) / (stiffness * measured)   # > 0 hardening
-        history.append(f'q {measured:.4g} m: share {share:.3g}')
-        if low <= abs(share) <= high:
+        (measured, share), (_, share_negative) = shares
+        larger = max(abs(share), abs(share_negative))
+        history.append(f'q {measured:.4g} m: shares +f {share:.3g}, -f {share_negative:.3g}')
+        if low <= larger <= high:
+            restart()
             return force
-        scale = min(max(math.sqrt(nonlinear_ratio / max(abs(share), SHARE_FLOOR)), SCALE_LIMITS[0]), SCALE_LIMITS[1])
+        scale = min(max(math.sqrt(nonlinear_ratio / max(larger, SHARE_FLOOR)), SCALE_LIMITS[0]), SCALE_LIMITS[1])
         amplitude, guess = measured * scale, share * scale ** 2
-    raise ValueError(f'{label}: no modal force in {SEARCH_STEPS} static solves gave a nonlinear share |f - k q| / (k q) '
+    restart()
+    raise ValueError(f'{label}: no modal force in {SEARCH_STEPS} search steps gave a nonlinear share |f - k q| / (k q) '
                      f"near nonlinear_ratio {nonlinear_ratio:g} ({'; '.join(history)}): the mode may be (nearly) linear "
-                     'over the amplitudes reached, or its Newton solves fail; change nonlinear_ratio or load_steps')
+                     'over the amplitudes reached, or its Newton solves fail; change nonlinear_ratio')
 
 
 # ---- driven one-mode response ----
