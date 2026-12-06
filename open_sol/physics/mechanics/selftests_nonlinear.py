@@ -174,17 +174,6 @@ def _string_alpha(no_slip):
     return (1.5 if no_slip else 1.0) * _SILICON_NITRIDE[0] * height * math.pi ** 4 / (8.0 * length ** 3)
 
 
-def pinned_duffing_fit(linear_point, points):
-    """(k, alpha) from (amplitude, force) samples: k = F / a of the linear-load point, alpha of the least-squares fit
-    F / a - k = alpha a^2 + c a^4 over the other points."""
-    stiffness = linear_point[1] / linear_point[0]
-    a = np.array([point[0] for point in points])
-    forces = np.array([point[1] for point in points])
-    design = np.stack([a ** 2, a ** 4], axis=1)
-    coefficients = np.linalg.lstsq(design, forces / a - stiffness, rcond=None)[0]
-    return float(stiffness), float(coefficients[0])
-
-
 def _string_physics(**settings):
     """SolidMechanicsFEMPhysics (P2 plane stress, cpu, geometric nonlinearity, + settings) on the structured strip, Si3N4
     with initial_stress_xx (float32, as a build writes it), end faces loaded by the balancing tractions (no hold yet)."""
@@ -235,6 +224,7 @@ def _string_run(no_slip):
     """(k, alpha, points) of one string variant (points[0]: the linear-load sample)."""
     from ...fem.assembly import assemble_load
     from ...fem.dofs import lagrange_dofs
+    from .duffing import pinned_duffing_fit
     length, height = _STRING
     physics = _held_string_physics(no_slip)
     stiffness = _string_stiffness()

@@ -55,7 +55,7 @@ from ..core.constants import TENSOR_MESH
 from ..core.memory_estimate import SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import CHECK_MESHING_STAGE
-from .definition_helpers import PHYSICS_DRIVE_FEATURES
+from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MESH_PARAMS,
                      MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
                      THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend,
@@ -1585,6 +1585,13 @@ _PHYSICS_DRIVES = ('Optical drives', 'drives built from the solved optics, one p
                    'of the drives are listed at the solid physics, the scan solves at the optics.', [], ())
 
 
+_MODAL_NONLINEARITY = ('Nonlinear mode coefficients', 'static solves along each listed mode',
+                       'After the resonance snapshots, each listed mode of a solid with Duffing coefficients is pushed '
+                       'by static forces of its own shape (about 10 to 20 nonlinear static solves per mode, each a few '
+                       'Newton iterations) and a Duffing model is fitted to the force against the amplitude; the shown '
+                       'resonance and the snapshots stay as they are.', [], ())
+
+
 def _study_steps(spec, study_type, counts, run_time, registry):
     """[(title, subtitle, explanation, facts, job classes run there)] of the study run (the study module's own
     order)."""
@@ -1624,13 +1631,14 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                                                 "('mode k: n_eff = ...').", [], _SOLVED_JOBS)]
     if name == EIGENFREQUENCY_STUDY:
         pairs = values.get('eigenpairs')
+        nonlinear = [_MODAL_NONLINEARITY] if _has_modal_nonlinearity(spec) else []
         return background + [
             ('Eigen solve', f'{pairs} resonances' if pairs else '',
              'An optional prestress solve, then the search for the requested resonances (a number of them, near a '
              'target or in a band): the eigenvalue solver prepares the system once around the target frequency, '
              'then iterates until the resonances converge.', [], _SOLVED_JOBS),
             ('Resonance snapshots', '', "One snapshot per resonance ('resonance k: lambda = ..., Q = ...'); "
-                                        'resonance 1 stays loaded.', [], ())]
+                                        'resonance 1 stays loaded.', [], ())] + nonlinear
     if name == FREQUENCY_RESPONSE_STUDY:
         points = values.get('harmonic_points')
         drives = [_PHYSICS_DRIVES] if _has_physics_drives(spec) else []
@@ -1662,6 +1670,13 @@ def _has_physics_drives(spec):
     """True when a physics has an enabled feature whose drive the frequency_response study binds after its background
     stage (solver_hooks.PhysicsDriveSolver: definition_helpers.PHYSICS_DRIVE_FEATURES)."""
     return any(feature.enabled and feature.type in PHYSICS_DRIVE_FEATURES
+               for physics_spec in spec.physics for feature in physics_spec.features)
+
+
+def _has_modal_nonlinearity(spec):
+    """True when a physics has an enabled feature the eigenfrequency study solves after its resonance snapshots
+    (solver_hooks.ModalNonlinearitySolver: definition_helpers.MODAL_NONLINEARITY_FEATURES)."""
+    return any(feature.enabled and feature.type in MODAL_NONLINEARITY_FEATURES
                for physics_spec in spec.physics for feature in physics_spec.features)
 
 

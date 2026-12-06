@@ -49,7 +49,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES,
                                 STRESS_STIFFENING_PARAM, SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
-                                apply_temperature_change, background_context, displacement_param, eigen_search_issues,
+                                apply_temperature_change, background_context, displacement_param,
+                                duffing_features, duffing_static_solves, eigen_search_issues,
                                 electrode_result, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
@@ -2031,7 +2032,8 @@ def _fem_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once; its tangent replaces K + K_sigma), then the linear recipe
         linear = _fem_time_estimate(dict(settings_values, geometric_nonlinearity=False, stress_stiffening=False), mesh,
                                     context)
-        return te.combine((linear, newton(1.0, 'exact', False)))
+        # + the duffing_coefficients ramps (eigenfrequency), each solve a ramp of load_steps like the static state
+        return te.combine((linear, newton(1.0 + duffing_static_solves(context), 'exact', False)))
     prestress = partial(_fem_prestress_time, settings_values, context, unknowns, entries, assembly_ops, io_ops)
     if study in MODAL_STUDIES:   # optomechanics: the same solve_eigenfrequencies (its overlap tables not estimated)
         n_resonances = modal_resonance_count(context)
@@ -2439,6 +2441,8 @@ _FEATURES = (
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
+    *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
+                                         '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
     BRILLOUIN_SCATTERING_FEATURE,
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', allow_interior=False,

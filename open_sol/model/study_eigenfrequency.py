@@ -3,16 +3,21 @@ of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mech
 snapshot per
 resonance number."""
 import math
+import time
 
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import EigenfrequencySolver, MultiShiftEigenSolver
-from .study import (_PARITY_SECTORS_PARAM, _background_fixed_point_params, _background_stage, _log_eigen_solve,
-                    _numbered_snapshots, _reselect_first_resonance, _scipy_issues, _selected_physics,
-                    _solve_static_states, _solver_roles, _study_solved_types, _with_parity_sectors)
+from .solver_hooks import EigenfrequencySolver, ModalNonlinearitySolver, MultiShiftEigenSolver
+from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
+                    _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
+                    _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
+                    _with_parity_sectors)
 
 STUDY_NAME = EIGENFREQUENCY_STUDY
 _RESONANCE_STAGE = 'Resonance solve'
+# solve_duffing_coefficients of the solved ModalNonlinearitySolvers with features (only when one has any)
+_NONLINEAR_MODES_STAGE = 'Nonlinear mode coefficients'
+_NONLINEAR_TICK_UNIT = 'static solve'
 # the eigen-solved types (missing-physics remedy and texts)
 _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_fdfd_sphere, em_fdfd_3d, '
                       'solid_mechanics, solid_mechanics_3d or membrane')
@@ -39,25 +44,63 @@ def _search_text(values) -> str:
 def _run_eigenfrequency(session, values, emit, control, service):
     """Background physics to a stationary fixed point, background -> eigen-solved couplings once, the static states of
     the prestressed solvers, the resonances of every eigen-solved physics, then one labelled snapshot per resonance
-    number; resonance 1 stays shown."""
+    number, then the Duffing models of the modes (stage 'Nonlinear mode coefficients', only when a solved physics has
+    duffing_coefficients features); resonance 1 stays shown."""
     runner = session.runner
     solved, background = _solver_roles(runner.physics, EigenfrequencySolver, 'eigenfrequency',
                                        f'add an {_SOLVED_TYPES_TEXT} physics', selected=_selected_physics(session))
+    nonlinear = [name for name in solved if isinstance(runner.physics[name], ModalNonlinearitySolver)
+                 and runner.physics[name].duffing_features]
     stage = _background_stage(
         session, background, solved, values, emit, control, service,
         ('eigenfrequency', 'an eigenfrequency study feeds no resonance field back into other physics (use a '
                            'stationary study with a source for that)'),
         f"Eigenfrequency study: {_search_text(values)} of {', '.join(solved)}; background physics "
         f"{', '.join(background) or 'none'}",
-        [_RESONANCE_STAGE])
+        [_RESONANCE_STAGE] + [_NONLINEAR_MODES_STAGE] * bool(nonlinear))
     status, n_found = stage.status, 0
     if status == 'completed':
         _solve_static_states(runner, solved, True, emit)
         status, n_found = _solve_resonance_snapshots(session, solved, values, stage.recorder, stage.live,
                                                      stage.stages.stage_emit(_RESONANCE_STAGE), control, service)
+    if status == 'completed' and nonlinear:   # after the snapshots: the hook leaves the shown resonance as it is
+        status = _solve_modal_nonlinearity(session, nonlinear, stage.stages.stage_emit(_NONLINEAR_MODES_STAGE), emit,
+                                           control, service)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found}
+
+
+def _solve_modal_nonlinearity(session, names, emit_stage, emit, control, service) -> str:
+    """solve_duffing_coefficients of every named ModalNonlinearitySolver (an equal share of the stage each, its
+    progress(done, total) per static solve), its log lines emitted; cancel checks between physics and inside progress
+    -> 'completed' / 'cancelled' (the hook restores the solid's state on any exit)."""
+    runner = session.runner
+    wall_start = time.perf_counter()
+    done = [0]
+    for index, name in enumerate(names):
+        if control.checkpoint_cancelled(service):
+            return 'cancelled'
+        text = _physics_text(session, name)
+
+        def progress(count, total, index=index, text=text):
+            done[0] += 1
+            emit_stage(_count_progress(runner, min((index + count / max(total, 1)) / len(names), 1.0), done[0],
+                                       wall_start, f'{text}: Duffing static solve {count} of about {total}',
+                                       _NONLINEAR_TICK_UNIT))
+            control.checkpoint(service)   # raises Cancelled
+        emit_stage(_count_progress(runner, index / len(names), done[0], wall_start,
+                                   f'{text}: nonlinear mode coefficients ({index + 1}/{len(names)})',
+                                   _NONLINEAR_TICK_UNIT))
+        try:
+            lines = runner.physics[name].solve_duffing_coefficients(progress)
+        except Cancelled:
+            return 'cancelled'
+        for level, line in lines:
+            emit(LogEvent(level, f'{name}: {line}'))
+    emit_stage(_count_progress(runner, 1.0, done[0], wall_start, f'{done[0]} Duffing static solves',
+                               _NONLINEAR_TICK_UNIT))
+    return 'completed'
 
 
 def _search_solve(name, solver, values):

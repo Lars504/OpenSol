@@ -39,14 +39,14 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES_3D, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
-                                displacement_param, eigen_search_issues, electrode_result, follow_held_values,
-                                follow_load, following, free_body_allowed, frequency_probe_feature, material_issues,
-                                materials_setting, mixed_formulation, modal_kept_count, modal_resonance_count,
-                                modal_study_issues, model_mirror_issues, nonlinear_state_infos, outer_faces,
-                                piezo_material_issues, plain_value, pml_crossing_issues, prestress_issues,
-                                register_support, resonance_table_feature, solid_linear_solver, solid_study,
-                                stiffness_follows_state, support_holders, support_result, symmetry_issues,
-                                thermoelastic_damping_feature, union_masks)
+                                displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
+                                electrode_result, follow_held_values, follow_load, following, free_body_allowed,
+                                frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
+                                modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
+                                nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
+                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
+                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
+                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
@@ -1326,8 +1326,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
                                                 stress_stiffening=False), mesh, context)
-        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, 1.0, 'exact',
-                                                False)))
+        # + the duffing_coefficients ramps (eigenfrequency), each solve a ramp of load_steps like the static state
+        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales,
+                                                1.0 + duffing_static_solves(context), 'exact', False)))
     if context.study.type in MODAL_STUDIES:
         eigenpairs = (int(context.count('eigenpairs', 1) or 1) + EXTRA_EIGENVALUES
                       + _estimated_rigid_motions(settings_values, context))
@@ -2315,6 +2316,7 @@ _FEATURES = (
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
+    *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '

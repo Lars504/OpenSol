@@ -183,6 +183,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
         self.finalize_warnings = []
@@ -405,6 +406,14 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if initial is None and thermal_stress is None:
             return None
         return StressField(prescribed=initial, thermal=thermal_stress)
+
+    def _solid_dof_points(self):
+        """FEMSolidCommon hook: (n, 3) points of the active (solid) dofs of the full map."""
+        return self.system.full.dof_points()[self.system.active]
+
+    def _duffing_depth(self) -> tuple:
+        """FEMSolidCommon hook: whole bodies (1, not per m of depth)."""
+        return 1.0, False
 
     def _newton_layout(self) -> tuple:
         """FEMSolidCommon._nonlinear_state hook: (held active dofs bool (n_dofs, 3) on the full map, the active flat
