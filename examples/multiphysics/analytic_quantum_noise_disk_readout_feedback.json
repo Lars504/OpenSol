@@ -1,0 +1,89 @@
+{
+  "title": "Quantum noise of a silicon disk readout: standard quantum limit, squeezed light and feedback cooling (quantum_noise study, analytic)",
+  "description": "Light on resonance measures the disk's vibration: displacement noise budget at the standard quantum limit, squeezed output light and feedback cooling vs closed forms.\n\n### Model\n- The disk of `analytic_quantum_noise_disk_sideband_cooling` (the `silicon_disk_wgm_g0` template on a 46 nm grid, cpu): whispering-gallery resonance near 1.55 um (`em`), vibration modes near 1.6 GHz (`solid`), coupling rate `g0`.\n- `drive` (`cavity_drive`): 100 nW on resonance (detuning 0) through one lossless port, linewidth set by hand to 200 MHz; the red sideband (-1 x f_m) is a scan point only.\n- `phase_readout` (`quantum_readout`): ideal homodyne detection (the output light beaten with a strong reference beam; the phase between them picks the quadrature) of the phase quadrature (90 deg), efficiency 1.\n- `optimal_readout`: the same port detected with efficiency `eta_det` = 0.8 in the quadrature of least noise at each analysis frequency.\n- `bath` (`mechanical_bath`): mode 1 in a 1 K bath with Q = 1e7. `cold` (`feedback_cooling`): the `optimal_readout` photocurrent, low-pass filtered, pushes back on mode 1 against its velocity (cold damping), scanned over the feedback damping.\n- Study `quantum_noise`, analysis frequencies 100 MHz - 10 GHz.\n\n### Analytic\n- Noise in shot-noise units: 1 = the vacuum (shot) noise of the detected light, below 1 = squeezed light (one quadrature quieter than vacuum, the other noisier). Displacement spectra are one-sided in m^2/Hz.\n- A position measurement adds imprecision (shot noise of the detected light) and back-action (the random radiation-pressure force of the same photons); their product is bounded by the uncertainty principle, so the added noise has a minimum, the standard quantum limit (SQL) S_sql = hbar |chi| (chi the mechanical susceptibility). For a lossless phase readout at zero detuning the bound is reached: 2 sqrt(S_imp S_ba) = S_sql at every frequency.\n- On resonance the cavity holds n_cav = 4 kappa_ex P / (hbar omega kappa^2) photons.\n- The radiation-pressure force correlates the amplitude and phase of the output light: ponderomotive squeezing, an output quadrature below shot noise near the vibration frequency.\n- Feedback cooling: no feedback can bring the phonon number below the conditional occupation, what is left of it once the measurement record is known; the rotating-wave closed forms give the optimal cold damping and the measurement limit (1 / sqrt(eta) - 1) / 2 for a detection efficiency eta (here the escape efficiency 1 times `eta_det`).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `n_cav_ratio` | photon number (g / g0)^2 against 4 kappa_ex P / (hbar omega kappa^2) | < 1e-6 (static pull) |\n| `feedback_min_ratio` | best cold-damping phonon number / its rotating-wave optimum | < 5e-2 (filter, broadband imprecision) |\n| `conditional_ratio` | conditional phonon number / its rotating-wave closed form | < 2e-2 |\n| `meas_limit` | the measurement limit against (1 / sqrt(eta) - 1) / 2 | round-off |\n| `feedback_over_conditional` | best feedback / conditional phonon number | >= 1 (the bound; no reference) |\n| `best_squeezing_db` | least output noise of `optimal_readout` [dB] | no reference: below 0 dB is squeezed |\n\n### Curves & tables tab\n- `em.phase_readout`: the displacement budget `displacement_imprecision`, `displacement_backaction`, `displacement_thermal`, `displacement_zero_point`, `displacement_total` and `displacement_sql` (log axes) against the analysis frequency; imprecision falls and back-action rises with power, crossing at the SQL.\n- `em.optimal_readout`: `output_noise` (squeezed quadrature) and `output_noise_max`, `optimal_angle`.\n- `solid.cold`: `occupation` against the feedback damping with `occupation_rotating_wave` and the flat `conditional_occupation`.\n\n### Derived curves tab\n- `sql_product`: 2 sqrt(S_imp S_ba) / S_sql of `phase_readout`, reference 1 (< 1e-6).\n- `feedback_ratio`: feedback phonon number / rotating-wave closed form against the feedback damping (no tolerance: ~5e-2 near the optimum, the filter and the counter-rotating terms matter at strong damping).\n\n### Notes\nA few seconds on the cpu. g0 is not converged on this grid (see the sideband cooling example); the identities hold on any grid.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "1.5*um", "description": "disk radius [m]; a quarter is drawn"},
+    {"name": "L_dom", "expression": "2.3*um", "description": "side of the quarter domain [m]; 0.8 um of air before the absorbing layer"},
+    {"name": "t_disk", "expression": "220*nm", "description": "disk thickness [m]; the out-of-plane length of g0"},
+    {"name": "lambda0", "expression": "1.55*um", "description": "vacuum wavelength the optical eigen-solve targets [m]"},
+    {"name": "f_target", "expression": 1600000000.0, "description": "frequency the vibration eigen-solve targets [Hz]; near the breathing mode"},
+    {"name": "dx_mesh", "expression": "46*nm", "description": "cell size [m]; 50 cells across the quarter domain"},
+    {"name": "lw_kappa", "expression": 200000000.0, "description": "optical linewidth kappa / 2 pi [Hz]; all of it through the input port"},
+    {"name": "P_in", "expression": 1e-07, "description": "laser power at the input port [W]"},
+    {"name": "T_bath", "expression": 1.0, "description": "bath temperature of the vibration [K]"},
+    {"name": "Q_mech", "expression": 10000000.0, "description": "mechanical quality factor"},
+    {"name": "eta_det", "expression": 0.8, "description": "detection efficiency of optimal_readout (and of the feedback)"}
+  ],
+  "domain": {"size_x": "L_dom", "size_y": "L_dom"},
+  "geometry": [{"name": "disk", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "R_disk"}}],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_hz",
+      "settings": {"wavelength": "lambda0", "bc_x_lo": "symmetric", "bc_y_lo": "symmetric", "bc_x_hi": "cpml", "bc_y_hi": "cpml"},
+      "features": [
+        {"name": "drive", "type": "cavity_drive", "selection": [],
+         "params": {"optical_mode": 1, "linewidth": "lw_kappa", "external_linewidth": "lw_kappa", "power": "P_in",
+                    "detuning": 0.0, "detuning_unit": "mechanical", "detuning_scan": [-1.0]}, "enabled": true},
+        {"name": "phase_readout", "type": "quantum_readout", "selection": [],
+         "params": {"detection_efficiency": 1.0, "quadrature": "fixed", "quadrature_angle": 90.0}, "enabled": true},
+        {"name": "optimal_readout", "type": "quantum_readout", "selection": [],
+         "params": {"detection_efficiency": "eta_det", "quadrature": "optimal", "quadrature_angle": 90.0}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"target_frequency": "f_target"},
+      "features": [
+        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1, "length": "t_disk"}, "enabled": true},
+        {"name": "bath", "type": "mechanical_bath", "selection": [],
+         "params": {"first_mode": 1, "n_modes": 1, "bath_temperature": "T_bath", "quality_factor": "Q_mech"}, "enabled": true},
+        {"name": "cold", "type": "feedback_cooling", "selection": [],
+         "params": {"readout": "optimal_readout", "mechanical_mode": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "quantum_noise",
+            "settings": {"n_mechanical_modes": 2, "n_optical_resonances": 2, "frequency_start": 100000000.0,
+                         "frequency_stop": 10000000000.0, "n_frequencies": 201},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "g0_hz", "expression": "g0", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "g_hz", "expression": "coupling_rate", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "f_opt", "expression": "frequency", "selection": [], "operation": "last", "source": "em.drive"},
+    {"name": "readout_detuning", "expression": "detuning", "selection": [], "operation": "last", "source": "em.phase_readout", "reference": 0.0, "tolerance": 1e-06},
+    {"name": "n_cav", "expression": "(g_hz/g0_hz)**2", "selection": [], "operation": "expression"},
+    {"name": "n_cav_ratio", "expression": "n_cav*hbar_const*2*pi*f_opt*(2*pi*lw_kappa)**2/(4*2*pi*lw_kappa*P_in)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-06},
+    {"name": "best_squeezing_db", "expression": "output_noise_db", "selection": [], "operation": "min", "source": "em.optimal_readout"},
+    {"name": "feedback_min", "expression": "minimum_occupation", "selection": [], "operation": "last", "source": "solid.cold"},
+    {"name": "feedback_min_ratio", "expression": "minimum_occupation/minimum_occupation_rotating_wave", "selection": [], "operation": "last", "source": "solid.cold", "reference": 1.0, "tolerance": 0.05},
+    {"name": "conditional", "expression": "conditional_occupation", "selection": [], "operation": "last", "source": "solid.cold"},
+    {"name": "conditional_ratio", "expression": "conditional_occupation/conditional_occupation_rotating_wave", "selection": [], "operation": "last", "source": "solid.cold", "reference": 1.0, "tolerance": 0.02},
+    {"name": "meas_limit", "expression": "measurement_limit", "selection": [], "operation": "last", "source": "solid.cold", "reference": "(1/sqrt(eta_det) - 1)/2", "tolerance": 1e-09},
+    {"name": "feedback_over_conditional", "expression": "feedback_min/conditional", "selection": [], "operation": "expression"},
+    {"name": "optimal_damping_hz", "expression": "optimal_damping", "selection": [], "operation": "last", "source": "solid.cold"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "sql_product", "inputs": {"imp": "em.phase_readout:displacement_imprecision", "ba": "em.phase_readout:displacement_backaction", "sql": "em.phase_readout:displacement_sql"},
+     "expression": "2*sqrt(imp*ba)/sql", "plot": "sql_product", "label": "2 sqrt(S_imp S_ba) / S_sql", "unit": "1",
+     "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-06},
+    {"name": "feedback_ratio", "inputs": {"n": "solid.cold:occupation", "n_rw": "solid.cold:occupation_rotating_wave"},
+     "expression": "n/n_rw", "plot": "feedback_ratio", "label": "feedback phonon number / rotating-wave closed form", "unit": "1",
+     "log_x": true, "log_y": false, "reference": 1.0}
+  ]
+}

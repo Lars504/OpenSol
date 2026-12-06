@@ -655,7 +655,8 @@ def quantum_readout_feature(kind):
                                'laser (below 1 means squeezed light) and, with a vibrating structure, how precisely '
                                'its motion is measured against the standard quantum limit. For the quantum noise '
                                'study.',
-                       apply=_readout_apply(kind), result=_readout_result, validate=_readout_validate(kind))
+                       apply=_readout_apply(kind), result=_readout_result, validate=_readout_validate(kind),
+                       memory_estimate=_drive_memory(kind))
 
 
 # ---- nonlinear_mode_coupling: em_fdfd_ez / em_fdfd_hz (tensor grids), eigen solves ----

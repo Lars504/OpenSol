@@ -114,8 +114,12 @@ def _check_validation(results_by_name):
 
 
 # ---- cavity drive, quantum readout, feedback cooling ----
-_DRIVE_LINEWIDTH = 2e8        # Hz, kappa / (2 pi) = kappa_ex / (2 pi): a lossless one-port cavity (resolved sidebands)
-_DRIVE_POWER = 1e-7           # W: tens of photons on the red sideband, weak coupling (g << kappa)
+# Hz, kappa / (2 pi) = kappa_ex / (2 pi): a lossless one-port cavity in the bad-cavity regime (2 Omega / kappa ~ 0.07
+# at Omega / 2 pi ~ 1.7 GHz). Cold damping needs the motion in the readout within 60 deg of phase; at zero detuning
+# that phase is atan(2 Omega / kappa) (resolved sidebands, kappa / 2 pi = 2e8 Hz: ~86 deg, refused)
+_DRIVE_LINEWIDTH = 5e10
+_DRIVE_POWER = 1e-5           # W: ~1e3 photons, weak coupling (g << kappa)
+_G0_FLOOR = 1e-3              # |g0| of mode 1 / the largest |g0| of the table: mode 1 must carry the coupling
 _BATH_QUALITY = 1e7
 _BATH_TEMPERATURE = 1.0       # K
 _SQUEEZE_EFFICIENCY = 0.8     # the optimal-quadrature readout that also feeds the feedback
@@ -193,8 +197,14 @@ def _check_drive(results_by_name):
     heating = g_squared * kappa / (0.25 * kappa ** 2 + (delta - big_omega) ** 2)
     occupation = np.asarray(drive['series']['occupation:solid:1'], dtype=np.float64)
     damping = np.asarray(drive['series']['optical_damping:solid:1'], dtype=np.float64)
-    checks.add('red_detuning_cools', damping[red] > 0.0 and occupation[red] < thermal,
-               value=[float(damping[red]), float(occupation[red]), thermal])
+    # mode 1 is the solve's nearest to the 1.6 GHz target: a wine-glass mode there has g0 ~ 0 (no overlap with the
+    # standing whispering-gallery intensity) and every check below would be meaningless; say so instead
+    table_g0 = [abs(float(value)) for value in _column(results.result('solid', 'g0'), 'g0')]
+    checks.add('mode_1_coupled', abs(g0) > _G0_FLOOR * max(table_g0), value=[abs(g0), table_g0])
+    # bad cavity at 1 K: the backaction heating (A_+ ~ A_-) can leave the red-sideband occupation above n_th, but it
+    # is always below the zero-detuning one (no damping there, the same heating)
+    checks.add('red_detuning_cools', damping[red] > 0.0 and occupation[red] < occupation[zero],
+               value=[float(damping[red]), float(occupation[red]), float(occupation[zero]), thermal])
     checks.add_relative('red_sideband_rate_equation', occupation[red],
                         (gamma * thermal + heating) / (gamma + cooling - heating), _RATE_TOLERANCE)
     series = phase['series']
@@ -484,7 +494,9 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     f'{_SQUEEZE_EFFICIENCY:g}) feeding feedback_cooling of mode 1, analysis 1e8-1e10 Hz. Checks: '
                     'photon number on resonance vs 4 kappa_ex P / (hbar omega kappa^2) (relative '
                     f'{_PHOTON_TOLERANCE:g}); '
-                    'on the red sideband optical damping > 0, occupation below n_th and equal to the rate equation '
+                    f'|g0| of mode 1 above {_G0_FLOOR:g} x the largest |g0| of the table (it carries the coupling); '
+                    'on the red sideband optical damping > 0, occupation below the zero-detuning one (bad cavity: '
+                    'the backaction heating can keep it above n_th) and equal to the rate equation '
                     f'(Gamma_m n_th + A_+) / (Gamma_m + A_- - A_+) from the table g0, kappa, Omega, Q, T (relative '
                     f'{_RATE_TOLERANCE:g}); 2 sqrt(imprecision x backaction) / sql = 1 (max |. - 1| '
                     f'{_SQL_TOLERANCE:g}); '

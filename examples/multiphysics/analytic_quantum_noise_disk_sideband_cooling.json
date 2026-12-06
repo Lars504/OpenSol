@@ -1,0 +1,88 @@
+{
+  "title": "Resolved-sideband laser cooling of a silicon disk vibration (quantum_noise study, analytic)",
+  "description": "A laser tuned one vibration frequency below the optical resonance cools the disk's breathing mode; the final phonon number is checked against the rate equation.\n\n### Model\n- Quarter of a 2D silicon disk (R = 1.5 um) in air, the `silicon_disk_wgm_g0` template on a coarse 46 nm grid (cpu backend): `em` (`em_fdfd_hz`, in-plane light) eigen-solves a whispering-gallery resonance near 1.55 um, `solid` (plane strain, rollers on the mirror faces) the vibration modes near 1.6 GHz, and `g0` (`optomechanical_coupling`) the vacuum coupling rate g0: how far one quantum of motion (the zero-point motion) shifts the optical frequency, for a 220 nm thick disk.\n- `drive` (`cavity_drive`): `P_in` = 100 nW through one lossless input port; the optical linewidth is set by hand (`lw_kappa` = 200 MHz, kappa = 2 pi x 200 MHz) instead of the solved radiation loss, so the cavity is in the resolved-sideband regime (linewidth well below the 1.6 GHz vibration frequency). Main detuning -1 vibration frequency (`detuning_unit` `mechanical`: the red sideband), scanned from -3 to -0.5.\n- `bath` (`mechanical_bath`): vibration mode 1 in a 1 K bath with Q = 1e7.\n- Study `quantum_noise`: the optics and mechanics are solved once, then the linearised quantum model (light mode + vibration mode, Gaussian states) gives the steady state for each detuning.\n\n### Analytic\nSideband cooling: the laser photons can only enter the cavity by taking a phonon from the vibration (anti-Stokes scattering, rate A-) or giving one to it (Stokes, rate A+); with the laser below resonance the first wins. With g = g0 sqrt(n_cav), Delta = omega_L - omega_c, Omega = 2 pi f_m, Gamma_m = Omega / Q:\n- A-+ = g^2 kappa / (kappa^2 / 4 + (Delta +- Omega)^2), optical damping Gamma_opt = A- - A+\n- rate equation n = (Gamma_m n_th + A+) / (Gamma_m + Gamma_opt), n_th = 1 / (exp(h f_m / (k_B T)) - 1) the thermal phonon number\n- cooperativity C = 4 g^2 / (kappa Gamma_m): optical damping over mechanical damping\n- at Delta = -Omega the back-action limit (the phonons the Stokes process alone leaves) is A+ / (A- - A+) = (kappa / (4 Omega))^2\n- photon number n_cav = kappa_ex P / (hbar omega_L (Delta^2 + kappa^2 / 4))\n\n### Derived values tab\nRead off the `bath` table (row 0, cooling columns at the main detuning) and the `drive` result.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `kappa_hz` | linewidth used by the drive | exact (the override) |\n| `delta_over_fm` | main detuning / f_m | -1, round-off |\n| `n_th_ratio` | thermal phonon number / closed form | round-off |\n| `n_cav_ratio` | photon number from g / g0 against the input-output formula | < 1e-6 (the static pull of the radiation pressure) |\n| `n_final_ratio` | steady phonon number / rate equation | < 2e-2 (weak coupling: (g / kappa)^2, Gamma / Omega) |\n| `C_ratio` | `C` / 4 g^2 / (kappa Gamma_m) | round-off |\n| `n_min_ratio` | back-action limit / (kappa / (4 Omega))^2 | round-off |\n\n### Curves & tables tab\n`em.drive`: photon number, optical damping, cooperativity and `occupation:solid:1` (the phonon number) against the detuning in Hz; the minimum sits near -f_m.\n\n### Derived curves tab\n`cooling_ratio`: the steady phonon number over the rate equation of the study at every scanned detuning, reference 1 (< 2e-2 as at the sideband: the photon number stays within 4x of it).\n\n### Notes\nA few seconds on the cpu. The grid is too coarse for an accurate g0: refine `dx_mesh` (20 nm in the template) for numbers, the checks hold on any grid. A detuning above resonance (positive) amplifies the motion and fails the run once the light's anti-damping exceeds Gamma_m.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "1.5*um", "description": "disk radius [m]; a quarter is drawn"},
+    {"name": "L_dom", "expression": "2.3*um", "description": "side of the quarter domain [m]; 0.8 um of air before the absorbing layer"},
+    {"name": "t_disk", "expression": "220*nm", "description": "disk thickness [m]; the out-of-plane length of g0"},
+    {"name": "lambda0", "expression": "1.55*um", "description": "vacuum wavelength the optical eigen-solve targets [m]"},
+    {"name": "f_target", "expression": 1600000000.0, "description": "frequency the vibration eigen-solve targets [Hz]; near the breathing mode"},
+    {"name": "dx_mesh", "expression": "46*nm", "description": "cell size [m]; 50 cells across the quarter domain"},
+    {"name": "lw_kappa", "expression": 200000000.0, "description": "optical linewidth kappa / 2 pi [Hz]; all of it through the input port"},
+    {"name": "P_in", "expression": 1e-07, "description": "laser power at the input port [W]"},
+    {"name": "T_bath", "expression": 1.0, "description": "bath temperature of the vibration [K]"},
+    {"name": "Q_mech", "expression": 10000000.0, "description": "mechanical quality factor"}
+  ],
+  "domain": {"size_x": "L_dom", "size_y": "L_dom"},
+  "geometry": [{"name": "disk", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "R_disk"}}],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_hz",
+      "settings": {"wavelength": "lambda0", "bc_x_lo": "symmetric", "bc_y_lo": "symmetric", "bc_x_hi": "cpml", "bc_y_hi": "cpml"},
+      "features": [
+        {"name": "drive", "type": "cavity_drive", "selection": [],
+         "params": {"optical_mode": 1, "linewidth": "lw_kappa", "external_linewidth": "lw_kappa", "power": "P_in",
+                    "detuning": -1.0, "detuning_unit": "mechanical",
+                    "detuning_scan": [-3.0, -2.0, -1.5, -1.25, -0.75, -0.5]}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"target_frequency": "f_target"},
+      "features": [
+        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1, "length": "t_disk"}, "enabled": true},
+        {"name": "bath", "type": "mechanical_bath", "selection": [],
+         "params": {"first_mode": 1, "n_modes": 1, "bath_temperature": "T_bath", "quality_factor": "Q_mech"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "quantum_noise",
+            "settings": {"n_mechanical_modes": 2, "n_optical_resonances": 2, "frequency_start": 100000000.0,
+                         "frequency_stop": 10000000000.0, "n_frequencies": 201},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "f_m", "expression": "frequency", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "Q_m", "expression": "quality_factor", "selection": [], "operation": "at", "source": "solid.bath", "at": 0, "reference": "Q_mech", "tolerance": 1e-12},
+    {"name": "n_th", "expression": "thermal_occupation", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "n_th_ratio", "expression": "n_th*(exp(h_const*f_m/(kB_const*T_bath)) - 1)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-09},
+    {"name": "g0_hz", "expression": "g0", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "g_hz", "expression": "coupling_rate", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "kappa_hz", "expression": "linewidth", "selection": [], "operation": "last", "source": "em.drive", "reference": "lw_kappa", "tolerance": 1e-12},
+    {"name": "delta_hz", "expression": "main_detuning", "selection": [], "operation": "last", "source": "em.drive"},
+    {"name": "delta_over_fm", "expression": "delta_hz/f_m", "selection": [], "operation": "expression", "reference": -1.0, "tolerance": 1e-12},
+    {"name": "f_opt", "expression": "frequency", "selection": [], "operation": "last", "source": "em.drive"},
+    {"name": "n_cav", "expression": "(g_hz/g0_hz)**2", "selection": [], "operation": "expression"},
+    {"name": "n_cav_ratio", "expression": "n_cav*hbar_const*2*pi*(f_opt + delta_hz)*(4*pi**2*delta_hz**2 + pi**2*kappa_hz**2)/(2*pi*lw_kappa*P_in)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-06},
+    {"name": "gamma_m", "expression": "2*pi*f_m/Q_m", "selection": [], "operation": "expression"},
+    {"name": "A_minus", "expression": "(2*pi*g_hz)**2*2*pi*kappa_hz/((pi*kappa_hz)**2 + (2*pi*(delta_hz + f_m))**2)", "selection": [], "operation": "expression"},
+    {"name": "A_plus", "expression": "(2*pi*g_hz)**2*2*pi*kappa_hz/((pi*kappa_hz)**2 + (2*pi*(delta_hz - f_m))**2)", "selection": [], "operation": "expression"},
+    {"name": "n_rate", "expression": "(gamma_m*n_th + A_plus)/(gamma_m + A_minus - A_plus)", "selection": [], "operation": "expression"},
+    {"name": "n_final", "expression": "occupation", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "n_final_ratio", "expression": "n_final/n_rate", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 0.02},
+    {"name": "C", "expression": "cooperativity", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "C_ratio", "expression": "C*2*pi*kappa_hz*gamma_m/(4*(2*pi*g_hz)**2)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-09},
+    {"name": "n_min", "expression": "occupation_limit", "selection": [], "operation": "at", "source": "solid.bath", "at": 0},
+    {"name": "n_min_ratio", "expression": "n_min/(kappa_hz/(4*f_m))**2", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-09}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "cooling_ratio", "inputs": {"n": "em.drive:occupation:solid:1", "n_rates": "em.drive:occupation_rates:solid:1"},
+     "expression": "n/n_rates", "plot": "cooling_ratio", "label": "phonon number / rate equation", "unit": "1",
+     "log_x": false, "log_y": false, "reference": 1.0, "tolerance": 0.02}
+  ]
+}
