@@ -26,7 +26,8 @@ Units (as in open_sol.quantum): optomechanics and parametric take Hz (frequency,
 detuning); gaussian and feedback take rad/s; levitated takes plain 1/s (rates in quanta per second).
 Spectra are in shot-noise units (vacuum = 1) or m^2/Hz (one-sided).
 
-Output: PNG figures in the working directory and a printed summary with each closed-form check.
+Output: PNG figures in the working directory and a printed summary with each closed-form check; a check outside its
+tolerance raises RuntimeError.
 """
 
 import math
@@ -43,8 +44,20 @@ from open_sol.quantum import (DecayChannel, Drive, LevitatedAxis, MechanicalMode
                               dipole_recoil_heating, dpo_spectrum_reference, epstein_damping, homodyne_fisher_rate,
                               intensity_fisher_rate, optomechanics, quantum_fisher_rate, resolved_sideband_limit,
                               squeezed_fisher_rate, squeezing_after_loss_db, static_pull, to_db, total_efficiency)
+from open_sol.quantum.feedback import DEFAULT_FILTER_FACTOR
 
 TWO_PI = 2.0 * math.pi
+
+
+def relative_deviation(value, expected):
+    """max |value / expected - 1| (value a number or an array)."""
+    return float(np.max(np.abs(np.asarray(value, dtype=np.float64) / expected - 1.0)))
+
+
+def check(name, deviation, tolerance):
+    """Fail loudly: RuntimeError when a closed-form check deviates by more than its tolerance (NaN fails too)."""
+    if not deviation <= tolerance:
+        raise RuntimeError(f'check {name!r} failed: deviation {deviation!r} above its tolerance {tolerance:g}')
 
 
 def drive_power(optical_frequency, linewidth, port_linewidth, detuning, photons, pull):
@@ -203,7 +216,8 @@ BEAD_DENSITY = 2200.0        # [kg/m^3]
 TRAP_FREQUENCIES = np.array([150e3, 170e3, 50e3])   # (x, y, z) [Hz]: x along the polarisation, z along the beam
 TRAP_WAVELENGTH = 1064e-9    # [m]
 TRAP_NA = 0.9                # numerical aperture of the trapping (and backward collecting) lens
-SCATTERED_POWER = 2e-7       # power scattered by the particle [W] (hand-entered; a field solve gives it)
+SCATTERED_POWER = 5e-9       # power scattered by the particle [W] (hand-entered; a field solve gives it). Low enough
+#                              that the optimal Gamma_fb omega_f / Omega_z^2 (~0.05) keeps the loop near the rotating wave
 GAS_PRESSURE = 1e-8          # [Pa]
 GAS_TEMPERATURE = 300.0      # [K]
 
@@ -217,14 +231,20 @@ def levitated_feedback():
     axis = LevitatedAxis(mass, gas, GAS_TEMPERATURE, recoil[2], efficiency[2], frequency=TRAP_FREQUENCIES[2])
     results = axis.results()
     optimum = results['optimal_feedback_damping']
-    if optimum > 0.1 * axis.omega:
-        raise ValueError(f'optimal feedback damping {optimum:.3g} 1/s is above 0.1 Omega_z: the rotating-wave '
-                         'references below no longer apply; lower SCATTERED_POWER')
+    # the loop's derivative filter (bandwidth omega_f = 30 Omega_z) passes broadband imprecision noise: the closed loop
+    # leaves the rotating-wave forms by ~Gamma_fb omega_f / Omega_z^2 (open_sol.quantum.feedback), far sooner than
+    # Gamma_fb / Omega_z; the curves part at the top of the scan below
+    loop_deviation = optimum * DEFAULT_FILTER_FACTOR / axis.omega
+    if loop_deviation > 0.1:
+        raise ValueError(f'optimal feedback damping {optimum:.3g} 1/s gives Gamma_fb omega_f / Omega_z^2 = '
+                         f'{loop_deviation:.3g} > 0.1: the rotating-wave references below no longer apply; lower '
+                         'SCATTERED_POWER')
     dampings = optimum * np.geomspace(0.05, 10.0, 25)
     closed_loop = axis.cold_damping_occupations(dampings)
     rwa = np.array([axis.cold_damping_occupation_rwa(value) for value in dampings])
     return {'mass': mass, 'gouy': gouy, 'recoil': recoil, 'efficiency': efficiency, 'gas': gas, 'axis': axis,
-            'results': results, 'dampings': dampings, 'closed_loop': closed_loop, 'rwa': rwa}
+            'results': results, 'loop_deviation': loop_deviation, 'dampings': dampings, 'closed_loop': closed_loop,
+            'rwa': rwa}
 
 
 # --- 5. quantum Cramer-Rao bound of a beam position ------------------------------------------------------------------
@@ -369,6 +389,11 @@ def run_quantum_lumped_modes():
           f"{cooling['ratios'][np.argmin(cooling['exact'])]:.3g}")
     print(f"noise budget: imprecision x backaction / (SQL / 2)^2 = {np.min(cooling['product']):.6g} .. "
           f"{np.max(cooling['product']):.6g} (expected 1 / escape = {1.0 / SB_ESCAPE:.6g}, exact at Delta = 0)")
+    check('sideband photon number vs drive_power', relative_deviation(cooling['n_cav'], SB_PHOTONS), 1e-9)
+    check('backaction limit vs (kappa / 4 Omega_m)^2',
+          relative_deviation(summary['backaction_occupation_weak'], cooling['limit']), 1e-9)
+    check('imprecision x backaction / (SQL / 2)^2 vs 1 / escape',
+          relative_deviation(cooling['product'], 1.0 / SB_ESCAPE), 1e-6)
 
     membrane = membrane_in_the_middle()
     results = membrane['results']
@@ -383,6 +408,8 @@ def run_quantum_lumped_modes():
           f"{results['cooperativity']:.4g}, quantum cooperativity {results['quantum_cooperativity']:.3g}")
     print(f"occupation {results['occupation']:.4g} from {results['thermal_occupation']:.4g} "
           f"(weak coupling {results['occupation_weak']:.4g})")
+    check('beam-spot effective mass vs closed form', relative_deviation(membrane['mass'], membrane['mass_closed']),
+          1e-6)
 
     dpo = parametric_squeezing()
     print("\n--- 3. Degenerate parametric oscillator ---")
@@ -391,6 +418,9 @@ def run_quantum_lumped_modes():
           f"fibre (transmission {DPO_FIBRE})")
     print(f"fibre loss two ways: relative difference {dpo['fibre_check']:.2g}, dB difference "
           f"{dpo['fibre_db_check']:.2g} (round-off)")
+    check('DPO spectra vs closed form', dpo['worst'], 1e-8)
+    check('fibre loss two ways (relative)', dpo['fibre_check'], 1e-10)
+    check('fibre loss two ways (dB)', abs(dpo['fibre_db_check']), 1e-9)
 
     levitated = levitated_feedback()
     results = levitated['results']
@@ -405,17 +435,29 @@ def run_quantum_lumped_modes():
           f"(rotating wave {results['conditional_occupation_rwa']:.4g})")
     print(f"optimal feedback damping {results['optimal_feedback_damping']:.4g} 1/s: occupation "
           f"{results['feedback_occupation']:.4g} (rotating wave {results['feedback_occupation_rwa']:.4g})")
-    print(f"measurement limit (1 / sqrt(eta) - 1) / 2 = {results['minimum_occupation']:.4g}")
+    print(f"measurement limit (1 / sqrt(eta) - 1) / 2 = {results['minimum_occupation']:.4g}; loop deviation "
+          f"Gamma_fb omega_f / Omega_z^2 = {levitated['loop_deviation']:.3g}")
+    # n + 1/2 compared, as in the quantum self-tests (n itself is small near the measurement limit)
+    check('conditional occupation vs rotating wave',
+          relative_deviation(results['conditional_occupation'] + 0.5, results['conditional_occupation_rwa'] + 0.5),
+          1e-2)
+    check('cold damping at the optimum vs rotating wave',
+          relative_deviation(results['feedback_occupation'] + 0.5, results['feedback_occupation_rwa'] + 0.5), 5e-2)
 
     sensing = position_sensing()
     print("\n--- 5. Quantum Cramer-Rao bound of a beam position ---")
     print(f"photon flux {sensing['flux']:.4g} /s; quantum Fisher rate {sensing['quantum']:.6g} vs 4 N / w^2 = "
           f"{sensing['quantum_closed']:.6g} 1/(m^2 s)")
     print(f"split detector extracts {sensing['split_efficiency']:.4f} of it (2 / pi = {2.0 / math.pi:.4f}; pixel "
-          f"error ~1e-3); matched homodyne {sensing['homodyne'] / sensing['quantum']:.4f} (= efficiency)")
+          f"error ~1e-4); matched homodyne {sensing['homodyne'] / sensing['quantum']:.4f} (= efficiency)")
     print(f"imprecision: quantum limit {math.sqrt(2.0 / sensing['quantum']):.4g} m/sqrt(Hz); with 10 dB squeezing "
           f"(overlap 1) {math.sqrt(2.0 / np.interp(10.0, SQUEEZING_DB, sensing['squeezed'][1.0])):.4g} m/sqrt(Hz)")
     print(f"Cramer-Rao bound after {AVERAGING_TIME * 1e3:g} ms: {sensing['bound']:.4g} m")
+    check('quantum Fisher rate vs 4 N / w^2', relative_deviation(sensing['quantum'], sensing['quantum_closed']), 1e-9)
+    # midpoint rule on x exp(-2 x^2 / w^2) over a half axis: relative error (step / w)^2 / 3 ~ 1.3e-4
+    check('split detector share vs 2 / pi', relative_deviation(sensing['split_efficiency'], 2.0 / math.pi), 1e-3)
+    check('matched homodyne share vs efficiency',
+          relative_deviation(sensing['homodyne'] / sensing['quantum'], HOMODYNE_EFFICIENCY), 1e-9)
 
     plot(cooling, membrane, dpo, levitated, sensing)
 

@@ -58,7 +58,7 @@
   "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
   "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
   "study": {"type": "quantum_noise",
-            "settings": {"n_mechanical_modes": 2, "n_optical_resonances": 2, "frequency_start": 100000000.0,
+            "settings": {"n_mechanical_modes": 6, "n_optical_resonances": 2, "frequency_start": 100000000.0,
                          "frequency_stop": 10000000000.0, "n_frequencies": 201},
             "stored_fields": [], "sweep": null},
   "derived_values": [
