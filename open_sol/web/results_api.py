@@ -82,6 +82,7 @@ _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
 _PINS_MAX = 64        # pinned probes of one POST /api/results/pins
 _DISPLAYS_KEPT = 64   # field replies whose hover readout is served (a replay holds one per frame)
+_DISPLAYS_BYTES = 256 * 1024 ** 2   # and the host bytes they may pin (the newest reply always stays)
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
 # tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
 _TEXTS = {name.lower(): getattr(module, name) for module, names in (
@@ -100,6 +101,8 @@ _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=S
 
 def register(app):
     routes = _ResultsRoutes(app)
+    with app.doc_lock:   # the old model's field replies go with it (their arrays are host memory)
+        app.document.replaced.connect(lambda *args: routes.forget_displays())
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
     app.read_results_frames = routes.read_shown_frames  # animation_api's replay: the Field tab's Play frames
     app.results_replay_count = routes.replay_count      # animation_api's choices: (count, timed) without a read
@@ -167,8 +170,9 @@ class _ResultsRoutes:
         self._page_ids = {}                   # path -> page id (a rewritten page keeps its id)
         self._pages_lock = threading.Lock()
         self._tetrahedron_cuts = TetrahedronCutCache()   # Show mesh of tetrahedra: used under app.doc_lock only
-        self._displays = collections.OrderedDict()   # array id -> (FieldData, values, extent, native) of the last
-        self._displays_lock = threading.Lock()       # _DISPLAYS_KEPT field replies (hover readouts)
+        self._displays = collections.OrderedDict()   # array id -> (FieldData, values, extent, native, bytes) of
+        self._displays_lock = threading.Lock()       # the last field replies (hover readouts, pins): _keep_display
+        self._displays_bytes = 0
         self._replay = None                          # the prepared replay (_replay_frames): one at a time
         self._replay_lock = threading.Lock()
 
@@ -425,10 +429,7 @@ class _ResultsRoutes:
         values, extent, native = display_grid(field)
         values = np.ascontiguousarray(values)
         array_id = app.store_array(values)
-        with self._displays_lock:
-            self._displays[array_id] = (field, values, extent, native)
-            while len(self._displays) > _DISPLAYS_KEPT:
-                self._displays.popitem(last=False)
+        self._keep_display(array_id, field, values, extent, native)
         spec = bridge.results_spec
         if spec is None:
             with app.doc_lock:
@@ -450,6 +451,23 @@ class _ResultsRoutes:
         if query.mesh:
             reply.update(self._mesh_json(app, field, spec, extent, values.shape))
         return reply
+
+    def _keep_display(self, array_id, field, values, extent, native):
+        """Hold a field reply for its hover readout / pins: the last _DISPLAYS_KEPT within _DISPLAYS_BYTES, oldest
+        dropped first; the newest is always held, whatever its size (the shown field's pins and readout read it)."""
+        size = _held_bytes(field, values, native)
+        with self._displays_lock:
+            self._displays[array_id] = (field, values, extent, native, size)
+            self._displays_bytes += size
+            while len(self._displays) > 1 and (len(self._displays) > _DISPLAYS_KEPT
+                                               or self._displays_bytes > _DISPLAYS_BYTES):
+                self._displays_bytes -= self._displays.popitem(last=False)[1][4]
+
+    def forget_displays(self):
+        """Drop every held field reply (document replace: they are the old model's)."""
+        with self._displays_lock:
+            self._displays.clear()
+            self._displays_bytes = 0
 
     def _sweep_value(self, bridge, query):
         """[parameter, value] of a finished sweep's shown results (results_field.results_sweep_value: the kept value,
@@ -592,7 +610,7 @@ class _ResultsRoutes:
             entry = self._displays.get(_query(req, 'id') or '')
         if entry is None:
             return {'text': ''}
-        field, values, extent, native = entry
+        field, values, extent, native, _size = entry
         u, v = _float_param(req, 'u'), _float_param(req, 'v')
         detail = field_readout(field, values, extent, native, u, v)
         if not detail:
@@ -614,7 +632,7 @@ class _ResultsRoutes:
             entry = self._displays.get(str(body.get('id') or ''))
         if entry is None:
             raise _Refused('The pinned field is no longer held: show it again.')
-        field, values, extent, native = entry
+        field, values, extent, native, _size = entry
         x0, x1, y0, y1 = extent
         scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
         return {'available': True, 'rows': [
@@ -824,12 +842,15 @@ class _ResultsRoutes:
                           body.get('view') or {})
         return {'available': True, 'message': f'Figure written to {path}', 'path': path}
 
-    # ---- POST /api/results/export_html {what | field, dft?, path?, physics?, fields?} ----
+    # ---- POST /api/results/export_html {what | field, dft?, physics?, fields?} ----
     def _export_html(self, app, req):
         """Write the View in browser page (api.export_session_html on the worker, as MainWindow._view_in_browser) and
         serve it at /page/<id>; a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose
-        (result_pages.mode_page_groups) unless `fields` names the groups to keep."""
+        (result_pages.mode_page_groups) unless `fields` names the groups to keep. The page is written where the Qt GUI
+        writes it (result_pages.page_path beside the model file), never to a path from the request."""
         body = req.json or {}
+        if 'path' in body:
+            raise ValueError('export_html takes no path: the page is written beside the model file (page_path)')
         bridge = _bridge_snapshot(app)
         if bridge.busy:
             raise _Refused('Nothing to view in the browser while a job runs: wait until it finishes.')
@@ -849,7 +870,7 @@ class _ResultsRoutes:
         with app.doc_lock:
             model_file = app.document.path
             log_entries = list(app.job_log)   # the page shows the job log
-        path = os.path.abspath(body.get('path') or page_path(model_file, what))
+        path = os.path.abspath(page_path(model_file, what))
         physics = body.get('physics')
 
         def export(session):
@@ -1064,6 +1085,28 @@ def _plane_json(centres):
 def _snapshots_json(times, labels, live):
     """Snapshot slider data: count and start index (labels and replay rates: GET snapshot_label)."""
     return {'count': len(times), 'start': snapshot_start([float(time) for time in times], live)}
+
+
+def _held_bytes(field, values, native):
+    """Host bytes a held field reply keeps alive: the arrays of its FieldData (and of its display image), the display
+    values and the native cells, each underlying buffer counted once (a view counts as its base)."""
+    arrays = [values]
+    for data in (field, field.display):
+        if data is None:
+            continue
+        for item in dataclasses.fields(data):
+            part = getattr(data, item.name)
+            arrays.extend(entry for entry in (part if isinstance(part, tuple) else (part,))
+                          if isinstance(entry, np.ndarray))
+    if native is not None:
+        arrays.extend(entry for entry in (native.values, native.x_centers, native.y_centers, native.x_edges,
+                                          native.y_edges) if isinstance(entry, np.ndarray))
+    bases = {}
+    for array in arrays:
+        while isinstance(array.base, np.ndarray):
+            array = array.base
+        bases[id(array)] = array.nbytes
+    return sum(bases.values())
 
 
 def _mode_totals(sizes, groups):

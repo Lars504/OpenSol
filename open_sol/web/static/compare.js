@@ -132,14 +132,12 @@
     const path = await OS.fileDialog({ mode: 'folder', kind: 'run', title: 'Add run folder (or a folder of run folders)' });
     if (path === null) return;
     let reply;
-    try { reply = await OS.post('/api/compare/runs', { path }); }
+    const known = C.runs.filter((r) => r.kind === 'folder').map((r) => r.path);
+    try { reply = await OS.post('/api/compare/runs', { path, known }); }
     catch (e) { say(e.message, true); return; }
     if (reply.problem) { say(reply.problem, true); return; }
-    const known = new Set(C.runs.filter((r) => r.kind === 'folder').map((r) => r.path));
-    const added = reply.paths.filter((p) => !known.has(p));
-    say(added.length === reply.paths.length ? `Added ${added.length} run${added.length === 1 ? '' : 's'}.`
-      : `Added ${added.length} run${added.length === 1 ? '' : 's'} (${reply.paths.length - added.length} already in the list).`);
-    if (added.length) setRuns([...C.runs, ...added.map((path) => ({ kind: 'folder', path }))]);
+    say(reply.message);
+    if (reply.added.length) setRuns([...C.runs, ...reply.added.map((path) => ({ kind: 'folder', path }))]);
   }
 
   function addSession() {
@@ -211,17 +209,17 @@
 
   const visible = () => !!C.root && C.root.offsetParent !== null;
 
-  function section(key, title, ...content) {
-    const tip = h('p', { class: 'tip' });
-    const node = h('section', { class: 'cmp-sec' }, h('h3', { text: title }), tip, ...content);
-    C.sections[key] = { node, tip };
+  function section(key, ...content) {   // title and tip: the server's texts (readTexts)
+    const tip = h('p', { class: 'tip' }), title = h('h3');
+    const node = h('section', { class: 'cmp-sec' }, title, tip, ...content);
+    C.sections[key] = { node, tip, title };
     return node;
   }
 
   function buildSections() {
     C.diffHost = h('div');
     C.solverHost = h('div');
-    C.solverHead = h('h4', { text: 'How the solvers ran' });
+    C.solverHead = h('h4');
     C.costHost = h('div');
     C.derivedHost = h('div');
     C.curveSel = h('select', { title: 'The result drawn for every run', onchange: () => C.plot.requestRedraw() });
@@ -235,11 +233,11 @@
     C.fieldControls = h('div', { class: 'cmp-row' }, h('span', { text: 'Field' }), C.fieldSel,
       h('label', { title: 'Colour limits symmetric about zero' }, C.symBox, ' Symmetric colours'));
     return [
-      section('differs', 'What differs', C.diffHost, C.solverHead, C.solverHost),
-      section('cost', 'What it cost', C.costHost),
-      section('derived', 'What it gave: derived values', C.derivedHost),
-      section('curves', 'What it gave: curves', C.curveNone, C.curveBox),
-      section('fields', 'What it gave: fields', C.fieldNone, C.fieldControls, C.fieldGrid, C.fieldNote),
+      section('differs', C.diffHost, C.solverHead, C.solverHost),
+      section('cost', C.costHost),
+      section('derived', C.derivedHost),
+      section('curves', C.curveNone, C.curveBox),
+      section('fields', C.fieldNone, C.fieldControls, C.fieldGrid, C.fieldNote),
     ];
   }
 
@@ -259,7 +257,11 @@
     C.texts = reply.texts;
     C.session = reply.session;
     C.empty.textContent = C.texts.empty;
-    for (const [key, { tip }] of Object.entries(C.sections)) tip.textContent = C.texts.tips[key] || '';
+    for (const [key, { tip, title }] of Object.entries(C.sections)) {
+      tip.textContent = C.texts.tips[key] || '';
+      title.textContent = C.texts.titles[key];
+    }
+    C.solverHead.textContent = C.texts.titles.solvers;
     C.solverHead.title = C.texts.tips.solvers;
     showSessionButton();
   }
@@ -305,11 +307,11 @@
     const rows = C.runs.map((run, index) => {
       const shown = overview ? overview.runs[index] : null;
       const label = shown ? shown.label : run.kind === 'session' ? C.texts.session_label : run.path.split(/[\\/]/).filter(Boolean).pop();
-      const info = shown ? (shown.problem || [shown.title, shown.status].filter(Boolean).join(' · ')) : 'reading…';
+      const info = shown ? shown.info : 'reading…';
       return h('div', { class: 'cmp-run', title: run.kind === 'folder' ? run.path : 'The last run of this window' },
         h('span', { class: 'sw', style: `background: ${shown ? shown.color : 'var(--rule)'}` }),
         h('span', { class: 'name', text: label }),
-        index === 0 ? h('span', { class: 'ref', text: 'reference', title: 'The other runs are compared with this one.' }) : null,
+        index === 0 ? h('span', { class: 'ref', text: C.texts.reference, title: 'The other runs are compared with this one.' }) : null,
         h('span', { class: `info${shown && shown.problem ? ' bad' : ''}`, text: info }),
         h('button', { text: '↑', title: index === 1 ? 'Move up: make this the reference run' : 'Move up',
                       disabled: index === 0 ? '' : null, onclick: () => moveRun(index, -1) }),
@@ -317,7 +319,7 @@
                       onclick: () => moveRun(index, 1) }),
         h('button', { text: 'Remove', title: 'Remove this run from the list', onclick: () => setRuns(C.runs.filter((_, k) => k !== index)) }));
     });
-    if (C.runs.length === 1) rows.push(h('div', { class: 'none', text: 'Add another run to compare it with this reference.' }));
+    if (C.runs.length === 1) rows.push(h('div', { class: 'none', text: C.texts.none.one_run }));
     C.list.replaceChildren(...rows);
   }
 
@@ -345,7 +347,7 @@
       }
       C.diffHost.replaceChildren(h('table', { class: 'cmp-table' }, headRow(overview, 'Setting'), body));
     }
-    if (!overview.solvers.length) { C.solverHost.replaceChildren(h('div', { class: 'none', text: 'No run records its solvers.' })); return; }
+    if (!overview.solvers.length) { C.solverHost.replaceChildren(h('div', { class: 'none', text: C.texts.none.solvers })); return; }
     const body = h('tbody', null, overview.solvers.map((row) => h('tr', { class: row.differs ? 'differs' : null },
       h('td', { class: 'what' }, h('b', { text: row.item }), ` › ${row.setting}`),
       ...row.texts.map((text, k) => h('td', { text, class: changed(overview, row.texts, k) ? 'chg' : null })))));
@@ -355,7 +357,7 @@
   // ---- what it cost ----
   function renderCost(overview) {
     const rows = overview.cost;
-    if (!rows.length) { C.costHost.replaceChildren(h('div', { class: 'none', text: 'No run records its cost.' })); return; }
+    if (!rows.length) { C.costHost.replaceChildren(h('div', { class: 'none', text: C.texts.none.cost })); return; }
     const body = h('tbody');
     let group = null;
     for (const row of rows) {
@@ -378,10 +380,10 @@
 
   // ---- what it gave: derived values ----
   function renderDerived(overview) {
-    if (!overview.derived.length) { C.derivedHost.replaceChildren(h('div', { class: 'none', text: 'No run holds derived values.' })); return; }
+    if (!overview.derived.length) { C.derivedHost.replaceChildren(h('div', { class: 'none', text: C.texts.none.derived })); return; }
     const body = h('tbody', null, overview.derived.map((row) => h('tr', null, h('td', { class: 'what' }, h('b', { text: row.name })),
       ...row.cells.map((cell) => h('td', { class: 'num' }, cell.value,
-        cell.delta ? h('div', { class: 'sub', text: [cell.delta, cell.relative].filter(Boolean).join(' · ') }) : null,
+        cell.sub ? h('div', { class: 'sub', text: cell.sub }) : null,
         cell.error ? h('div', { class: 'err', text: cell.error }) : null)))));
     C.derivedHost.replaceChildren(h('table', { class: 'cmp-table' }, headRow(overview, 'Value'), body));
   }
@@ -391,7 +393,7 @@
     const choices = overview.curves, keep = C.curveSel.value;
     C.curveSel.replaceChildren(...choices.map((c) => h('option', { value: c.id, text: c.label })));
     if (choices.some((c) => c.id === keep)) C.curveSel.value = keep;
-    C.curveNone.textContent = choices.length ? '' : 'None of these runs holds a curve (a sweep, a derived curve or a line result).';
+    C.curveNone.textContent = choices.length ? '' : C.texts.none.curves;
     C.curveNone.hidden = !!choices.length;
     C.curveBox.hidden = !choices.length;
     if (!choices.length) return;
@@ -404,7 +406,7 @@
     const choices = overview.fields, keep = C.fieldSel.value;
     C.fieldSel.replaceChildren(...choices.map((f) => h('option', { value: f.key, text: f.text })));
     if (choices.some((f) => f.key === keep)) C.fieldSel.value = keep;
-    C.fieldNone.textContent = choices.length ? '' : 'None of these runs saved a field.';
+    C.fieldNone.textContent = choices.length ? '' : C.texts.none.fields;
     C.fieldNone.hidden = !!choices.length;
     C.fieldControls.hidden = C.fieldGrid.hidden = C.fieldNote.hidden = !choices.length;
     if (!choices.length) { C.field = null; return; }
@@ -455,10 +457,10 @@
     const { reply } = C.field, runs = C.overview.runs, n = reply.images.length;
     C.fieldGrid.style.gridTemplateColumns = `repeat(${n}, minmax(160px, 1fr)) ${BAR_PX}px`;
     const cell = (image, k, difference) => {
-      const head = h('div', { class: 'head' }, h('span', { class: 'sw', style: `background: ${runs[k].color}` }),
-                     difference ? `${image ? image.label : runs[k].label} − ${runs[0].label}` : runs[k].label);
       if (k === 0 && difference) return h('div', { class: 'cell' }, h('div', { class: 'head', text: runs[0].label }),
-                                           h('div', { class: 'msg', text: 'reference' }));
+                                           h('div', { class: 'msg', text: C.texts.reference }));
+      const head = h('div', { class: 'head' }, h('span', { class: 'sw', style: `background: ${runs[k].color}` }),
+                     difference ? image.heading : runs[k].label);
       if (!image.available) return h('div', { class: 'cell' }, head, h('div', { class: 'msg', text: image.message }));
       const canvas = h('canvas', { class: 'map', title: image.title });
       const [u0, u1, v0, v1] = image.extent;
@@ -470,15 +472,14 @@
     };
     C.fieldBar = h('canvas', { class: 'cbar' });
     C.diffBar = h('canvas', { class: 'cbar' });
-    const nodes = [h('div', { class: 'rowlabel', text: `${reply.images.find((i) => i.available).title}: every run on one colour scale` }),
+    const nodes = [h('div', { class: 'rowlabel', text: reply.caption }),
                    ...reply.images.map((image, k) => cell(image, k, false)), C.fieldBar];
     if (n > 1) {
-      nodes.push(h('div', { class: 'rowlabel', text: 'Difference to the reference (run − reference), one symmetric colour scale' }),
+      nodes.push(h('div', { class: 'rowlabel', text: reply.difference_caption }),
                  ...reply.differences.map((image, k) => cell(image, k, true)), C.diffBar);
     }
     C.fieldGrid.replaceChildren(...nodes);
-    const resampled = reply.images.some((image) => image.available && image.resampled);
-    C.fieldNote.textContent = resampled ? 'Fields on unequal or triangle cells are drawn on uniform display cells.' : '';
+    C.fieldNote.textContent = reply.note;
     drawFields();
   }
 

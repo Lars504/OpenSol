@@ -23,6 +23,7 @@ parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edi
 its status bar). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
 and value read-back while typing)."""
 import json
+import math
 from dataclasses import dataclass
 
 from ..app_state.document import issue_node_path
@@ -100,6 +101,8 @@ def plain_number(optional=False, integer=False, minimum=None, maximum=None, none
             value = int(stripped) if integer else float(stripped)
         except ValueError:
             raise ValueError(f"'{stripped}' is not {'a whole number' if integer else 'a number'}") from None
+        if not integer and not math.isfinite(value):   # nan / inf / 1e999: bound checks pass NaN, JSON refuses them
+            raise ValueError(f"'{stripped}' is not a finite number")
         if minimum is not None and value < minimum:
             raise ValueError(f'must be >= {minimum}')
         if maximum is not None and value > maximum:

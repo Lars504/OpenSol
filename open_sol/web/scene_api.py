@@ -104,6 +104,8 @@ from . import results_api   # FieldRefused; results_api never imports this modul
 
 _CACHED_MODELS = 8
 _MODES = ('geometry', 'mesh', 'field')
+# POST /api/scene/field refusal: a New / Open while the field was read (the read is the replaced model's)
+_REPLACED_TEXT = 'The model was replaced while the field was read: it is not shown.'
 
 
 def register(app):
@@ -187,8 +189,9 @@ class _FieldState:
         self.sweep_value = None       # (parameter, value) of the shown results (a finished sweep's), None = the model
         self._query = None            # the POST /api/scene/field body (a results field query: animation_api's reads)
 
-    def set(self, field, style, sweep_value=None, query=None):
-        cells = field_cells(field)
+    def set(self, field, cells, style, sweep_value=None, query=None):
+        """Show `field` with its `cells` (field_cells(field), computed by the caller outside doc_lock); `query` is the
+        results field query it was read by (copied)."""
         query = None if query is None else copy.deepcopy(query)
         with self.lock:
             self.key += 1
@@ -957,6 +960,8 @@ def _post_field(app, req):
     field view, its geometry at the sweep value of the results (gui ResultsPanel._show_results_sweep_value)."""
     body = req.json if isinstance(req.json, dict) else {}
     style = _field_style(body)   # bad values refused before the worker read
+    with app.doc_lock:   # a New / Open during the read clears the shown field: this read is then not shown
+        generation = app.document_generation
     try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
         field, note = app.read_results_field(body)
     except results_api.FieldRefused as refused:
@@ -974,8 +979,12 @@ def _post_field(app, req):
         # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
         session_parameters = None if results_spec is None else built_parameters(results_spec, study)
         sweep_value = results_sweep_value(study, None if kept in (None, '') else int(kept), session_parameters)
-    key = app.scene_field.set(field, style, sweep_value, body)
-    app.broadcast('scene_field', {'key': key})
+    cells = field_cells(field)
+    with app.doc_lock:   # checked and set under the lock: document.replaced (scene_field.clear) runs under it
+        if app.document_generation != generation:
+            return {'available': False, 'message': _REPLACED_TEXT}
+        key = app.scene_field.set(field, cells, style, sweep_value, body)
+        app.broadcast('scene_field', {'key': key})   # never blocks; before any later replace's events
     return {'available': True, 'key': key, 'note': note}
 
 

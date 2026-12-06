@@ -17,9 +17,13 @@ there and in `static/` together.
 - Payloads go through `jsonify.to_jsonable`: ndarrays become `{'$array': id, shape, dtype}` references into the LRU
   `ArrayStore` (bytes at `/array/<id>`, little-endian); never send arrays as JSON lists. An unknown type raises
   TypeError (an `error` event): extend `to_jsonable`, do not stringify. Non-finite floats become null.
-- Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else -> HTTP 500 + an `error` SSE event + stderr.
-- Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._origin_allowed`) guard against
-  other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel. Origin must equal
+- Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else (a reply JSON cannot hold too) -> HTTP 500 + an
+  `error` SSE event + stderr. Refuse with an explicit `raise` in open_sol code: a ValueError / KeyError the
+  interpreter or a library raised (a missing dict key, numpy) is still a refusal but logs its traceback to stderr.
+- Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._refusal`) guard against
+  other web pages driving the server (it can open, save and run files), for every `--host`; on a non-loopback one the
+  Host may also be an IP address or this machine's name (DNS rebinding needs another name), and programs that reach
+  the port are not stopped. Remote use: SSH tunnel. Origin must equal
   Host (another loopback port is another site), `Sec-Fetch-Site: cross-site` is refused for every method (GETs read
   files too), and a request refused or failed before its body was read closes the connection (`Connection: close`):
   the unread body would otherwise be parsed as the next keep-alive request. JSON bodies refuse NaN / Infinity.
@@ -89,6 +93,10 @@ there and in `static/` together.
   same field/cut/sweep value are served from it) and answers only `{count, frame_bytes}`; results.js reads frames one
   by one (`GET frame?index`) and keeps a bounded window ahead (`REPLAY_WINDOW_BYTES`, 2..16), never every frame: all
   frames at once would exceed the ArrayStore's byte cap on fine fields (early ids evicted before being fetched).
+  The slider (and the replay's frames) is set up again only for new results or when what it addresses changed (kept
+  value, snapshot count / start), never by an edit reload. A shown frame's query is built when it is asked (its
+  snapshot = the frame's index): exports name the drawn frame, never the slider's. Any field read ends the replay
+  and drops a frame in flight.
 - `window.open` for View in browser must run inside the click, before any await (popup blockers).
 - Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
   texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values
@@ -108,9 +116,11 @@ there and in `static/` together.
   box: it also sets the canvas field view's (`OS.canvasShowFieldMesh`; the canvas has no box of its own, as Qt).
 - No number formatting in results.js: colour bar tick texts come with the levels (`levels.ticks`,
   canvas_field.colorbar_ticks), the hover line from `GET /api/results/readout?id=<array_id>` (the canvas readout
-  rule over the last `_DISPLAYS_KEPT` field replies; one request in flight), slider label and replay rate from
-  `snapshot_label` (also one in flight). The views reply carries no per-snapshot lists (count and start only): it
-  is refetched after every document edit.
+  rule over the last `_DISPLAYS_KEPT` field replies within `_DISPLAYS_BYTES`, the newest always, all dropped on a
+  document replace; one request in flight), slider label and replay rate from `snapshot_label` (also one in
+  flight). The views reply carries no per-snapshot lists (count and start only): it is refetched after every
+  document edit, i.e. when a state refetch brings another `version` or `run` (a bare selection reloads nothing).
+- `export_html` takes no `path` (refused): the page goes to `result_pages.page_path`, as the Qt GUI's.
 - ONE drawn line: the Field tab's cut line (`static/field_tools.js`), the Line profile tab's drawn line (`PR.line`)
   and the canvas profile line are the same line. A canvas `profile_line` moves the cut line; a cut drag re-plots
   live (its PlotView: one request in flight, the latest line next) and on release sends `profile_line_set` {p0, p1}
@@ -141,7 +151,8 @@ there and in `static/` together.
   and badge lines arrive as escaped rich text, banner lines as plain text), colour scale / ticks / view window
   (`canvas_field`), sweep sliders (`canvas_sweep`), colours, glyphs, highlight and hit tests (`canvas_scene`); the Qt
   canvas imports the same. canvas.js keeps only the view choices (mode, view, layer, cuts, last side view, sweep
-  choice: sent with every scene GET), pan / zoom, drawing and the node-view switch state. Still mirrored from
+  choice: sent with every scene GET; a reply's normalised sweep choice is adopted only while the choice is still the
+  one it was sent with), pan / zoom, drawing and the node-view switch state. Still mirrored from
   gui.canvas (change both): the `_draw_entities` highlight split; the plot frame rule (`placePlot` = `_place_plot`:
   tight to the fitted box aspect, each side at least MIN_FRAME_FRACTION of its largest, the text box below, the colour
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
@@ -165,7 +176,8 @@ there and in `static/` together.
   `app.read_results_field`; SSE `scene_field` switches every page to the field view. A later colour change is
   `os:field-style` -> `/api/scene/field_style` (no re-read; SSE `scene_field_style`). Posts go one at a time in
   dispatch order (a style after a waiting field joins it). The server keeps ONE shown field + style per process
-  (`app.scene_field`, cleared on document replace). The evaluated model is cached per shown field plane and display
+  (`app.scene_field`, cleared on document replace; a read that a New / Open overtook is refused, checked by
+  `document_generation` under doc_lock, and SSE `scene_field` goes through `setMode`). The evaluated model is cached per shown field plane and display
   extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
   field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
   last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
@@ -180,8 +192,10 @@ there and in `static/` together.
   px), the wheel zooms 1.02 per 1/8 notch; over the left / bottom axis margin (Axes shown) each acts on that axis
   alone. The browser context menu is suppressed over the plot (no ViewBox menu: Fit and Export plot are buttons).
   Polygon ROI (pg.PolyLineROI): a click on an edge inserts a vertex, a vertex's right click offers 'Remove handle'
-  (off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded press arrives
-  as `pointermove` with `button` 2, not as `pointerdown`.
+  (`OS.menu`, off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded
+  press arrives as `pointermove` with `button` 2, not as `pointerdown`. Pointer events carry no click count
+  (`detail` 0): the canvas' `mousedown` writes it into `pointer.clicks`, and the second click of a double click is no
+  click (Qt: no second toggle; `dblclick` closes the polygon / picks the layer / fits).
 - Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
   compares strings (another sweep value keeps the zoom).
 - Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
@@ -206,7 +220,8 @@ there and in `static/` together.
   request; they refuse (`{ok: false}` / a hint, never 400) when `model.revision` no longer is the document's. Pixel
   sizes are metres per CSS pixel per axis (`px`, `py`: they differ with 'Stretch z'); canvas_edit wants scene units
   (divide by `model.scale`). canvas.js drags ROI handles / rubber bands / the profile line locally and commits ONCE on
-  release; the rubber band preview is one request in flight (latest position next).
+  release, then re-reads the selection whatever the reply (an edit that changes nothing sends no state event); the
+  rubber band preview is one request in flight (latest position next).
 - Mesh "Colour by" quality (`app_state.mesh_quality`, `&quality=<measure>` on the mesh view GET, mesh mode only):
   per-element values are cached per mesh object (`app.mesh_quality`, keyed by identity: a new evaluation is a new
   mesh), the view block follows the mesh view rules (visible range + VIEW_MARGIN, elements at least
@@ -308,10 +323,12 @@ there and in `static/` together.
   (plot name) and not saved. Owners call `controls.apply(plot, context, series)` instead of `setSeries`.
 - Export plot series go binary (`OSPlot.encodeArray`: base64 little-endian float64), not as JSON number lists.
 - Tick texts: plot.js draws them per frame with a mirror of `app_state.results_plots.axis_tick_strings` (pyqtgraph's
-  rule, the Qt axes'); viewState ticks carry the major `step` and `minor_steps` (each label is formatted at the step of
-  its tick level), plot_export writes the Python texts and refuses (400) an export whose drawn labels differ, so a
-  change to either side shows at the first export. Axis SI prefixes follow pyqtgraph 0.14: a unitless axis is scaled
-  ('(x0.001)') only when its largest value is at most 1 or from 1e9.
+  rule with the decimals the step itself needs, `tick_places` / `tickPlaces`: a user step 2.5 labels '2.5', where Qt's
+  pyqtgraph rounds the tie); viewState ticks carry the major `step` and `minor_steps` (each label is formatted at the
+  step of its tick level; `xinteger` raises them to 1 and labels again), plot_export writes the Python texts and
+  refuses (400) an export whose drawn labels differ, so a change to either side shows at the first export. Axis SI
+  prefixes follow pyqtgraph 0.14: a unitless axis is scaled ('(x0.001)') only when its largest value is at most 1 or
+  from 1e9.
 - Tick placement and density are pyqtgraph 0.14's (`computeTicks`: AxisItem.tickSpacing levels, tickValues,
   logTickValues, generateDrawSpecs' textFillLimits labelling finer levels while they fit) plus gui `_ArticleAxis`'s
   uncrowded major step; a change to the Qt axes' tick rule belongs in both.
@@ -328,7 +345,10 @@ there and in `static/` together.
   (`app.mesh_store`, the Qt GUI's rules): its worker calls are asynchronous pump calls (never `worker_call`), worker
   events reach it through `app.on_event` hooks that take doc_lock and skip `current: false`, its auto-preview timer
   runs under doc_lock. Server-side, so no tab or several tabs never change the counts. Its signals are SSE
-  `mesh_store` / `notice` / `log`.
+  `mesh_store` / `notice` / `log`. `current` is the broadcast's: a hook runs later, so the session-reading ones
+  (built, study_finished / failed) also skip while `pump.results_stale` under doc_lock (a New / Open in between).
+- `GET /api/estimates` computes the whole study's estimates under doc_lock: mesh.js reads it only while the Estimates
+  panel is on screen, a change while hidden is read once when it shows (ResizeObserver / `shown`).
 - Mesh kinds reach JS as `element` (bool), never a kind string. Mesh-view segments arrive as float32 `(2k, 2)` end
   points already normalised by the scene's `mesh.frame` ((p - origin) / length): the canvas strokes one Path2D per
   set in that frame (canvas transforms are float32 in some browsers: metre coordinates x a large scale lose
@@ -352,8 +372,14 @@ there and in `static/` together.
 - Build mesh (element mesh forms) uses `app.mesh_store` (mesh_api's one ElementMeshStore, as `POST /api/mesh/build`
   / `GET /api/mesh/status`): the button starts `request_preview(log=True)` (a refusal: 400), the status note is
   `form_status`. Setters run under doc_lock: never `worker_call` from one, start worker jobs through the store / pump.
-- forms.js refetches on a `state.version` change (and, for the open mesh form's mesh, on the `mesh_store` event,
-  through `OS.refresh()`: that event can precede the state of a replaced document) and touches the DOM only when
+- Form edits carry no revision and many setters are index-keyed (Remove pole, estimation items, axis bands): a
+  button's accepted commit holds every button of the form until a description fetched after it lands
+  (`S.buttonHold`, `nextFetch`); text / value edits are never held. Check lists commit their own checked keys
+  (`list._checked`, Qt CheckList order), never the description's stale value; `patch` leaves a list with toggles in
+  flight alone and refetches after the last.
+- forms.js refetches on a `state.version` change, on `issues` (element counts / memory budgets move issues and
+  estimates without a revision) and, for the open mesh form's mesh, on the `mesh_store` event (through
+  `OS.refresh()`: that event can precede the state of a replaced document), and touches the DOM only when
   the description changed (same keys / kinds / choices / sections / buttons: patched in place, notes and read-only
   texts included); a focused or uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
   first; a lone '~' is never struck through): never render model text as HTML in JS.
@@ -404,7 +430,9 @@ there and in `static/` together.
   choices, common-grid differences and their notes) is `app_state.run_compare`; compare.js lays out and draws only.
   The run set is the browser's (localStorage `open_sol.compare_runs`, shared with the `/?view=compare` tab through
   the storage event), never the model's: every request carries `runs`, and a run that cannot be read is a column
-  with its problem text (`_Problem`), not an HTTP error.
+  with its problem text (`_Problem`), not an HTTP error; so is a model.json / results.npz read that fails with one of
+  `compare_api._READ_ERRORS` (a curve run's problem joins the plot note). Section titles, empty texts and captions
+  come from the server too (`GET /api/compare` texts, the field reply).
 - Saved runs are cached per (path, summary.json mtime_ns and size), RUNS_KEPT of them; model.json and each
   results.npz entry are read on first use through `io.results_io.ResultsArchive` (one entry per read, never the
   whole archive) and kept per run up to FIELDS_KEPT_PER_RUN / RESULTS_KEPT_PER_RUN. 'This run' is read on the worker
@@ -412,11 +440,14 @@ there and in `static/` together.
   of the results bridge's spec / summaries; a busy job or no run is a refusal text, never a stale read.
 - Curves reuse the Results PlotView (`OS.ResultsPlotView` with `api: '/api/compare'`): the compare routes answer
   `view` / `export_curves` in the results_views payload shape, so unit / series selectors, Compare data, curve
-  export and the plot style come for free. Series follow run order (missing runs get all-NaN series) so a run keeps
-  its colour; the run list colours are the overview's `runs[].color` (SERIES_COLORS), never chosen in JS.
+  export and the plot style come for free. Series follow run order, every run with each series of the plot (missing
+  ones all-NaN), and are coloured by run (`View.series_color` -> `run_compare.curve_series_run`), the colours of the
+  run list (overview `runs[].color`, SERIES_COLORS by run index), never chosen in JS; the series of one run differ
+  by line style (`View.series_dash` -> `run_compare.curve_series_dash`: the first solid, then COMPARED_DASHES).
 - Fields: one colour scale over every run (`shared_range`), one symmetric scale over every difference map; the
   difference is direct on identical cells, else both runs are resampled onto a common grid over their overlap
-  (`common_grid`, at most COMMON_GRID_PIXELS) and the note says so. Images and colour bars follow the results image
+  (`common_grid`, at most COMMON_GRID_PIXELS) and the note says so; 3D cuts at other positions along the same axis
+  (another height or cell count) are differenced and the note names both positions. Images and colour bars follow the results image
   rules (display_grid, `app.store_array` ids read as `/array/<id>` bytes, OS.colormap, server tick texts). Class
   names in compare.js are `cmp-` prefixed: app.css styles bare `.group` etc. globally.
 
@@ -443,7 +474,10 @@ there and in `static/` together.
   New window / Open in new window / Duplicate start `python -m open_sol.web --port 0 --no-browser` (Duplicate writes
   the model to `file_rules.window_copy_directory()` and passes `--copy`, as gui.app). Every process registers
   {url, port, model, started} under its pid in app_settings `web_windows` (dead pids pruned on read); the page opens
-  the new tab before the request (a later `window.open` is a blocked popup).
+  the new tab before the request (a later `window.open` is a blocked popup). Its output goes to
+  `<tempdir>/open_sol_web_window_*.log`, deleted by the window at a clean exit (`--window-log`, not on Windows).
+- Build issues' revision and Save run's model file are `app.job_request`, recorded by `_cmd_build` / `_cmd_compute`
+  under doc_lock with the submit (MainWindow._start_job), never read in a hook (an Open may land before it).
 - `POST /api/shutdown` = Quit: stops the job, waits for the worker (`shutdown` events {state: 'waiting' |
   'stopped'}, Force quit = `{force: true}`), withdraws the registry entry, then stops the HTTP server. The page asks
   the discard question first; the browser's own beforeunload question covers closing the tab while modified.
@@ -487,8 +521,15 @@ there and in `static/` together.
   `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
   `run` (a page function) and `key` (shortcut text).
 - Shortcuts follow the Qt actions except keys the browser keeps: New Alt+N, New window Alt+Shift+N, Duplicate
-  Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Matched on `e.code`
-  (keyboard-layout independent for Alt combinations). Undo / redo stay the browser's inside a text field.
+  Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Alt combinations are
+  matched on `e.code` (Alt+letter types other characters on some layouts), Ctrl / Cmd ones on the typed letter `e.key`
+  as Qt (QWERTZ / AZERTY), `e.code` only when the layout types no Latin letter. Undo / redo stay the browser's inside a
+  text field.
+- An Escape app.js uses (closing a dialog, What's this, a menu) is `preventDefault`ed; plugins act on Escape only when
+  not `defaultPrevented` (flow / compare Focus). app.js adds its document keydown listener before any panel mounts
+  (same-target listeners run in the order added): keep it so.
+- A successful command / tree action refetches the state only when no refetch was sent meanwhile (`refreshAfter`):
+  the SSE event it caused usually refetched first; with the SSE connection down none comes.
 - Layout: pane sizes, hidden panes and moved tabs are app_settings `layout` (`tree_width`, `settings_width`,
   `bottom_height`, `<pane>_hidden`, `area_<panel>` = index into AREAS; a null entry removes the key: the default).
   `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
@@ -496,11 +537,20 @@ there and in `static/` together.
   is app_settings `front_tabs` ({area: panel id}; not localStorage: every window is its own origin), shared by every
   window.
 - `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
-  modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical).
+  modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical). Save mode adds
+  the first filter suffix to a name typed without one before its Replace question, which lists the target's own
+  folder (a typed `sub/name` or full path included); a bare name with no folder listed is refused, never sent as a
+  relative path.
+- Dialogs stack (app.js `openModal` -> handle {close, open}): one opened over another (a question, the file browser
+  over Save run, an SSE alert / shutdown) covers it and the covered one shows again when it closes; never re-open a
+  covered dialog yourself, and close your own through its handle after an await (`closeModal` closes the top one).
 - The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
-  arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it). A selection by
+  arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it); it scrolls to
+  the selected row only when the selection changed. A selection by
   click or by key raises Settings, on the Results node the results (Qt shows both docks side by side; here they share
   the middle column).
+- Messages: a reconnect's `job_log` adds only the replay's lines after the longest start of it that ends the lines
+  already received (job_log / log / error events, compared by level + message): no duplicates, the gap filled.
 - What's this prefers `data-whatsthis` (a Param's `help`, sent as field `help`) over `title` (the tooltip).
 - An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
   MessageEvents, or every disconnect would show as a server `error` event.

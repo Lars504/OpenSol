@@ -47,7 +47,9 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
   app.route(method, path_prefix, handler): the longest matching prefix wins, over the built-in routes too;
       handler(app, req) with req.path, req.query (dict str -> str, first value), req.json (parsed body or None).
       Return a dict / list -> JSON 200, or a tuple (content_type, bytes); raising one of USER_ERRORS -> 400
-      {ok: false, error}; any other exception -> 500 + an `error` SSE event.
+      {ok: false, error} (a refusal: raise it with a `raise` statement; one the interpreter or a library raised, e.g.
+      a missing dict key, also writes its traceback to stderr); any other exception, or a returned payload JSON cannot
+      hold (NaN), -> 500 + an `error` SSE event.
   app.document (ModelDocument): every access under `with app.doc_lock:` (an RLock; document signal handlers run
       under it).
   app.worker_call(fn, *args, timeout=None): runs fn(session, *args) on the worker like WorkerBridge.call, blocks,
@@ -61,6 +63,8 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       replaced model's; callable under doc_lock).
   app.build_issues: (revision, [Issue]) of the last build (run_api): /api/state lists them with the document's issues
       while document.revision == revision (MainWindow._refresh_validation).
+  app.job_request: (document revision, document path) at the last build / compute request (set under doc_lock with
+      the submit; run_api's build issues and Save run model file).
   app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
       object itself stays; a random start per process): read it under doc_lock before and after a worker_call to drop stale results.
   app.job_log: deque of (clock, level, message) of the log / error events since the last build / compute start;
@@ -78,7 +82,9 @@ import collections
 import contextlib
 import importlib
 import inspect
+import ipaddress
 import json
+import linecache
 import math
 import mimetypes
 import os
@@ -124,8 +130,10 @@ _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded i
 _HOOK_ORDERED_EVENTS = frozenset({'log'})
 MAX_BODY_BYTES = 64 * 1024 ** 2
 # user errors of a request: a message for the user, no traceback (app_state.defaults.USER_ERRORS + the file errors of
-# the file routes)
+# the file routes); one not raised by a `raise` statement of open_sol code also writes its traceback to stderr
+# (_log_implicit_refusal)
 USER_ERRORS = EDIT_ERRORS + (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError, FileExistsError)
+_PACKAGE_PREFIX = str(Path(__file__).resolve().parents[1]) + os.sep   # the open_sol package folder
 _LOOPBACK_NAMES = frozenset({'127.0.0.1', 'localhost', '::1', '[::1]'})
 _CONTENT_TYPES = {'.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
                   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
@@ -259,6 +267,9 @@ class WebApp:
         self.document_generation = secrets.randbelow(2 ** 31)
         self.instance = secrets.token_hex(8)   # /api/state `instance`: a page reconnecting to another process reloads
         self.build_issues = (None, [])    # (revision, [Issue]) of the last build: run_api sets it
+        # (document revision, document path) at the last build / compute request, set under doc_lock with the submit
+        # (MainWindow._requested_revision / _job_model_file): run_api's build issues and Save run model file
+        self.job_request = (None, None)
         with self.doc_lock:
             self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
             if model_path:
@@ -520,6 +531,7 @@ class WebApp:
             handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')
             handler.send_header('Cache-Control', 'no-cache')
             handler.send_header('X-Accel-Buffering', 'no')
+            handler.send_header('X-Content-Type-Options', 'nosniff')
             handler.end_headers()
             handler.wfile.write(b'retry: 2000\n\n')
             handler.wfile.flush()
@@ -556,6 +568,7 @@ class WebApp:
             _bind(method, self, args, op)
             result = method(self, **args)
         except USER_ERRORS as exc:
+            _log_implicit_refusal(exc, f'command {op!r}')
             return {'ok': False, 'error': error_message(exc)}
         return {'ok': True, 'result': to_jsonable(result, self.arrays)}
 
@@ -648,6 +661,7 @@ class WebApp:
         with self.doc_lock:
             self.job_log.clear()          # MainWindow._start_job: the log of this job only
             self.pump.build(self.document.spec)
+            self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_compute(self):
         """Validate first (errors: refused), then run the study with the GUI-only run features (main_window._compute)."""
@@ -658,6 +672,7 @@ class WebApp:
                                  'computing')
             self.job_log.clear()
             self.pump.run(with_gui_run_features(self.document.spec, self.registry))
+            self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_stop(self):
         with self.doc_lock:
@@ -770,12 +785,8 @@ class _Handler(BaseHTTPRequestHandler):
             result = handler(app, Request(method, url.path, query, body, self))
             if result is _RESPONDED:
                 return
-            if isinstance(result, tuple):
-                content_type, data, *extra = result
-                reply = (content_type, data, extra[0] if extra else {})
-            else:   # serialised here: a payload JSON cannot hold (NaN, an unknown type) is a 500, not a dead socket
-                reply = ('application/json; charset=utf-8', _json_bytes(result), {'Cache-Control': 'no-store'})
         except USER_ERRORS as exc:
+            _log_implicit_refusal(exc, f'{method} {url.path}')
             status = HTTPStatus.NOT_FOUND if isinstance(exc, FileNotFoundError) else HTTPStatus.BAD_REQUEST
             self._send_json(status, {'ok': False, 'error': error_message(exc)})
             return
@@ -785,6 +796,15 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._internal_error(app, method, url, exc)
             return
+        except Exception as exc:
+            self._internal_error(app, method, url, exc)
+            return
+        try:   # outside the refusals: a payload JSON cannot hold (NaN: ValueError, an unknown type) is a bug, a 500
+            if isinstance(result, tuple):
+                content_type, data, *extra = result
+                reply = (content_type, data, extra[0] if extra else {})
+            else:   # serialised before the status line: a failure here still answers (not a dead socket)
+                reply = ('application/json; charset=utf-8', _json_bytes(result), {'Cache-Control': 'no-store'})
         except Exception as exc:
             self._internal_error(app, method, url, exc)
             return
@@ -802,15 +822,15 @@ class _Handler(BaseHTTPRequestHandler):
                             {'ok': False, 'error': f'internal error: {type(exc).__name__}: {exc}'})
 
     def _refusal(self, method) -> str:
-        """DNS-rebinding / cross-site guard on a loopback server ('' = allowed): the Host must be a loopback name; a
-        browser's cross-site or other-port request (Sec-Fetch-Site) is refused unless it is a navigation (a link or
-        New window's tab: GETs change nothing); a POST must be JSON (a cross-site form cannot send that without a
-        preflight we never answer) from no Origin or the Host's own."""
-        if not self.server.loopback_only:
-            return ''
+        """DNS-rebinding / cross-site guard ('' = allowed), for every bind address: the Host must be a loopback name
+        (another bind address: also an IP address or this machine's own name, see _host_refusal); a browser's
+        cross-site or other-port request (Sec-Fetch-Site) is refused unless it is a navigation (a link or New window's
+        tab: GETs change nothing); a POST must be JSON (a cross-site form cannot send that without a preflight we never
+        answer) from no Origin or the Host's own."""
         host = self.headers.get('Host') or ''
-        if urlsplit(f'//{host}').hostname not in _LOOPBACK_NAMES:
-            return f'request for host {host!r} refused (loopback names only)'
+        refused = self._host_refusal(host)
+        if refused:
+            return refused
         if self.headers.get('Sec-Fetch-Site') in ('cross-site', 'same-site') and not (
                 method == 'GET' and self.headers.get('Sec-Fetch-Mode') == 'navigate'):
             return 'request from another site refused'
@@ -820,6 +840,28 @@ class _Handler(BaseHTTPRequestHandler):
             origin = self.headers.get('Origin')
             if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
                 return f'request from origin {origin!r} refused'
+        return ''
+
+    def _host_refusal(self, host) -> str:
+        """'' when the Host header may name this server. DNS rebinding points an attacker's DNS name at this address,
+        so its pages are same-origin with it (Origin == Host, Sec-Fetch-Site same-origin): only the Host shows it.
+        Loopback bind: loopback names only. Another bind address: also IP addresses (a rebinding needs a DNS name) and
+        this machine's own name (socket.gethostname); any other DNS name is refused."""
+        try:
+            name = urlsplit(f'//{host}').hostname
+        except ValueError:
+            return f'request for host {host!r} refused (not a host name)'
+        if name in _LOOPBACK_NAMES:
+            return ''
+        if self.server.loopback_only:
+            return f'request for host {host!r} refused (loopback names only)'
+        if name in self.server.machine_names:
+            return ''
+        try:
+            ipaddress.ip_address(name or '')
+        except ValueError:
+            return (f'request for host {host!r} refused (an IP address, a loopback name or this machine\'s name '
+                    f'{"/".join(sorted(self.server.machine_names))} only: DNS rebinding guard)')
         return ''
 
     def _read_json(self):
@@ -849,6 +891,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data) if isinstance(data, bytes) else data.nbytes))
+        self.send_header('X-Content-Type-Options', 'nosniff')   # a reply is only ever its own content type
         for name, value in headers.items():
             self.send_header(name, value)
         if getattr(self, '_body_unread', False):
@@ -856,6 +899,26 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(data)
+
+
+def _log_implicit_refusal(exc, what):
+    """A ValueError / KeyError / ExpressionError still answered as a refusal, but not raised by a `raise` statement of
+    open_sol code (the deliberate refusals): raised by the interpreter or a library (a numpy shape mismatch, a missing
+    dict key, float('x')), so it may be a bug: its traceback goes to stderr. The page sees the refusal as before (some
+    routes rely on implicit refusals: make them explicit `raise`s). File errors are the file system's answers."""
+    if not isinstance(exc, EDIT_ERRORS):
+        return
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is not None:
+        filename = os.path.realpath(tb.tb_frame.f_code.co_filename)
+        line = linecache.getline(tb.tb_frame.f_code.co_filename, tb.tb_lineno) if tb.tb_lineno else ''
+        if filename.startswith(_PACKAGE_PREFIX) and line.split(None, 1)[:1] == ['raise']:
+            return
+    sys.stderr.write(f'open_sol.web: {what} refused with {type(exc).__name__}: {exc}, raised outside a raise '
+                     f'statement of open_sol (a bug, or a refusal to make explicit):\n'
+                     f'{"".join(traceback.format_exception(exc))}\n')
 
 
 def _json_bytes(payload) -> bytes:
@@ -891,6 +954,10 @@ class WebServer(ThreadingHTTPServer):
         super().__init__((host, port), _Handler)
         self.app = app
         self.loopback_only = host in _LOOPBACK_NAMES
+        # Host names of this machine accepted on another bind address (_Handler._host_refusal): its name and that
+        # name's first label ('box' of 'box.lan')
+        machine = socket.gethostname().lower()
+        self.machine_names = frozenset(name for name in (machine, machine.split('.', 1)[0]) if name)
 
     @property
     def url(self) -> str:

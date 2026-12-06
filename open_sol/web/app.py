@@ -21,7 +21,9 @@ _EPILOG = ('The server listens on 127.0.0.1 only, by default, and then refuses r
            'run it there with '
            "'--port 8765 --no-browser', forward the port with 'ssh -L 8765:127.0.0.1:8765 <host>' and open "
            'http://localhost:8765/ locally. Each server process holds one model and one GPU worker (one window): File > '
-           'New window starts another on a free port (forward that port too).')
+           'New window starts another on a free port (forward that port too). On another --host the same checks '
+           'stand, except that the Host may also be an IP address or this machine\'s name (not another DNS name), '
+           'but nothing stops a program on the network that reaches the port.')
 
 
 def main(argv=None) -> int:
@@ -38,6 +40,9 @@ def main(argv=None) -> int:
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
     parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)
+    # internal, from windows_api: the temp file holding this process's output, deleted at a clean exit (kept after a
+    # crash, a failed start or Force quit, for its traceback)
+    parser.add_argument('--window-log', default=None, help=argparse.SUPPRESS)
     arguments = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     if arguments.copy is not None:
         if arguments.model:
@@ -84,6 +89,8 @@ def main(argv=None) -> int:
         finally:
             app.shutdown()
             server.server_close()
+    if arguments.window_log is not None:   # a clean exit: its output holds no failure (stdout still writes to it)
+        os.remove(arguments.window_log)
     return 0
 
 

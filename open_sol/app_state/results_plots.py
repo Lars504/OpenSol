@@ -43,16 +43,34 @@ EXPORT_DATA_TIP = ('Save the curves with the model title and the parameter value
 
 
 
+TICK_EXTRA_PLACES = 3   # decimals a tick step may need beyond pyqtgraph's ceil(-log10(step)) (plot.js mirrors it)
+
+
+def tick_places(step):
+    """Decimals of the tick labels at a shown step: those the step itself needs (pyqtgraph's ceil(-log10(step)) for its
+    1-2-5 steps; a user step 2.5 or 0.25 keeps the digit pyqtgraph drops, so a tick at 2.5 reads '2.5', never a tie
+    rounded to '2'), at most TICK_EXTRA_PLACES more. plot.js `tickPlaces` mirrors it."""
+    if not step > 0.0:
+        return 0
+    places = max(0, math.ceil(-math.log10(step) - 1e-9))
+    for _extra in range(TICK_EXTRA_PLACES):
+        scaled = step * 10.0 ** places
+        if abs(scaled - round(scaled)) <= 1e-6 * scaled:
+            break
+        places += 1
+    return places
+
+
 def axis_tick_strings(values, scale, spacing, log=False):
-    """Tick texts of a curve axis (pyqtgraph AxisItem.tickStrings, the Qt plots' rule; plot.js draws the same and
-    plot_export writes these): linear values (data units) x scale (the SI prefix factor) with the decimals of the
-    major spacing, '%g' below 1e-3 or from 1e4; a float-noise zero reads '0'. log: values are log10 view
+    """Tick texts of a curve axis (pyqtgraph AxisItem.tickStrings with the decimals of `tick_places`; plot.js draws
+    the same and plot_export writes these): linear values (data units) x scale (the SI prefix factor) with the
+    decimals of the spacing, '%g' below 1e-3 or from 1e4; a float-noise zero reads '0'. log: values are log10 view
     coordinates, texts 10ⁿ / m·10ⁿ (canvas_field.log_tick_strings)."""
     if log:
         from .canvas_field import log_tick_strings
         return log_tick_strings(values, scale)
     step = abs(float(spacing) * float(scale))
-    places = max(0, math.ceil(-math.log10(step) - 1e-9)) if step > 0.0 else 0
+    places = tick_places(step)
     texts = []
     for value in values:
         shown = float(value) * float(scale)

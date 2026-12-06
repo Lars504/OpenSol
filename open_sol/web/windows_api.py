@@ -3,9 +3,9 @@ Duplicate in new window, closeEvent). One browser window = one server process, a
 document, worker, GPU session and graphics card memory budget (gpu_memory.set_budget is per process), so computing in
 two windows at once shares the card (file_rules.WINDOW_TIP).
 
-A new window is `python -m open_sol.web [model | --copy ...] --no-browser --host <this host> --port 0` (the package
-root first on its PYTHONPATH, as launch_window): it registers itself in the settings file's `web_windows` key
-({pid: {url, port, model, started}}, app_settings.WINDOWS; announce / withdraw below, called by web.app) and this
+A new window is `python -m open_sol.web [model | --copy ...] --no-browser --host <this host> --port 0 [--window-log
+<its output file>]` (the package root first on its PYTHONPATH, as launch_window): it registers itself in the settings
+file's `web_windows` key ({pid: {url, port, model, started}}, app_settings.WINDOWS; announce / withdraw below, called by web.app) and this
 server answers with its URL once it is there, so the page sends its pre-opened tab to it (a tab opened after an await
 is blocked as a popup). Through an ssh tunnel each window's port needs its own forward.
 
@@ -128,7 +128,9 @@ def running_windows(app) -> list:
 # ---- new windows ----
 def _launch(app, arguments) -> dict:
     """Start a server process with `arguments`; {url, pid} once it registered. WindowStartError when it exits or
-    does not register within WINDOW_START_TIMEOUT_S (its output, kept in a temp log file, ends the message)."""
+    does not register within WINDOW_START_TIMEOUT_S (its output, kept in a temp log file, ends the message). The log
+    file (open_sol_web_window_*.log in tempfile.gettempdir()) holds the window's whole output; the window deletes it
+    at a clean exit (--window-log, not on Windows), so it stays after a crash, a failed start or Force quit."""
     if not sys.executable:
         raise RuntimeError('the Python interpreter path is unknown (sys.executable is empty)')
     server = getattr(app, 'http_server', None)
@@ -140,6 +142,8 @@ def _launch(app, arguments) -> dict:
     descriptor, log_path = tempfile.mkstemp(prefix='open_sol_web_window_', suffix='.log')
     host = server.server_address[0]
     command = [sys.executable, '-m', 'open_sol.web', *arguments, '--no-browser', '--host', host, '--port', '0']
+    if sys.platform != 'win32':   # the window deletes its log at a clean exit (Windows cannot delete an open file)
+        command += ['--window-log', log_path]
     detach = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
               if sys.platform == 'win32' else {'start_new_session': True})
     with os.fdopen(descriptor, 'wb') as log:

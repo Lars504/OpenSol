@@ -62,16 +62,25 @@
   ` }));
 
   /* ------------------------------------------------------------------------------- shared estimates fetch */
+  /* GET /api/estimates computes the whole study's estimates under doc_lock: read only while the panel is on screen;
+     a change while it is not marks the shown estimates stale, read once when it shows again (ResizeObserver, shown) */
   let estimates = null;        // last GET /api/estimates
   let fetchTimer = 0, fetching = false, fetchAgain = false;
+  let stale = true;            // a change since the last read (or none read yet)
   const estimateListeners = [];
+  const onScreen = () => estHost.offsetParent !== null;
   function scheduleEstimates() {
+    stale = true;
+    if (!onScreen()) return;
     clearTimeout(fetchTimer);
     fetchTimer = setTimeout(fetchEstimates, REFRESH_DELAY_MS);
   }
+  function estimatesShown() { if (stale && onScreen()) scheduleEstimates(); }
   async function fetchEstimates() {
     if (fetching) { fetchAgain = true; return; }
+    if (!onScreen()) return;   // hidden meanwhile: stays stale, read when shown
     fetching = true;
+    stale = false;
     try {
       estimates = await OS.api('/api/estimates');
       for (const fn of estimateListeners) fn(estimates);
@@ -199,7 +208,12 @@
 
   let lastVersion = null;
   OS.registerPanel('estimates', { title: 'Estimates', area: 'middle', order: 50,
-    mount: (host) => { host.append(estHost); },
+    mount: (host) => {
+      host.append(estHost);
+      // the panel coming on screen (its tab, a pane shown again, a moved tab) reads what changed meanwhile
+      new ResizeObserver(estimatesShown).observe(estHost);
+    },
+    shown: estimatesShown,
     update: (state) => {
       if (!state || state.version === lastVersion) return;
       lastVersion = state.version;
