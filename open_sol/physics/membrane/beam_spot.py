@@ -15,12 +15,31 @@ import math
 import numpy as np
 
 from ...core.constants import C0, HBAR
+from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES
 
 BEAM_SPOT_COLUMNS = ('mechanical_mode', 'frequency', 'spot_overlap', 'effective_mass', 'zero_point_motion',
                      'reflectivity', 'g0')
 BEAM_SPOT_UNITS = ('1', 'Hz', '1', 'kg', 'm', '1', 'Hz')
 _DEGREE = 6
 MIN_SPOT_FRACTION = 0.5   # below this share of the beam power on the film the spot misses it: ValueError
+# waist below this many element sizes (edge of the equilateral triangle of the element's area): the Gaussian is
+# under-resolved by the mode interpolation and the quadrature (validation warning from the mesh estimate, run note)
+SPOT_RESOLUTION_ELEMENTS = 2.0
+_POINT_FLOATS = 8     # float64 per quadrature point held together in _quadrature: points 2, det 1, J^-1 4, weights 1
+_ELEMENT_INTS = 5     # int64 per kept element: keep, elements, P1 element dofs (3; P2 adds 3)
+
+
+def beam_spot_host_bytes(n_elements) -> int:
+    """Host bytes of one table evaluation at its peak (inside _quadrature) over n_elements window elements: the degree
+    6 rule's points, Jacobians and weights of every element plus its index rows."""
+    from ...fem.quadrature import triangle_rule
+    points = int(triangle_rule(_DEGREE).weights.size)
+    return int(n_elements) * (_POINT_FLOATS * FLOAT64_BYTES * points + _ELEMENT_INTS * INT64_BYTES)
+
+
+def equilateral_edge(area):
+    """Edge [m] of the equilateral triangle of the given area(s) [m^2]: the element size the resolution rule uses."""
+    return np.sqrt(4.0 * np.asarray(area, dtype=np.float64) / math.sqrt(3.0))
 
 
 def slab_reflectivity(index, thickness, wavelength) -> float:
@@ -108,6 +127,16 @@ class BeamSpotCoupling:
             raise ValueError(f'{label}: only {spot_fraction:.3g} of the beam power falls on the membrane at spot '
                              f'({x0:.6g}, {y0:.6g}) m with waist {waist:.3g} m: move the spot onto the film or '
                              'shrink the waist')
+        notes = ['g0 is the largest pull of the membrane-in-the-middle cavity (2 |r| w_c / L) unless frequency_pull '
+                 'is given; the film is taken as a lossless dielectric slab']
+        # element size at the spot: the largest element with a quadrature point inside the waist (else the nearest)
+        within = (squared_distance <= waist * waist).any(axis=1)
+        spot_elements = within if within.any() else squared_distance.min(axis=1) == squared_distance.min()
+        size = float(equilateral_edge(weights[spot_elements].sum(axis=1)).max())
+        if waist < SPOT_RESOLUTION_ELEMENTS * size:
+            notes.append(f'under-resolved spot: waist {waist:.3g} m < {SPOT_RESOLUTION_ELEMENTS:g} x the element size '
+                         f'{size:.3g} m at the spot (largest element there): spot_overlap, effective_mass and g0 carry '
+                         'an interpolation and quadrature error; refine the mesh at the spot')
         pull, reflectivity = frequency_pull(self.values)
         n_dofs = int(solver.full_dofs.n_dofs)
         rows = []
@@ -132,6 +161,4 @@ class BeamSpotCoupling:
                          pull * zero_point / (2.0 * math.pi)])
         return {'kind': 'table', 'columns': list(BEAM_SPOT_COLUMNS), 'units': list(BEAM_SPOT_UNITS), 'rows': rows,
                 'spot': [x0, y0], 'waist': waist, 'spot_fraction': spot_fraction,
-                'frequency_pull': pull / (2.0 * math.pi),
-                'notes': ['g0 is the largest pull of the membrane-in-the-middle cavity (2 |r| w_c / L) unless '
-                          'frequency_pull is given; the film is taken as a lossless dielectric slab']}
+                'frequency_pull': pull / (2.0 * math.pi), 'notes': notes}

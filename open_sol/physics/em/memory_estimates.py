@@ -830,13 +830,16 @@ def fdfd_memory_estimate(polarization):
         parked = eigen and solver_backend(context.spec) == 'gpu' and not line_block_items
         if eigen:   # no driven solve: the shift-invert factor instead
             from .cross_section_modes import cpml_cross_section
+            from .definition_quantum_em import skips_rayleigh_polish   # a loss budget / kept mode fields: no E2 polish
             bloch = bool(bloch_active_axes(settings_values))
+            unpolished = skips_rayleigh_polish(context.spec, context.physics_spec.name)
             host_items, eigen_transient, external_items, external_extra, eigen_parts = _eigen_items(
                 context, n_cells, sparse_row, superlu=not line_block_items,
                 ldlt=not fdfd_general_lu(settings_values, context, polarization),   # fdfd_2d._symmetrizer: D A
                 # unless Bloch / gyration_z; E2 (_adjoint_symmetrizer: no Bloch phase, eps_xy or gyration_z) polishes
                 # a complex A on any factor: an open model (a lossy closed one is booked unpolished)
-                polished_double=not bloch and not off_diagonal_run and cpml_cross_section(settings_values))
+                polished_double=(not bloch and not off_diagonal_run and not unpolished
+                                 and cpml_cross_section(settings_values)))
             superlu_host = not line_block_items and eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS
             transient_items += eigen_transient
             run_items += line_block_items

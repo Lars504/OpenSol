@@ -953,3 +953,25 @@ QUANTUM_EM_SELFTEST_CASES = (
         specs=no_runs,
         check=_check_source_validation),
 )
+
+
+# ---- template: slab_parametric_squeezer (registered by physics.em.definition) ----
+# The em_fdfd_parametric_source slab run (degenerate source at pump parameter 0.5 on resonance 1, homodyne readout of
+# port_right at efficiency 0.9) with a log analysis band across the ~2.4 THz linewidth instead of the case's six
+# frequencies; examples/em/analytic_quantum_noise_slab_parametric_squeezer.json checks it against the closed form.
+SLAB_SQUEEZER_LABEL = 'Slab parametric squeezer'
+SLAB_SQUEEZER_DESCRIPTION = (
+    'Quantum noise study, optics only: a degenerate parametric_source (pump parameter 0.5, below the oscillation '
+    'threshold 1) on the order-30 resonance of a 6.64 um slab of index 3.5 in air (em_fdfd_ez eigen-solve near 1.55 um, '
+    'y-periodic strip, loss_budget with two plane-wave ports), its squeezed light detected by a homodyne '
+    'quantum_readout at port_right (efficiency 0.9); squeezed and anti-squeezed spectra 100 MHz - 100 THz in '
+    'shot-noise units.')
+
+
+def slab_parametric_squeezer_spec():
+    """Template 'slab_parametric_squeezer' (em_fdfd_ez, quantum_noise study)."""
+    spec = _slab_source_spec()
+    spec.title = SLAB_SQUEEZER_LABEL
+    spec.study.settings = {'n_optical_resonances': _N_RESONANCES, 'frequency_start': 1e8, 'frequency_stop': 1e14,
+                           'n_frequencies': 61, 'log_spacing': True}
+    return spec

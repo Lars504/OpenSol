@@ -1081,7 +1081,11 @@ _RESULTS_NOTES = (
         'injections, drift_diffusion ohmic contacts; no mirror planes), heat_balance (heat on tensor meshes, last '
         'solve: heat input + boundary inflow = losses + stored rate), resonance_q_positive (resonance tables of a '
         'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
-        'ports over-counting the out-flow; warning only). Above warn_above a warning line; above fail_above an error '
+        'ports over-counting the out-flow; warning only), quantum_uncertainty (quantum_noise xy results with an '
+        'uncertainty_margin: 2 x max(0, 1/2 - least symplectic eigenvalue) of the steady covariance; warning above '
+        '1e-6, failed above 1e-3), quantum_commutator (the same results: the larger of commutator_residual and '
+        'output_commutator_error, skipped without either; warning above 1e-8, failed above 1e-4). Above warn_above '
+        'a warning line; above fail_above an error '
         'line and status failed (completed / partial runs; message names the check). Results of every sweep value are '
         'checked, solver balances only on the last build.',
         'stored_fields ["physics.component"], field_meshes {"physics.component": name of the mesh the field lives on}, '
@@ -2102,7 +2106,8 @@ def _physics_entry(physics_type):
 
 
 def _field_entry(info):
-    return {'name': info.name, 'label': info.label, 'unit': info.unit, 'requires_study': info.requires_study}
+    return {'name': info.name, 'label': info.label, 'unit': info.unit,
+            'requires_study': ' / '.join(info.required_studies)}
 
 
 def _feature_entry(feature):

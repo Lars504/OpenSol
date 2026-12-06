@@ -61,7 +61,8 @@ from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
 from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling_feature, request_partner_mode_fields,
-                                    squeezing_transfer_feature, stored_photons_feature, stores_mode_fields)
+                                    skips_rayleigh_polish, squeezing_transfer_feature, stored_photons_feature,
+                                    stores_mode_fields)
 from .definition_quantum_em import cavity_drive_feature, parametric_source_feature, quantum_readout_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
@@ -1053,17 +1054,23 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
         eigenpairs = resonance_eigenpairs(context)
         factorization = eigen_factorization(context.solvers)
         bloch = bool(bloch_active_axes(settings_values))   # memory_estimates.fdfd_memory_estimate's basis rule
+        # a requested loss budget or kept mode fields skip the E2 polish (fdfd_2d eigen solve): complex128 basis
+        unpolished = skips_rayleigh_polish(context.spec, context.name)
         single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS,
                                            not fdfd_general_lu(settings_values, context, polarization),
-                                           not bloch and cpml_cross_section(settings_values),
+                                           not bloch and not unpolished and cpml_cross_section(settings_values),
                                            spectral_map='shift_invert')
-        # nonlinear_mode_coupling: kept mode fields skip the E2 polish (ARPACK to the eigen tolerance) and add O(cells)
-        # host sums per kept mode; neither is priced
-        unpriced = (('nonlinear mode coupling: the extra ARPACK restarts without the E2 polish and the mode-field '
-                     'sums are not priced',) if stores_mode_fields(context.spec, context.name) else ())
+        # without the polish ARPACK runs to the eigen tolerance: its extra restarts are not derivable a priori (the
+        # application count is APPLICATIONS_PER_BASIS_GUESS either way); kept mode fields add O(cells) host sums per
+        # kept mode; neither is priced
+        unpriced = ((('the extra ARPACK restarts without the E2 polish (loss budget / kept mode fields: ARPACK to '
+                      'the eigen tolerance) are not priced',) if unpolished else ())
+                    + (('nonlinear mode coupling: the mode-field sums are not priced',)
+                       if stores_mode_fields(context.spec, context.name) else ()))
         return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs)),
+                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
+                                                                       single_basis=single_basis)),
                                            not_estimated=unpriced),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))

@@ -641,9 +641,10 @@ def optomechanical_table_result(coupling) -> dict:
 
 def shown_integrand(solid):
     """Host float32 om_integrand of the mechanical mode the solid shows (its first evaluated coupling); ValueError
-    outside an optomechanics study or before its mechanical solve."""
+    outside an optomechanics / quantum_noise study or before its mechanical solve."""
     coupling = next((coupling for coupling in solid.optomechanical_couplings if coupling.integrands is not None), None)
     number = solid.selected_resonance
     if coupling is None or number is None or not 1 <= number <= len(coupling.integrands):
-        raise ValueError('om_integrand needs an optomechanics study whose mechanical mode solve is shown')
+        raise ValueError('om_integrand needs an optomechanics or quantum_noise study whose mechanical mode solve is '
+                         'shown')
     return coupling.integrands[number - 1].astype(np.float32)

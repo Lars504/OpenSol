@@ -44,7 +44,7 @@ from ...solvers.solve_steps import frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
-from .beam_spot import BEAM_SPOT_COLUMNS, BeamSpotCoupling
+from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE
 from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
@@ -534,14 +534,31 @@ def _beam_spot_coupling_result(session, solver, coupling, feature_spec, options)
     return coupling.table(solver)
 
 
+def _beam_spot_memory(values, n_selected_cells, mesh):
+    """Host item of one beam_spot_coupling table (computed at the first result read): the quadrature of every
+    element (the window elements without holes, booked as all elements of the estimate)."""
+    return MemoryEstimate.from_items(host_items=(
+        ('beam spot quadrature (points, Jacobians, weights and index rows of the film elements)',
+         beam_spot_host_bytes(mesh.n_elements)),))
+
+
 def _validate_beam_spot_coupling(vctx, physics_spec, feature_spec, values):
     """Errors with mirror features (symmetry / antisymmetry: the spot would read a mirrored film) or periodic axes;
-    a warning outside the eigenfrequency study."""
+    warnings outside the eigenfrequency study and for a waist below SPOT_RESOLUTION_ELEMENTS x the smallest element
+    size of the mesh estimate (the run notes the size at the spot)."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     if vctx.study_type != EIGENFREQUENCY_STUDY:
         issues.append(Issue('warning', path, f'beam_spot_coupling is filled only by an {EIGENFREQUENCY_STUDY} study '
                                              f'(this model runs {vctx.study_type}): its result will be missing'))
+    mesh, waist = vctx.mesh, values.get('waist')
+    if (mesh is not None and mesh.kind == TRIANGLE_MESH and isinstance(waist, (int, float))
+            and waist < SPOT_RESOLUTION_ELEMENTS * float(mesh.dx_min)):
+        issues.append(Issue('warning', path, f'beam_spot_coupling: waist {waist:.3g} m is below '
+                                             f'{SPOT_RESOLUTION_ELEMENTS:g} x the smallest element size '
+                                             f'{float(mesh.dx_min):.3g} m of the mesh: the Gaussian spot is '
+                                             'under-resolved (spot_overlap, effective_mass and g0 carry an '
+                                             'interpolation and quadrature error); refine the mesh at the spot'))
     mirrors = _enabled_features(physics_spec, *_MIRROR_FEATURES)
     if mirrors:
         issues.append(Issue('error', path, f"beam_spot_coupling needs the whole film: remove the mirror feature(s) "
@@ -1941,7 +1958,7 @@ _FEATURES = (
                              'the fundamental of a rectangle gives m_eff -> m / 4 for w -> 0. A node at the spot: '
                              'm_eff inf, g0 0. Degree 6 quadrature on the window elements without holes.'),
                 apply=_apply_beam_spot_coupling, result=_beam_spot_coupling_result,
-                validate=_validate_beam_spot_coupling, grids=(TRIANGLE_MESH,)),
+                validate=_validate_beam_spot_coupling, memory_estimate=_beam_spot_memory, grids=(TRIANGLE_MESH,)),
     FeatureType(_SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'domain', params=_SQUEEZE_FILM_PARAMS,
                 result_kind='table',
                 summary='Estimates how much a thin gas layer between the membrane and a fixed wall under or over it '

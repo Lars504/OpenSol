@@ -808,7 +808,9 @@ type's vocabulary and refusals are in its help texts and validation.
 - Window-edge faces are stretched (PML / wrap): the budget sums only interior window rows (`interior_window_rows`)
   and folds their couplings to outside rows into the S' diagonal; a new boundary kind keeps that row set exact.
 - A requested budget skips the E2 Rayleigh polish (`rayleigh_symmetrizer` None): the residual is ~ vector error x
-  2 Q, so ARPACK runs to machine precision; mixed (cuDSS) factors still stop near 1e-6 (validation info).
+  2 Q, so ARPACK runs to machine precision; mixed (cuDSS) factors still stop near 1e-6 (validation info). The
+  estimates test the skip by `skips_rayleigh_polish` (a `BUDGET_REQUEST_FEATURES` feature or kept mode fields: no
+  complex64 basis); the extra ARPACK restarts are not derivable a priori, so the recipe lists them as not estimated.
 - Ports (em_fdfd_ez / _hz only) are mode_monitors matched by their order in the solver's monitor list (no names on
   HarmonicModeMonitor): `_add_port_budgets` raises on a count mismatch. `HarmonicModeMonitor.amplitudes` solves the
   port modes at the given omega and records nothing; the eigen field is scaled by system.omega / omega_res.

@@ -419,7 +419,8 @@ def _drive_issue(issues, path, text):
 def _check_drive_validation(results_by_name):
     """The drive self-test spec validates without errors; a readout or feedback without a drive, a feedback without a
     readout, a coupled solid without a bath, a coupling on another optical_mode and a port-less drive without
-    external_linewidth are errors."""
+    external_linewidth are errors; an empty feedback readout ignores a source's readout; a ring drive's bus rate must
+    agree with a loss_budget's."""
     from .schema import get_registry
     from .validate import validate
 
@@ -456,6 +457,23 @@ def _check_drive_validation(results_by_name):
     issues = variant(lambda physics: params(physics, 'em', 'drive', external_linewidth=0.0))
     checks.add('portless_drive_needs_external', _drive_issue(issues, ('feature', 'em', 'drive'),
                                                              'set external_linewidth'))
+
+    def sourced_phase_readout(physics):   # phase_readout detects a source: the empty feedback readout is the other
+        params(physics, 'solid', 'cold', readout='')
+        physics['em'].features = list(physics['em'].features) + [FeatureSpec('squeezer', 'parametric_source', params={
+            'process': 'degenerate', 'pump_parameter': 0.3, 'optical_mode': 2, 'external_linewidth': _DRIVE_LINEWIDTH,
+            'readout': 'phase_readout'})]
+    issues = variant(sourced_phase_readout)
+    cold_issues = [issue for issue in issues if tuple(issue.path) == ('feature', 'solid', 'cold')]
+    checks.add('feedback_empty_readout_skips_sourced', not any(issue.level == 'error' for issue in cold_issues),
+               value=[issue.message for issue in cold_issues])
+    ring = _with_study(_template(_RING_TEMPLATE), QUANTUM_NOISE_STUDY)
+    optical = next(physics for physics in ring.physics if physics.type == 'em_modes')
+    optical.features = list(optical.features) + [
+        FeatureSpec('drive', 'cavity_drive', params={'optical_mode': 1, 'external_linewidth': 1e9, 'power': 1e-5}),
+        FeatureSpec('budget', 'loss_budget', params={'external_linewidth': 2e9})]
+    checks.add('ring_bus_rates_agree', _drive_issue(validate(ring, registry), ('feature', optical.name, 'drive'),
+                                                    "of loss_budget 'budget'"))
     return checks.result()
 
 
@@ -550,7 +568,10 @@ QUANTUM_NOISE_SELFTEST_CASES = (
         description='CPU validation only: the drive self-test spec has no error; without the cavity_drive the '
                     'readouts and the feedback are errors, without readouts the feedback, without the bath the '
                     'coupled solid, a coupling naming optical_mode 2 against the drive\'s 1, and the port-less drive '
-                    'without external_linewidth. error = number of failed sub-checks, tolerance 0.',
+                    'without external_linewidth; a feedback with an empty readout beside a readout a parametric_source '
+                    f'names is valid (the other readout is the drive\'s only one); on the {_RING_TEMPLATE} template a '
+                    'ring drive whose external_linewidth differs from a loss_budget\'s is an error at the drive. error '
+                    '= number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_drive_validation),
 )

@@ -3,7 +3,7 @@ SolidMechanicsPhysics, plus the optomechanical moving-boundary density and (tria
 from dataclasses import replace
 
 from ...core.renderer import FieldInfo, PhysicsRenderer
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES
 from .fields import AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, PRESSURE_FIELDS
 from .optomechanics import shown_integrand
 
@@ -78,9 +78,10 @@ class SolidRenderer(PhysicsRenderer):
         'youngs_modulus': FieldInfo('youngs_modulus', "Young's modulus", unit='Pa', cmap='cividis'),
         'poisson_ratio': FieldInfo('poisson_ratio', 'Poisson ratio', unit='1', cmap='cividis'),
         # moving-boundary g_om density of the shown mechanical mode (first optomechanical_coupling): Q_n times the
-        # permittivity-jump face term, half to each cell of the face, per cell area; mirror-even (Q_n, |E|^2 even)
+        # permittivity-jump face term, half to each cell of the face, per cell area; mirror-even (Q_n, |E|^2 even);
+        # both optomechanical studies run the same mechanical stage (study_optomechanics.solve_mechanical_stage)
         'om_integrand': FieldInfo('om_integrand', 'Optomechanical moving-boundary density', unit='rad/s/m^3',
-                                  signed=True, cmap='RdBu_r', requires_study=OPTOMECHANICS_STUDY, parity='even'),
+                                  signed=True, cmap='RdBu_r', requires_study=OPTOMECHANICAL_STUDIES, parity='even'),
     }
 
     absent_fields = _TRIANGLE_HARMONIC_FIELDS   # class fields this mesh kind has no values of (not listed: Session)

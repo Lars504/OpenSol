@@ -250,7 +250,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 ## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`)
 - Conventions, face rule, overlaps (ez / hz / cross-section / backward / crystal), normalisation, m_eff, Brillouin gain
   and the subpixel staircase: the two module headers; the solid hands its data only through `modal_overlap_data()`.
-- om_integrand (`requires_study=OPTOMECHANICS_STUDY`) is not in `state_fields` (`state()` has no such array): a new
+- om_integrand (`requires_study=OPTOMECHANICAL_STUDIES`: both run `solve_mechanical_stage`, whose coupling evaluate
+  fills the integrands) is not in `state_fields` (`state()` has no such array): a new
   study-only renderer field must stay out too. Tensor meshes only: `SolidFEMRenderer` drops it from its `field_infos`,
   since default snapshots store every listed field (`_stored_field_keys`) and a listed field the renderer cannot read
   fails the study.

@@ -28,6 +28,7 @@ from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
+from .selftests_levitated import LEVITATED_BEAD_DESCRIPTION, LEVITATED_BEAD_LABEL, levitated_silica_bead_spec
 from .optical_trap import (ACCOMMODATIONS, ATOMIC_MASS_UNIT, DETECTION_DIRECTIONS, DETECTION_SCHEMES,
                            force_evaluation_flops, information_evaluation_flops, information_memory_items,
                            trap_memory_items, trap_work_estimate)
@@ -289,11 +290,13 @@ _LEVITATED_DESCRIPTION = (
     'trap_frequency [Hz], stiffness, zero_point_motion, recoil_heating [quanta/s], gas_damping [Hz] (Gamma_gas / (2 '
     'pi), Gamma_gas the energy damping rate), gas_heating and total_heating [quanta/s], '
     'detection_efficiency, measurement_rate, imprecision_noise [m^2/Hz] and backaction_noise [N^2/Hz] (one-sided), '
-    'feedback_occupation, optimal_feedback_damping [Hz] (Gamma_fb / (2 pi)), conditional_occupation, then wavelength, '
+    'feedback_occupation, optimal_feedback_damping [Hz] (Gamma_fb / (2 pi), the rotating-wave optimum, valid for '
+    'Gamma_fb << Omega: a note and a run warning where it exceeds the trap frequency), conditional_occupation, then '
+    'wavelength, '
     'thermal_occupation, equilibrium_occupation (no feedback), minimum_occupation, information_forward / '
     '_backward (phase-sensitive shares of each side), forward_interference, scattered_power [W]; extras '
     'occupation_scan per row, feedback_damping, focus_depth, height, bead_radius, mass, scattered_rate per '
-    'wavelength. Not modelled: absorption recoil and internal heating (run warning for a lossy bead), the light '
+    'wavelength, notes. Not modelled: absorption recoil and internal heating (run warning for a lossy bead), the light '
     'the bead scatters back into the trap (no cavity), interfaces, position-dependent stiffness (harmonic trap).')
 _RESONANCE_TABLE_DESCRIPTION = (
     "Resonances of the last eigenfrequency study solve, term by term (orders in list order, er before hr), nearest the "
@@ -900,7 +903,11 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register em_fdfd_sphere (after the other EM types: their material Params stay first per name) and its selftest
-    loader."""
+    """Register em_fdfd_sphere (after the other EM types: their material Params stay first per name), the
+    'levitated_silica_bead' template and its selftest loader."""
     registry.register_physics(EM_FDFD_SPHERE)
+    registry.register_template(
+        'levitated_silica_bead', LEVITATED_BEAD_LABEL, LEVITATED_BEAD_DESCRIPTION, levitated_silica_bead_spec,
+        summary='A 100 nm glass bead held by a focused laser in vacuum: how fast it oscillates, how much the '
+                'scattered photons heat its motion and how far feedback can cool it.')
     registry.register_selftests(_selftest_cases)

@@ -27,7 +27,9 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
 - beam_spot_coupling (`beam_spot.py`, triangles only): the membrane has no thickness setting, so the feature's
   membrane_thickness (required) only feeds the slab reflectivity and is not checked against areal_density. It reads
   the whole film: mirror features and Bloch cells are refused (validation and runtime), PML and hole elements take no
-  part. Overlap / m_eff normalise by max |field| over the dofs (not the continuum peak).
+  part. Overlap / m_eff normalise by max |field| over the dofs (not the continuum peak). Spot resolution
+  (`SPOT_RESOLUTION_ELEMENTS`): validation judges the mesh estimate's dx_min (warns only when even the finest elements
+  are too coarse: a refinement at the spot is invisible to it), the run adds a table note from the elements at the spot.
 
 ## Solve methods (model sub file "Solve methods")
 - `_response_method` (frequency_response: assemble at the first frequency, ports, combine,

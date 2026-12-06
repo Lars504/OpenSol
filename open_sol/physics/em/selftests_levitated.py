@@ -279,3 +279,22 @@ LEVITATED_SELFTEST_CASES = (
         check=_check_bead_model,
         max_wall_time=240.0),
 )
+
+
+# ---- template: levitated_silica_bead (registered by physics.em.definition_sphere) ----
+# The em_levitated_bead_model run as it is (cpu: em_fdfd_sphere solves on the host either way);
+# examples/em/analytic_sphere_levitated_bead_vacuum.json carries its closed-form checks.
+LEVITATED_BEAD_LABEL = 'Levitated silica bead'
+LEVITATED_BEAD_DESCRIPTION = (
+    f'Frequency domain, em_fdfd_sphere: a silica bead of radius {_MODEL_RADIUS * 1e9:g} nm (n {_N_SILICA:g}) in '
+    f'vacuum at {_WAVELENGTH * 1e6:g} um, multipole orders 1..{_MODEL_ORDERS}, held by an optical_trap of an NA 0.9 '
+    f"vacuum objective ({_MODEL_TRAP['power']:g} W); levitated_bead table per axis: trap frequency, zero-point "
+    f"motion, photon recoil and gas heating ({_MODEL_BEAD['gas_pressure']:g} Pa air), backward detection efficiency "
+    '(NA 0.9), measurement rate, equilibrium, conditional and cold-damping feedback occupations.')
+
+
+def levitated_silica_bead_spec():
+    """Template 'levitated_silica_bead' (em_fdfd_sphere, frequency_domain study)."""
+    spec = _bead_specs()['bead']
+    spec.title = LEVITATED_BEAD_LABEL
+    return spec

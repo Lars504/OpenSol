@@ -32,6 +32,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition', 'physics.em.selftests_hz'),
     ('physics.em.definition', 'physics.em.selftests_mode_ports'),
     ('physics.em.definition', 'physics.em.selftests_optimization'),
+    ('physics.em.definition', 'physics.em.selftests_quantum'),
     ('physics.em.definition_bloch', 'physics.em.selftests_bloch'),
     ('physics.em.definition_bor', 'physics.em.selftests_bor'),
     ('physics.em.definition_modes', 'physics.em.selftests_carriers'),
@@ -39,6 +40,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition_nonlinear', 'physics.em.selftests_nonlinear'),
     ('physics.em.definition_phase_change', 'physics.em.selftests_phase_change'),
     ('physics.em.definition_resonance', 'physics.em.selftests_resonance'),
+    ('physics.em.definition_sphere', 'physics.em.selftests_levitated'),
     ('physics.em3d.definition', 'physics.em3d.selftests'),
     ('physics.em3d.definition', 'physics.em3d.selftests_bloch3d'),
     ('physics.em3d.definition', 'physics.em3d.selftests_fdfd3d'),
@@ -207,6 +209,9 @@ CONTRACTS = (
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
              importers=('model.quantum_seam', 'model.definition_quantum'),
              never=PHYSICS_RUNTIME_LAYERS + tree('physics')),
+    Contract('physics_quantum_seam_lazy', 'physics modules import model.quantum_seam inside functions only (the seam '
+             'imports open_sol.quantum: classical runs and get_registry never load it)', importers=tree('physics'),
+             scope='module', never=('model.quantum_seam',)),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

@@ -540,7 +540,8 @@ READOUT_PARAMS = (
 FEEDBACK_PARAMS = (
     Param(READOUT_PARAM, 'str', '', label='Measurement',
           help='Name of the quantum_readout feature (on the driven optical physics) whose photocurrent drives the '
-               'feedback, at its quadrature_angle and detection_efficiency; empty = the only one.',
+               'feedback, at its quadrature_angle and detection_efficiency; empty = the only one of the cavity_drive '
+               '(a readout a parametric_source names does not count).',
           tip='Name of the measurement feature whose signal is fed back. Leave empty when there is only one.'),
     Param('mechanical_mode', 'int', 1, label='Vibration mode', min=1,
           help='Vibration mode number of this solid that is cold-damped (it needs a mechanical_bath row and a g0 '

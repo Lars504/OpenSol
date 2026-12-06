@@ -1992,7 +1992,8 @@ class _Validator:
                 continue
             info = physics_type.output_fields[components.index(component)]
             if not info.available_in(self.spec.study.type):
-                self.error(path, f"stored field '{entry}' exists only in a {info.requires_study} study (this study: "
+                self.error(path, f"stored field '{entry}' exists only in a {' / '.join(info.required_studies)} study "
+                                 '(this study: '
                                  f'{self.spec.study.type}); remove it or change the study type')
 
     def _check_stored_cuts(self, path, stored_cuts):

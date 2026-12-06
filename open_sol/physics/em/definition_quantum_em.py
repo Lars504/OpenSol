@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import C0
+from ...core.constants import C0, FREE_MESH_KINDS
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import eigen_factorization
 from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATURE, LOSS_BUDGET_UNITS,
@@ -43,6 +43,10 @@ MODE_MONITOR_FEATURE = 'mode_monitor'   # the em_fdfd_ez / _hz feature a loss_bu
 _BUDGET_VECTORS = 12                    # complex128 temporaries per unknown inside pencil_budget (one resonance)
 _PORT_FIELDS = 5                        # complex128 full-grid arrays per resonance in the port step (field, 2 x 2
                                         # face fields)
+# feature types whose em_fdfd_ez / _hz apply requests the loss budget (so the eigen solve skips the E2 polish:
+# skips_rayleigh_polish); a new requester joins
+BUDGET_REQUEST_FEATURES = (LOSS_BUDGET_FEATURE, CAVITY_DRIVE_FEATURE, QUANTUM_READOUT_FEATURE,
+                           PARAMETRIC_SOURCE_FEATURE)
 
 
 # ---- shared: the budget table ----
@@ -585,9 +589,26 @@ def _ring_external_given(vctx, physics_spec) -> bool:
     return False
 
 
+def _ring_external_conflicts(vctx, physics_spec, path, external) -> list:
+    """em_modes drive with external_linewidth > 0: an error per enabled loss_budget of the physics whose resolved
+    external_linewidth is > 0 and differs (the solver keeps one bus rate: request_loss_budget raises at the build)."""
+    issues = []
+    for feature in physics_spec.features:
+        if not (feature.enabled and feature.type == LOSS_BUDGET_FEATURE and isinstance(feature.params, dict)):
+            continue
+        values = vctx.values(_MODES_LOSS_BUDGET_PARAMS, feature.params)   # None: reported by the param checks
+        other = None if values is None else values['external_linewidth']
+        if other and other != external:
+            issues.append(Issue('error', path, f"external_linewidth {external:g} Hz differs from {other:g} Hz of "
+                                               f"loss_budget '{feature.name}' on this physics: the ring has one bus "
+                                               'coupling (set it in one of them, or the same value in both)'))
+    return issues
+
+
 def _drive_validate(kind):
     def validate(vctx, physics_spec, feature_spec, values):
-        """Study warning; port rules; an external rate where no port is solved; linewidth order; squeezing order."""
+        """Study warning; port rules; an external rate where no port is solved (rings: one bus rate, agreeing with a
+        loss_budget's); linewidth order; squeezing order."""
         path = feature_path(physics_spec, feature_spec)
         issues = _quantum_study_issues(vctx, path, CAVITY_DRIVE_FEATURE)
         port = values.get(DRIVE_PORT_PARAM) or ''
@@ -601,6 +622,8 @@ def _drive_validate(kind):
             elif kind == 'modes' and not _ring_external_given(vctx, physics_spec):
                 issues.append(Issue('error', path, 'the ring has no bus coupling: set external_linewidth > 0 here or '
                                                    'in a loss_budget of this physics'))
+        elif kind == 'modes':
+            issues += _ring_external_conflicts(vctx, physics_spec, path, external)
         if kind == 'modes' and not physics_spec.settings.get('group_index', False):
             issues.append(Issue('error', path, 'cavity_drive on em_modes needs the group index (the ring decay rate '
                                                'is -2 Im(beta) c / n_group): set group_index'))
@@ -826,6 +849,17 @@ def stores_mode_fields(spec, physics_name) -> bool:
     return False
 
 
+def skips_rayleigh_polish(spec, physics_name) -> bool:
+    """True when the em_fdfd_ez / _hz eigen solve of physics_name skips the E2 Rayleigh polish (fdfd_2d: a loss
+    budget requested by an enabled BUDGET_REQUEST_FEATURES feature, or kept mode fields, stores_mode_fields): ARPACK
+    then runs to the eigen tolerance on a complex128 basis (the estimates' polished_double test)."""
+    physics = next((item for item in spec.physics if item.name == physics_name), None)
+    if physics is not None and any(feature.enabled and feature.type in BUDGET_REQUEST_FEATURES
+                                   for feature in physics.features):
+        return True
+    return stores_mode_fields(spec, physics_name)
+
+
 def _resonance_count(vctx):
     """Resonances the study solves per FDFD physics (eigenfrequency n_resonances, quantum_noise n_optical_resonances),
     None in other studies or when the study settings do not resolve."""
@@ -864,6 +898,24 @@ def _grid_issues(vctx, physics_spec, path):
     return issues
 
 
+def _partner_mesh_issues(vctx, physics_spec, partner, path) -> list:
+    """chi2 partner: error on an element mesh (its solver keeps no mode fields: request_partner_mode_fields raises
+    at the build) and on another mesh than this physics' (the sums multiply both fields cell by cell); unknown mesh
+    names are reported elsewhere."""
+    own_mesh, partner_mesh = vctx.spec.find_mesh(physics_spec), vctx.spec.find_mesh(partner)
+    if partner_mesh is None:
+        return []
+    if partner_mesh.kind in FREE_MESH_KINDS:
+        return [Issue('error', path, f"partner_physics '{partner.name}' runs on the {partner_mesh.kind} mesh "
+                                     f"'{partner_mesh.name}': only tensor-grid em_fdfd_ez / _hz solves keep the mode "
+                                     'fields the coupling sums read (put the partner on a tensor mesh)')]
+    if own_mesh is not None and own_mesh.name != partner_mesh.name:
+        return [Issue('error', path, f"partner_physics '{partner.name}' runs on mesh '{partner_mesh.name}', "
+                                     f"'{physics_spec.name}' on '{own_mesh.name}': the coupling sums multiply both "
+                                     'mode fields cell by cell, so both physics need the same mesh')]
+    return []
+
+
 def _validate_nonlinear_coupling(vctx, physics_spec, feature_spec, values):
     """Process / mode / partner rules, d and n2 present, Kleinman symmetry (warning), the partner wavelength near
     half of this one (warning), linewidth order, mode numbers within the study's count, grid refusals, study issues."""
@@ -889,6 +941,7 @@ def _validate_nonlinear_coupling(vctx, physics_spec, feature_spec, values):
             error(f"partner_physics '{partner_name}' is not an {' / '.join(_FDFD_TYPES)} physics of the model")
         else:
             issues += _grid_issues(vctx, partner, path)
+            issues += _partner_mesh_issues(vctx, physics_spec, partner, path)
             own_wavelength = _setting_number(vctx, physics_spec, 'wavelength')
             pump_wavelength = _setting_number(vctx, partner, 'wavelength')
             if own_wavelength and pump_wavelength and \

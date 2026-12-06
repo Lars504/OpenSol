@@ -189,8 +189,8 @@ _DESCRIPTION = (
     '2.5D modes at k_z = 2 Re beta of that optical mode), the g0 table of every coupling, then one snapshot per '
     'mechanical mode labelled "mechanical mode k: f = <Hz> Hz, g0 / 2 pi = <Hz> Hz" (the first coupling\'s g0); '
     'default stored fields are the primary fields (mode shape, optical intensity); the solid field om_integrand '
-    '(this study only) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the optical '
-    'physics keeps its selected mode. ticks = the mechanical snapshots, summary n_resonances.')
+    '(this study and quantum_noise) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the '
+    'optical physics keeps its selected mode. ticks = the mechanical snapshots, summary n_resonances.')
 
 
 def _time_counts(values):

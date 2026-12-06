@@ -877,11 +877,14 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     feedback naming no (or an ambiguous) readout or a solid not coupled to the drive; for a solid coupled to the
     driven physics through another optical_mode or without a mechanical_bath; for detuning_unit 'mechanical' or a
     readout mechanical_physics without a coupled solid. A readout in sourced (_sourced_readouts: it detects a
-    parametric_source) has no drive rule."""
+    parametric_source) has no drive rule and is no feedback readout: an empty feedback readout is the only readout of
+    the drive, as _solve_feedback_cooling resolves it from run.readouts."""
     sourced = sourced or {}
     readouts = [(physics, feature) for physics, feature in enabled if feature.type == QUANTUM_READOUT_FEATURE]
-    readout_names = [feature.name for physics, feature in readouts]
+    all_names = [feature.name for physics, feature in readouts]
     readouts = [(physics, feature) for physics, feature in readouts if (physics.name, feature.name) not in sourced]
+    # the drive's readouts: what _solve_feedback_cooling resolves from (run.readouts never holds a source's readout)
+    readout_names = [feature.name for physics, feature in readouts]
     feedbacks = [(physics, feature) for physics, feature in enabled if feature.type == FEEDBACK_COOLING_FEATURE]
     issues = []
     if drive is None:
@@ -930,15 +933,22 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
         path = feature_path(physics, feature)
         values = _feature_values(vctx, physics, feature) or {}
         name = values.get(READOUT_PARAM)
-        if not readout_names:
+        if not all_names:
             issues.append(Issue('error', path, f'feedback_cooling needs an enabled {QUANTUM_READOUT_FEATURE} (its '
                                                'measurement)'))
-        elif name and name not in readout_names:
+        elif name and name not in all_names:
             issues.append(Issue('error', path, f"readout '{name}' is no enabled {QUANTUM_READOUT_FEATURE} (enabled: "
-                                               f"{', '.join(readout_names)})"))
+                                               f"{', '.join(all_names)})"))
+        elif name and name not in readout_names:
+            pass   # a parametric_source's readout: _parametric_relation_issues
+        elif not readout_names:
+            issues.append(Issue('error', path, f'feedback_cooling needs a {QUANTUM_READOUT_FEATURE} of the '
+                                               f"{CAVITY_DRIVE_FEATURE} (every enabled one, {', '.join(all_names)}, "
+                                               f'detects a {PARAMETRIC_SOURCE_FEATURE})'))
         elif not name and len(readout_names) > 1:
-            issues.append(Issue('error', path, f"readout is empty and there are {len(readout_names)} quantum_readout "
-                                               f"features ({', '.join(readout_names)}): name one"))
+            issues.append(Issue('error', path, f"readout is empty and the {CAVITY_DRIVE_FEATURE} has "
+                                               f"{len(readout_names)} quantum_readout features "
+                                               f"({', '.join(readout_names)}): name one"))
         if physics.name not in coupled:
             issues.append(Issue('error', path, f"'{physics.name}' is not coupled to the driven resonance of "
                                                f"'{drive_physics.name}' (no {_COUPLING_FEATURE} naming it)"))
@@ -1008,8 +1018,8 @@ def _parametric_relation_issues(vctx, enabled, sources, drives, sourced) -> list
     for physics, feature in enabled:
         if feature.type != FEEDBACK_COOLING_FEATURE:
             continue
-        name = (_feature_values(vctx, physics, feature) or {}).get(READOUT_PARAM) or (
-            readouts[0][1].name if len(readouts) == 1 else '')
+        # an empty readout is the only readout of the drive, never a source's (_drive_relation_issues)
+        name = (_feature_values(vctx, physics, feature) or {}).get(READOUT_PARAM) or ''
         hits = [f'{owner.name}.{readout.name}' for owner, readout in readouts
                 if readout.name == name and (owner.name, readout.name) in sourced]
         if hits:

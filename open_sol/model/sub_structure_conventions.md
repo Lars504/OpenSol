@@ -409,7 +409,8 @@ templates, describe. Current state, no changelog.
   scans wavelengths, frequency_response frequencies in Hz. Optomechanics: `em.definition_common.eigen_solved` tells
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
-  om_integrand exists in this study only (FieldInfo.requires_study is one name: not in quantum_noise).
+  om_integrand exists in both `OPTOMECHANICAL_STUDIES` (FieldInfo.requires_study takes a tuple: readers go through
+  `required_studies` / `available_in`, never compare the raw value), filled by the shared mechanical stage.
 - Quantum noise (`study_quantum_noise`): the optomechanics stages through the public helpers of
   `study_optomechanics` (`optomechanical_roles`, `coupled_optical_modes`, `solve_optical_stage`,
   `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies), then one handler per quantum
@@ -418,7 +419,8 @@ templates, describe. Current state, no changelog.
   `quantum_features` list (`attach`); a record kind no stage handles is a validation error and a run refusal, never
   skipped. Optical physics of the study: spec side `definition_quantum.quantum_optical_physics`, run side
   `record_optical_physics` (one rule; `eigen_solved` reads the spec one). Rates cross into `quantum_seam` in rad/s, Hz
-  only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone (import contracts).
+  only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone, which physics imports
+  inside functions only (import contracts `quantum_importers`, `physics_quantum_seam_lazy`).
   Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
   The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
   dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
@@ -439,7 +441,9 @@ templates, describe. Current state, no changelog.
 - Drive / readout / feedback relations (one drive per study, readout and feedback need it, couplings on its optical
   mode, coupled solids need a bath) are validated in `_drive_relation_issues` on resolved values, the source relations
   in `_parametric_relation_issues` (no cavity_drive on a source's resonance or on its coupling's pump resonance, one
-  source per readout, no feedback from a source's readout); the per-feature rules stay in the feature validates. Conservation reads any 'xy' result with `uncertainty_margin`
+  source per readout, no feedback from a source's readout); the per-feature rules stay in the feature validates. An
+  empty feedback readout is the only readout of the drive (a source's readouts never count), as
+  `_solve_feedback_cooling` resolves it from `run.readouts`: change both together. Conservation reads any 'xy' result with `uncertainty_margin`
   (`quantum_uncertainty`, `quantum_commutator` checks): a new quantum result that carries them is checked for free.
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
