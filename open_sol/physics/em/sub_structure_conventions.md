@@ -786,8 +786,18 @@ type's vocabulary and refusals are in its help texts and validation.
   Its cost is host numpy per force evaluation (counter trap_force_evaluations, time item SPHERE_TRAP_ITEM); the
   estimates do not know the sample index before the run (`trap_work_estimate` bounds it). The interface reflection of
   the scattered light is not modelled: em_fdfd_bor optical_force on the same layout includes it.
-- Self-tests: selftests_sphere, selftests_optical_trap (registered with em_fdfd_sphere's, the BOR force cross-check
-  included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
+- Levitated bead (feature levitated_bead, `LevitatedBead`, `optical_trap.levitated_bead`; physics and what is not
+  modelled: the module header "Levitated bead"): records after every optical trap of the solve (`_solve` sorts the
+  monitors; it finds its trap by the feature name stored on `SphereOpticalTrap.name`). Vacuum only (immersion index 1,
+  last cell index 1 within 1e-3): the beam far field and forward_interference exist without an interface only. The
+  beam gradient is exact (each quadrature wave times i k_i), no finite step. Detectors and the beam stay fixed: the
+  far field is referred to the lab origin (the -i k k^ F term of d beta). Classical columns never touch
+  open_sol.quantum; the quantum ones come from `model.quantum_seam.levitated`, imported inside the result function.
+  definition_quantum.LEVITATED_COLUMNS lead the table, `LEVITATED_EXTRA_COLUMNS` follow (never reorder: GUI and
+  sweeps read names). Cost: counter bead_information_patterns, time item SPHERE_INFORMATION_ITEM (constants
+  uncalibrated).
+- Self-tests: selftests_sphere, selftests_optical_trap, selftests_levitated (registered with em_fdfd_sphere's, the
+  BOR force cross-check included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
   whispering-gallery FSR, dipole normalisation), em/optical_tweezers_* (the trap through a coverslip).
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)

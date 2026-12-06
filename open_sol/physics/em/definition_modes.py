@@ -20,6 +20,7 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
 from .cross_section_modes import (BEND_MODELS, LINE_BLOCK_BOTH_PERIODIC_TEXT, cpml_cross_section, line_block_axis,
                                   mode_default_basis, mode_eigen_count, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
+from .definition_quantum_em import modes_loss_budget_feature
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import fem_modes_polished, modes_memory_estimate, pec_memory_estimate
@@ -437,6 +438,7 @@ _FEATURES = (
                 summary='Turns the selected domains into a perfect metal, following the mesh cells. Use it for '
                         'idealised metal walls or hollow metal waveguides.',
                 apply=apply_pec, memory_estimate=pec_memory_estimate(0), grids=BOTH_GRIDS),
+    modes_loss_budget_feature(),
 )
 
 # ---- type ----

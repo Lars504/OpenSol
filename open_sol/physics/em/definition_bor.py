@@ -42,6 +42,7 @@ from .definition_feature_validation import (_box_issues, _focused_beam_row_messa
                                             _line_issues, _line_material_indices, _line_medium_index,
                                             _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
                                             upstream_focus_messages, validate_line_feature)
+from .definition_quantum_em import bor_loss_budget_feature
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
@@ -763,6 +764,7 @@ _FEATURES = (
                         'factor and how much of each lies in the absorbing layers.',
                 apply=apply_resonance_table, result=object_result(bor_resonance_table_result, with_solver=True),
                 validate=_validate_resonance_table, grids=BOTH_GRIDS),
+    bor_loss_budget_feature(),
 )
 
 # ---- type ----

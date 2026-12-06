@@ -884,6 +884,57 @@ def sphere_optical_trap_result(trap) -> dict:
             'immersion_index': trap.immersion_index}
 
 
+LEVITATED_EXTRA_COLUMNS = (('wavelength', 'm'), ('thermal_occupation', '1'), ('equilibrium_occupation', '1'),
+                           ('minimum_occupation', '1'), ('information_forward', '1'), ('information_backward', '1'),
+                           ('forward_interference', '1'), ('scattered_power', 'W'))
+
+
+def sphere_levitated_bead_result(bead) -> dict:
+    """'table' of a LevitatedBead, one row per (ascending wavelength, axis x / y / z = 1 / 2 / 3):
+    definition_quantum.LEVITATED_COLUMNS, then LEVITATED_EXTRA_COLUMNS. Classical columns (trap frequency, stiffness,
+    zero-point motion, recoil heating, gas damping, detection efficiency = collected share x detector_efficiency, the
+    information fractions, scattered power) come from the LevitatedRecord; the quantum ones from
+    model.quantum_seam.levitated (imported here, so classical runs never load open_sol.quantum). Extras: per row
+    occupation_scan (the cold-damping occupation at each feedback_damping), feedback_damping [Hz]; per wavelength
+    focus_depth, height, bead_radius, mass, scattered_rate; focus_index, detection_na, detector_efficiency,
+    gas_pressure, gas_temperature (numbers only)."""
+    from ....model.definition_quantum import LEVITATED_COLUMNS, LEVITATED_UNITS, hz_to_rad, rad_to_hz
+    from ....model.quantum_seam import levitated
+    _, records = bead.recorded()
+    dampings = hz_to_rad(np.asarray(bead.feedback_dampings, dtype=np.float64))
+    rows, scans = [], []
+    for record in records:
+        efficiency = record.collected * bead.detector_efficiency
+        quantum = levitated({'trap_frequency': record.omega, 'mass': record.mass,
+                             'recoil_heating': record.recoil_heating, 'detection_efficiency': record.collected},
+                            {'damping': record.gas_damping, 'temperature': bead.gas_temperature},
+                            {'detector_efficiency': bead.detector_efficiency}, dampings)
+        trap_frequency, gas_damping = rad_to_hz(record.omega), float(rad_to_hz(record.gas_damping))
+        optimal_damping = rad_to_hz(quantum['optimal_damping'])
+        for axis in range(3):
+            rows.append([axis + 1, float(trap_frequency[axis]), float(record.stiffness[axis]),
+                         float(record.zero_point_motion[axis]), float(record.recoil_heating[axis]), gas_damping,
+                         *(float(quantum[key][axis]) for key in ('gas_heating', 'total_heating')),
+                         float(efficiency[axis]),
+                         *(float(quantum[key][axis]) for key in ('measurement_rate', 'imprecision_noise',
+                                                                 'backaction_noise', 'feedback_occupation')),
+                         float(optimal_damping[axis]), float(quantum['conditional_occupation'][axis]),
+                         record.wavelength,
+                         *(float(quantum[key][axis]) for key in ('thermal_occupation', 'equilibrium_occupation',
+                                                                 'minimum_occupation')),
+                         float(record.information_forward[axis]), float(record.information_backward[axis]),
+                         float(record.forward_interference[axis]), record.scattered_power])
+            scans.append([float(value) for value in quantum['occupation_scan'][axis]])
+    return {'kind': 'table', 'columns': list(LEVITATED_COLUMNS) + [name for name, _ in LEVITATED_EXTRA_COLUMNS],
+            'units': list(LEVITATED_UNITS) + [unit for _, unit in LEVITATED_EXTRA_COLUMNS], 'rows': rows,
+            'occupation_scan': scans, 'feedback_damping': list(bead.feedback_dampings),
+            **{name: [float(getattr(record, name)) for record in records]
+               for name in ('focus_depth', 'height', 'bead_radius', 'mass', 'scattered_rate')},
+            'focus_index': bead.focus_index, 'detection_na': bead.detection_na,
+            'detector_efficiency': bead.detector_efficiency, 'gas_pressure': bead.gas_pressure,
+            'gas_temperature': bead.gas_temperature}
+
+
 def sphere_resonance_table_result(table, physics) -> dict:
     """eigenfrequency.resonance_table_result (pml_fraction 0: no PML) plus the last columns multipole_order and family;
     extras multipole_orders and families (the solved lists)."""

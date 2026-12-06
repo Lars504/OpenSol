@@ -29,7 +29,7 @@ import math
 
 import numpy as np
 
-from .gaussian import (GaussianSystem, UnstableSystemError, efficiency_value, nonnegative, total_kappa,
+from .gaussian import (GaussianSystem, UnstableSystemError, efficiency_value, nonnegative, positive, total_kappa,
                        unique_channels)
 from .measures import extremes_over_angle, from_db, logarithmic_negativity, to_db
 
@@ -239,7 +239,7 @@ def dpo_spectrum_reference(frequencies, linewidth, pump_parameter, efficiency=1.
     frequencies = np.asarray(frequencies, dtype=np.float64)
     sigma = nonnegative('pump_parameter', pump_parameter)
     eta = efficiency_value(efficiency)
-    scaled = (2.0 * frequencies / float(linewidth)) ** 2
+    scaled = (2.0 * frequencies / positive('linewidth', linewidth)) ** 2
     if quadrature == 'squeezed':
         return 1.0 - eta * 4.0 * sigma / ((1.0 + sigma) ** 2 + scaled)
     return 1.0 + eta * 4.0 * sigma / ((1.0 - sigma) ** 2 + scaled)

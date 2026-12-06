@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .schema import QUANTUM_NOISE_STUDY
-from .solver_hooks import QuantumFeatureSolver
+from ..core.constants import HBAR, K_B
+from .schema import QUANTUM_NOISE_STUDY, Param
+from .solver_hooks import MechanicalBathSolver, QuantumFeatureSolver
 
 QUANTUM_FEATURES_ATTRIBUTE = 'quantum_features'   # the solver list of solver_hooks.QuantumFeatureSolver
 

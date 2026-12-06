@@ -36,6 +36,11 @@ CHECKS = {
     'heat_balance': (1e-3, 5e-2, 'heat input = net boundary outflow + losses + stored heat rate'),
     # PML artefacts give growing modes in passive structures too: a warning, never a failure
     'resonance_q_positive': (1e-6, None, 'passive resonances decay: max over rows of -1/Q (0 when every Q > 0)'),
+    # loss_budget tables (physics/em/resonance_budget; warn_above = its LOSS_BUDGET_TOLERANCE): the identity is exact,
+    # its residual measures the eigenvector accuracy (~ vector error x 2 Q; above 0.1 the run already raised), ports
+    # over-counting the out-flow by more than the table's port_overcount_tolerance add their excess
+    'resonance_loss_budget': (1e-3, None, 'decay rate = absorption + out-flow per resonance (max budget_residual), '
+                                          'ports <= out-flow (excess of -radiation / out-flow over the tolerance)'),
 }
 
 _GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
@@ -167,7 +172,9 @@ def _result_records(spec, results, label):
                 produced += _eme_port_records(result)
             if result.get('kind') == 'xy' and result.get('normalized'):
                 produced += _mode_fraction_records(result)
-            if result.get('kind') == 'table' and 'q_factor' in (result.get('columns') or ()):
+            if result.get('kind') == 'table' and 'budget_residual' in (result.get('columns') or ()):
+                produced += _loss_budget_records(result)   # its q_factor rows repeat the resonance table's
+            elif result.get('kind') == 'table' and 'q_factor' in (result.get('columns') or ()):
                 produced += _resonance_records(physics_spec, result)
             for entry in produced:
                 entry['physics'], entry['source'] = physics_name, feature_name
@@ -276,6 +283,33 @@ def _resonance_records(physics_spec, result):
         terms['worst_resonance_row'] = worst_row + 1
         terms['worst_q_factor'] = _float_cell(rows[worst_row][q_index])
     return [{'check': 'resonance_q_positive', 'residual': worst, 'terms': terms}]
+
+
+def _loss_budget_records(result):
+    """resonance_loss_budget of a loss_budget table: the largest budget_residual over its rows, raised to the largest
+    excess of -linewidth_radiation / |linewidth_out| over port_overcount_tolerance (ports over-counting); a
+    non-numeric cell is a NaN residual (failed loudly, never skipped)."""
+    columns = list(result['columns'])
+    rows = result.get('rows') or []
+    if not rows:
+        return []
+    tolerance = float(result.get('port_overcount_tolerance', 0.02))
+    residual_index = columns.index('budget_residual')
+    radiation_index, out_index = columns.index('linewidth_radiation'), columns.index('linewidth_out')
+    worst_budget, worst_overcount, worst_row = 0.0, 0.0, None
+    for row_number, row in enumerate(rows):
+        budget, radiation, out = (_float_cell(row[index]) for index in (residual_index, radiation_index, out_index))
+        if budget is None or radiation is None or out is None:
+            return [{'check': 'resonance_loss_budget', 'residual': math.nan,
+                     'terms': {'non_numeric_row': row_number + 1, 'n_resonances': len(rows)}}]
+        overcount = max(0.0, -radiation / abs(out) - tolerance) if out != 0.0 else 0.0
+        if max(budget, overcount) > max(worst_budget, worst_overcount):
+            worst_row = row_number
+        worst_budget, worst_overcount = max(worst_budget, budget), max(worst_overcount, overcount)
+    terms = {'n_resonances': len(rows), 'max_budget_residual': worst_budget, 'max_port_overcount': worst_overcount}
+    if worst_row is not None:
+        terms['worst_resonance_row'] = worst_row + 1
+    return [{'check': 'resonance_loss_budget', 'residual': max(worst_budget, worst_overcount), 'terms': terms}]
 
 
 def _float_cell(value):

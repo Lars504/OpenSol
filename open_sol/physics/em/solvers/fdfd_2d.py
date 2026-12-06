@@ -2,6 +2,7 @@
 Yee operators (Bloch k != 0 on the wrap entries), with phasor sources, harmonic monitors, conducting sheets and the EM
 loss protocol."""
 import cmath
+import copy
 import math
 import time
 from dataclasses import replace
@@ -47,6 +48,7 @@ from ..placement import (PERMITTIVITY_ARRAYS, box_window_faces, electric_dipole_
                          flux_line_cells, line_mirror_factor, mirror_planes, near_to_far_box_cells, point_source_cell,
                          port_cells, probe_cell, require_polarization, sheet_line, tfsf_box_cells, tfsf_open_faces)
 from ..renderer import FDFDRendererEz, FDFDRendererHz
+from ..resonance_budget import StoredEnergyMonitor, pencil_budget, port_budget, port_power
 from ..sheet_conductivity import ConductingSheet, SheetConductivity
 from ..sources import bloch_line_phase
 from ..subpixel_smoothing import SubpixelSmoothing
@@ -223,6 +225,11 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.eigen_solve = None       # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.resonance_region = None  # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
         self.selected_resonance = None   # 1-based resonance shown in solution / state, None = the driven solve
+        # Quantum features (model.definition_quantum records, solver_hooks.QuantumFeatureSolver) and the loss budget
+        # (resonance_budget) of the eigen solves: request_loss_budget before a solve; loss_budgets[k - 1] per resonance
+        self.quantum_features = []
+        self.loss_budget_request = None   # dict (ports {name: mode_monitor index}, mode_monitor_count, region labels)
+        self.loss_budgets = None
         self._factorization = None
         self._factorization_current = False   # factor of system.operator itself (else of an earlier one at omega)
         self._factored_omega = None
@@ -338,8 +345,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (shift-invert on the
         system assembled there, eigenfrequency.solve_resonances; a line_block linear solver's factor of that system,
         else the eigen role's own factor; host SuperLU after a line-block rejection) -> EigenSolve, kept as
-        eigen_solve."""
+        eigen_solve; with a loss budget requested (request_loss_budget) also loss_budgets."""
         self.eigen_solve = None
+        self.loss_budgets = None
         # the eigen solve factors on its own: no cuDSS factor of the driven solves (current, transposed or kept for a
         # plan) stays beside it, nor beside the assembly below; a later driven solve factorises again
         self._release_device_factors()
@@ -364,9 +372,13 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         arguments = (host_operator, mass, system.omega, cell_areas, in_window, n_resonances)
         # E2: D A measured complex symmetric (none with a Bloch phase or eps_xy): ARPACK to 1e-6 + float64 Rayleigh
         # quotients on any factor when A is complex (PML / loss)
+        # A loss budget needs converged vectors (its error ~ vector error x 2 Q, resonance_budget header): no E2 polish
+        # (ARPACK to the eigen node's tolerance, machine precision by default); a mixed factor still stops at 1e-6
+        budgeted = self.loss_budget_request is not None
         options = {'field_of': lambda vector: vector.reshape(shape), 'eigen_solver': self.eigen_solver,
                    'symmetrizer': self._eigen_symmetrizer(system.omega),
-                   'rayleigh_symmetrizer': self._adjoint_symmetrizer(host_operator)}
+                   'rayleigh_symmetrizer': None if budgeted else self._adjoint_symmetrizer(host_operator)}
+        energy_constant = 0.5 * (EPS0 if system.polarization == 'ez' else MU0)   # U = this x Re(E_M) (M = eps | mu)
         if self.resonance_region is not None:
             options.update(in_region=self.resonance_region.cells.ravel(),
                            min_region_fraction=self.resonance_region.min_fraction)
@@ -386,10 +398,87 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._drop_line_factor()
             self._line_factor = _REJECTED
             self.eigen_solve = solve_resonances(*arguments, **options, warnings=self._eigen_size_warnings())
+        budgets = None
+        if budgeted:   # operator parts on the host operator before it goes (resonance_budget.pencil_budget)
+            request = self.loss_budget_request
+            budgets = pencil_budget(host_operator, mass, arguments[2], self.eigen_solve.resonances, cell_areas,
+                                    in_window, energy_constant=energy_constant, region_labels=request['labels'],
+                                    region_names=request['region_names'])
         if parked:   # the same system again (materials and omega unchanged): select_resonance reads it
             del arguments, host_operator, options
             self._refresh_system(check_driven_size=False)
+        if budgets is not None:   # ports need the current system (face fields, port modes at its omega)
+            self._add_port_budgets(budgets)
+            for budget in budgets:
+                self.runtime_warnings.extend(budget['notes'])
+            self.loss_budgets = budgets
         return self.eigen_solve
+
+    def request_loss_budget(self, ports=None, mode_monitor_count=0, region_labels=None, region_names=()):
+        """Compute the loss budget (resonance_budget) of every resonance of the next eigen solves (loss_budget,
+        cavity_drive applies; several requests merge): ports {name: index among the HarmonicModeMonitors of
+        `monitors` in order} of the mode_monitor features (mode_monitor_count of them in the model, checked at the
+        solve), region_labels host int (nx, ny) in [0, len(region_names)) for the absorption per region (the first
+        request with labels keeps them). ValueError for conflicting requests."""
+        request = self.loss_budget_request or {'ports': {}, 'mode_monitor_count': None, 'labels': None,
+                                               'region_names': ()}
+        for name, index in (ports or {}).items():
+            if request['ports'].get(name, index) != index:
+                raise ValueError(f"loss budget: port '{name}' requested as mode monitor {index} and "
+                                 f"{request['ports'][name]}")
+            request['ports'][name] = int(index)
+        if ports:
+            if request['mode_monitor_count'] not in (None, int(mode_monitor_count)):
+                raise ValueError(f"loss budget: {mode_monitor_count} mode monitors requested against "
+                                 f"{request['mode_monitor_count']} of an earlier request")
+            request['mode_monitor_count'] = int(mode_monitor_count)
+        if region_labels is not None and request['labels'] is None:
+            labels = np.asarray(region_labels)
+            if labels.shape != self._field_re.shape:
+                raise ValueError(f'loss budget: region labels {labels.shape} do not match the grid '
+                                 f'{self._field_re.shape}')
+            request['labels'], request['region_names'] = labels, tuple(region_names)
+        self.loss_budget_request = request
+
+    def _add_port_budgets(self, budgets):
+        """resonance_budget.port_budget of each budget with the requested ports: the resonance field and its face
+        fields at the resonance omega (the curl at system.omega rescaled by omega_t / omega) through
+        HarmonicModeMonitor.amplitudes (port modes at the target omega; nothing recorded)."""
+        ports = self.loss_budget_request['ports']
+        if not ports:
+            return
+        monitors = [monitor for monitor in self.monitors if type(monitor) is HarmonicModeMonitor]
+        expected = self.loss_budget_request['mode_monitor_count']
+        if len(monitors) != expected:
+            raise RuntimeError(f'loss budget: {len(monitors)} mode monitors on the solver against {expected} '
+                               'mode_monitor features: the ports cannot be matched to their features')
+        system, xp = self.system, self.xp
+        ops = system.ops
+        for budget, resonance in zip(budgets, self.eigen_solve.resonances):
+            field = xp.asarray(resonance.field, dtype=xp.complex128)
+            flat = field.ravel()
+            shape = field.shape
+            face_fields = self._weighted_face_fields((ops.dy_h @ flat).reshape(shape), (ops.dx_h @ flat).reshape(shape))
+            rescale = system.omega / complex(resonance.omega)
+            face_fields = tuple(values * rescale for values in face_fields)
+            powers = {name: port_power(*monitors[index].amplitudes(self, system.omega, field, face_fields))
+                      for name, index in ports.items()}
+            del field, flat, face_fields
+            port_budget(budget, powers)
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver: the resonance_budget dict of resonance `number` (1-based) of the last eigen
+        solve (a copy); ValueError before an eigen solve, without a requested budget or for a number not found."""
+        if self.eigen_solve is None:
+            raise ValueError(f"not solved yet: em_fdfd_{self.polarization} '{self.name}' loss budget needs an eigen "
+                             'solve (eigenfrequency or quantum_noise study)')
+        if self.loss_budgets is None:
+            raise ValueError(f"em_fdfd_{self.polarization} '{self.name}': no loss budget was requested before the "
+                             'eigen solve (add a loss_budget feature)')
+        if not 1 <= int(number) <= len(self.loss_budgets):
+            raise ValueError(f'loss budget: resonance {number} not found ({len(self.loss_budgets)} resonance(s) '
+                             'solved)')
+        return copy.deepcopy(self.loss_budgets[int(number) - 1])
 
     def _park_device_system(self) -> bool:
         """Free the device HarmonicSystem (Helmholtz operator, system arrays, the Yee operators of the omega and the kept
@@ -1671,6 +1760,11 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._require_cartesian('add_mode_monitor')
         line_cell, span_cells, label = port_cells(self.domain, axis, position, span, 'Mode monitor')
         return self._add_monitor(HarmonicModeMonitor(self, axis, line_cell, span_cells, mode_number, label))
+
+    def add_stored_energy_monitor(self, cells, label='Stored energy'):
+        """Time-averaged EM energy [J/m] in the host bool (nx, ny) `cells` inside the physical window per driven solve,
+        and photons per watt of a single mode source (resonance_budget.StoredEnergyMonitor)."""
+        return self._add_monitor(StoredEnergyMonitor(self, cells, label))
 
     def add_near_to_far(self, x0, y0, x1, y1):
         """Near-to-far-field box: the out-of-plane field and the tangential in-plane field (face mean) of every solve

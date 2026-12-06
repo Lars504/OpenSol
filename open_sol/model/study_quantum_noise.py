@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .definition_helpers import study_frequencies
-from .definition_quantum import (CAVITY_DRIVE_FEATURE, NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM,
-                                 OPTICAL_QUANTUM_FEATURES, PARTNER_MODE_PARAM, PARTNER_PHYSICS_PARAM, QUANTUM_FEATURES,
-                                 feature_records, record_optical_physics)
+from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, NONLINEAR_COUPLING_FEATURE,
+                                 OPTICAL_MODE_PARAM, OPTICAL_QUANTUM_FEATURES, PARTNER_MODE_PARAM,
+                                 PARTNER_PHYSICS_PARAM, QUANTUM_FEATURES, feature_records, record_optical_physics)
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -65,7 +65,7 @@ _QUANTUM_STAGES = ()
 # Kinds whose records the solver (or the feature's result callback) fills without a quantum stage: WP2
 # LOSS_BUDGET_FEATURE (LossBudgetSolver after the optical eigen-solve), WP5a NONLINEAR_COUPLING_FEATURE
 # (ModeCouplingSolver.evaluate_mode_couplings, called by this run after the optical stage).
-SOLVER_FILLED_KINDS = ()
+SOLVER_FILLED_KINDS = (LOSS_BUDGET_FEATURE,)
 
 
 def handled_kinds() -> frozenset:

@@ -35,6 +35,7 @@ from ...fem.reduced_outputs import wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
                      PRESSURE_FIELDS, SOURCE_SLOTS)
+from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
@@ -219,6 +220,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
         # physics drives (brillouin_drive.BrillouinDrive of brillouin_scattering features, added in every study; only
         # the frequency_response study binds them: bind_physics_drives) and the extra drive columns solved so far
         self.physics_drives = []
@@ -895,6 +897,15 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                 'solid': np.array(self._solid, dtype=bool),
                 'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12),
                 'p44': _host(materials.photoelastic_p44), 'mass': self.modal_mass, 'axial_wavenumber': None}
+
+    def mode_weights(self, number, weighting):
+        """MechanicalBathSolver hook: (points (n, 2) [m], weights (n,)) of vibration mode `number` on the solid window
+        elements (bath.triangle_mode_weights)."""
+        return triangle_mode_weights(self, number, weighting)
+
+    def resonance_quality(self, number):
+        """MechanicalBathSolver hook: Q of the damped pencil of vibration mode `number` (inf undamped)."""
+        return triangle_resonance_quality(self, number)
 
     def select_resonance(self, number):
         """Show mode `number` (1-based): displacement, strain and the modal stress (no thermal part, no initial stress)

@@ -1080,7 +1080,8 @@ _RESULTS_NOTES = (
         'terminal_current_sum (stationary electric_currents / electrostatics terminals and voltages without '
         'injections, drift_diffusion ohmic contacts; no mirror planes), heat_balance (heat on tensor meshes, last '
         'solve: heat input + boundary inflow = losses + stored rate), resonance_q_positive (resonance tables of a '
-        'physics without gain media: max -1/Q). Above warn_above a warning line; above fail_above an error line and '
+        'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
+        'ports over-counting the out-flow; warning only). Above warn_above a warning line; above fail_above an error line and '
         'status failed (completed / partial runs; message names the check). Results of every sweep value are '
         'checked, solver balances only on the last build.',
         'stored_fields ["physics.component"], field_meshes {"physics.component": name of the mesh the field lives on}, '

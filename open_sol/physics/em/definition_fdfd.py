@@ -60,6 +60,7 @@ from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_resul
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
+from .definition_quantum_em import fdfd_loss_budget_feature, stored_photons_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
                                fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
@@ -944,6 +945,8 @@ def _fdfd_physics_type(polarization):
                     apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
                     validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate,
                     grids=BOTH_GRIDS),
+        fdfd_loss_budget_feature(),
+        stored_photons_feature(),
     )
     state_fields = tuple(_Q_ABS_INFO if name == 'q_abs' else renderer_class.field_infos[name]
                          for name in state_field_names)

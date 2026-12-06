@@ -28,13 +28,16 @@ from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
-from .optical_trap import force_evaluation_flops, trap_memory_items, trap_work_estimate
-from .solve_methods_fdfd import (SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM, SPHERE_TERM_EIGEN_ITEM,
-                                 SPHERE_TERM_SOLVE_ITEM, SPHERE_TRAP_ITEM, sphere_driven_method,
-                                 sphere_resonance_method)
+from .optical_trap import (ACCOMMODATIONS, ATOMIC_MASS_UNIT, DETECTION_DIRECTIONS, DETECTION_SCHEMES,
+                           force_evaluation_flops, information_evaluation_flops, information_memory_items,
+                           trap_memory_items, trap_work_estimate)
+from .solve_methods_fdfd import (SPHERE_INFORMATION_ITEM, SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM,
+                                 SPHERE_TERM_EIGEN_ITEM, SPHERE_TERM_SOLVE_ITEM, SPHERE_TRAP_ITEM,
+                                 sphere_driven_method, sphere_resonance_method)
 from .solvers.fdfd_sphere import (SPHERE_MATERIAL_SCHEMA_KEY, SPHERE_PERMITTIVITY_ARRAYS, SPHERE_PERMITTIVITY_SLOTS,
-                                  SpherePhysics, sphere_dipole_result, sphere_optical_trap_result,
-                                  sphere_plane_wave_result, sphere_probe_result, sphere_resonance_table_result)
+                                  SpherePhysics, sphere_dipole_result, sphere_levitated_bead_result,
+                                  sphere_optical_trap_result, sphere_plane_wave_result, sphere_probe_result,
+                                  sphere_resonance_table_result)
 from .spherical_multipoles import DIPOLE_ORIENTATIONS, SPHERE_FAMILIES, SPHERE_FIELD_COMPONENTS
 
 _TYPE_NAME = 'em_fdfd_sphere'
@@ -210,6 +213,84 @@ _TRAP_DESCRIPTION = (
     'axial_heights / axial_force [m, N], lateral_offsets / lateral_force_x / lateral_force_y, stable_heights; '
     'bead_radius, medium_index (per wavelength), power, numerical_aperture, fill_factor, immersion_index. Not modelled: '
     'light reflected back by the interface after scattering (it matters within about a wavelength of the surface).')
+_LEVITATED_PARAMS = (
+    Param('trap', 'str', '', label='Optical trap',
+          help="Name of the optical_trap feature on this physics that holds the bead; '' = the only one.",
+          tip='Which optical trap holds the bead; leave empty when the model has just one.'),
+    Param('focus_index', 'int', 1, label='Focus depth number', unit='1', min=1,
+          help="Which entry of the trap's focus_depths (1 = the first) gives the trap position; the bead sits at the "
+               'stable height found there (run error when that depth has no stable trap).',
+          tip='Which of the objective positions of the trap to use: 1 for the first one.'),
+    Param('bead_density', 'float', 2200.0, label='Bead density', unit='kg/m^3', min=0.0, min_exclusive=True,
+          help='Mean mass density [kg/m^3] of the bead (the solved sphere up to its outer shell); mass = density x 4 '
+               'pi R^3 / 3. 2200 = fused silica.',
+          tip='Mass density of the bead material; silica glass is about 2200 kg/m^3.'),
+    Param('gas_pressure', 'float', 1e-6, label='Gas pressure', unit='Pa', min=0.0,
+          help='Residual gas pressure [Pa] around the bead (Epstein free molecular drag; 0 = perfect vacuum, then the '
+               'motion is heated by photon recoil alone). A run warning above p R = 1e-3 Pa m, where the mean free '
+               'path no longer exceeds the radius.',
+          tip='Pressure of the leftover gas in the vacuum chamber, in pascal (1 mbar = 100 Pa).'),
+    Param('gas_temperature', 'float', 300.0, label='Gas temperature', unit='K', min=0.0, min_exclusive=True,
+          help='Temperature [K] of the gas molecules hitting the bead (they set the thermal occupation the gas drives '
+               'the motion towards).',
+          tip='Temperature of the gas around the bead, in kelvin.'),
+    Param('gas_molecular_mass', 'float', 28.97, label='Gas molecular mass', unit='u', min=0.0, min_exclusive=True,
+          help='Mean molecular mass of the gas in atomic mass units (28.97 = air, 4.0 = helium, 2.0 = hydrogen).',
+          tip='Mass of one gas molecule in atomic mass units: 28.97 for air.'),
+    Param('accommodation', 'choice', 'diffuse', label='Gas reflection', choices=tuple(ACCOMMODATIONS),
+          choice_labels=(('diffuse', 'Diffuse (molecules re-emitted at random)'),
+                         ('specular', 'Specular (molecules bounce like light off a mirror)')),
+          help="How gas molecules leave the surface in Epstein's drag: 'diffuse' (accommodated, delta = 1 + pi / 8, "
+               "the usual choice) or 'specular' (delta = 1).",
+          tip='How gas molecules bounce off the bead; diffuse is the usual choice.'),
+    Param('detection_direction', 'choice', 'backward', label='Detection side', choices=DETECTION_DIRECTIONS,
+          choice_labels=(('forward', 'Forward (along the beam, after the bead)'),
+                         ('backward', 'Backward (back into the objective)'), ('both', 'Both sides')),
+          help="Where the scattered light is collected: 'forward' (around +z, the beam direction), 'backward' (around "
+               "-z, back through the trapping objective) or 'both'.",
+          tip='Which side of the bead the detector looks at: along the beam, back towards the laser, or both.'),
+    Param('detection_na', 'float', 0.9, label='Detection NA', unit='1', min=0.0, max=1.0, min_exclusive=True,
+          help='Numerical aperture of the collection lens on each detected side (vacuum: at most 1 = the whole '
+               'hemisphere).',
+          tip='Opening of the lens that collects the scattered light: 1 catches a whole half sphere.'),
+    Param('detection_scheme', 'choice', 'phase_sensitive', label='Detection scheme', choices=DETECTION_SCHEMES,
+          choice_labels=(('phase_sensitive', 'Ideal phase-sensitive (best homodyne per direction)'),
+                         ('forward_interference', 'Forward intensity (scattered light beating with the beam)')),
+          help="'phase_sensitive': the collected share of the position information with an ideal reference in "
+               "every direction (the upper bound); 'forward_interference': intensity detection of the forward "
+               "light, where the transmitted trapping beam is the reference (detection_direction 'forward').",
+          tip='How the light is detected: an ideal interferometer, or the usual split detector behind the bead.'),
+    Param('detector_efficiency', 'float', 1.0, label='Detector efficiency', unit='1', min=0.0, max=1.0,
+          min_exclusive=True,
+          help='Share of the collected light that is detected (optics losses after the lens times the quantum '
+               'efficiency of the photodiodes); multiplies detection_efficiency.',
+          tip='Fraction of the collected light the photodiodes really count: 1 for a perfect detector.'),
+    Param('feedback_damping', 'float_list', None, label='Feedback dampings', unit='Hz', min=0.0, min_exclusive=True,
+          optional=True,
+          help='Cold-damping feedback rates Gamma_fb / (2 pi) [Hz] to scan; the extra occupation_scan holds the '
+               'occupation per axis at each. Empty = only the optimal damping (the table columns).',
+          tip='Strengths of the feedback that slows the bead down, in Hz; leave empty for the best one only.'),
+)
+_LEVITATED_DESCRIPTION = (
+    'Levitated nanoparticle in the optical_trap of this physics (trap; vacuum: immersion_index 1 and a last radial '
+    'cell of index 1, no coverslip interface): at the stable height of the focus depth number focus_index, the '
+    'centre-of-mass motion along x (the polarisation), y and z (the beam). Classical: trap frequency Omega_i = '
+    'sqrt(k_i / m) (stiffness of the trap table, m = bead_density 4 pi R^3 / 3), zero-point motion sqrt(hbar / (2 m '
+    'Omega)), the information radiation pattern (how the scattered far field changes when the bead moves: '
+    'Tebbenjohanns et al. PRA 100 043821 (2019), Seberson and Robicheaux PRA 102 033505 (2020)) giving the photon '
+    'recoil heating rate and the detected share of the position information (detection_direction, detection_na, '
+    'detection_scheme), Epstein gas damping. Quantum (model.quantum_seam.levitated): gas heating Gamma_gas n_th, '
+    'measurement rate, imprecision and backaction noise, cold-damping feedback occupation at the optimal damping, '
+    "conditional occupation. Result 'table', one row per wavelength and axis (1 = x, 2 = y, 3 = z): axis, "
+    'trap_frequency [Hz], stiffness, zero_point_motion, recoil_heating [quanta/s], gas_damping [Hz], gas_heating, '
+    'total_heating, '
+    'detection_efficiency, measurement_rate, imprecision_noise [m^2/Hz] and backaction_noise [N^2/Hz] (one-sided), '
+    'feedback_occupation, optimal_feedback_damping [Hz], conditional_occupation, then wavelength, '
+    'thermal_occupation, equilibrium_occupation (no feedback), minimum_occupation, information_forward / '
+    '_backward (phase-sensitive shares of each side), forward_interference, scattered_power [W]; extras '
+    'occupation_scan per row, feedback_damping, focus_depth, height, bead_radius, mass, scattered_rate per '
+    'wavelength. Not modelled: absorption recoil and internal heating (run warning for a lossy bead), the light '
+    'the bead scatters back into the trap (no cavity), interfaces, position-dependent stiffness (harmonic trap).')
 _RESONANCE_TABLE_DESCRIPTION = (
     "Resonances of the last eigenfrequency study solve, term by term (orders in list order, er before hr), nearest the "
     "target (the wavelength setting) first within each term. Result 'table', one row per resonance: resonance_number, "
@@ -258,7 +339,63 @@ def _validate_trap(vctx, physics_spec, feature_spec, values):
 def _apply_trap(ctx, solver, feature_spec, values, selection):
     return solver.add_optical_trap(values['numerical_aperture'], fill_factor=values['fill_factor'],
                                    immersion_index=values['immersion_index'], power=values['power'],
-                                   focus_depths=values['focus_depths'], lateral_range=values['lateral_range'])
+                                   focus_depths=values['focus_depths'], lateral_range=values['lateral_range'],
+                                   name=feature_spec.name)
+
+
+def _validate_levitated(vctx, physics_spec, feature_spec, values):
+    """Errors: not exactly one enabled optical_trap matching trap, focus_index past its focus depths, a trap not in
+    vacuum (immersion_index 1), 'forward_interference' not forward; warnings: the eigen study, a material that absorbs
+    at a solved wavelength (absorption recoil is not modelled)."""
+    issues = eigen_only_feature_issues(vctx, physics_spec, feature_spec)
+    path = feature_path(physics_spec, feature_spec)
+    name = values.get('trap') or ''
+    traps = _enabled(physics_spec, ('optical_trap',))
+    matches = [feature for feature in traps if feature.name == name] if name else traps
+    if len(matches) != 1:
+        found = ', '.join(feature.name for feature in traps) or 'none'
+        issues.append(Issue('error', path, f'levitated_bead needs exactly one enabled optical_trap on this physics '
+                                           f"{'named ' + repr(name) if name else '(trap empty)'}; found {found}"))
+    else:
+        trap_type = next(feature for feature in _FEATURES if feature.name == 'optical_trap')
+        trap = vctx.values(trap_type.params, matches[0].params or {})   # None: reported on the trap itself
+        if trap is not None:
+            index, depths = values.get('focus_index'), trap.get('focus_depths') or ()
+            if isinstance(index, int) and index > len(depths):
+                issues.append(Issue('error', path, f"focus_index {index} but optical_trap '{matches[0].name}' lists "
+                                                   f'{len(depths)} focus depths'))
+            immersion = trap.get('immersion_index')
+            if isinstance(immersion, (int, float)) and abs(float(immersion) - 1.0) > 1e-12:
+                issues.append(Issue('error', path, f"levitated_bead needs a bead in vacuum: optical_trap "
+                                                   f"'{matches[0].name}' has immersion_index {immersion:g}, set it "
+                                                   'to 1 (no coverslip; the last radial cell must be vacuum too)'))
+    if values.get('detection_scheme') == 'forward_interference' and values.get('detection_direction') != 'forward':
+        issues.append(Issue('error', path, "detection_scheme 'forward_interference' detects the forward light: set "
+                                           "detection_direction 'forward'"))
+    settings_values = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings or {})
+    wavelengths = None if settings_values is None else all_solved_wavelengths(
+        vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry)
+    wavelengths = [value for value in wavelengths or () if isinstance(value, (int, float)) and value > 0]
+    if wavelengths:
+        params = vctx.registry.physics_type(physics_spec.type).material_properties
+        for material in vctx.spec.materials:
+            index = _complex_index(material, vctx.parameters, params, wavelengths)
+            lossy = np.abs(np.nan_to_num(index.imag)) > 1e-9 * np.abs(np.nan_to_num(index.real, nan=1.0))
+            if np.any(lossy):
+                issues.append(Issue('warning', path, f"material '{material.name}' absorbs at a solved wavelength: if "
+                                                     'it forms the bead, recoil_heating counts scattered photons only '
+                                                     '(absorption recoil and internal heating are not modelled)'))
+    return issues
+
+
+def _apply_levitated(ctx, solver, feature_spec, values, selection):
+    return solver.add_levitated_bead(
+        trap=values['trap'] or '', focus_index=values['focus_index'], density=values['bead_density'],
+        gas_pressure=values['gas_pressure'], gas_temperature=values['gas_temperature'],
+        gas_molecular_mass=values['gas_molecular_mass'] * ATOMIC_MASS_UNIT, accommodation=values['accommodation'],
+        detection_direction=values['detection_direction'], detection_na=values['detection_na'],
+        detection_scheme=values['detection_scheme'], detector_efficiency=values['detector_efficiency'],
+        feedback_dampings=values['feedback_damping'] or (), name=feature_spec.name)
 
 
 def _apply_plane_wave(ctx, solver, feature_spec, values, selection):
@@ -329,6 +466,13 @@ _FEATURES = (
                 summary='Optical tweezers: where a microscope objective focusing through the coverslip holds the '
                         'sphere, and how stiffly, for each objective position.',
                 apply=_apply_trap, result=object_result(sphere_optical_trap_result), validate=_validate_trap),
+    FeatureType('levitated_bead', 'Levitated bead', 'monitor', None, params=_LEVITATED_PARAMS, result_kind='table',
+                description=_LEVITATED_DESCRIPTION,
+                summary='A nanoparticle held by the optical trap in vacuum: how fast it oscillates, how much the '
+                        'scattered light and the gas heat it, how well its position can be measured and how cold '
+                        'feedback can make it, along each axis.',
+                apply=_apply_levitated, result=object_result(sphere_levitated_bead_result),
+                validate=_validate_levitated),
 )
 
 # ---- type ----
@@ -353,7 +497,9 @@ _DESCRIPTION = (
     'em_heat_joule: the heat physics should share the spherical domain, it gets the sphere-mean absorbed power), '
     'frequency_domain (one driven solve per wavelength), eigenfrequency. Features: plane_wave, dipole_source, '
     'field_probe, pec_domain, resonance_table, optical_trap (optical tweezers: equilibrium and stiffness of the sphere '
-    'in a beam focused through a coverslip, from the plane-wave Mie coefficients). Materials: isotropic eps_r, sigma_e, mu_r, sigma_m and dispersion '
+    'in a beam focused through a coverslip, from the plane-wave Mie coefficients), levitated_bead (the trapped bead '
+    'in vacuum: trap frequencies, photon recoil and gas heating, detection efficiency and feedback cooling per '
+    'axis). Materials: isotropic eps_r, sigma_e, mu_r, sigma_m and dispersion '
     'poles (no anisotropy), constant on every shell (a material varying along theta is a run error: draw circles '
     'about the origin). Cannot share a model with other EM types. heat_em_thermo_optic '
     "writes eps_r (slot eps_r_update). The instance is usually named 'em'.")
@@ -573,6 +719,33 @@ def _trap_works(settings_values, context) -> list:
     return works
 
 
+def _levitated_works(settings_values, context) -> list:
+    """(theta nodes, phi nodes) of the beam quadrature of every enabled levitated_bead at each study wavelength
+    (trap_work_estimate of its trap's focus depth, no lateral scan; driven studies; [] otherwise or when the values do
+    not resolve). One light-pattern evaluation each."""
+    if eigen_solved(context.spec, context.physics_spec.name):
+        return []
+    types = {feature.name: feature for feature in _FEATURES}
+    traps = _enabled(context.physics_spec, ('optical_trap',))
+    max_order = _trap_order(settings_values)
+    wavelengths = study_wavelengths(settings_values, context)
+    works = []
+    for feature in _enabled(context.physics_spec, ('levitated_bead',)):
+        try:
+            values = resolve_values(types['levitated_bead'].params, feature.params or {}, context.parameters)
+            name = values['trap'] or ''
+            matches = [trap for trap in traps if trap.name == name] if name else traps
+            if len(matches) != 1:
+                continue
+            trap = resolve_values(types['optical_trap'].params, matches[0].params or {}, context.parameters)
+            depth = trap['focus_depths'][int(values['focus_index']) - 1]
+            works += [trap_work_estimate(trap['numerical_aperture'], trap['immersion_index'], wavelength, depth, 0.0,
+                                         max_order)[:2] for wavelength in wavelengths]
+        except (KeyError, ValueError, TypeError, IndexError):
+            continue
+    return works
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Run backend: the two state() display fields (e_intensity, q_abs: float32 radial profiles per window cell);
     host: the five rendered-only display fields, the materials read (SpherePhysics.host_materials: float32 window
@@ -617,11 +790,18 @@ def _memory_estimate(settings_values, mesh, context):
             n_theta, n_phi, _ = max(works, key=lambda work: work[0] * work[1])
             trap_items = trap_memory_items(n_theta, n_phi, _trap_order(settings_values))
             host_items += list(trap_items)
+        patterns = _levitated_works(settings_values, context)
+        information_items = ()
+        if patterns:   # one light pattern at a time (after the trap's force evaluations are freed): the largest
+            n_theta, n_phi = max(patterns, key=lambda work: work[0] * work[1])
+            information_items = information_memory_items(n_theta, n_phi, _trap_order(settings_values))
+            host_items += list(information_items)
         method = sphere_driven_method(
             n_shells=n_cells, nodes=nodes, n_terms=n_terms, wavelengths=wavelengths,
             assembled=(assembly_item[0],), factor=(factor_item[0],), solutions=(solutions_item[0],),
             factorised='at every wavelength' if len(wavelengths) > 1 else 'once',
-            trap=tuple(label for label, _ in trap_items), n_focus_depths=len(works) // max(len(wavelengths), 1))
+            trap=tuple(label for label, _ in trap_items), n_focus_depths=len(works) // max(len(wavelengths), 1),
+            information=tuple(label for label, _ in information_items))
     return MemoryEstimate.from_items((('state() display fields (e_intensity, q_abs: 2 x float32 per window cell)',
                                        2 * FLOAT32_BYTES * window_cells),),
                                      host_items=host_items, methods=(method,))
@@ -661,6 +841,14 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem(SPHERE_TRAP_ITEM, 'evaluation', solves * evaluations, 'guess',
                                  (te.DenseFlops(flops, host=True), te.PythonCalls(36 * max_order + 50)),
                                  counter=physics_counter(context, 'trap_force_evaluations')))
+    patterns = _levitated_works(settings_values, context)   # every wavelength of the study already
+    if patterns:
+        max_order = _trap_order(settings_values)
+        flops = sum(information_evaluation_flops(n_theta, n_phi, max_order) for n_theta, n_phi in patterns)
+        flops /= len(patterns)
+        items.append(te.TimeItem(SPHERE_INFORMATION_ITEM, 'evaluation', solves * float(len(patterns)), 'guess',
+                                 (te.DenseFlops(flops, host=True), te.PythonCalls(60 * max_order + 120)),
+                                 counter=physics_counter(context, 'bead_information_patterns')))
     return te.TimeEstimate(tuple(items))
 
 
@@ -700,10 +888,11 @@ EM_FDFD_SPHERE = PhysicsType(
 
 def _selftest_cases():
     """The em_fdfd_sphere SelfTestCases with the optical-trap ones (route A and the em_fdfd_bor optical_force cross
-    check; imported on the first registry.selftests(), not by get_registry)."""
+    check) and the levitated-bead ones (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_levitated import LEVITATED_SELFTEST_CASES
     from .selftests_optical_trap import TRAP_SELFTEST_CASES
     from .selftests_sphere import SPHERE_SELFTEST_CASES
-    return SPHERE_SELFTEST_CASES + TRAP_SELFTEST_CASES
+    return SPHERE_SELFTEST_CASES + TRAP_SELFTEST_CASES + LEVITATED_SELFTEST_CASES
 
 
 def register(registry):

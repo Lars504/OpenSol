@@ -128,9 +128,10 @@ def _cavity_conditional(kappa_1, kappa_2, n, eta):
 
 def _free_conditional(omega, k, k2, eta):
     """Conditional covariance of a free oscillator (dX = Omega P, force noise D_pp = k + k2) whose X is measured at c^2
-    = 4 eta k: y = (-Omega + sqrt(Omega^2 + c^2 D)) / c^2, x = sqrt(2 Omega y) / c, z = x + c^2 x y / Omega."""
+    = 4 eta k: y = (-Omega + sqrt(Omega^2 + c^2 D)) / c^2 = D / (Omega + sqrt(Omega^2 + c^2 D)) (the second form: no
+    cancellation when c^2 D << Omega^2), x = sqrt(2 Omega y) / c, z = x + c^2 x y / Omega."""
     c2 = 4.0 * eta * k
-    y = (-omega + math.sqrt(omega * omega + c2 * (k + k2))) / c2
+    y = (k + k2) / (omega + math.sqrt(omega * omega + c2 * (k + k2)))
     x = math.sqrt(2.0 * omega * y / c2)
     return np.array([[x, y], [y, x + c2 * x * y / omega]])
 
@@ -218,10 +219,12 @@ def check_quantum_gaussian(add):
     _close(add, 'brownian_oscillator_spectrum', value, _brownian_spectrum(omegas, omega_m, omega_m / 1e3, n_m), _EXACT)
     _raises(add, 'brownian_commutator_check_refused', lambda: brownian_model.output_commutator_error(spectral))
 
-    # eigen path vs batched solve on a hybridised three-mode system; a defective drift falls back to solve
+    # eigen path vs batched solve on a hybridised three-mode system; a defective drift falls back to solve. Mode a is
+    # red-detuned (H = +omega_b a^dag a, beam-splitter resonance with b): blue (-omega_b) would anti-damp b by 4 g^2 /
+    # kappa = 0.01 kappa >> gamma_3 and the spectra would raise UnstableSystemError
     omega_b, kappa_3, gamma_3 = _TWO_PI * 1e6, _TWO_PI * 2e5, _TWO_PI * 1e2
     three = GaussianSystem(('a', 'b', 'c'))
-    three.add_frequency('a', -omega_b)
+    three.add_frequency('a', omega_b)
     three.add_frequency('b', omega_b)
     three.add_frequency('c', 1.3 * omega_b)
     three.add_position_coupling('a', 'b', 0.05 * kappa_3)

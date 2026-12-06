@@ -502,6 +502,10 @@ class OptomechanicalSystem:
         force[p_slot] = 1.0
         path = model.resolvent(frequencies, np.vstack([u @ output_rows, x_row]), force)
         response_output, response_x = path[:, 0, 0], path[:, 1, 0]
+        if not np.all(np.abs(response_output) > 0.0):
+            raise ValueError(f'noise_budget: the homodyne quadrature at angle {angle!r} rad of {port!r} carries no '
+                             f'motion of {mode.name!r} at some analysis frequency (zero transduction; at zero '
+                             'detuning the amplitude quadrature, angle 0, is blind): choose another angle')
         transduction = response_output / response_x
         to_x = model.transfer(frequencies, x_row)[:, 0, :]
         to_output = np.einsum('i,fiq->fq', u, model.output_transfer(frequencies, [port]))
