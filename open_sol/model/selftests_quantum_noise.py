@@ -21,6 +21,7 @@ _PARITY_TOLERANCE = 1e-4       # relative: two runs of the same eigen-solves (AR
 _TABLE_COLUMNS = ('frequency', 'effective_mass', 'zero_point_motion', 'g0')   # compared as |value|
 _N_FREQUENCIES = 401           # the quantum_noise default n_frequencies
 _NO_DRIVE_TEXT = 'no enabled cavity_drive'      # the info of a quantum_noise model without a drive
+_INTEGRAND_REFUSED = ('background', 'spare')     # sorted: the solids of _integrand_spec without an om_integrand
 
 
 def _template(key):
@@ -110,7 +111,28 @@ def _check_validation(results_by_name):
     checks.add('decreasing_range', any(issue.level == 'error' and tuple(issue.path) == ('study',)
                                        and 'frequency_stop' in issue.message
                                        for issue in validate(decreasing, registry)))
+    for study_type in (OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY):
+        issues = validate(_integrand_spec(study_type), registry)
+        refused = sorted(issue.path[1] for issue in issues if issue.level == 'error' and len(issue.path) == 2
+                         and issue.path[0] == 'physics' and 'om_integrand' in issue.message)
+        checks.add(f'{study_type}_stored_integrand', refused == list(_INTEGRAND_REFUSED), value=refused,
+                   expected=list(_INTEGRAND_REFUSED))
     return checks.result()
+
+
+def _integrand_spec(study_type):
+    """The disk under study_type plus an uncoupled solid 'background' and a coupled solid 'spare' that solved_physics
+    leaves out, each solid's om_integrand stored: only the coupled, solved 'solid' has one (mechanics renderer:
+    optomechanics.integrand_refusal; default snapshots skip the others)."""
+    spec = _with_study(_template(_DISK_TEMPLATE), study_type)
+    solid = next(physics for physics in spec.physics if physics.name == 'solid')
+    background, spare = copy.deepcopy(solid), copy.deepcopy(solid)
+    background.name, spare.name = 'background', 'spare'
+    background.features = [feature for feature in background.features if feature.type != 'optomechanical_coupling']
+    spec.physics += [background, spare]
+    spec.study.solved_physics = ['em', 'solid', 'background']
+    spec.study.stored_fields = [f'{physics.name}.om_integrand' for physics in (solid, background, spare)]
+    return spec
 
 
 # ---- cavity drive, quantum readout, feedback cooling ----
@@ -499,7 +521,10 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     'quantum_noise study give the same errors and warnings (level and path) as under optomechanics, '
                     'none of them an error, plus the info that no cavity_drive is enabled; the disk without its '
                     'optomechanical_coupling (no optical or mechanical role) and a frequency_stop below '
-                    'frequency_start are errors at the study. error = number of failed sub-checks, tolerance 0.',
+                    'frequency_start are errors at the study; under both studies, the disk plus an uncoupled solid and '
+                    'a coupled solid that solved_physics leaves out, each storing om_integrand, is an om_integrand '
+                    'error at exactly those two solids (the coupled, solved one keeps the field). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_validation),
     SelfTestCase(

@@ -5,7 +5,7 @@ from dataclasses import replace
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES
 from .fields import AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, PRESSURE_FIELDS
-from .optomechanics import shown_integrand
+from .optomechanics import integrand_refusal, shown_integrand
 
 _TRIANGLE_HARMONIC_FIELDS = HARMONIC_IMAG_FIELDS + AZIMUTHAL_IMAG_FIELDS + PRESSURE_FIELDS   # no tensor-mesh values
 
@@ -89,6 +89,11 @@ class SolidRenderer(PhysicsRenderer):
     def __init__(self, physics):
         self.physics = physics
         infos = {name: info for name, info in type(self).field_infos.items() if name not in self.absent_fields}
+        # a solid whose study evaluates no optomechanical_coupling of it (none, another study, a background solid of
+        # solved_physics) lists no om_integrand, so default snapshots skip it; field_info raises the reason
+        self._integrand_refusal = integrand_refusal(physics) if 'om_integrand' in infos else ''
+        if self._integrand_refusal:
+            del infos['om_integrand']
         if getattr(physics, 'axisymmetric', False):   # (r, z): x = r, y = z, the out-of-plane zz is the hoop
             infos.update(_AXISYMMETRIC_LABELS)
             if getattr(physics, 'azimuthal_order', 0):   # order m >= 1: u_z holds the azimuthal amplitude U_phi
@@ -96,6 +101,13 @@ class SolidRenderer(PhysicsRenderer):
                 if 'u_z_im' in infos:
                     infos['u_z_im'] = _AZIMUTHAL_U_PHI_IM
         self.field_infos = infos
+
+    def field_info(self, component):
+        """The listed FieldInfo; ValueError naming the physics and the reason for an om_integrand it does not have
+        (optomechanics.integrand_refusal), KeyError for any other unlisted name."""
+        if component == 'om_integrand' and self._integrand_refusal:
+            raise ValueError(self._integrand_refusal)
+        return super().field_info(component)
 
     def device_field(self, component: str):
         if component in self.absent_fields:

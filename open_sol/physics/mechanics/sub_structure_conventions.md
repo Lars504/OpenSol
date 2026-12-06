@@ -254,7 +254,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   fills the integrands) is not in `state_fields` (`state()` has no such array): a new
   study-only renderer field must stay out too. Tensor meshes only: `SolidFEMRenderer` drops it from its `field_infos`,
   since default snapshots store every listed field (`_stored_field_keys`) and a listed field the renderer cannot read
-  fails the study.
+  fails the study. For the same reason a tensor solid lists it only when its own study evaluates one of its couplings
+  (`optomechanics.integrand_refusal`: an enabled coupling and `optomechanics_study`, which create sets from
+  `solid_study`, so a background solid of solved_physics has none); an uncoupled or background solid of such a study
+  drops it (`field_info` raises the reason) and validate refuses it as a stored field (definition
+  `_stored_integrand_issues`): change the rule in both.
 - Case gotcha: a sin(pi j / N) roller mode is even about the centre, its S_yy odd: zero overlap with TE0
   (om_forward_brillouin_gain uses sin(2 pi j / N)).
 

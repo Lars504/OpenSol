@@ -1023,6 +1023,30 @@ def _nonlinear_issues(vctx, physics_spec, settings_values, path, triangles, stat
     return issues
 
 
+def _stored_integrand_issues(vctx, physics_spec, path):
+    """Error for a stored field '<solid>.om_integrand' in an optomechanics / quantum_noise study that the solid will not
+    list (SolidRenderer: optomechanics.integrand_refusal; the run would refuse it): on a triangle mesh, without an
+    enabled optomechanical_coupling, or left out of StudySpec.solved_physics. vctx: the model's study (before
+    background_context); another study is the generic stored-field error."""
+    name = physics_spec.name
+    if (vctx.study_type not in OPTOMECHANICAL_STUDIES
+            or f'{name}.om_integrand' not in (vctx.spec.study.stored_fields or [])):
+        return []
+    entry = f"stored field '{name}.om_integrand'"
+    if on_triangles(vctx, physics_spec):
+        reason = 'exists on a tensor mesh only (the triangle solid computes no moving-boundary density field)'
+    elif not any(feature.enabled and feature.type == OPTOMECHANICAL_COUPLING_FEATURE.name
+                 for feature in physics_spec.features):
+        reason = (f"needs an enabled {OPTOMECHANICAL_COUPLING_FEATURE.name} feature on '{name}': the "
+                  f'{vctx.study_type} study computes the moving-boundary density only for a coupled solid')
+    elif not vctx.spec.study.solves(name):
+        reason = (f"needs '{name}' solved by the {vctx.study_type} study: StudySpec.solved_physics leaves it out (a "
+                  'stationary background physics, its coupling not evaluated)')
+    else:
+        return []
+    return [Issue('error', path, f'{entry} {reason}; remove it from the stored fields')]
+
+
 def _validate_solid(vctx, physics_spec, settings_values):
     """Physics-level rules (in the study the solid takes: a background physics of StudySpec.solved_physics sees
     'stationary'): supports, CG iteration limit (tensor) or the triangle-mesh rules, materials, eigenfrequency
@@ -1030,12 +1054,13 @@ def _validate_solid(vctx, physics_spec, settings_values):
     backward scattering), prestress, the elastic PML (triangles, eigenfrequency / frequency_response), the azimuthal
     order (triangles, eigenfrequency), geometric
     nonlinearity (triangles), mirror planes (face features and normal segment loads on its own symmetry faces, model
-    mirror planes no roller holds)."""
-    vctx = background_context(vctx, physics_spec)
+    mirror planes no roller holds), a stored om_integrand the solid will not have."""
     path = ('physics', physics_spec.name)
+    integrand_issues = _stored_integrand_issues(vctx, physics_spec, path)   # the model's study: background or not
+    vctx = background_context(vctx, physics_spec)
     triangles = on_triangles(vctx, physics_spec)
     axial_wavenumber = settings_values.get('axial_wavenumber')
-    issues = []
+    issues = integrand_issues
     free_body = triangles and free_body_allowed(vctx.study_type, settings_values)
     condition = settings_values.get('out_of_plane', PLANE_STRAIN)
     refused_zz = None
@@ -1119,7 +1144,8 @@ def _validate_solid(vctx, physics_spec, settings_values):
 def _create_solid(ctx, physics_spec, values):
     """SolidMechanicsPhysics on ctx.domain with the build's linear (pcg) solver (solid_linear_solver), the 'eigen'
     (arpack_shift_invert) runtime in a modal study and, in an eigenfrequency study, the guided axial_wavenumber (an
-    optomechanics study with backward scattering: guided, k_z set by the study). A triangle mesh:
+    optomechanics study with backward scattering: guided, k_z set by the study; optomechanics_study: its own study
+    evaluates its optomechanical couplings, else no om_integrand). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
     PML faces and the geometric nonlinearity settings."""
     if ctx.domain.grid_kind == TRIANGLE_MESH:
@@ -1151,7 +1177,9 @@ def _create_solid(ctx, physics_spec, values):
                                  geometry=values['geometry'], out_of_plane=values['out_of_plane'],
                                  axial_force=values['axial_force'], thickness=values['thickness'],
                                  bending=values['bending'], bending_moment_x=values['bending_moment_x'],
-                                 bending_moment_y=values['bending_moment_y'], **solver_periodic_arguments(values))
+                                 bending_moment_y=values['bending_moment_y'],
+                                 optomechanics_study=study in OPTOMECHANICAL_STUDIES,
+                                 **solver_periodic_arguments(values))
 
 
 _INT64_BYTES = 8

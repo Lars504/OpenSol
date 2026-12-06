@@ -639,12 +639,31 @@ def optomechanical_table_result(coupling) -> dict:
     return coupling.table
 
 
+def integrand_refusal(solid) -> str:
+    """Why the tensor solid has no om_integrand field ('' when it has one): no optomechanical_coupling, or a study that
+    never evaluates its couplings (solid.optomechanics_study False). SolidRenderer leaves the field out of its listed
+    fields then, since default snapshots store every listed field; an explicit read raises this text."""
+    name = getattr(solid, 'name', 'unnamed')
+    if not solid.optomechanical_couplings:
+        return (f"physics '{name}' has no field om_integrand: it has no enabled optomechanical_coupling feature, so no "
+                'study computes a moving-boundary density on it (read the solid that has the coupling)')
+    if not solid.optomechanics_study:
+        return (f"physics '{name}' has no field om_integrand: its optomechanical_coupling is evaluated only by an "
+                'optomechanics or quantum_noise study that solves it (this model runs another study, or '
+                'StudySpec.solved_physics leaves the solid out as a stationary background physics)')
+    return ''
+
+
 def shown_integrand(solid):
     """Host float32 om_integrand of the mechanical mode the solid shows (its first evaluated coupling); ValueError
-    outside an optomechanics / quantum_noise study or before its mechanical solve."""
+    before its mechanical solve (a solid without an evaluated coupling: integrand_refusal)."""
+    refusal = integrand_refusal(solid)
+    if refusal:
+        raise ValueError(refusal)
     coupling = next((coupling for coupling in solid.optomechanical_couplings if coupling.integrands is not None), None)
     number = solid.selected_resonance
     if coupling is None or number is None or not 1 <= number <= len(coupling.integrands):
-        raise ValueError('om_integrand needs an optomechanics or quantum_noise study whose mechanical mode solve is '
-                         'shown')
+        raise ValueError(f"physics '{getattr(solid, 'name', 'unnamed')}': om_integrand needs the mechanical modes of "
+                         'its optomechanics or quantum_noise study solved and one of them shown (it is read before '
+                         'that solve)')
     return coupling.integrands[number - 1].astype(np.float32)
