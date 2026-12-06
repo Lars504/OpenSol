@@ -157,6 +157,8 @@ def boolean(positive, negative=(), mode='any') -> Trapezoids:
 
     keep = (bottom[starts] != bottom[ends]) | (top[starts] != top[ends])    # zero-width trapezoids dropped
     starts, ends = starts[keep], ends[keep]
+    if not len(starts):
+        return _empty()
     trap_slab = slab[starts]
     trap_bottom = np.column_stack([bottom[starts], bottom[ends]])
     trap_top = np.column_stack([top[starts], top[ends]])
