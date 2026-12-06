@@ -183,14 +183,21 @@ class HarmonicModeMonitor:
         """Mode amplitudes of the last solve at system.omega (modes solved there first when needed; one host transfer
         of the two line rows)."""
         omega = float(system.omega)
+        a_positive, a_negative = self.amplitudes(physics, omega, physics.solution, physics.face_fields())
+        self._records[omega] = (a_positive, a_negative, complex(self.mode.n_eff))
+
+    def amplitudes(self, physics, omega, solution, face_fields):
+        """(a_positive, a_negative) complex of mode mode_number in the full-grid out-of-plane field `solution` and its
+        face_fields() pair `face_fields` (run backend), modes solved at omega [rad/s] first when needed; nothing is
+        recorded (resonance_budget's ports read a resonance field through this)."""
+        omega = float(omega)
         if self.solved_omega != omega:
             self.solve(physics, omega)
-        out_of_plane = physics.solution[self._line]
-        transverse = physics.face_fields()[self._face_field_index][self._line]
+        out_of_plane = solution[self._line]
+        transverse = face_fields[self._face_field_index][self._line]
         out_of_plane_row, transverse_row = to_host(array_module_of(out_of_plane).stack((out_of_plane, transverse)))
-        a_positive, a_negative = mode_amplitudes(self.line, self.mode, out_of_plane_row,
-                                                 transverse_row / self.port.normal_sign, 0.5 * self._normal_spacing)
-        self._records[omega] = (a_positive, a_negative, complex(self.mode.n_eff))
+        return mode_amplitudes(self.line, self.mode, out_of_plane_row, transverse_row / self.port.normal_sign,
+                               0.5 * self._normal_spacing)
 
     def recorded(self):
         """(omega float64 in ascending wavelength order, a_positive, a_negative, n_eff complex128 per omega); ValueError

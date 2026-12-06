@@ -46,8 +46,8 @@ from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_
 from .solver import RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
-from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, WEIGHTINGS,
-                            ThermalNoiseMonitor, thermal_noise_result)
+from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
+                            WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
 PHYSICS_TYPE_NAME = 'heat'
 _MODE_PHYSICS_TYPE = 'em_modes'
@@ -447,7 +447,8 @@ def _apply_thermorefractive_noise(ctx, solver, feature_spec, values, selection):
         region_cells = to_host(region.mask[window]) & cell_mask
         if region_cells.any():
             contributions.append((region.name, region_cells))
-    common = dict(axial_points=values['axial_points'], contributions=contributions if len(contributions) > 1 else ())
+    common = dict(axial_points=values['axial_points'], contributions=contributions if len(contributions) > 1 else (),
+                  statistics=values['statistics'])
     uniform = values['axial_profile'] == 'uniform'
     axial_length = values['interaction_length'] if uniform else values['waist']
     if values['weighting'] == 'expression':
@@ -1371,6 +1372,24 @@ _NOISE_PARAMS = (
           help='Gauss-Hermite nodes of the q integral, one factorisation per frequency each (equal |q| merged: q0 = '
                '0 halves the cost). 6-12 typical.',
           tip='Number of samples of the spot spectrum; each costs one solve per frequency. 6 to 12 is typical.'),
+    Param('statistics', 'choice', 'classical', label='Statistics', choices=STATISTICS,
+          choice_labels=(('classical', 'Classical'), ('quantum', 'Quantum (with zero-point fluctuations)')),
+          help='classical: the fluctuation-dissipation weight k_B T0 (high-temperature limit). quantum: k_B T0 -> '
+               '(hbar omega / 2) coth(hbar omega / (2 k_B T0)) at each analysis frequency (omega = 2 pi f), i.e. psd '
+               'and every psd_* series times x coth x, x = hbar omega / (2 k_B T0): the symmetrised quantum spectrum, '
+               'zero-point part included. It matters only where hbar omega is comparable to k_B T0, i.e. GHz at '
+               'cryogenic temperatures (x = 1 at f = 41.7 GHz x T0 / 1 K; x coth x - 1 ~ x^2 / 3: 2e-7 at 10 GHz and '
+               '300 K, 0.12 at 100 GHz and 4 K). variance, contribution_variances, static_variance and band_fraction '
+               'stay classical (the zero-point part makes the quantum integral over f diverge logarithmically); extra '
+               'key quantum_weight_max (largest x coth x of the band); key statistics in either case. Fourier heat '
+               'diffusion is itself classical: where x is not small, check that the phonon mean free path and '
+               'relaxation time still allow it.',
+          tip='How the strength of the temperature fluctuations is counted.\n\n'
+              '- Classical: the usual thermal noise.\n'
+              '- Quantum: adds the quantum (zero-point) fluctuations. It changes the result only at very high '
+              'frequencies for the temperature: from about 40 GHz per kelvin upward (40 GHz at 1 K, 12 THz at room '
+              'temperature). The total variance and the share of it inside the frequency range keep their classical '
+              'values.'),
 )
 _NOISE_DESCRIPTION = (
     'One-sided PSD of X = integral w(x, y) g(z) exp(-j q0 z) dT dV over the selected cells (thermal_noise study '
@@ -1391,7 +1410,9 @@ _NOISE_DESCRIPTION = (
     'contribution_variances (per material), static_variance (the never-relaxing q = 0 part of a region without '
     'temperature anchor, a delta at f = 0), band_fraction (share of variance - static_variance inside the solved '
     'band), axial_wavenumber,mirror_factor, axial_norm (integral |g|^2 dz [m]); mode_pair / illumination also wavelength, '
-    'collected_mode, collected_n_eff, collected_te_fraction (and incident_mode). Cost: one host SuperLU of the window '
+    'collected_mode, collected_n_eff, collected_te_fraction (and incident_mode). statistics quantum: every psd series '
+    'times x coth x, x = hbar 2 pi f / (2 k_B T0) (symmetrised quantum FDT; the variances and band_fraction stay '
+    'classical). Cost: one host SuperLU of the window '
     'per frequency, axial sample and collected mode.')
 
 _SHARED_NOISE_PARAMS = {param.name: param for param in _NOISE_PARAMS}

@@ -1,15 +1,16 @@
 """Thermorefractive noise validation cases (thermal_noise study): the exact Lorentzian of a cosine eigenmode of the
 insulated finite-volume operator, the fluctuation-dissipation sum rule across a material interface (expression
 weightings), the mode-pair weighting of the TE01 mode of a pec box (full and mirrored half), the
-waveguide_thermal_noise template and its line-block GPU solve against SuperLU."""
+waveguide_thermal_noise template and its line-block GPU solve against SuperLU. Also the quantum statistics option
+against x coth x and the FDT weights of model.quantum_seam against closed forms."""
 import copy
 import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, K_B
+from ...core.constants import C0, EPS0, HBAR, K_B
 from ...model.schema import THERMAL_NOISE_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, float_list, max_relative_error, solver_role
+from ...model.selftest_helpers import SubChecks, float32_value, float_list, max_relative_error, solver_role
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverSpec, StudySpec)
 
@@ -477,6 +478,108 @@ def _check_line_block(results_by_name):
             'details': {'errors': errors, 'line_block_work': dict(work), 'reference_shifted_type': reference_type}}
 
 
+# heat_noise_quantum_statistics: the heat_noise_cosine_lorentzian model run classical and quantum at T0 = 300 K and 4 K
+# (run names '<statistics>_<label>'). quantum multiplies the assembled psd by x coth x, x = hbar 2 pi f / (2 k_B T0),
+# so its ratio to the classical run (identical solves) is x coth x to round-off; the variance and band_fraction keys
+# stay the classical ones. Plus the FDT weights of model.quantum_seam against closed forms (no run).
+QUANTUM_TEMPERATURES = (('room', 300.0), ('cryogenic', 4.0))   # (run label, T0 [K])
+QUANTUM_BAND = (1e4, 1e12, 17)     # Hz, 2 per decade: x up to 0.080 at 300 K, 6.0 at 4 K
+QUANTUM_RATIO_TOLERANCE = 1e-12    # quantum / classical psd vs the closed-form x coth x: round-off only
+QUANTUM_LIMIT_FREQUENCY = 1e9      # Hz: at 300 K up to here x^2 / 3 <= 2.2e-9 ...
+QUANTUM_LIMIT_TOLERANCE = 1e-6     # ... so |ratio - 1| stays below this (classical limit)
+QUANTUM_TOP_RATIO = 5.0            # lower bound of the 4 K ratio at 1e12 Hz (x coth x = 6.0: far from classical)
+QUANTUM_SEAM_FREQUENCIES = (0.0, 1e3, 1e9, 1e12, 5e13)   # Hz, weights at omega = 0 (exactly 1) up to x ~ 2.4e4
+QUANTUM_SEAM_TEMPERATURES = (300.0, 4.0, 0.05)            # K
+
+
+def _x_coth_x(frequencies, temperature):
+    """Closed-form x coth x, x = hbar 2 pi f / (2 k_B T) (series 1 + x^2 / 3 below x = 1e-4, error x^4 / 45)."""
+    x = HBAR * 2.0 * math.pi * np.asarray(frequencies, dtype=np.float64) / (2.0 * K_B * temperature)
+    safe = np.where(x < 1e-4, 1.0, x)
+    return np.where(x < 1e-4, 1.0 + x * x / 3.0, safe / np.tanh(safe))
+
+
+def _quantum_statistics_runs():
+    """The cosine-eigenmode model per (statistics, T0) on QUANTUM_BAND."""
+    runs = {}
+    for label, temperature in QUANTUM_TEMPERATURES:
+        for statistics in ('classical', 'quantum'):
+            spec = _cosine_lorentzian_runs()[RUN_NAME]
+            spec.title = f'Thermal noise of a cosine eigenmode ({statistics} statistics, T0 = {temperature:g} K)'
+            heat = spec.physics_by_name(PHYSICS_NAME)
+            heat.settings['T0'] = temperature
+            heat.features[0].params['statistics'] = statistics
+            spec.study = _noise_study(QUANTUM_BAND)
+            runs[f'{statistics}_{label}'] = spec
+    return runs
+
+
+def _per_point_relative(values, expected):
+    """max |values / expected - 1| of host arrays (NaN propagates)."""
+    return float(np.max(np.abs(np.asarray(values, dtype=np.float64) / np.asarray(expected, dtype=np.float64) - 1.0)))
+
+
+def _check_quantum_statistics(results_by_name):
+    """Per T0: quantum / classical psd vs x coth x per frequency, the quantum psd vs x coth x times the exact
+    Lorentzian, classical variance / band_fraction / statistics keys, quantum_weight_max; 300 K classical limit, 4 K
+    ratio far from 1. Seam: fdt_quantum_weight and thermal_occupation vs closed forms, T = 0 handling, the particle
+    refusal."""
+    from ...model.quantum_seam import fdt_quantum_weight, thermal_occupation
+    from .thermal_noise import ThermalNoiseMonitor
+    checks = SubChecks()
+    requested = _log_band(*QUANTUM_BAND)
+    for label, temperature in QUANTUM_TEMPERATURES:
+        classical, frequencies, classical_psd = _noise_spectrum(results_by_name[f'classical_{label}'])
+        quantum, quantum_frequencies, quantum_psd = _noise_spectrum(results_by_name[f'quantum_{label}'])
+        if not (frequencies.shape == quantum_frequencies.shape == classical_psd.shape == quantum_psd.shape
+                == requested.shape):
+            checks.add(f'{label}_frequencies', False, n_frequencies=int(frequencies.size),
+                       expected_frequencies=requested.size)
+            continue
+        checks.add_bound(f'{label}_frequencies', _per_point_relative(quantum_frequencies, requested), 1e-12)
+        weight = _x_coth_x(frequencies, temperature)
+        ratio = quantum_psd / classical_psd
+        checks.add_bound(f'{label}_ratio_x_coth_x', _per_point_relative(ratio, weight), QUANTUM_RATIO_TOLERANCE,
+                         weight=float_list(weight))
+        expected_psd = _cosine_expected_psd(frequencies) * (temperature / REFERENCE_TEMPERATURE) ** 2
+        checks.add_bound(f'{label}_quantum_lorentzian', _per_point_relative(quantum_psd, weight * expected_psd),
+                         COSINE_TOLERANCE)
+        for key in ('variance', 'band_fraction'):
+            checks.add_relative(f'{label}_{key}_classical', quantum.get(key, math.nan), classical.get(key, math.nan),
+                                QUANTUM_RATIO_TOLERANCE)
+        checks.add_relative(f'{label}_quantum_weight_max', quantum.get('quantum_weight_max', math.nan),
+                            float(np.max(weight)), QUANTUM_RATIO_TOLERANCE)
+        checks.add(f'{label}_statistics_keys', quantum.get('statistics') == 'quantum'
+                   and classical.get('statistics') == 'classical' and 'quantum_weight_max' not in classical,
+                   value=[quantum.get('statistics'), classical.get('statistics')])
+        if label == 'room':
+            limit = frequencies <= QUANTUM_LIMIT_FREQUENCY
+            checks.add_bound('room_classical_limit', float(np.max(np.abs(ratio[limit] - 1.0))),
+                             QUANTUM_LIMIT_TOLERANCE)
+        else:
+            checks.add_bound(f'{label}_top_ratio', float(ratio[-1]), QUANTUM_TOP_RATIO, at_least=True)
+    omega = 2.0 * math.pi * np.asarray(QUANTUM_SEAM_FREQUENCIES)
+    for temperature in QUANTUM_SEAM_TEMPERATURES:
+        weight = fdt_quantum_weight(omega, temperature)
+        checks.add_bound(f'seam_weight_{temperature:g}K', _per_point_relative(
+            weight, _x_coth_x(QUANTUM_SEAM_FREQUENCIES, temperature)), QUANTUM_RATIO_TOLERANCE)
+        x = HBAR * omega / (K_B * temperature)
+        kept = (x > 0.0) & (x < 600.0)   # omega > 0 and n = 1 / expm1(x) a normal float
+        occupation = thermal_occupation(omega[kept], temperature)
+        checks.add_bound(f'seam_occupation_{temperature:g}K', _per_point_relative(occupation, 1.0 / np.expm1(x[kept])),
+                         QUANTUM_RATIO_TOLERANCE)
+        checks.add_bound(f'seam_weight_occupation_{temperature:g}K', _per_point_relative(
+            weight[kept], x[kept] / 2.0 * (2.0 * occupation + 1.0)), QUANTUM_RATIO_TOLERANCE)
+    checks.add('seam_weight_scalar', isinstance(fdt_quantum_weight(1e9, 300.0), float))
+    checks.add('seam_occupation_zero_temperature', float(thermal_occupation(2.0 * math.pi * 1e9, 0.0)) == 0.0)
+    checks.add_raises('seam_weight_zero_temperature_raises', lambda: fdt_quantum_weight(2.0 * math.pi * 1e9, 0.0))
+    checks.add_raises('seam_occupation_zero_frequency_raises', lambda: thermal_occupation(0.0, 300.0))
+    checks.add_raises('particle_quantum_refused', lambda: ThermalNoiseMonitor(
+        np.ones(4, dtype=bool), 'uniform', 1e-4, mode_pair={'physics': MODE_PHYSICS_NAME},
+        particle={'index_increment': 1e-27, 'diffusivity': 1e-10, 'number_density': 1e20}, statistics='quantum'))
+    return checks.result()
+
+
 THERMAL_NOISE_SELFTEST_CASES = (
     SelfTestCase(
         name='heat_noise_cosine_lorentzian', label='Heat: thermal noise of a cosine eigenmode',
@@ -572,4 +675,27 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      'shift term or rhs layout fails by far more; a fallback on every shift (misplaced acceptance '
                      'tolerance) fails through rejected_shifts.'),
         specs=_line_block_runs, check=_check_line_block, heavy=True),
+    SelfTestCase(
+        name='heat_noise_quantum_statistics', label='Heat: quantum statistics of thermal noise',
+        description=('The heat_noise_cosine_lorentzian model (insulated water-like rectangle, w = cos(pi x / Lx), q = '
+                     f'{COSINE_WAVENUMBER:g} 1/m) on {QUANTUM_BAND[2]} log-spaced frequencies {QUANTUM_BAND[0]:g}..'
+                     f'{QUANTUM_BAND[1]:g} Hz, run with statistics classical and quantum at T0 = 300 K and 4 K (four '
+                     'runs). quantum multiplies the assembled psd by x coth x, x = hbar 2 pi f / (2 k_B T0) (x up to '
+                     '0.080 at 300 K, 6.0 at 4 K), so per frequency quantum / classical = x coth x within '
+                     f'{QUANTUM_RATIO_TOLERANCE:g} (identical solves: round-off only), and the quantum psd equals x '
+                     'coth x times the exact Lorentzian 4 k_B T0^2 L (Lx Ly / 2) K_m / ((2 pi f rho cp)^2 + K_m^2) '
+                     f'within {COSINE_TOLERANCE:g} (float32 storage, as heat_noise_cosine_lorentzian). Classical '
+                     f'limit: at 300 K up to {QUANTUM_LIMIT_FREQUENCY:g} Hz |ratio - 1| <= '
+                     f'{QUANTUM_LIMIT_TOLERANCE:g} (x^2 / 3 <= 2.2e-9); at 4 K the ratio at {QUANTUM_BAND[1]:g} Hz is '
+                     f'>= {QUANTUM_TOP_RATIO:g}. variance and band_fraction of the quantum runs equal the classical '
+                     f'ones within {QUANTUM_RATIO_TOLERANCE:g}, quantum_weight_max the largest x coth x, the key '
+                     'statistics names the choice. No-run checks of model.quantum_seam: fdt_quantum_weight against x '
+                     f'coth x (1 at f = 0; f = {", ".join(f"{value:g}" for value in QUANTUM_SEAM_FREQUENCIES)} Hz, T = '
+                     f'{", ".join(f"{value:g}" for value in QUANTUM_SEAM_TEMPERATURES)} K, x up to ~2.4e4) and '
+                     'thermal_occupation against 1 / expm1(hbar omega / (k_B T)), and the weight equal to x (2 n + 1), '
+                     'all within '
+                     f'{QUANTUM_RATIO_TOLERANCE:g}; T = 0 gives n = 0 and fdt_quantum_weight raises (no classical '
+                     'weight to scale), omega = 0 raises in thermal_occupation; a particle_noise monitor refuses '
+                     'quantum statistics. error = number of failed sub-checks, tolerance 0.'),
+        specs=_quantum_statistics_runs, check=_check_quantum_statistics),
 )

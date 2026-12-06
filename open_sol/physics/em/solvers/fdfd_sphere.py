@@ -39,6 +39,8 @@ THETA_UNIFORM_TOLERANCE = 1e-6   # relative spread of a material along theta tha
 # uploads the read window)
 SPHERE_STATE_NAMES = SPHERE_FIELD_COMPONENTS + ('e_intensity', 'h_abs', 'q_abs')
 DEVICE_SPHERE_FIELDS = frozenset({'e_intensity', 'q_abs'})
+LOSSY_BEAD_FRACTION = 1e-6        # plane-wave C_abs / C_ext above which a levitated bead warns (absorption ignored)
+KNUDSEN_PRESSURE_RADIUS = 1e-3    # Pa m: pressure x bead radius above which Epstein's free molecular flow is doubtful
 
 
 class SpherePlaneWave:
@@ -132,7 +134,7 @@ class SphereOpticalTrap:
     """Optical trap of the solved sphere (optical_trap module) in a beam focused through an interface: per driven solve
     a TrapRecord per focus depth from the plane wave's Mie coefficients (every order 1..L of both families)."""
 
-    def __init__(self, numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range):
+    def __init__(self, numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range, name=''):
         depths = tuple(float(depth) for depth in focus_depths)
         if not depths or not all(math.isfinite(depth) for depth in depths):
             raise ValueError(f'optical trap: focus_depths must be a non-empty list of finite depths [m], got '
@@ -143,6 +145,7 @@ class SphereOpticalTrap:
         self.numerical_aperture, self.fill_factor = float(numerical_aperture), float(fill_factor)
         self.immersion_index, self.power = float(immersion_index), float(power)
         self.focus_depths, self.lateral_range = depths, lateral_range
+        self.name = str(name)   # the feature name (levitated_bead finds its trap by it)
         self.force_evaluations = 0
         self._records = {}   # omega -> (TrapRecord per focus depth)
 
@@ -181,14 +184,18 @@ class SphereOpticalTrap:
                                stress_radius=float(edges[-1]), medium_eps=eps_ext.real, medium_mu=mu_ext.real,
                                a=electric, b=magnetic)
 
+    def optics(self, physics, scatterer):
+        """optical_trap.TrapOptics of the last driven solve (its wavelength) into the scatterer's medium."""
+        from ..optical_trap import TrapOptics
+        return TrapOptics(numerical_aperture=self.numerical_aperture, fill_factor=self.fill_factor,
+                          immersion_index=self.immersion_index, medium_index=scatterer.medium_index,
+                          wavelength=2.0 * math.pi * C0 / physics.solved_omega, power=self.power)
+
     def record(self, physics):
-        from ..optical_trap import TrapOptics, analyse_trap, stress_sphere
+        from ..optical_trap import analyse_trap, stress_sphere
         scatterer = self.scatterer(physics)
-        wavelength = 2.0 * math.pi * C0 / physics.solved_omega
-        optics = TrapOptics(numerical_aperture=self.numerical_aperture, fill_factor=self.fill_factor,
-                            immersion_index=self.immersion_index, medium_index=scatterer.medium_index,
-                            wavelength=wavelength, power=self.power)
-        sphere = stress_sphere(scatterer, wavelength)
+        optics = self.optics(physics, scatterer)
+        sphere = stress_sphere(scatterer, optics.wavelength)
         records = []
         for depth in self.focus_depths:
             record = analyse_trap(optics, scatterer, sphere, depth, self.lateral_range)
@@ -199,6 +206,104 @@ class SphereOpticalTrap:
     def recorded(self):
         """(omega float64 in ascending wavelength order, [(bead radius, medium index, (TrapRecord per depth))])."""
         return _ascending_wavelength(self._records, 'the optical trap')
+
+    def records_at(self, omega) -> tuple:
+        """(TrapRecord per focus depth) of the solve at omega [rad/s]; RuntimeError when that solve has none."""
+        entry = self._records.get(float(omega))
+        if entry is None:
+            raise RuntimeError(f"optical trap '{self.name}': no record of the solve at omega = {float(omega):.6g} "
+                               'rad/s (a levitated bead records after every optical trap: SpherePhysics._solve)')
+        return entry[2]
+
+
+class LevitatedBead:
+    """Levitated bead in the optical trap `trap` (a SphereOpticalTrap feature name; '' = the only one) of the same
+    physics: per driven solve an optical_trap.LevitatedRecord at the trap's stable height for its focus depth number
+    focus_index (1-based): trap frequencies from the stiffness and the mass (mean density x the bead's volume), recoil
+    heating and detection efficiencies from the information radiation pattern, Epstein gas damping. Records after every
+    optical trap of the solve. gas_molecular_mass in kg; feedback_dampings [Hz] are read by the result (the quantum
+    seam)."""
+
+    def __init__(self, trap='', focus_index=1, density=2200.0, gas_pressure=1e-6, gas_temperature=300.0,
+                 gas_molecular_mass=4.81e-26, accommodation='diffuse', detection_direction='backward',
+                 detection_na=0.9, detection_scheme='phase_sensitive', detector_efficiency=1.0, feedback_dampings=(),
+                 name=''):
+        from ..optical_trap import ACCOMMODATIONS, DETECTION_DIRECTIONS, DETECTION_SCHEMES
+        if float(focus_index) != int(focus_index) or int(focus_index) < 1:
+            raise ValueError(f'levitated bead: focus_index must be an integer >= 1, got {focus_index!r}')
+        if accommodation not in ACCOMMODATIONS:
+            raise ValueError(f'levitated bead: accommodation must be one of {tuple(ACCOMMODATIONS)}, got '
+                             f'{accommodation!r}')
+        if detection_direction not in DETECTION_DIRECTIONS or detection_scheme not in DETECTION_SCHEMES:
+            raise ValueError(f'levitated bead: detection_direction {detection_direction!r} (one of '
+                             f'{DETECTION_DIRECTIONS}), detection_scheme {detection_scheme!r} (one of '
+                             f'{DETECTION_SCHEMES})')
+        values = {'density': density, 'gas_temperature': gas_temperature, 'gas_molecular_mass': gas_molecular_mass,
+                  'detection_na': detection_na}
+        for label, value in values.items():
+            if not (math.isfinite(float(value)) and float(value) > 0.0):
+                raise ValueError(f'levitated bead: {label} must be finite and > 0, got {value!r}')
+        if not (math.isfinite(float(gas_pressure)) and float(gas_pressure) >= 0.0):
+            raise ValueError(f'levitated bead: gas_pressure must be finite and >= 0 [Pa], got {gas_pressure!r}')
+        if not 0.0 < float(detector_efficiency) <= 1.0:
+            raise ValueError(f'levitated bead: detector_efficiency must lie in (0, 1], got {detector_efficiency!r}')
+        dampings = tuple(float(value) for value in feedback_dampings or ())
+        if not all(math.isfinite(value) and value > 0.0 for value in dampings):
+            raise ValueError(f'levitated bead: feedback dampings must be finite and > 0 [Hz], got {dampings!r}')
+        self.trap_name, self.focus_index, self.name = str(trap), int(focus_index), str(name)
+        self.density, self.gas_pressure = float(density), float(gas_pressure)
+        self.gas_temperature, self.gas_molecular_mass = float(gas_temperature), float(gas_molecular_mass)
+        self.accommodation, self.detection_direction = accommodation, detection_direction
+        self.detection_na, self.detection_scheme = float(detection_na), detection_scheme
+        self.detector_efficiency, self.feedback_dampings = float(detector_efficiency), dampings
+        self.information_patterns = 0   # work counter bead_information_patterns
+        self._warned = set()
+        self._records = {}   # omega -> optical_trap.LevitatedRecord
+
+    def trap(self, physics) -> SphereOpticalTrap:
+        """The SphereOpticalTrap this bead sits in; ValueError when it is not on the physics (or ambiguous)."""
+        traps = [monitor for monitor in physics.monitors if isinstance(monitor, SphereOpticalTrap)]
+        matches = [trap for trap in traps if trap.name == self.trap_name] if self.trap_name else traps
+        if len(matches) != 1:
+            raise ValueError(f"levitated bead '{self.name}': trap {self.trap_name!r} names {len(matches)} of the "
+                             f"optical traps {[trap.name for trap in traps]} on its physics; it must name exactly one "
+                             "('' when the physics has a single one)")
+        return matches[0]
+
+    def record(self, physics):
+        from ..optical_trap import levitated_bead
+        trap = self.trap(physics)
+        records = trap.records_at(physics.solved_omega)
+        if self.focus_index > len(records):
+            raise ValueError(f"levitated bead '{self.name}': focus_index {self.focus_index} but the optical trap "
+                             f"'{trap.name}' has {len(records)} focus depths")
+        scatterer = trap.scatterer(physics)
+        record = levitated_bead(trap.optics(physics, scatterer), scatterer, records[self.focus_index - 1],
+                                self.density, self.detection_direction, self.detection_na, self.detection_scheme,
+                                self.gas_pressure, self.gas_temperature, self.gas_molecular_mass, self.accommodation)
+        self.information_patterns += 1
+        self._records[float(physics.solved_omega)] = record
+        self._warn(physics, record)
+
+    def _warn(self, physics, record):
+        """Run warnings (once each): a lossy bead (absorption recoil and heating not modelled), a gas pressure outside
+        Epstein's free molecular flow (rough bound p R > 1 kPa um)."""
+        if record.absorbed_fraction > LOSSY_BEAD_FRACTION and 'lossy' not in self._warned:
+            self._warned.add('lossy')
+            physics.runtime_warnings.append(
+                f"levitated_bead '{self.name}': the bead absorbs {record.absorbed_fraction:.3g} of the light it "
+                'removes from a plane wave; recoil_heating counts scattered photons only (absorption recoil and the '
+                "bead's internal heating are not modelled)")
+        if self.gas_pressure * record.bead_radius > KNUDSEN_PRESSURE_RADIUS and 'knudsen' not in self._warned:
+            self._warned.add('knudsen')
+            physics.runtime_warnings.append(
+                f"levitated_bead '{self.name}': gas pressure {self.gas_pressure:.4g} Pa at bead radius "
+                f'{record.bead_radius:.4g} m leaves free molecular flow (mean free path no longer >> radius): the '
+                'Epstein gas damping overestimates the drag')
+
+    def recorded(self):
+        """(omega float64 in ascending wavelength order, [optical_trap.LevitatedRecord])."""
+        return _ascending_wavelength(self._records, f"the levitated bead '{self.name}'")
 
 
 @dataclass(frozen=True, eq=False)
@@ -400,7 +505,9 @@ class SpherePhysics(PhysicsSolver):
     def work_counters(self):
         counters = {'solves': self.n_solves, 'term_solves': self.n_term_solves,
                     'trap_force_evaluations': sum(monitor.force_evaluations for monitor in self.monitors
-                                                  if isinstance(monitor, SphereOpticalTrap))}
+                                                  if isinstance(monitor, SphereOpticalTrap)),
+                    'bead_information_patterns': sum(monitor.information_patterns for monitor in self.monitors
+                                                     if isinstance(monitor, LevitatedBead))}
         for solver in self._private_solvers:
             counters.update(solver.work_counters())
         return counters
@@ -460,18 +567,27 @@ class SpherePhysics(PhysicsSolver):
         return probe
 
     def add_optical_trap(self, numerical_aperture, fill_factor=1.0, immersion_index=1.515, power=1.0,
-                         focus_depths=(5e-6,), lateral_range=1e-6):
+                         focus_depths=(5e-6,), lateral_range=1e-6, name=''):
         """Optical trap (SphereOpticalTrap) of the sphere in a beam focused from the immersion medium into the exterior
-        medium; needs one plane wave (its Mie coefficients) and both families of every order 1..L."""
+        medium; needs one plane wave (its Mie coefficients) and both families of every order 1..L; name: the feature
+        name a levitated bead refers to."""
         if self.outer_face != 'radiation':
             raise ValueError("an optical trap needs bc_x_hi 'radiation' (the bead sits in an open medium)")
         if self.families != SPHERE_FAMILIES:
             raise ValueError("an optical trap needs multipole_family 'both' (a focused beam excites both families)")
         if tuple(sorted(self.orders)) != tuple(range(1, max(self.orders) + 1)):
             raise ValueError(f'an optical trap needs every multipole order 1..L, got {list(self.orders)}')
-        trap = SphereOpticalTrap(numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range)
+        trap = SphereOpticalTrap(numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range,
+                                 name=name)
         self.monitors.append(trap)
         return trap
+
+    def add_levitated_bead(self, **values):
+        """Levitated bead (LevitatedBead, its keyword arguments) in an optical trap of this physics; it records after
+        every optical trap of each driven solve."""
+        bead = LevitatedBead(**values)
+        self.monitors.append(bead)
+        return bead
 
     def _add_source(self, source):
         self.sources.append(source)
@@ -563,7 +679,8 @@ class SpherePhysics(PhysicsSolver):
         self.solved_omega = omega
         self.selected_resonance = None
         self._show(squares, absorbed, single if responses == 1 else None)
-        for monitor in self.monitors:
+        # levitated beads read their optical trap's record of this solve: they record after every other monitor
+        for monitor in sorted(self.monitors, key=lambda monitor: isinstance(monitor, LevitatedBead)):
             monitor.record(self)
         self.n_solves += 1
         self._solution_dirty = False

@@ -5,7 +5,15 @@ SuperLU per (omega, q); line_block: batched GPU solves of all (omega, q) of a ch
 weightings w come from em_modes (Lorentz reciprocity with 1 W modes), illumination weightings from an FDFD field on
 the same cross-section (k_z = 0) into an em_modes mode. Particle monitors replace dT by the number-density
 fluctuation dc of dilute diffusing scatterers (e.g. proteins): 4 n0 instead of 4 k_B T0^2, (j omega + D q^2 - div D
-grad) u = w on the particle cells, dn per particle instead of dndT."""
+grad) u = w on the particle cells, dn per particle instead of dndT.
+Statistics 'quantum' (temperature monitors only; particle noise is number statistics, no k_B T): 4 k_B T0^2 = 4 (k_B
+T0) T0 with k_B T0 the FDT's thermal energy and one T0 from the response (a perturbation -F X shifts the local
+equilibrium temperature by T0 F w / (rho cp), so the susceptibility of X carries it, independent of statistics). The
+symmetrised quantum FDT replaces only k_B T0 by (hbar omega / 2) coth(hbar omega / (2 k_B T0)): S_q(f) = S(f) x coth
+x, x = hbar 2 pi f / (2 k_B T0), applied per frequency after assembly (the operator is shared by the monitors;
+model.quantum_seam.fdt_quantum_weight). variance, contribution / static variances and band_fraction stay classical: S
+~ 1/f^2 at high f times x coth x ~ f diverges logarithmically (zero-point part), cut off where Fourier diffusion
+fails."""
 import math
 import time
 
@@ -24,6 +32,7 @@ DIRECTIONS = ('forward', 'backward')
 COLLECTED_SELECTIONS = ('te', 'tm', 'te_and_tm', 'number')
 INCIDENT_SELECTIONS = ('collected', 'te', 'tm', 'number')   # 'collected': each collected mode scatters into itself
 AXIAL_PROFILES = ('uniform', 'gaussian')
+STATISTICS = ('classical', 'quantum')   # weight of the FDT spectrum: k_B T0, or the symmetrised quantum x coth x factor
 OTHER_CONTRIBUTION = 'other'   # contribution of weighted selected cells that lie in no material
 # outermost window cell = ghost outside the wall plane (cross_section_modes); mirror ghosts (x2 mode each, MIRROR_TYPES)
 # are padded outside the window, so heat's window edge is the mirror plane
@@ -36,9 +45,14 @@ class ThermalNoiseMonitor:
     mode pair resolved after the mode solve), the axial profile and the last spectrum."""
 
     def __init__(self, cell_mask, axial_profile, axial_length, axial_points=1, weight=None, axial_wavenumber=0.0,
-                 mode_pair=None, contributions=(), particle=None, mirror_factor=1.0):
+                 mode_pair=None, contributions=(), particle=None, mirror_factor=1.0, statistics='classical'):
         if axial_profile not in AXIAL_PROFILES:
             raise ValueError(f"axial_profile must be one of {', '.join(AXIAL_PROFILES)}, got {axial_profile!r}")
+        if statistics not in STATISTICS:
+            raise ValueError(f"statistics must be one of {', '.join(STATISTICS)}, got {statistics!r}")
+        if statistics != 'classical' and particle is not None:
+            raise ValueError(f"statistics {statistics!r} is for temperature noise: particle number noise has no k_B T "
+                             'weight')
         if not (math.isfinite(axial_length) and axial_length > 0.0):
             raise ValueError(f'axial length must be finite and > 0 m, got {axial_length!r}')
         if (weight is None) == (mode_pair is None):
@@ -64,6 +78,8 @@ class ThermalNoiseMonitor:
         # None (temperature fluctuations) or dict index_increment (dn per particle per m^-3 [m^3]), diffusivity
         # [m^2/s], number_density n0 [1/m^3]: dilute particles diffusing on the selected cells
         self.particle = particle
+        # 'classical' (k_B T0) or 'quantum': every psd series times x coth x per frequency (module docstring)
+        self.statistics = statistics
         self.frequencies = None      # [Hz] of the last solve
         # per collected mode (one for expression weightings): dict tag ('' alone, else 'te' / 'tm'), psd (one-sided
         # PSD of X at self.frequencies), contribution_psd {part name: self-term PSD}, info (q0, variance, mode ...)
@@ -98,6 +114,10 @@ class ThermalNoiseMonitor:
                          f"(band holds {100.0 * info['band_fraction']:.3g} % of the relaxing part{static_text})"
                          f"{particle_text}, "
                          f"{info['factorizations']} factorisations in {info['seconds']:.3g} s")
+        if self.statistics == 'quantum':
+            texts.append('quantum statistics: every psd times x coth x, x = hbar omega / (2 k_B T0), up to '
+                         f"{self.channels[0]['info']['quantum_weight_max']:.6g} (variances and band share stay "
+                         'classical)')
         return (f"{len(self.frequencies)} frequencies {self.frequencies[0]:.3g}-{self.frequencies[-1]:.3g} Hz; "
                 + '; '.join(texts))
 
@@ -484,7 +504,8 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
     weighting (0 on every pec / pmc ghost, which keeps the heat face condition; mirror ghosts lie outside the window),
     then one solve per (frequency, |q|) shift (SuperLU, or line-block batches);
     progress(done, total) runs after every shift of the monitor (it may raise to cancel). particle: None (heat) or (particle cells, diffusivity,
-    number density)."""
+    number density). statistics 'quantum': every psd times x coth x per frequency after assembly, band_fraction from
+    the classical psd."""
     label = f"heat '{heat.name}' {'particle' if monitor.particle is not None else 'thermal'} noise"
     particle = monitor.particle
     if monitor.mode_pair is None:
@@ -514,6 +535,8 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
                 extra['incident_mode'] = incident[0]
             plans.append((tag, weight, axial_wavenumber, mirror_factor, extra))
     frequencies = np.asarray(frequencies, dtype=np.float64)
+    statistics_weight = (quantum_statistics_weight(frequencies, heat.T0, label) if monitor.statistics == 'quantum'
+                         else None)
     sampled = [axial_samples(monitor.axial_profile, monitor.axial_length, monitor.axial_points, plan[2])
                for plan in plans]
     total = frequencies.size * sum(len(samples) for samples, _ in sampled)
@@ -544,6 +567,11 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
                                                minlength=frequencies.size)
         psd *= mirror_factor
         part_psd *= mirror_factor
+        band_integral = _band_integral(frequencies, psd)   # classical: band_fraction is the sum rule's share
+        if statistics_weight is not None:
+            psd *= statistics_weight
+            part_psd *= statistics_weight
+            extra = dict(extra, quantum_weight_max=float(np.max(statistics_weight)))
         variance = mirror_factor * axial_norm * operator.variance_per_length(weight)
         static_variance = mirror_factor * sum(
             length_weight * operator.static_variance_per_length(
@@ -552,7 +580,7 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
         relaxing_variance = variance - static_variance
         info = dict(extra, axial_wavenumber=axial_wavenumber, mirror_factor=mirror_factor, variance=variance,
                     static_variance=static_variance,
-                    band_fraction=(_band_integral(frequencies, psd) / relaxing_variance
+                    band_fraction=(band_integral / relaxing_variance
                                    if relaxing_variance > 1e-12 * variance else math.nan),
                     axial_norm=axial_norm, axial_samples=len(samples),
                     contribution_variances={name: mirror_factor * axial_norm * operator.variance_per_length(part)
@@ -562,6 +590,17 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
             info.update(_particle_info(heat, monitor, weight, mirror_factor, axial_norm))
         channels.append({'tag': tag, 'psd': psd, 'contribution_psd': dict(zip(part_names, part_psd)), 'info': info})
     monitor.frequencies, monitor.channels = frequencies, channels
+
+
+def quantum_statistics_weight(frequencies, temperature, label):
+    """x coth x, x = hbar 2 pi f / (2 k_B T0), per frequency f [Hz] (float64): the quantum weight of a temperature-noise
+    spectrum (module docstring); ValueError for T0 <= 0, where the classical k_B T0^2 spectrum and the response vanish.
+    model.quantum_seam is imported here, so classical runs never load open_sol.quantum."""
+    from ...model.quantum_seam import fdt_quantum_weight
+    temperature = float(temperature)
+    if not (math.isfinite(temperature) and temperature > 0.0):
+        raise ValueError(f"{label}: statistics 'quantum' needs T0 > 0 K, got {temperature!r} K")
+    return np.asarray(fdt_quantum_weight(2.0 * math.pi * frequencies, temperature), dtype=np.float64)
 
 
 def _particle_info(heat, monitor, weight, mirror_factor, axial_norm):
@@ -611,15 +650,15 @@ def _band_integral(frequencies, psd):
 _CHANNEL_EXTRAS = ('variance', 'static_variance', 'band_fraction','axial_wavenumber', 'mirror_factor', 'axial_norm', 'wavelength',
                    'collected_mode', 'collected_n_eff', 'collected_te_fraction', 'incident_mode', 'bound_signal_max',
                    'bound_signal_x', 'bound_signal_y', 'sensing_volume', 'particles_in_sensing_volume',
-                   'index_increment', 'number_density')
+                   'index_increment', 'number_density', 'quantum_weight_max')
 
 
 def thermal_noise_result(monitor) -> dict:
     """'xy' of a ThermalNoiseMonitor vs frequency [Hz]: per channel (prefix psd, or psd_<tag> with several collected
     modes) the series <prefix> (one-sided, combined), <prefix>_<part> (self term per contribution), <prefix>_cross
     (minus the self terms) and, for particles, <prefix>_single (per particle in the sensing volume), then 10 log10
-    *_db of all but the cross terms; extras below (suffix _<tag> with several channels); ValueError before the first
-    solve or on colliding series names."""
+    *_db of all but the cross terms; extras below (suffix _<tag> with several channels) and 'statistics' (the
+    monitor's); ValueError before the first solve or on colliding series names."""
     if not monitor.channels:
         raise ValueError('not solved yet: the thermal noise spectrum needs a thermal_noise study')
     linear, cross_names, extras = {}, set(), {}
@@ -648,7 +687,8 @@ def thermal_noise_result(monitor) -> dict:
         unit = 'W/Hz' if monitor.mode_pair.get('illumination') is not None else '1/Hz'
     return {'kind': 'xy', 'x': monitor.frequencies.copy(), 'x_label': 'Frequency', 'x_unit': 'Hz',
             'y_label': 'Noise spectral density', 'series': series,
-            'series_units': {name: 'dB/Hz' if name not in linear else unit for name in series}, **extras}
+            'series_units': {name: 'dB/Hz' if name not in linear else unit for name in series},
+            'statistics': monitor.statistics, **extras}
 
 
 def _add_series(series, name, values):

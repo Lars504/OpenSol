@@ -17,6 +17,7 @@ SPHERE_TERM_ASSEMBLY_ITEM = 'multipole term assembly'
 SPHERE_TERM_EIGEN_ITEM = 'shift-invert eigen-solve per term'
 SPHERE_REFINE_ITEM = 'resonance refinement (exact radiation condition)'
 SPHERE_TRAP_ITEM = 'optical trap force evaluations (beam expansion and stress integral)'
+SPHERE_INFORMATION_ITEM = 'levitated bead light patterns (beam gradient and scattered far fields)'
 
 
 def wavelength_text(wavelengths) -> str:
@@ -98,10 +99,11 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
 
 
 def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, factor, solutions, factorised,
-                         trap=(), n_focus_depths=0) -> SolveMethod:
+                         trap=(), n_focus_depths=0, information=()) -> SolveMethod:
     """SolveMethod of em_fdfd_sphere's driven solve (fdfd_sphere._solve): per multipole term one tridiagonal matrix of
     the n_shells radial cells (nodes unknowns), its own LU factor (freed after the term) and one solve per source
-    class; trap: the item labels of an optical trap over n_focus_depths objective positions (() = none)."""
+    class; trap: the item labels of an optical trap over n_focus_depths objective positions (() = none); information:
+    those of the levitated beads' light patterns (() = none)."""
     steps = (
         MethodStep('assemble', 'Turn each multipole term into one matrix',
                    f'The materials of the {int(n_shells):,} shells give each term a small matrix with three entries '
@@ -128,6 +130,14 @@ def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, fa
             'bead is moved along the axis to find where the force vanishes, then nudged sideways and up and down for '
             'the stiffness.', creates=tuple(HeldObject(label, until='trap') for label in trap),
             work=(SPHERE_TRAP_ITEM,)),)
+    if information:
+        steps += (MethodStep(
+            'levitated', 'Follow the scattered light as the trapped bead moves (levitated bead)',
+            'At the trap position the light scattered by the bead is worked out in every direction, together with '
+            'how it changes when the bead moves a little along each axis: this gives the photon kicks that heat the '
+            'motion and the share of the position information a detector lens collects.',
+            creates=tuple(HeldObject(label, until='levitated') for label in information),
+            work=(SPHERE_INFORMATION_ITEM,)),)
     return SolveMethod(steps, set_up=f'Each multipole term is one number per radial node: {int(nodes):,} unknowns, '
                                      f'{int(n_terms)} terms. No matrix is built yet: the study assembles each term.')
 

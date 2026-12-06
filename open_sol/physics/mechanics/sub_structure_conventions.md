@@ -330,6 +330,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the optics book (em `brillouin_drive_items`): the bind books only its centred copies (`_centred_copies`) and, with
   several positions, the previous position's field arrays beside the next read. `result()` is built once per bind and
   records and kept (references and peak fits), handed out as a deep copy.
+- Quantum statistics need no option here (heat's thermorefractive_noise has one): psd is the classical high-T value
+  per sideband, psd_stokes / psd_anti_stokes the quantum sidebands (`sideband_factors` = quantum
+  `fdt_sideband_prefactors` / (2 k_B T), pinned by brillouin_fdt_oscillator); change both together.
 - Not built: 3D (em_fdfd_3d has no driven solve or 3D focused source; a water focal volume is ~5e7 Yee unknowns and a
   P2 phonon side ~1e7 dofs, beyond a direct factor; brillouin.py already works on six Voigt components, so a
   `fem/elastic_drives3d.py` twin plus a solid_mechanics_3d registration would be additive, an analytic Debye

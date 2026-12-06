@@ -264,6 +264,7 @@ def _check_azimuthal_split(_):
 def _check_fdt_oscillator(_):
     from scipy.linalg import eigh
 
+    from ...quantum import fdt_sideband_prefactors, thermal_occupation
     from .brillouin import band_integral, fdt_psd, sideband_factors
 
     checks = SubChecks()
@@ -296,6 +297,13 @@ def _check_fdt_oscillator(_):
     x = HBAR * 2.0 * math.pi * frequencies / (K_B * _TEMPERATURE)
     checks.add_bound('sideband_difference', max_relative_error(stokes - anti_stokes, x), _FDT_RTOL)
     checks.add_bound('sideband_ratio', max_relative_error(stokes / anti_stokes, np.exp(x)), _FDT_RTOL)
+    # the quantum package's weights: 2 k_B T x (Stokes, anti-Stokes) = fdt_sideband_prefactors, anti-Stokes = x n_th
+    positive, negative = fdt_sideband_prefactors(2.0 * math.pi * frequencies, _TEMPERATURE)
+    checks.add_bound('sideband_vs_quantum', max(max_relative_error(2.0 * K_B * _TEMPERATURE * stokes, positive),
+                                                max_relative_error(2.0 * K_B * _TEMPERATURE * anti_stokes, negative)),
+                     _FDT_RTOL)
+    checks.add_bound('anti_stokes_vs_occupation', max_relative_error(
+        anti_stokes, x * thermal_occupation(2.0 * math.pi * frequencies, _TEMPERATURE)), _FDT_RTOL)
     return checks.result()
 
 
@@ -519,7 +527,9 @@ BRILLOUIN_DRIVE_CASES = (
           'modal closed form (2 k_B T / Omega) sum |phi^T w|^2 lambda eta / |lambda (1 + j eta) - Omega^2|^2 x scale '
           '(1e-12); the sum rule 2 int_0^inf psd df = k_B T w^H K^-1 w with Kelvin-Voigt damping C = 2e-3 K on a '
           'fine grid (1e-4; a constant loss factor has a log-divergent 1 / f tail, so it is not used here); an active '
-          'operator (1 - j eta) raises; quantum sideband factors x (n + 1) - x n = x and their ratio e^x (1e-12).',
+          'operator (1 - j eta) raises; quantum sideband factors x (n + 1) - x n = x and their ratio e^x, both equal '
+          'to quantum.fdt_sideband_prefactors / (2 k_B T) and the anti-Stokes one to x quantum.thermal_occupation '
+          '(1e-12).',
           _check_fdt_oscillator),
     _case('brillouin_dho_fit', 'Brillouin: damped-oscillator fit round trip',
           'CPU check of brillouin.dho_fit on an exact DHO spectrum (f0 7.439 GHz, gamma 0.65 GHz, 61 points over '
