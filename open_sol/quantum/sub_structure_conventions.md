@@ -36,6 +36,8 @@ live in each module's header comment.
   spectra; the factories (`optomechanics`, `LightSource`) check stability when built. `conditional_covariance` needs
   only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError.
 - `method='eigen'` is refused when cond(U) > 1e6 (defective drift, exceptional points); 'auto' then solves per W.
+  Resonant optomechanics (Delta = 0, g != 0) is exactly defective at -kappa / 2 (chain X_a -> x -> P_a): its cond(U)
+  lands near the limit from round-off, so either path may run there (both ~1e-10).
 - The 'bare' bistable middle root is never offered; a branch with an unstable linearisation raises.
 
 ## Models
