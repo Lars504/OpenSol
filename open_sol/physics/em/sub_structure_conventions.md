@@ -471,7 +471,9 @@ type's vocabulary and refusals are in its help texts and validation.
   mu) squares the |theta| spread of the wanted pairs, and complex64 lost two of the five nearest resonances of
   em_conical_fem_cudss (bad vectors, Rayleigh move 3e3). A new polish path, map or tolerance below
   SINGLE_BASIS_MIN_TOLERANCE changes `memory_estimates.search_single_basis` (its required `spectral_map`; fdfd3d
-  `_single_basis`) too: memory items and the eigen time recipe's `SolverWork.single_basis`. An eigen solve releases the physics' driven cuDSS factors first
+  `_single_basis`) too: memory items and the eigen time recipe's `SolverWork.single_basis`. The 2D tensor search's
+  flags (own cuDSS, LDL^T, E2 / host mixed polish) are one rule, `memory_estimates.fdfd_eigen_search_flags`, read by
+  the memory items, the solve method and the time recipe: a change of fdfd_2d's polish conditions goes there only. An eigen solve releases the physics' driven cuDSS factors first
   (`_release_device_factors`): two factors never share the device. 2D tensor FDFD on the gpu (no line_block) parks
   its device system during the search (`_park_device_system`: freed, reassembled after it, estimated as
   ASSEMBLY_PHASE items): a new consumer of `self.system` inside solve_eigenfrequencies reads it before the park, a new

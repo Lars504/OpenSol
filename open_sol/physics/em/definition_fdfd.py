@@ -52,7 +52,6 @@ from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, res
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
@@ -65,9 +64,9 @@ from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling
                                     stores_mode_fields)
 from .definition_quantum_em import cavity_drive_feature, parametric_source_feature, quantum_readout_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
-                               fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
-                               pec_memory_estimate, search_single_basis)
+from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_eigen_search_flags,
+                               fdfd_general_lu, fdfd_memory_estimate, focused_beam_memory_estimate,
+                               has_adjoint_objective, pec_memory_estimate, search_single_basis)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
@@ -1050,16 +1049,13 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     sources = _source_count(context)
     assembly_ops = fdfd_assembly_ops(unknowns, polarization)
     if eigen_solved(context.spec, context.name):
-        from .cross_section_modes import cpml_cross_section
         eigenpairs = resonance_eigenpairs(context)
-        factorization = eigen_factorization(context.solvers)
-        bloch = bool(bloch_active_axes(settings_values))   # memory_estimates.fdfd_memory_estimate's basis rule
-        # a requested loss budget or kept mode fields skip the E2 polish (fdfd_2d eigen solve): complex128 basis
-        unpolished = skips_rayleigh_polish(context.spec, context.name)
-        single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS,
-                                           not fdfd_general_lu(settings_values, context, polarization),
-                                           not bloch and not unpolished and cpml_cross_section(settings_values),
+        # the memory estimate's search rule (own cuDSS factor, LDL^T, E2 / host mixed polish): the basis precision
+        single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns,
+                                           *fdfd_eigen_search_flags(settings_values, context, polarization, unknowns),
                                            spectral_map='shift_invert')
+        # a requested loss budget or kept mode fields skip the E2 polish (fdfd_2d eigen solve)
+        unpolished = skips_rayleigh_polish(context.spec, context.name)
         # without the polish ARPACK runs to the eigen tolerance: its extra restarts are not derivable a priori (the
         # application count is APPLICATIONS_PER_BASIS_GUESS either way); kept mode fields add O(cells) host sums per
         # kept mode; neither is priced
