@@ -283,7 +283,8 @@ def driven_response(fit, quality_factor, drive_force, n_frequencies) -> dict:
     b = kappa * omega0
     if b == 0.0:
         squared = drive ** 2 / (detuning ** 2 + gamma ** 2)
-        lower = upper = np.sqrt(squared)
+        lower = np.sqrt(squared)
+        upper = lower.copy()
         unstable = np.full(detuning.size, np.nan)
     else:
         roots = scaled_response_roots(detuning / gamma, drive ** 2 * abs(b) / gamma ** 3, math.copysign(1.0, b))

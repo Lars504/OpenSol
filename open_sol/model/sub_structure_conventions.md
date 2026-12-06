@@ -431,6 +431,10 @@ templates, describe. Current state, no changelog.
   physics' state as it is (extra solves through `solve_moved_beam`, which touches no solution, monitor or counter),
   since snapshots and results read it afterwards. The solve flow lists the step for the features in
   `definition_helpers.PHYSICS_DRIVE_FEATURES`: a new drive feature joins it.
+- Modal nonlinearity (`solver_hooks.ModalNonlinearitySolver`, eigenfrequency): stage 'Nonlinear mode coefficients'
+  runs after the resonance snapshots of a completed solve, only when a solved physics has `duffing_features`; the hook
+  must leave the shown resonance and solution as they are (mechanics sub file "Duffing models of the modes"). Its
+  solve-flow step follows `definition_helpers.MODAL_NONLINEARITY_FEATURES`.
 - Background studies (`StudyType.background_study` 'stationary'): validate accepts a physics supporting the study or
   its background_study, needs >= 1 supporting the study itself and refuses an enabled coupling / material property
   reading a solved physics (`_check_background_study`, remedy `StudyType.feedback_alternative`; exceptions

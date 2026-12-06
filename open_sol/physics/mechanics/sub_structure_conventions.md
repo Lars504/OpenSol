@@ -467,6 +467,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   Debye peak), tensor axisymmetric +5 / +1.4 / +0.45 % at 4 / 8 / 16 cells, P2 triangles / tetrahedra ~0.3 % at 4 / 2
   elements over h; slender-beam theory itself is (h / L)^2 off (~0.5 % at L / h = 20).
 
+## Duffing models of the modes (`duffing.py`, features duffing_coefficients / duffing_response; definition_common)
+- Method, formulas and references (implicit condensation, kappa, a_c, the multiple-scales response): `duffing.py`
+  header; the help texts are the user contract (keep both in step). Triangles and tetrahedra only, eigenfrequency
+  study only (elsewhere validate warns and the result raises), geometric_nonlinearity required.
+- Template method `FEMSolidCommon.solve_duffing_coefficients` (hooks `_solid_dof_points`, `_duffing_depth`) runs in
+  stage 'Nonlinear mode coefficients' of model/study_eigenfrequency.py (`solver_hooks.ModalNonlinearitySolver`) after
+  the resonance snapshots, so the shown resonance, the modes and `system.unknown` must stay as they are: the solves go
+  through `_nonlinear_state(extra_load=...)` (never writes the unknown) and the finally block restores
+  `_nonlinear_start.last`, `_nonlinear_record` and releases the factor. A new solid variant implements both hooks.
+- k is pinned to omega0^2 m (exact: K_T^-1 M phi = phi / omega0^2 about u0); fitting k as well trades ~1 % against
+  alpha. The linear pair is only a check (`linear_stiffness_error`), never fed back. Modes must be real (no loss
+  factor, PML, Bloch phase): a complex mode raises. Unconverged search solves restore `newton.n_unconverged`; a
+  ramp failure raises (a softening mode hits its limit point under force control: lower nonlinear_ratio).
+- Units: planar triangles without thickness are per m of depth (kg/m, N/m^2 ..), with thickness the fits are
+  multiplied by it; axisymmetric and 3D are whole-body. `duffing.units(per_depth)` names them; table and response
+  read it, never a local copy.
+- Results are cached in the runtime per `eigen_solve` identity (`DuffingCoefficients.current_fits`): a re-solve or
+  another study reads as stale and raises. duffing_response reads the coefficients runtime by name at result time.
+- Estimates: the Newton time item counts `1 + duffing_static_solves(context)` (no separate time label); memory is a
+  host item under the feature (`_duffing_memory`), the tangent / factor are the static-state items reused after the
+  eigen pencil is released. The solve flow lists the step for the features in
+  `definition_helpers.MODAL_NONLINEARITY_FEATURES`.
+- Self-tests: `selftests_duffing.py` (beam vs the Galerkin alpha; hold mid-line / mid-plane nodes, see "Geometric
+  nonlinearity"); `pinned_duffing_fit` lives in duffing.py and the string / membrane cases import it from there.
+
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and
   wire `follow_load` / `follow_held_values`. Only the FEM solids are RerunSolvers (`reset_records`), so a tensor solid

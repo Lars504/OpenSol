@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -27,6 +27,7 @@ _SOLID_TYPE = 'solid_mechanics'   # = selftests.SOLID_TYPE_NAME
 # response within 3 / Q (the near-resonance approximation, Q = 1e4).
 _FIT_TOLERANCE = 1e-8               # exact polynomial samples, 4 scaled columns
 _SAMPLE_TOLERANCE = 1e-7            # samples converged to 1e-14 relative
+_K_LIN_TOLERANCE = 1e-5             # the +-1e-3 f_max pair: nonlinear share ~ 0.1 x 1e-6 left in k_lin
 _KAPPA_TOLERANCE = 1e-2             # RK4 period vs the second-order backbone
 _ROOT_TOLERANCE = 1e-10             # residual of the polished roots / g
 _LINEAR_RESPONSE_TOLERANCE = 1e-3   # near-resonance first-order model vs the exact linear response (~3 / Q)
@@ -106,9 +107,10 @@ def _fit_errors(errors, tolerances, details):
     errors['sample_mode k_lin'] = abs(fit.linear_stiffness_error)
     largest = max(abs(value) for value in fit.amplitudes)
     share = (beta * largest + alpha * largest ** 2) / stiffness
-    errors['sample_mode share in band'] = 0.0 if 0.7 * 0.1 <= share <= 1.4 * 0.1 * 1.5 else math.inf
-    for name in ('sample_mode beta', 'sample_mode alpha', 'sample_mode k_lin'):
+    errors['sample_mode share in band'] = 0.0 if 0.7 * 0.1 <= share <= 1.4 * 0.1 else math.inf
+    for name in ('sample_mode beta', 'sample_mode alpha'):
         tolerances[name] = _SAMPLE_TOLERANCE
+    tolerances['sample_mode k_lin'] = _K_LIN_TOLERANCE
     tolerances['sample_mode share in band'] = 1.0
     details['sample_mode'] = {'quadratic': fit.quadratic, 'cubic': fit.cubic, 'amplitudes': fit.amplitudes,
                               'linear_stiffness_error': fit.linear_stiffness_error, 'share': share}
@@ -260,7 +262,7 @@ def _beam_2d_reference():
     return _beam_reference(length, area, _BEAM_THICKNESS * height ** 3 / 12.0)
 
 
-def _beam_2d_spec(features=None, study='eigenfrequency', meshes=True, **settings):
+def _beam_2d_spec(features=None, study='eigenfrequency', triangles=True, **settings):
     """The 2D beam model (+ physics settings); features None = the case's."""
     length, height = _BEAM_2D
     youngs_modulus, poisson_ratio, density = _BEAM_MATERIAL
@@ -274,7 +276,8 @@ def _beam_2d_spec(features=None, study='eigenfrequency', meshes=True, **settings
                                                             'thickness': _BEAM_THICKNESS, **settings},
                              features=_beam_features(_drive_force(stiffness, cubic)) if features is None
                              else features)],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BEAM_CELL)] if meshes else [],
+        meshes=[MeshSpec(name='triangles' if triangles else 'cells', kind=TRIANGLE_MESH if triangles else TENSOR_MESH,
+                         mode='uniform', dx=_BEAM_CELL)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
         study=StudySpec(type=EIGENFREQUENCY_STUDY if study == 'eigenfrequency' else STATIONARY_STUDY,
                         settings={'n_resonances': 2} if study == 'eigenfrequency' else {}))
@@ -316,7 +319,7 @@ def _beam_errors(results, reference, units):
               'kappa closed form': abs(row['backbone_coefficient'] / kappa - 1.0),
               'critical amplitude': abs(row['critical_amplitude'] / critical_amplitude(kappa, _QUALITY) - 1.0),
               'hardening': 0.0 if row['nonlinearity'] == 'hardening' and row['resonance_number'] == 1 else math.inf,
-              'units': 0.0 if table['units'][2:6] == units else math.inf}
+              'units': 0.0 if list(table['units'][2:6]) == units else math.inf}
     tolerances = {'alpha vs Galerkin': _ALPHA_TOLERANCE, 'modal mass vs rho A int phi^2': _MASS_TOLERANCE,
                   'beta share': _QUADRATIC_SHARE_TOLERANCE, 'fit residual': _RESIDUAL_TOLERANCE,
                   'k check': _LINEAR_STIFFNESS_TOLERANCE, 'kappa closed form': _EXACT_TOLERANCE,
@@ -367,7 +370,7 @@ def _check_refusals(_):
     checks = {
         'without geometric_nonlinearity': (_beam_2d_spec(geometric_nonlinearity=False),
                                            'error', 'needs geometric_nonlinearity on'),
-        'tensor mesh': (_beam_2d_spec(meshes=False), 'error', 'does not work on a'),
+        'tensor mesh': (_beam_2d_spec(triangles=False), 'error', 'does not work on a'),
         'loss factor': (lossy, 'error', 'needs real modes'),
         'free body': (_beam_2d_spec(features=[coefficients()], target_frequency=1e6), 'error',
                       'a free body (no support)'),
@@ -392,8 +395,9 @@ DUFFING_CASES = (
         label='Duffing models of solid modes: fits, backbone, critical amplitude and driven response (unit)',
         description=('CPU, no model (duffing.py): modal_force_fit (k pinned, beta, alpha, q^4 / q^5 nuisance) and '
                      f'pinned_duffing_fit recover exact polynomial samples within {_FIT_TOLERANCE:g}; sample_mode + '
-                     'fit_mode on a 1-DOF warm-started Newton solver recover beta / alpha (x depth 2) and k_lin = k '
-                     f'within {_SAMPLE_TOLERANCE:g}, its largest share in the accepted band; backbone_coefficient '
+                     'fit_mode on a 1-DOF warm-started Newton solver recover beta / alpha (x depth 2) within '
+                     f'{_SAMPLE_TOLERANCE:g} and k_lin = k within {_K_LIN_TOLERANCE:g}, its largest share in the '
+                     'accepted band; backbone_coefficient '
                      '3 alpha / (8 k) - 5 beta^2 / (12 k^2) against the period of an RK4 free oscillation (hardening '
                      f'and softening with beta, a = 0.02) within {_KAPPA_TOLERANCE:g}; the response cubic roots solve '
                      f'their equation within {_ROOT_TOLERANCE:g}, three roots appear between {1 - _CRITICAL_MARGIN:g} '
