@@ -269,6 +269,8 @@ there and in `static/` together.
 - A movie is the canvas backing store, frame by frame (`OSVideo.record`, viz/page_common.js `recordVideo`, which
   awaits its `step`), so it is exactly the figure: draw anything a movie must hold into the canvas, never into DOM over
   it. `OS.canvasRecording(true)` leaves out overlays and the hover highlight (the selection stays, as Export plot).
+  A movie has no page behind the canvas (transparent pixels encode black): while recording draw() fills the whole
+  canvas with the panel colour (`--panel`) unless the Figure style has its own background.
   Keep the animation bar's item widths fixed: a reflow resizes the canvas mid-recording. Recording rate is at most
   the movie's VIDEO_FPS (every frame in the movie); without WebCodecs H.264 MediaRecorder records a real-time play.
 - `/static/video.js` is an exact route over the '/static' prefix (page_common.js wrapped as window.OSVideo; its

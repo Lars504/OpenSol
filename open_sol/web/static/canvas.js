@@ -990,6 +990,10 @@
     // gui PlotPanel._apply_style: the background (all of it in the style's own colours, else the plot area in the
     // theme's), axes and texts in the foreground
     const colors = figureColors();
+    if (recording && !colors.own) {   // a movie has no page behind the canvas (transparent = black): the panel's colour
+      ctx.fillStyle = cssVar('--panel', '#ffffff');
+      ctx.fillRect(0, 0, size.w, size.h);
+    }
     ctx.fillStyle = colors.bg;
     if (colors.own) ctx.fillRect(0, 0, size.w, size.h); else ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
     const title = shownTitle();
