@@ -112,7 +112,8 @@ first bring the background physics (those without the study's hook) to a station
   or study-name literal is never written out in code (comparisons, defaults, dict keys, `grids=` tuples, StudySpec
   types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
   solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
-  literals.
+  literals. A rule about "optical modes + vibration modes + g0" tests `in schema.OPTOMECHANICAL_STUDIES`
+  (optomechanics, quantum_noise), never `== OPTOMECHANICS_STUDY` (only what that study alone does).
 - `ruff check --select F open_sol tools_profilers examples` stays clean. Its F821 false positives (a lambda / nested
   def called before the enclosing scope `del`s the name; numba dispatchers published through `globals()`) carry a
   `# noqa: F821 (reason)`; a package-level re-export carries `# noqa: F401 (re-exported)` or sits in `__all__`.

@@ -10,7 +10,7 @@ from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureTy
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
-                                HOST_DIRECT_NAMES, OPTOMECHANICS_STUDY, PERIODIC_BC_HELP, all_solved_wavelengths,
+                                HOST_DIRECT_NAMES, OPTOMECHANICAL_STUDIES, PERIODIC_BC_HELP, all_solved_wavelengths,
                                 apply_pec,
                                 boundary_settings_params, eigen_backend_kwargs, em_material_params, fem_size_issues,
                                 first_solved_wavelength, kept_line_block_factors, make_validate_physics, mesh_kind,
@@ -546,7 +546,7 @@ def _bloch_issues(vctx, physics_spec, settings_values, path):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'shg_overlap needs Bloch k = 0: its 2 omega modes would need the Bloch wave vector '
                                 '2 k; set bloch_kx / bloch_ky to 0'))
-    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs the em_modes modes at Bloch k = 0 (its '
                                            'overlaps assume no phase step across the period); set bloch_kx / bloch_ky '
                                            'to 0'))
@@ -600,7 +600,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if settings_values['bend_radius'] != 0.0:
         issues.append(Issue('error', path, 'bend_radius is not available on a triangles mesh yet; use a tensor mesh '
                                            'for bent guides'))
-    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs em_modes on a tensor mesh (its overlaps '
                                            'read the Yee cross-section fields)'))
     return issues + fem_size_issues(vctx, physics_spec, settings_values, path)
@@ -770,7 +770,7 @@ EM_MODES = PhysicsType(
                        for name in ('e_intensity', 'sz', *MODE_PERMITTIVITY_ARRAYS, 'sigma_e')),
     output_fields=tuple(ModeRenderer.field_infos.values()),
     source_slots=source_slot_docs(MODE_PERMITTIVITY_SLOTS),
-    supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY),
+    supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES),
     default_study={'type': MODE_ANALYSIS_STUDY},
     uses_dispersion=True,
     create=_create,

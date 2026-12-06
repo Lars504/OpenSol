@@ -57,9 +57,9 @@ from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, reso
 from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MESH_PARAMS,
-                     MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
-                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend,
-                     solver_grid)
+                     MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
+                     QUANTUM_NOISE_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
+                     resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, study_counts
 
 # mesh kind -> its drop-down text ('Rectangular cells', ...)
@@ -1648,6 +1648,17 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                               'Mechanical resonances and the optical modes or resonances of the physics the coupling '
                               'feature names, then the optomechanical coupling strength g0 of each pair.', [],
                               _SOLVED_JOBS)]
+    if name == QUANTUM_NOISE_STUDY:
+        points = values.get('analysis_frequencies')
+        return background + [
+            ('Optical and mechanical modes', '',
+             'The optical resonances or modes of the physics the coupling and quantum features name, the mechanical '
+             'resonances and the optomechanical coupling strength g0 of each pair (as in an optomechanics study).', [],
+             _SOLVED_JOBS),
+            ('Quantum noise', f'{points} analysis frequencies' if points else '',
+             'Quantum noise of the linearised optical and mechanical modes (cooling, readout spectra, feedback, '
+             'squeezing) from the quantum features present: small linear algebra per analysis frequency, no further '
+             'field solve and no time-estimate item.', [], ())]
     if name == THERMAL_NOISE_STUDY:
         return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
                                                    'thermal fluctuations into the noise spectra.', [], _SOLVED_JOBS)]

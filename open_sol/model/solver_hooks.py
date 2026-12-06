@@ -34,7 +34,8 @@ class HarmonicFrequencyPlanner(Protocol):
 
 @runtime_checkable
 class ModeSolver(Protocol):
-    """mode_analysis, thermal_noise, optomechanics: solve_modes() -> mode count, then mode k selected or labelled."""
+    """mode_analysis, thermal_noise, optomechanics, quantum_noise: solve_modes() -> mode count, then mode k selected or
+    labelled."""
     mode_index: int
     def solve_modes(self): ...
     def select_mode(self, number): ...
@@ -43,7 +44,8 @@ class ModeSolver(Protocol):
 
 @runtime_checkable
 class EigenfrequencySolver(Protocol):
-    """eigenfrequency, optomechanics: solve_eigenfrequencies(n) -> EigenSolve, then resonance k selected."""
+    """eigenfrequency, optomechanics, quantum_noise: solve_eigenfrequencies(n) -> EigenSolve, then resonance k
+    selected."""
     def solve_eigenfrequencies(self, n_resonances): ...
     def select_resonance(self, number): ...
 
@@ -97,10 +99,10 @@ class DriveOpticsSolver(Protocol):
 
 @runtime_checkable
 class PrestressSolver(Protocol):
-    """Optional on an eigenfrequency / frequency_response / optomechanics solver (stress stiffening or geometric
-    nonlinearity): while prestressed,
-    the study calls solve_static_state(with_loads) -> log text after its background stage, before its own solves: the
-    static state (with_loads: every load, else the initial stress alone) whose K_sigma joins every pencil."""
+    """Optional on an eigenfrequency / frequency_response / optomechanics / quantum_noise solver (stress stiffening or
+    geometric nonlinearity): while prestressed, the study calls solve_static_state(with_loads) -> log text after its
+    background stage, before its own solves: the static state (with_loads: every load, else the initial stress alone)
+    whose K_sigma joins every pencil."""
     prestressed: bool
     def solve_static_state(self, with_loads): ...
 
@@ -141,9 +143,45 @@ class DesignAdjointSolver(AdjointSolver, Protocol):
 
 @runtime_checkable
 class OptomechanicalSolver(Protocol):
-    """optomechanics (solid_mechanics): the optomechanical_coupling features and the backward-scattering k_z."""
+    """optomechanics, quantum_noise (solid_mechanics): the optomechanical_coupling features and the backward-scattering
+    k_z."""
     optomechanical_couplings: list
     def set_axial_wavenumber(self, wavenumber): ...
+
+
+@runtime_checkable
+class QuantumFeatureSolver(Protocol):
+    """quantum_noise (optional, any physics carrying quantum features): quantum_features is the list of
+    model.definition_quantum.QuantumFeatureRecord its feature applies attached (apply order; empty = none); the study
+    or the solver fills each record's result."""
+    quantum_features: list
+
+
+@runtime_checkable
+class LossBudgetSolver(Protocol):
+    """Optional on an EigenfrequencySolver / ModeSolver (loss_budget, cavity_drive; em_fdfd_ez / _hz on tensor meshes,
+    em_fdfd_bor, em_modes rings): loss_budget(number) -> the decay-rate budget dict of resonance (mode) `number`
+    (1-based) of its last eigen / mode solve: rates in rad/s (energy decay, kappa = 2 Im omega), keys of the
+    integration design A1.4; ValueError before a solve or for a number it did not find."""
+    def loss_budget(self, number): ...
+
+
+@runtime_checkable
+class ModeCouplingSolver(Protocol):
+    """Optional on an EigenfrequencySolver (nonlinear_mode_coupling; em_fdfd_ez / _hz on tensor meshes):
+    evaluate_mode_couplings(physics_by_name) after every optical eigen-solve of the study (the partner physics read
+    from physics_by_name) fills its coupling tables; returns None."""
+    def evaluate_mode_couplings(self, physics_by_name): ...
+
+
+@runtime_checkable
+class MechanicalBathSolver(Protocol):
+    """Optional on a solid EigenfrequencySolver (mechanical_bath): mode_weights(number, weighting) -> (points (n, d)
+    float64 [m], weights (n,) float64 >= 0 integrated over their cell / quadrature area) of vibration mode `number`
+    ('dissipation' | 'strain' | 'kinetic' energy density) for the mode-weighted bath temperature;
+    resonance_quality(number) -> Q of the damped pencil (inf when undamped). ValueError before an eigen solve."""
+    def mode_weights(self, number, weighting): ...
+    def resonance_quality(self, number): ...
 
 
 @runtime_checkable

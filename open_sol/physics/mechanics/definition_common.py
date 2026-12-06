@@ -12,7 +12,7 @@ from ...model.definition_helpers import (conducting_fraction, eigen_search, enab
                                          optional_material_param, reports_model_checks)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY,
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              STATIONARY_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from ...solvers.pcg import resolve_max_iterations
 from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
@@ -33,8 +33,9 @@ SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement
                               'prescribed_displacement_domain'})
 LOAD_FEATURES = frozenset({'boundary_load', 'body_force', 'temperature_change'})
 BACKGROUND_STUDY = STATIONARY_STUDY       # the background study of the modal / response studies
-PRESTRESS_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)   # read stress_stiffening
-MODAL_STUDIES = (EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY)   # studies running solve_eigenfrequencies
+PRESTRESS_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)   # read stress_stiffening
+MODAL_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies running solve_eigenfrequencies
+_MODAL_STUDIES_TEXT = ' / '.join(MODAL_STUDIES)
 
 
 # ---- the study a solid takes (StudySpec.solved_physics) ----
@@ -927,10 +928,10 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
     """Warning outside the studies running solve_eigenfrequencies: the table has no solve to show."""
-    if vctx.study_type in (EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in MODAL_STUDIES:
         return []
     return [Issue('warning', feature_path(physics_spec, feature_spec),
-                  f"resonance_table is filled only by an {EIGENFREQUENCY_STUDY} or {OPTOMECHANICS_STUDY} study (this "
+                  f"resonance_table is filled only by an {_MODAL_STUDIES_TEXT} study (this "
                   f"model runs {vctx.study_type}): its result will be missing")]
 
 
@@ -978,9 +979,8 @@ def _validate_thermoelastic_damping(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
     if vctx.study_type not in MODAL_STUDIES:
-        issues.append(Issue('warning', path, f"thermoelastic_damping is evaluated only after an {EIGENFREQUENCY_STUDY} "
-                                             f"or {OPTOMECHANICS_STUDY} study (this model runs {vctx.study_type}): its "
-                                             'result will be missing'))
+        issues.append(Issue('warning', path, f'thermoelastic_damping is evaluated only after an {_MODAL_STUDIES_TEXT} '
+                                             f'study (this model runs {vctx.study_type}): its result will be missing'))
     try:
         settings = resolve_values(vctx.registry.physics_type(physics_spec.type).settings,
                                   physics_spec.settings if isinstance(physics_spec.settings, dict) else {},

@@ -407,7 +407,17 @@ templates, describe. Current state, no changelog.
   scans wavelengths, frequency_response frequencies in Hz. Optomechanics: `em.definition_common.eigen_solved` tells
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
-  om_integrand exists in this study only.
+  om_integrand exists in this study only (FieldInfo.requires_study is one name: not in quantum_noise).
+- Quantum noise (`study_quantum_noise`): the optomechanics stages through the public helpers of
+  `study_optomechanics` (`optomechanical_roles`, `coupled_optical_modes`, `solve_optical_stage`,
+  `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies), then one handler per quantum
+  feature kind (`_QUANTUM_STAGES`, `(kind, handler(QuantumRun, records))`, run order) or a solver-filled kind
+  (`SOLVER_FILLED_KINDS`). Quantum features attach `definition_quantum.QuantumFeatureRecord`s to the solver's
+  `quantum_features` list (`attach`); a record kind no stage handles is a validation error and a run refusal, never
+  skipped. Optical physics of the study: spec side `definition_quantum.quantum_optical_physics`, run side
+  `record_optical_physics` (one rule; `eigen_solved` reads the spec one). Rates cross into `quantum_seam` in rad/s, Hz
+  only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone (import contracts).
+  Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
   material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
@@ -418,7 +428,7 @@ templates, describe. Current state, no changelog.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
-  `_solver_roles(selected=)` / optomechanics `_roles(selected)`, validate side `_solved_by_study`
+  `_solver_roles(selected=)` / `study_optomechanics.optomechanical_roles(selected)`, validate side `_solved_by_study`
   (`_check_solved_physics`, `_check_background_study`): both must read the list alike. A type definition whose rules
   depend on the study asks `spec.study.solves(name)` (mechanics `definition_common.background_context`).
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls

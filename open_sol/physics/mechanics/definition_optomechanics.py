@@ -7,7 +7,7 @@ from ...core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MES
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
-from .definition_common import OPTOMECHANICS_STUDY, TED_FEATURE, held_faces, plain_value
+from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, held_faces, plain_value
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
 from .selftests_optomechanics import (SILICON_DISK_G0_DESCRIPTION, SILICON_DISK_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
@@ -25,7 +25,7 @@ _PARAMS = (
     Param('optical_physics', 'ref', '', label='Optical physics', ref_kind='physics',
           help='The em_modes (cross-section mode, group_index on), em_fdfd_ez / em_fdfd_hz (in-plane resonance near its '
                'wavelength) or em_fdfd_bor (BOR resonance on triangles; solid axisymmetric on triangles or '
-               'solid_mechanics_3d on tetrahedra) physics; the optomechanics study solves it first.',
+               'solid_mechanics_3d on tetrahedra) physics; the optomechanics (or quantum_noise) study solves it first.',
           tip='The light physics whose mode is moved by the vibration.'),
     Param('optical_mode', 'int', 1, label='Optical mode', min=1,
           help='em_modes mode number (descending Re beta^2) or resonance number of the em_fdfd_ez / _hz / _bor '
@@ -453,9 +453,10 @@ def _validate(vctx, physics_spec, feature_spec, values):
     subpixel-smoothing note."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type != OPTOMECHANICS_STUDY:
-        issues.append(Issue('warning', path, f'optomechanical_coupling is filled only by an {OPTOMECHANICS_STUDY} study '
-                                             f'(this model runs {vctx.study_type}): its result will be missing'))
+    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('warning', path, 'optomechanical_coupling is filled only by an '
+                                             f"{' or '.join(OPTOMECHANICAL_STUDIES)} study (this model runs "
+                                             f'{vctx.study_type}): its result will be missing'))
     if values['normalisation'] == 'point':
         domain = vctx.spec.domain
         if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):

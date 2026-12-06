@@ -12,7 +12,7 @@ from ..model.definition_helpers import is_axisymmetric
 from ..model.geometry import domain_map
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
-from ..model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, get_registry
+from ..model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, get_registry
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
                                 figure_settings,
@@ -25,8 +25,8 @@ from ..viz.mode_player import mode_player_from_results
 # oscillate (modes, harmonic responses: the page animates them)
 _MOTION_FIELDS = {'solid_mechanics': (('u', 'v'), ('u_x', 'u_y'), ('u_x_im', 'u_y_im'), 'youngs_modulus'),
                   'membrane': (('n',), ('w_re',), ('w_im',), '')}
-_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)
-_MODE_STUDIES = (EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY)   # their displacements have an arbitrary amplitude
+_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
+_MODE_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # their displacements have an arbitrary amplitude
 _NEGLIGIBLE_IMAGINARY = 1e-6   # imaginary displacement parts below this x the real maximum: a real (standing) mode
 # web page flow particles (2D Cartesian field pages of these physics types; their vectors are steady flows, not waves or
 # displacements): the vector a field's page animates, by base name: a field '<base>_abs' / '<base>_x' / '<base>_y' its

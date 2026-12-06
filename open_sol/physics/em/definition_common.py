@@ -11,6 +11,7 @@ from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
                                          parkable_material_arrays, study_duration, validate_points_inside)
+from ...model.definition_quantum import quantum_optical_physics
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
 from ...model.geometry import line_orientation, preview_pixel_centers
@@ -18,10 +19,11 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import LINEAR_SOLVER_CHOICES
 from ...solvers.explicit_kernels import stepper_precision
-# FREQUENCY_DOMAIN_STUDY (the study whose wavelengths replace the wavelength setting) and EIGENFREQUENCY_STUDY are
-# re-exported to the EM definitions
+# FREQUENCY_DOMAIN_STUDY (the study whose wavelengths replace the wavelength setting), EIGENFREQUENCY_STUDY and
+# OPTOMECHANICAL_STUDIES (studies eigen- or mode-solving an optical physics for g0) are re-exported to the EM
+# definitions
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY,
-                             GYRATION_PROPERTY_NAMES, OPTOMECHANICS_STUDY, PERMITTIVITY_PROPERTY_NAMES,
+                             GYRATION_PROPERTY_NAMES, OPTOMECHANICAL_STUDIES, PERMITTIVITY_PROPERTY_NAMES,
                              TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
                              array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
                              output_field_names, permittivity_arrays, resolve_values, state_field_names)
@@ -743,11 +745,15 @@ def mesh_kind(vctx):
 
 
 def eigen_solved(spec, physics_name):
-    """True when the model's study eigen-solves this physics: an eigenfrequency study, or an optomechanics study with an
-    enabled optomechanical_coupling naming it (an FDFD physics no feature names solves there as a background one)."""
+    """True when the model's study eigen-solves this physics: an eigenfrequency study, or an optomechanics /
+    quantum_noise study with an enabled optomechanical_coupling naming it, or (quantum_noise) an optical quantum feature
+    on it or naming it as partner (definition_quantum.quantum_optical_physics; an FDFD physics nothing names solves
+    there as a background one)."""
     if spec.study.type == EIGENFREQUENCY_STUDY:
         return True
-    return spec.study.type == OPTOMECHANICS_STUDY and any(
+    if spec.study.type not in OPTOMECHANICAL_STUDIES:
+        return False
+    return physics_name in quantum_optical_physics(spec) or any(
         feature.enabled and feature.type == _OPTOMECHANICAL_FEATURE
         and isinstance(feature.params, dict) and feature.params.get('optical_physics') == physics_name
         for physics in spec.physics for feature in physics.features)
@@ -879,7 +885,8 @@ def resonance_table_study_issues(vctx, physics_spec, feature_spec, optomechanics
     the optical physics of an optomechanics study)."""
     if eigen_solved(vctx.spec, physics_spec.name):
         return []
-    filled_by = f'an {EIGENFREQUENCY_STUDY} study' + (f' or as the optical physics of an {OPTOMECHANICS_STUDY} study'
+    studies = ' or '.join(OPTOMECHANICAL_STUDIES)
+    filled_by = f'an {EIGENFREQUENCY_STUDY} study' + (f' or as the optical physics of an {studies} study'
                                                       if optomechanics else '')
     return [Issue('warning', feature_path(physics_spec, feature_spec),
                   f'resonance_table is filled only by {filled_by} (this model runs {vctx.study_type}): its result will '

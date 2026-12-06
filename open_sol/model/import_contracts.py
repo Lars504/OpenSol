@@ -184,13 +184,26 @@ CONTRACTS = (
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
-             'definition_diffusion_design (imported by physics definitions) never import the model runtime, and '
+             'definition_diffusion_design / definition_quantum (imported by physics definitions) never import the '
+             'model runtime, and '
              'open_sol.materials only inside functions',
-             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design'),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
+                        'model.definition_quantum'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
              'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
-             importers=('model.definition_helpers', 'model.definition_resonance'), never=tree('materials')),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum'),
+             never=tree('materials')),
+    Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
+             'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
+             skip=SELFTEST_MODULES),
+    Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
+             'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
+             skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
+    Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
+             'by physics definitions and the quantum_noise study) never import the model runtime or physics',
+             importers=('model.quantum_seam', 'model.definition_quantum'),
+             never=PHYSICS_RUNTIME_LAYERS + tree('physics')),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

@@ -56,7 +56,7 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  coupled_solid, direct_static_steps, item_labels, linear_back_end, lowest_modes_method,
                                  modal_method, newton_steps, prestress_steps, response_method, static_method,
                                  with_method)
-from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY
+from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
@@ -538,9 +538,10 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                      "rectangular-cell mesh's iterative solver cannot solve the indefinite coupled "
                                      'operator')]
     issues = []
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, 'piezoelectric: the optomechanics study is not modelled for a piezoelectric '
-                                           'solid (its modes carry the potential); turn piezoelectric off'))
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
+                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
+                                           'off'))
     grounded = False
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
@@ -610,8 +611,8 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f"the {FREQUENCY_RESPONSE_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): this rectangular-cell mesh solves by matrix-free CG, which "
                                            'cannot factor the complex K (1 + j eta) - omega^2 M'))
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, f"the {OPTOMECHANICS_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f"the {vctx.study_type} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): the overlap with em_fdfd_bor optics samples the "
                                            'finite-element modes; this rectangular-cell mesh has none'))
     if vctx.study_type != EIGENFREQUENCY_STUDY:
@@ -2413,7 +2414,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       OPTOMECHANICS_STUDY),
+                       *OPTOMECHANICAL_STUDIES),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:

@@ -24,7 +24,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, apply_focused_beam,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
                                 MIRROR_BC_HELP, MODE_DIRECTION_CHOICE_LABELS, MODE_NUMBER_TIP_START, MODE_POWER_TIP,
-                                MODE_SOURCE_NUMBER_PARAM, MODE_TABLE_ROWS, N_ANGLES_PARAM, OPTOMECHANICS_STUDY,
+                                MODE_SOURCE_NUMBER_PARAM, MODE_TABLE_ROWS, N_ANGLES_PARAM, OPTOMECHANICAL_STUDIES,
                                 PERIODIC_BC_HELP, POINT_SOURCE_SIGN, PROBE_COMPONENT_CHOICE_LABELS, SPAN_CELLS,
                                 all_solved_wavelengths, apply_ez_point_source, apply_far_field, apply_field_probe,
                                 apply_flux_monitor, apply_gaussian_beam, apply_hz_point_source, apply_line_source,
@@ -671,11 +671,11 @@ def _validate_field_probe(vctx, physics_spec, feature_spec, values):
     return issues + harmonic_probe_interface_issues(vctx, physics_spec, feature_spec, values)
 
 
-_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, THERMAL_NOISE_STUDY)
+_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, *OPTOMECHANICAL_STUDIES, THERMAL_NOISE_STUDY)
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
-    """On a triangles mesh: errors for the optimization / optomechanics / thermal_noise studies (they read the Yee
+    """On a triangles mesh: errors for the _TRIANGLE_REFUSED_STUDIES (optimization, optomechanics...: they read the Yee
     fields or need the adjoint) and periodic / Bloch faces (no periodic mesh); info for a cusolver_qr linear node (host
     SuperLU here); the FEM size rule of the host factor on the estimated unknowns (none for a cudss eigen-solve or a
     cudss linear back end; MUMPS / PARDISO keep SuperLU's). The Yee-only features are refused by their grids."""
@@ -971,7 +971,7 @@ def _fdfd_physics_type(polarization):
         source_slots=source_slots,
         # time_dependent: stroboscopic re-solves beside a time-stepped physics (acoustics)
         supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY,
-                           TIME_DEPENDENT_STUDY, OPTOMECHANICS_STUDY),
+                           TIME_DEPENDENT_STUDY, *OPTOMECHANICAL_STUDIES),
         default_study={'type': STATIONARY_STUDY},
         # frequency_domain sweep_method 'reduced': solvers/fdfd_2d start_reduced_wavelengths (tensor meshes only)
         wavelength_sweep_methods=('direct', 'reduced'),
@@ -983,7 +983,7 @@ def _fdfd_physics_type(polarization):
         memory_estimate=fdfd_memory_estimate(polarization),
         time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
         solver_roles={'linear': FDFD_LINEAR_ROLE,
-                      'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True)},
+                      'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
         subpixel_smoothing=True,
         conformal_boundaries=True,   # pec_domain cut cells (conformal_pec FDFD weights; 2D Cartesian)
         backends=('gpu', 'cpu'),   # cpu: numpy / scipy assembly, SuperLU and the adjoint
