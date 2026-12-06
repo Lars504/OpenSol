@@ -9,6 +9,10 @@ photoacoustic, induction heating, convection, ...), plus spontaneous Brillouin s
 beam (FDFD optics driving a solid's thermal vibrations, planar or axisymmetric confocal). Studies: stationary, time
 dependent, frequency domain, frequency response, mode analysis, eigenfrequency, optimization, parameter sweeps and
 mesh refinement. Meshes: graded tensor grids, and FEM on triangles / tetrahedra for the physics that declare them.
+Quantum noise: the `quantum_noise` study treats the fluctuations of the solved optical and mechanical modes as
+Gaussian quantum noise (linearised, no non-Gaussian states): laser cooling, readout at the standard quantum limit,
+feedback cooling, squeezed light and loss budgets; its numerics are the host numpy package `open_sol.quantum`, which
+scripts can also call on hand-entered numbers (`examples/multiphysics/quantum_lumped_modes.py`).
 Models are JSON files (ModelSpec) that a GUI, a headless API and a CLI all read; scripts can also drive the solvers
 directly.
 

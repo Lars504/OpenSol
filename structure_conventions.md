@@ -522,7 +522,8 @@ first bring the background physics (those without the study's hook) to a station
   monitors, slab modes, mode ports), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, conical k_z,
   em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
-  subpixel smoothing, definitions and self-tests, effective index.
+  subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,
+  nonlinear mode coupling and squeezing transfer, cavity drive / quantum readout / parametric source).
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
   and cuDSS (decision), cascade adjoint, self-tests.
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
@@ -540,8 +541,9 @@ first bring the background physics (those without the study's hook) to a station
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), thermoelastic damping, viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused
-  sweep builds, couplings and optics hooks, memory estimates, self-tests.
+  tangents), thermoelastic damping, mechanical bath (quantum features, mode numbering), viscoelastic moduli and the
+  N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
+  self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), couplings, not built / open (incl. pressure_acoustics).
@@ -557,8 +559,9 @@ first bring the background physics (those without the study's hook) to a station
   cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
   meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
-  studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
+  studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
+  parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods);
+  registry / templates / describe; import contracts.
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.

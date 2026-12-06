@@ -489,6 +489,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - With a cavity_drive the bath tables gain `COOLING_COLUMNS` (filled by the drive stage, not the bath stage).
   feedback_cooling (`definition_quantum_mech`) is a quantum record on the solid; it reads an em quantum_readout by name
   (empty = the only one) and sweeps the feedback damping (empty list = `quantum_seam.default_feedback_dampings`).
+- Mode numbers of the quantum features (mechanical_mode, the bath's first_mode) count in the eigen-solve's order:
+  ranked by |omega - omega_target| from the solid's target_frequency, so mode 1 may be a mode the light does not
+  couple to (g0 ~ 0: no cooling, a readout that carries nothing). Templates and examples pick the coupled mode from
+  the g0 table (target_frequency on it, or mechanical_mode) and say so.
+- feedback_cooling through a cavity readout needs a bad cavity: the readout phase atan(2 Omega_m / kappa) above 60
+  degrees is refused at run time (quantum sub file "Feedback"), so a resolved-sideband cooling model and a feedback
+  model use different linewidths (examples `multiphysics/analytic_quantum_noise_disk_*`).
 
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and
