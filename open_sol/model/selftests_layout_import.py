@@ -587,6 +587,84 @@ def _review_checks(add, folder):
         folder / 'pct.svg', _SVG_CSS.replace('width="2"', 'width="50%"')))))
 
 
+_GERBER_ARC_DRAW = """%FSLAX46Y46*%
+%MOMM*%
+%ADD10C,0.5*%
+D10*
+G75*
+X0Y0D02*
+G02*
+X10000000Y0I5000000J0D01*
+M02*
+"""
+
+_GERBER_POLARITY = """%FSLAX46Y46*%
+%MOMM*%
+%ADD10R,10X10*%
+%ADD11R,8X8*%
+%ADD12R,6X6*%
+%ADD13R,4X4*%
+%ADD14R,2X2*%
+%ADD15R,10X1*%
+%LPD*%
+D10*
+X5000000Y5000000D03*
+%LPC*%
+D11*
+X5000000Y5000000D03*
+%LPD*%
+D12*
+X5000000Y5000000D03*
+%LPC*%
+D13*
+X5000000Y5000000D03*
+%LPD*%
+D14*
+X5000000Y5000000D03*
+%LPC*%
+D15*
+X5000000Y5000000D03*
+%LPD*%
+D14*
+X5000000Y5000000D03*
+M02*
+"""
+
+
+def _scaling_checks(add, folder):
+    """Curves of magnified GDS cells, Gerber arc draws and many polarity switches, unsigned GDS layer numbers."""
+    from ..io.fab_export import _gds_real8
+    from ..io.fab_import import read_layout
+
+    stamp = bytes(24)
+    data = (_gds_record('HEADER', struct.pack('>h', 600)) + _gds_record('BGNLIB', stamp)
+            + _gds_record('UNITS', _gds_real8(1e-3) + _gds_real8(1e-9))
+            + _gds_record('BGNSTR', stamp) + _gds_record('STRNAME', b'ROUND')
+            + _gds_record('PATH') + _gds_record('LAYER', struct.pack('>H', 7))
+            + _gds_record('DATATYPE', struct.pack('>H', 0)) + _gds_record('PATHTYPE', struct.pack('>h', 1))
+            + _gds_record('WIDTH', struct.pack('>i', 200)) + _xy([(0, 0), (1000, 0)]) + _gds_record('ENDEL')
+            + _gds_record('ENDSTR')
+            + _gds_record('BGNSTR', stamp) + _gds_record('STRNAME', b'TOP')
+            + _gds_record('SREF') + _gds_record('SNAME', b'ROUND') + _gds_record('MAG', _gds_real8(100.0))
+            + _xy([(0, 0)]) + _gds_record('ENDEL')
+            + _gds_record('BOUNDARY') + _gds_record('LAYER', struct.pack('>H', 40000))
+            + _gds_record('DATATYPE', struct.pack('>H', 0)) + _xy([(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)])
+            + _gds_record('ENDEL') + _gds_record('ENDSTR') + _gds_record('ENDLIB'))
+    (folder / 'magnified.gds').write_bytes(data)
+    layout, _ = read_layout(folder / 'magnified.gds')
+    areas = _areas(layout)
+    expected = 100.0 ** 2 * (200 * 1000 + math.pi * 100 ** 2) * 1e-18   # chord error 1 nm at the 10 um radius
+    add('gds_magnified_round_ends', _relative(areas.get('7/0', 0.0), expected) <= 2e-4 and '40000/0' in areas,
+        {'area': areas.get('7/0'), 'expected': expected, 'layers': list(areas)})
+
+    layout, _ = read_layout(_write(folder / 'arc_draw.gbr', _GERBER_ARC_DRAW))
+    expected = (2.0 * math.pi * 5.0 * 0.25 + math.pi * 0.25 ** 2) * 1e-6   # half annulus + two half discs
+    add('gerber_arc_draw', len(layout.layers[0].loops) == 1
+        and _relative(_areas(layout)['arc_draw'], expected) <= 1e-3, {'area': _areas(layout), 'expected': expected})
+    layout, _ = read_layout(_write(folder / 'polarity.gbr', _GERBER_POLARITY))
+    add('gerber_polarity_runs', _relative(_areas(layout)['polarity'], 56e-6) <= 1e-12, _areas(layout))
+
+
 def _nonzero_checks(add):
     from .polygon_booleans import boolean
 
@@ -609,6 +687,7 @@ def _check_layout_import(results_by_name):
         _reader_checks(add, Path(folder))
         _model_checks(add, Path(folder))
         _review_checks(add, Path(folder))
+        _scaling_checks(add, Path(folder))
     return checks.result()
 
 
@@ -631,7 +710,9 @@ LAYOUT_IMPORT_SELFTEST_CASES = (
             'refused. Regressions: a ring with an island in its hole (the hole stays with the ring), a 0.05 um STL layer '
             '(its own slice), the contours of one Gerber region united and a modal flash, an arc before G75 refused, a '
             'DXF ellipse with a mirrored OCS, a three-corner SOLID, paper space left out, SVG class fills of a style '
-            'sheet, percentages refused. error = failed sub-checks, tolerance 0.'),
+            'sheet, percentages refused. A round-ended GDS path in a cell magnified 100 times (sampled for its magnified '
+            'size), GDS layer 40000, a Gerber arc drawn with a round aperture, seven alternating dark / clear runs '
+            '(56 mm2). error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_layout_import,
         max_wall_time=300.0),

@@ -6,10 +6,12 @@ edit of an import into the current model, and the Messages lines of an import. Q
 import dataclasses
 import os
 import re
+import threading
 
-from ..io.fab_import import GDS_SUFFIXES, IMPORT_SUFFIXES, STL_SUFFIXES, UNITLESS_SUFFIXES, import_format, read_layout
+from ..io.fab_import import (CELL_HINT, GDS_SUFFIXES, IMPORT_SUFFIXES, STL_SUFFIXES, UNIT_HINT, UNITLESS_SUFFIXES,
+                             import_format, read_layout)
 from ..model.expressions import error_message, evaluate_parameters, evaluate_scalar
-from ..model.layout_import import layer_material_name
+from ..model.layout_import import OFFSET_HINT, SLICES_HINT, layer_material_name
 from ..model.spec import ModelSpec
 from .layout_export import FILE_UNITS
 
@@ -82,6 +84,18 @@ MARGIN_TIP = ('Space around the layout on every side of the new model, in metres
 SLICES_TIP = ('Solids with slanted or curved faces are approximated by this many flat steps in height. Solids whose '
               'faces are all horizontal or vertical are imported exactly: leave it empty for them.')
 _INTEGER = re.compile(r'\s*\d+\s*')
+SLICES_LABEL = 'Steps of slanted solids'
+_HINTS = ((UNIT_HINT, f"choose the unit under '{UNIT_LABEL}'"), (CELL_HINT, f"fill in '{CELL_LABEL}'"),
+          (SLICES_HINT, f"fill in '{SLICES_LABEL}'"), (OFFSET_HINT, 'use the Shift fields'))
+_READ_LOCK = threading.Lock()
+_LAST_READ = {}   # one entry: {(paths, unit, cell, file stamps): (Layout, sources)} of the last Read layers
+
+
+def dialog_text(text) -> str:
+    """A reader / import message with its option advice ('give unit', ...) in the dialog's words."""
+    for hint, words in _HINTS:
+        text = text.replace(hint, words)
+    return text
 
 
 def file_kinds(paths) -> list:
@@ -108,7 +122,7 @@ def target_fields(spec) -> list:
               for key, axis in (('dx', 'x'), ('dy', 'y')) + ((('dz', 'z'),) if spec.dimensions == 3 else ())]
     fields += [{'key': 'margin', 'label': 'Margin [m]', 'kind': 'text', 'tip': MARGIN_TIP, 'value': '',
                 'targets': ['replace'], 'solid': False},
-               {'key': 'slices', 'label': 'Steps of slanted solids', 'kind': 'text', 'tip': SLICES_TIP, 'value': '',
+               {'key': 'slices', 'label': SLICES_LABEL, 'kind': 'text', 'tip': SLICES_TIP, 'value': '',
                 'targets': list(TARGETS), 'solid': True}]
     return fields
 
@@ -170,16 +184,36 @@ def _read_error(exc, paths) -> ValueError:
     return ValueError(f'Could not read {name}: {exc.strerror or exc}')
 
 
-def read_layers(body) -> dict:
-    """POST /api/layout/import_layers: the layers of the chosen files (read_arguments; io.fab_import.read_layout on
-    the caller's thread, CPU): {layers: [{name, solid, kind (text), material (the suggested name), file (full
-    paths), file_text (file names)}], lines: [[level, text]] (one 'warning' line per reader note), status}.
-    ValueError with the reader's text for a file it cannot read."""
-    arguments = read_arguments(body)
+def read_files(arguments) -> tuple:
+    """(Layout, sources) of io.fab_import.read_layout for read_arguments {paths, unit, cell} on the caller's thread
+    (CPU): the last result while the same files are unchanged (size and modification time), so the import does not
+    read what Read layers just read. ValueError with the reader's text (dialog_text) for a file it cannot read."""
+    paths = arguments['paths']
     try:
-        layout, sources = read_layout(arguments['paths'], unit=arguments['unit'], cell=arguments['cell'])
+        stamps = tuple((stat.st_mtime_ns, stat.st_size) for stat in map(os.stat, paths))
+        key = (tuple(paths), arguments['unit'], arguments['cell'], stamps)
+        with _READ_LOCK:
+            cached = _LAST_READ.get(key)
+        if cached is not None:
+            return cached
+        result = read_layout(paths, unit=arguments['unit'], cell=arguments['cell'])
     except OSError as exc:
-        raise _read_error(exc, arguments['paths']) from exc
+        raise _read_error(exc, paths) from exc
+    except ValueError as exc:
+        raise ValueError(dialog_text(str(exc))) from exc
+    with _READ_LOCK:
+        _LAST_READ.clear()
+        _LAST_READ[key] = result
+    return result
+
+
+def read_layers(body) -> dict:
+    """POST /api/layout/import_layers: the layers of the chosen files (read_arguments, read_files): {layers: [{name,
+    solid, kind (text), material (the suggested name), file (full paths), file_text (file names)}], lines: [[level,
+    text]] (one 'warning' line per reader note), status}. ValueError with the reader's text for a file it cannot
+    read."""
+    arguments = read_arguments(body)
+    layout, sources = read_files(arguments)
     rows = []
     for layer in layout.layers:
         solid = layer.triangles is not None
@@ -188,7 +222,7 @@ def read_layers(body) -> dict:
                      'material': layer_material_name(layer.name), 'file': sources[layer.name],
                      'file_text': ', '.join(os.path.basename(path) for path in files)})
     count = len(rows)
-    return {'layers': rows, 'lines': [['warning', f'Import layout: {note}'] for note in layout.notes],
+    return {'layers': rows, 'lines': [['warning', f'Import layout: {dialog_text(note)}'] for note in layout.notes],
             'status': f"{count} layer{'' if count == 1 else 's'} read"
                       + (f", {len(layout.notes)} note{'' if len(layout.notes) == 1 else 's'} in Messages"
                          if layout.notes else '')}
@@ -209,8 +243,8 @@ def _number(text, values, label) -> float:
 
 
 def import_arguments(spec, body) -> dict:
-    """{target, files, layers (the imported layer names), and the api.import_layout keyword arguments unit, cell,
-    materials, stack, offset, margin, slices, title} of the dialog's answers {files, unit, cell, target: 'add' |
+    """{target, files, layers (the imported layer names), read (the read_arguments, for read_files), and the
+    api.import_layout keyword arguments materials, stack, offset, margin, slices, title} of the dialog's answers {files, unit, cell, target: 'add' |
     'replace', layers: [{name, solid, include, material, z0, z1}] (the rows of read_layers), dx, dy, dz, margin,
     slices}. Expressions are evaluated over the current model's parameters when adding to it, over none for a new
     model; the fields target_fields does not apply to the target are ignored whatever the body says. ValueError with a
@@ -309,8 +343,8 @@ def import_arguments(spec, body) -> dict:
             if not _INTEGER.fullmatch(text) or int(text) < 1:
                 raise ValueError(f"{applies['slices']['label']}: give a whole number of at least 1, got {text}.")
             slices = int(text)
-    return {'target': target, 'files': read['paths'], 'layers': [row['name'] for row in chosen],
-            'unit': read['unit'], 'cell': read['cell'], 'materials': materials, 'stack': stack or None,
+    return {'target': target, 'files': read['paths'], 'layers': [row['name'] for row in chosen], 'read': read,
+            'materials': materials, 'stack': stack or None,
             'offset': offset, 'margin': margin, 'slices': slices, 'title': new_model_title(read['paths'])}
 
 
@@ -349,7 +383,7 @@ def import_report(result, target) -> dict:
         count = record['objects']
         lines.append(['info', f"Layer '{record['layer']}' imported from {record['file']}: {count} "
                               f"object{'' if count == 1 else 's'} painted by material '{record['material']}'"])
-    lines += [['warning', f'Import layout: {note}'] for note in result['notes']]
+    lines += [['warning', f'Import layout: {dialog_text(note)}'] for note in result['notes']]
     count = len(result['layers'])
     layers = f"{count} layer{'' if count == 1 else 's'}"
     status = (f'Imported {layers} into the model (Edit > Undo takes them out again)' if target == 'add'

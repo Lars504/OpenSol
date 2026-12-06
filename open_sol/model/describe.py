@@ -1344,16 +1344,19 @@ _RESULTS_NOTES = (
         "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "
         '1D model, a missing or stray z / thickness, layer_numbers naming no layer, an unsupported suffix or option.',
         "import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None, "
-        "margin=None, slices=None, tolerance=None, title='Imported layout') -> {model, layers: [{layer, material, "
-        'objects, file}], notes, file}: CPU-only model geometry from fabrication files (one path or a list; layers of '
+        "margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> {model, layers: [{layer, "
+        'material, objects, file}], notes, file}: CPU-only model geometry from fabrication files (one path or a list; layers of '
         "one name merged): .gds / .gdsii (each layer / datatype pair a layer named 'L/D': the union of its "
         'boundaries, boxes and paths (path types 0, 1, 2, 4), cell references and arrays flattened from the top cell, '
         'default the one no other references; units from the file), .dxf (ASCII; each DXF layer the even-odd region '
         'of its closed polylines (bulge arcs), circles, full ellipses and solids, blocks inserted; unit from $INSUNITS '
-        'or unit), .svg (each top-level group a layer (inkscape:label, title or id), the union of its filled paths, '
-        'rects, circles, ellipses, polygons and polylines, each by its fill-rule, transforms applied, y flipped; unit '
+        'or unit; paper space left out), .svg (each top-level group a layer (inkscape:label, title or id), the union of '
+        'its filled paths, '
+        'rects, circles, ellipses, polygons and polylines, each by its fill-rule (presentation attributes, <style> rules '
+        'with simple selectors, style attributes), transforms applied, y flipped; unit '
         'from width / viewBox or unit), .gbr / .ger (RS-274X: regions, flashes of C / R / O / P apertures, draws with '
-        'circular apertures, dark / clear polarity, step and repeat; the layer named by %TF.FileFunction% or the file) '
+        'circular apertures, arcs after G75, dark / clear polarity, step and repeat; the layer named by '
+        '%TF.FileFunction% or the file) '
         'and .stl (binary or ASCII, one solid layer; unit from an open_sol header or unit). Every plane layer becomes '
         'polygon objects (an outer loop with holes: a difference of polygons) selected by one material (materials '
         '{layer: name, or None to leave it out}; default the layer name as an identifier, a material of that name in '
@@ -1365,8 +1368,9 @@ _RESULTS_NOTES = (
         'shapes leave its domain); without it a new model (title) is sized around the layout with margin [m] on '
         'every side (default a tenth of the largest extent) and the layout moved to it, 3D when stack is given or a '
         'layer is a solid. tolerance [m] = chord error of curves (default: the GDS database unit, 1e-6 for Gerber, '
-        '1e-3 file units for DXF / SVG). Notes list what was not imported (text, open lines, unfilled shapes, layers '
-        'left out). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
+        '1e-3 file units for DXF / SVG). layout: the (Layout, sources) io.fab_import.read_layout already returned for '
+        'the files, used instead of reading them again (unit, cell, tolerance then None). Notes list what was not '
+        'imported (text, open lines, unfilled shapes, strokes). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
         'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
         'not fit.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '

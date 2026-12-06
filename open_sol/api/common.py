@@ -108,7 +108,7 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
 
 
 def import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None,
-                  margin=None, slices=None, tolerance=None, title='Imported layout') -> dict:
+                  margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> dict:
     """CPU-only model geometry from fabrication files (one path or a list): .gds (GDSII; layers named
     'layer/datatype'), .dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file) and .stl (one solid
     layer per file). Each layer becomes polygon objects (outer loops with holes: differences) painted by one material
@@ -119,11 +119,18 @@ def import_layout(files, model=None, out=None, materials=None, stack=None, unit=
     STL layer makes a new 3D one); STL solids are cut into z prisms, exactly when their faces are horizontal or
     vertical, else into slices steps. offset (dx, dy[, dz]) [m] moves the layout (default: a new model puts its lower
     corner at the margin, a given model keeps the file coordinates). unit [m] = one DXF / SVG / STL file unit (GDS
-    and Gerber carry theirs), cell = the GDS top cell, tolerance [m] = chord error of curves. out: also save the
-    model there. Returns {'model', 'layers': [{layer, material, objects, file}], 'notes', 'file'}; ValueError for a
+    and Gerber carry theirs), cell = the GDS top cell, tolerance [m] = chord error of curves. layout: the
+    (Layout, sources) io.fab_import.read_layout already returned for these files, used instead of reading them again
+    (then unit, cell and tolerance must be None). out: also save the model there. Returns {'model', 'layers': [{layer, material, objects, file}], 'notes', 'file'}; ValueError for a
     file or option that does not fit."""
     base = None if model is None else _as_spec(model)
-    layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
+    if layout is None:
+        layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
+    elif unit is not None or cell is not None or tolerance is not None:
+        raise ValueError('import_layout: unit, cell and tolerance are read options: with a layout already read, '
+                         'leave them out')
+    else:
+        layout, sources = layout
     spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
                                         margin=margin, slices=slices, title=title)
     for record in records:

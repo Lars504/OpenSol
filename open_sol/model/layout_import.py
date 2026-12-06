@@ -13,6 +13,8 @@ from .geometry import domain_size, domain_size_z
 from .polygon_booleans import boolean, loops, ring_area
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_ENTITY_NAMES
 
+SLICES_HINT = 'give slices'   # the advice of messages that need the slices= option (a GUI puts its own words there)
+OFFSET_HINT = 'give offset'   # ... the offset= option
 DEFAULT_MARGIN = 0.1   # new models: margin on every side, a fraction of the layout's largest extent
 _VERTICAL = 1e-9       # |normal z| / |normal| of a wall face (float32 STL coordinates keep walls exact)
 
@@ -45,8 +47,7 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
     layers = []
     for layer in layout.layers:
         name = materials.get(layer.name, layer_material_name(layer.name))
-        if name is None or name == '':
-            notes.append(f"layer '{layer.name}' left out")
+        if name is None or name == '':   # the caller's choice: no note
             continue
         if not is_identifier(name) or name in RESERVED_ENTITY_NAMES:
             raise ValueError(f"material name {name!r} of layer '{layer.name}' is not a valid name (letters, digits "
@@ -140,7 +141,7 @@ def _outside_domain(spec, lower, upper, z_span) -> list:
         return []
     outside = lower[0] < 0.0 or lower[1] < 0.0 or upper[0] > size_x or upper[1] > size_y or (
         z_span is not None and (z_span[0] < 0.0 or z_span[1] > size_z))
-    return ['the imported shapes reach outside the simulated region (x / y from 0 to its size): give offset to move '
+    return [f'the imported shapes reach outside the simulated region (x / y from 0 to its size): {OFFSET_HINT} to move '
             'them'] if outside and spec.domain.coordinates == 'cartesian' else []
 
 
@@ -237,7 +238,7 @@ def _mesh_slices(name, triangles, slices) -> list:
         heights = np.unique(z)
     elif slices is None:
         raise ValueError(f"layer '{name}': the solid has slanted or curved faces, so it is no stack of z-extruded "
-                         'shapes: give slices (z steps) to approximate it by a staircase')
+                         f'shapes: {SLICES_HINT} to approximate it by a staircase of z steps')
     else:
         if int(slices) < 1:
             raise ValueError(f'slices must be >= 1, got {slices!r}')

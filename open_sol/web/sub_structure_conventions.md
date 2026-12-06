@@ -461,7 +461,11 @@ there and in `static/` together.
   layout_import.import_edit(model), 'Import layout')` (undo / dirty as any edit), refused when `document.revision`
   moved during the import (it was made from that revision's copy). The layer rows the page echoes (`solid`) are the
   last Read layers': `check_imported` refuses a result whose layers differ (files changed since), so a layer the
-  dialog never showed is never imported.
+  dialog never showed is never imported. `layout_import.read_files` keeps the last Read layers result (keyed by
+  paths, unit, cell and each file's size and mtime), so the import does not read unchanged files again: it goes to
+  `api.import_layout(layout=...)`. Reader / import messages pass `dialog_text`, which puts the dialog's words in
+  place of the option advice constants (`fab_import.UNIT_HINT` / `CELL_HINT`, `layout_import.SLICES_HINT` /
+  `OFFSET_HINT`): new advice in those modules uses the constants.
 
 ## Front end (`static/`)
 

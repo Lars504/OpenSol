@@ -26,6 +26,8 @@ GERBER_SUFFIXES = ('.gbr', '.ger')
 STL_SUFFIXES = ('.stl',)
 IMPORT_SUFFIXES = GDS_SUFFIXES + DXF_SUFFIXES + SVG_SUFFIXES + GERBER_SUFFIXES + STL_SUFFIXES
 UNITLESS_SUFFIXES = DXF_SUFFIXES + SVG_SUFFIXES + STL_SUFFIXES   # unit= applies (GDS / Gerber carry theirs)
+UNIT_HINT = 'give unit'   # the advice of messages that need the unit= option (a GUI puts its own words in its place)
+CELL_HINT = 'give cell'   # ... the cell= option
 _CSS_PIXEL = 0.0254 / 96.0     # [m]
 _MAX_CURVE_SEGMENTS = 4096
 _GERBER_TOLERANCE = 1e-6   # [m] default chord error of Gerber arcs and round apertures
@@ -233,12 +235,14 @@ def _read_gds(path, cell, tolerance, notes) -> list:
         tops = [name for name in order if name not in referenced]
         if len(tops) != 1:
             raise ValueError(f"the GDS file has {len(tops)} top cells ({', '.join(tops) or 'a reference cycle'}): "
-                             'give cell')
+                             f'{CELL_HINT}')
         cell = tops[0]
     elif cell not in structures:
         raise ValueError(f"no GDS cell '{cell}'; cells: {', '.join(order)}")
     tolerance = database_unit if tolerance is None else tolerance
-    shapes = _gds_cell(cell, structures, {}, set(), tolerance / database_unit, notes)
+    tolerances = {name: tolerance / database_unit / largest if largest > 0.0 else tolerance / database_unit
+                  for name, largest in _gds_magnifications(cell, structures).items()}
+    shapes = _gds_cell(cell, structures, {}, set(), tolerances, notes)
     result = []
     for (layer, datatype), rings in sorted(shapes.items()):
         region = _region([[ring] for ring in rings])
@@ -246,8 +250,36 @@ def _read_gds(path, cell, tolerance, notes) -> list:
     return result
 
 
-def _gds_cell(name, structures, memo, active, tolerance, notes) -> dict:
-    """{(layer, datatype): [rings in database units]} of a cell with its references flattened."""
+def _gds_magnifications(top, structures) -> dict:
+    """{cell: the largest magnification it is drawn at, references multiplied down from top} of the cells top places
+    (a cell's curves are sampled once, finely enough for its largest copy). Missing cells and cycles are left to
+    _gds_cell, which refuses them."""
+    order, seen = [], set()
+
+    def visit(name, active):
+        if name in seen or name in active or name not in structures:
+            return
+        active.add(name)
+        for element in structures[name]:
+            if element['kind'] in ('SREF', 'AREF'):
+                visit(element['sname'], active)
+        active.discard(name)
+        seen.add(name)
+        order.append(name)
+
+    visit(top, set())
+    largest = {top: 1.0}
+    for name in reversed(order):   # every cell before the cells it places
+        for element in structures[name]:
+            if element['kind'] in ('SREF', 'AREF') and element['sname'] in seen:
+                child = element['sname']
+                largest[child] = max(largest.get(child, 0.0), largest[name] * abs(element.get('mag', 1.0)))
+    return largest
+
+
+def _gds_cell(name, structures, memo, active, tolerances, notes) -> dict:
+    """{(layer, datatype): [rings in database units]} of a cell with its references flattened; tolerances {cell:
+    chord error in its own database units}."""
     if name in memo:
         return memo[name]
     if name not in structures:
@@ -264,9 +296,9 @@ def _gds_cell(name, structures, memo, active, tolerance, notes) -> dict:
             if len(ring) >= 3:
                 shapes.setdefault(key, []).append(ring)
         elif kind == 'PATH':
-            shapes.setdefault(key, []).extend(_gds_path(element, tolerance, notes))
+            shapes.setdefault(key, []).extend(_gds_path(element, tolerances[name], notes))
         elif kind in ('SREF', 'AREF'):
-            child = _gds_cell(element['sname'], structures, memo, active, tolerance, notes)
+            child = _gds_cell(element['sname'], structures, memo, active, tolerances, notes)
             for matrix in _gds_placements(element):
                 for child_key, rings in child.items():
                     shapes.setdefault(child_key, []).extend(_transformed(ring, matrix) for ring in rings)
@@ -411,7 +443,7 @@ def _read_dxf(path, unit, tolerance, notes) -> list:
         index += 1
     scale = unit if unit is not None else file_unit
     if scale is None:
-        raise ValueError('the DXF file names no length unit ($INSUNITS): give unit')
+        raise ValueError(f'the DXF file names no length unit ($INSUNITS): {UNIT_HINT}')
     tolerance = 1e-3 * scale if tolerance is None else tolerance
     rings = {}
     _dxf_rings(entities, blocks, np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), None, tolerance / scale, rings,
@@ -585,7 +617,7 @@ def _svg_scale(root, unit, notes) -> float:
     view_box = [float(value) for value in re.findall(_NUMBER, root.get('viewBox', ''))]
     width = _svg_length(root.get('width'))
     if width is None or width[1] not in _SVG_UNITS and width[1] != '':
-        notes.append('the drawing has no physical width: 1 user unit is taken as 1 CSS px (0.2646 mm); give unit '
+        notes.append(f'the drawing has no physical width: 1 user unit is taken as 1 CSS px (0.2646 mm); {UNIT_HINT} '
                      'to set it')
         return _CSS_PIXEL
     width_m = width[0] * _SVG_UNITS.get(width[1] or 'px')
@@ -598,7 +630,7 @@ def _svg_scale(root, unit, notes) -> float:
         if not math.isclose(height_scale, scale, rel_tol=1e-6):
             if (root.get('preserveAspectRatio') or '').split()[:1] == ['none']:
                 raise ValueError('the SVG drawing is stretched unevenly (preserveAspectRatio="none" with width '
-                                 '/ height not in the viewBox proportions): give unit')
+                                 f'/ height not in the viewBox proportions): {UNIT_HINT}')
             notes.append('the drawing\'s width / height do not match its viewBox proportions: the smaller scale '
                          'is used (shapes keep their proportions; their position is not centred)')
             scale = min(scale, height_scale)
@@ -1181,20 +1213,36 @@ class _Gerber:
         return rings
 
     def stroke(self, points) -> list:
-        """Operands covering a draw along points with the current aperture (circles: capsules; rectangles: the hull
-        of the rectangle swept along each straight segment)."""
+        """Operands covering a draw along points with the current aperture (circles: a quad per segment, a round
+        wedge on the outer side of each bend and a circle at each end; rectangles: the hull of the rectangle swept
+        along each straight segment)."""
         template, values = self.apertures[self.aperture] if self.aperture is not None else (None, [])
         if template == 'C':
             radius = 0.5 * values[0] * self.unit_value()
             if radius == 0.0:
                 self.notes.append('draws with a zero-size aperture (no area) are not imported')
                 return []
-            operands = [[_circle_ring(x, y, radius, self.tolerance)] for x, y in points]
-            for a, b in zip(points[:-1], points[1:]):
-                length = float(np.hypot(*(b - a)))
-                if length > 0.0:
-                    normal = radius * np.array([a[1] - b[1], b[0] - a[0]]) / length
-                    operands.append([np.array([a - normal, b - normal, b + normal, a + normal])])
+            points = points[np.r_[True, np.any(points[1:] != points[:-1], axis=1)]]
+            ends = points[[0, -1]] if len(points) > 1 else points[:1]
+            operands = [[_circle_ring(x, y, radius, self.tolerance)] for x, y in ends]
+            directions = np.diff(points, axis=0)
+            directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+            normals = radius * np.column_stack([-directions[:, 1], directions[:, 0]])
+            operands += [[np.array([a - normal, b - normal, b + normal, a + normal])]
+                         for a, b, normal in zip(points[:-1], points[1:], normals)]
+            for vertex, d1, d2, n1, n2 in zip(points[1:-1], directions[:-1], directions[1:], normals[:-1],
+                                              normals[1:]):
+                turn, along = d1[0] * d2[1] - d1[1] * d2[0], float(d1 @ d2)
+                if turn == 0.0:
+                    if along < 0.0:   # a reversal: the round end in front
+                        operands.append([_circle_ring(vertex[0], vertex[1], radius, self.tolerance)])
+                    continue
+                side = -1.0 if turn > 0.0 else 1.0   # the outer side: right of a left turn
+                first, second = side * n1, side * n2
+                sweep = math.atan2(first[0] * second[1] - first[1] * second[0], float(first @ second))
+                arc = _arc_points(vertex[0], vertex[1], radius, radius, math.atan2(first[1], first[0]), sweep,
+                                  self.tolerance)
+                operands.append([np.vstack([vertex, vertex + first, arc])])
             return operands
         if template == 'R' and len(points) == 2:
             w, h = 0.5 * values[0] * self.unit_value(), 0.5 * values[1] * self.unit_value()
@@ -1225,21 +1273,32 @@ class _Gerber:
         self.repeat = None
 
     def region_loops(self) -> list:
+        """The image: each point dark when the last object covering it is dark. Runs of one polarity are united,
+        then the runs combined pairwise in a balanced tree (cost ~ n log n in the switches, not n^2): a run sequence
+        is (dark, clear) = the points it last paints dark / clear, and S then T is (dark_T + dark_S - clear_T,
+        clear_T + clear_S - dark_T) (dark_T and clear_T are disjoint)."""
         self.close_repeat()
-        region = []
-        for index, (polarity, operands) in enumerate(self.objects):
-            if index and polarity == self.objects[index - 1][0]:
-                continue
-            group = []
-            for other_polarity, other in self.objects[index:]:
-                if other_polarity != polarity:
-                    break
-                group.extend(other)
-            if polarity == 'D':
-                region = _region(([region] if region else []) + group)
-            elif region:
-                region = loops(boolean([region], [operand for operand in group if operand]))
-        return region
+        runs = []
+        for polarity, operands in self.objects:
+            if runs and runs[-1][0] == polarity:
+                runs[-1][1].extend(operands)
+            else:
+                runs.append((polarity, list(operands)))
+        pieces = [(_region(group), []) if polarity == 'D' else ([], _region(group)) for polarity, group in runs]
+
+        def paint(positive, negative):
+            positive, negative = [rings for rings in positive if rings], [rings for rings in negative if rings]
+            return loops(boolean(positive, negative)) if positive else []
+
+        while len(pieces) > 1:
+            merged = []
+            for index in range(0, len(pieces) - 1, 2):
+                (dark_s, clear_s), (dark_t, clear_t) = pieces[index], pieces[index + 1]
+                merged.append((paint([dark_s, dark_t], [clear_t]), paint([clear_s, clear_t], [dark_t])))
+            if len(pieces) % 2:
+                merged.append(pieces[-1])
+            pieces = merged
+        return pieces[0][0] if pieces else []
 
 
 def _obround(width, height, tolerance) -> np.ndarray:
@@ -1312,7 +1371,7 @@ def _read_stl(path, unit, notes) -> list:
             name = match.group(1)
     scale = unit if unit is not None else header_unit
     if scale is None:
-        raise ValueError('STL files carry no length unit: give unit')
+        raise ValueError(f'STL files carry no length unit: {UNIT_HINT}')
     if not len(triangles):
         notes.append('the STL file holds no triangles')
         return []

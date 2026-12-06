@@ -6,7 +6,6 @@ Slab lines are every edge end height plus every height where two edges cross, so
 x order and the region is a row of trapezoids. x positions on a slab line are snapped (`_SNAP`, relative to the largest
 coordinate), so the trapezoids above and below a line share their corner coordinates exactly: loops are stitched and
 triangles matched on exact float equality."""
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -362,36 +361,51 @@ def loops(trapezoids, merge=True) -> list:
     start, end, source = boundary_segments(trapezoids)
     if not len(start):
         return []
-    outgoing = {}
-    for index, point in enumerate(map(tuple, start.tolist())):
-        outgoing.setdefault(point, []).append(index)
     direction = end - start
-    used = np.zeros(len(start), dtype=bool)
-    result = []
+    following = _successors(start, end, direction)
+    following_list, visited, result = following.tolist(), bytearray(len(start)), []
     for first in range(len(start)):
-        if used[first]:
+        if visited[first]:
             continue
-        chain, current = [first], first
-        while True:
-            candidates = [index for index in outgoing.get(tuple(end[current].tolist()), ()) if not used[index]]
-            if not candidates:
-                raise RuntimeError('polygon boolean: open boundary loop (inconsistent trapezoid corners)')
-            if len(candidates) > 1:   # touching regions: take the most left turn, keeping the region on the left
-                incoming = direction[current]
-                candidates.sort(key=lambda index: -math.atan2(
-                    incoming[0] * direction[index][1] - incoming[1] * direction[index][0],
-                    incoming[0] * direction[index][0] + incoming[1] * direction[index][1]))
-            chosen = candidates[0]
-            used[chosen] = True
-            if chosen == first:
-                break
-            chain.append(chosen)
-            current = chosen
+        chain, current = [], first
+        while not visited[current]:
+            visited[current] = 1
+            chain.append(current)
+            current = following_list[current]
+        if current != first:
+            raise RuntimeError('polygon boolean: open boundary loop (inconsistent trapezoid corners)')
         chain = np.array(chain)
         if merge:
             chain = _merged_chain(chain, source, direction)
         result.append(start[chain].copy())
     return result
+
+
+def _successors(start, end, direction) -> np.ndarray:
+    """The segment following each boundary segment: the one starting at its end; where several do (regions touching
+    at a point), the most left turn, keeping the region on the left. RuntimeError unless every segment has exactly
+    one follower and one predecessor (closed loops)."""
+    count = len(start)
+    points = np.concatenate([start, end]) + 0.0   # +0.0: -0.0 is 0.0
+    _, point_ids = np.unique(points[:, 0] + 1j * points[:, 1], return_inverse=True)   # one sort, exact pairs
+    point_ids = point_ids.reshape(-1)
+    start_id, end_id = point_ids[:count], point_ids[count:]
+    order = np.argsort(start_id, kind='stable')
+    n_points = int(point_ids.max()) + 1
+    outgoing_count = np.bincount(start_id, minlength=n_points)
+    offsets = np.concatenate([[0], np.cumsum(outgoing_count)])
+    if np.any(outgoing_count[end_id] == 0):
+        raise RuntimeError('polygon boolean: open boundary loop (inconsistent trapezoid corners)')
+    following = order[offsets[end_id]]
+    for index in np.flatnonzero(outgoing_count[end_id] > 1).tolist():   # touching regions (rare)
+        candidates = order[offsets[end_id[index]]:offsets[end_id[index] + 1]]
+        incoming = direction[index]
+        turns = np.arctan2(incoming[0] * direction[candidates, 1] - incoming[1] * direction[candidates, 0],
+                           direction[candidates] @ incoming)
+        following[index] = candidates[int(np.argmax(turns))]
+    if np.any(np.bincount(following, minlength=count) != 1):
+        raise RuntimeError('polygon boolean: boundary segments meet ambiguously (no closed loops)')
+    return following
 
 
 def _merged_chain(chain, source, direction) -> np.ndarray:

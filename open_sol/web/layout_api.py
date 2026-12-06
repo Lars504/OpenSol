@@ -25,7 +25,8 @@ fields, texts and answer checks from app_state.layout_export / layout_import.
                            z0, z1}], dx, dy, dz, margin, slices} -> {target, lines: [[level, text]], status}: 'add'
                            is one undoable document edit (ModelDocument.mutate 'all', refused when the model changed
                            during the import), 'replace' the File > New / Open replacement (ModelDocument.set_spec,
-                           untitled; the page asks about unsaved changes first). Refusals as the export's."""
+                           untitled; the page asks about unsaved changes first); the files Read layers read are
+                           not read again while unchanged (layout_import.read_files). Refusals as the export's."""
 from ..app_state import layout_import
 from ..app_state.layout_export import dialog_info, export_arguments, export_report
 
@@ -84,11 +85,12 @@ def _post_import(app, req):
         revision = app.document.revision
     arguments = layout_import.import_arguments(spec, req.json)
     target, files, imported = arguments.pop('target'), arguments.pop('files'), arguments.pop('layers')
+    layout = layout_import.read_files(arguments.pop('read'))   # Read layers' result while the files are unchanged
     from ..api import import_layout   # api only inside functions (contract api_importers)
     try:
-        result = import_layout(files, model=spec if target == 'add' else None, **arguments)
-    except OSError as exc:   # a file that cannot be read: the user's to fix, not a server error
-        raise ValueError(f'Could not read {exc.filename or ", ".join(files)}: {exc.strerror or exc}') from exc
+        result = import_layout(files, model=spec if target == 'add' else None, layout=layout, **arguments)
+    except ValueError as exc:   # option advice in the dialog's words
+        raise ValueError(layout_import.dialog_text(str(exc))) from exc
     layout_import.check_imported(result, imported)
     with app.doc_lock:
         if target == 'add':
