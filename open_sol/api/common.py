@@ -125,8 +125,7 @@ def import_layout(files, model=None, out=None, materials=None, stack=None, unit=
     base = None if model is None else _as_spec(model)
     layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
     spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
-                                        margin=margin, slices=slices, tolerance=1e-9 if tolerance is None else tolerance,
-                                        title=title)
+                                        margin=margin, slices=slices, title=title)
     for record in records:
         record['file'] = sources[record['layer']]
     if out is not None:

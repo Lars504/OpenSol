@@ -29,6 +29,7 @@ UNITLESS_SUFFIXES = DXF_SUFFIXES + SVG_SUFFIXES + STL_SUFFIXES   # unit= applies
 _CSS_PIXEL = 0.0254 / 96.0     # [m]
 _MAX_CURVE_SEGMENTS = 4096
 _GERBER_TOLERANCE = 1e-6   # [m] default chord error of Gerber arcs and round apertures
+_FULL_TURN = 1e-6          # [rad] a DXF ellipse whose parameters span 2 pi within this is closed
 
 
 def import_format(path) -> str:
@@ -204,7 +205,7 @@ def _gds_structures(data) -> tuple:
         elif element is not None:
             if name in ('LAYER', 'DATATYPE', 'BOXTYPE', 'TEXTTYPE', 'NODETYPE', 'PATHTYPE'):
                 element['datatype' if name.endswith('TYPE') and name != 'PATHTYPE' else name.lower()] = \
-                    struct.unpack('>h', payload[:2])[0]
+                    struct.unpack('>H', payload[:2])[0]   # unsigned: layer numbers up to 65535
             elif name in ('WIDTH', 'BGNEXTN', 'ENDEXTN'):
                 element[name.lower()] = struct.unpack('>i', payload[:4])[0]
             elif name == 'XY':
@@ -422,6 +423,9 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
     """Add the closed outlines of entities (drawing units, through matrix) to rings {layer: [rings]}; entities on
     layer '0' inside a block take the inserting entity's layer."""
     for kind, entity in entities:
+        if _dxf_value(entity, 67, 0, int) == 1:
+            notes.append('paper-space entities (title blocks, frames) are not imported')
+            continue
         layer = _dxf_value(entity, 8, '0', str)
         if block_layer is not None and layer == '0':
             layer = block_layer
@@ -441,6 +445,9 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
                     vertices[-1][1] = float(value)
                 elif code == 42 and vertices:
                     bulges[-1] = float(value)
+            if any(code in (40, 41, 43) and float(value) != 0.0 for code, value in entity):
+                notes.append('polyline widths are not imported: a closed polyline is imported as the area inside '
+                             'its centre line')
             ring = _dxf_outline(vertices, bulges, _dxf_value(entity, 70, 0, int) & 1, tolerance, notes, kind)
         elif kind == 'POLYLINE':
             flags = _dxf_value(entity, 70, 0, int)
@@ -454,15 +461,22 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
                         continue   # spline frame control point
                     vertices.append([_dxf_value(value[1], 10, 0.0), _dxf_value(value[1], 20, 0.0)])
                     bulges.append(_dxf_value(value[1], 42, 0.0))
+                    if _dxf_value(value[1], 40, 0.0) != 0.0 or _dxf_value(value[1], 41, 0.0) != 0.0:
+                        notes.append('polyline widths are not imported: a closed polyline is imported as the area '
+                                     'inside its centre line')
+            if _dxf_value(entity, 40, 0.0) != 0.0 or _dxf_value(entity, 41, 0.0) != 0.0:
+                notes.append('polyline widths are not imported: a closed polyline is imported as the area inside '
+                             'its centre line')
             ring = _dxf_outline(vertices, bulges, flags & 1, tolerance, notes, kind)
         elif kind == 'CIRCLE':
             ring = _circle_ring(_dxf_value(entity, 10, 0.0), _dxf_value(entity, 20, 0.0), _dxf_value(entity, 40, 0.0),
                                 tolerance)
         elif kind == 'ELLIPSE':
             start, stop = _dxf_value(entity, 41, 0.0), _dxf_value(entity, 42, 2.0 * math.pi)
-            if not math.isclose(stop - start, 2.0 * math.pi, rel_tol=1e-9):
+            if abs(stop - start - 2.0 * math.pi) > _FULL_TURN:
                 notes.append('elliptical arcs (open) are not imported')
                 continue
+            mirror = np.eye(2)   # an ellipse's centre and major axis are in world coordinates, not the OCS
             centre = np.array([_dxf_value(entity, 10, 0.0), _dxf_value(entity, 20, 0.0)])
             major = np.array([_dxf_value(entity, 11, 1.0), _dxf_value(entity, 21, 0.0)])
             minor = _dxf_value(entity, 40, 1.0) * np.array([-major[1], major[0]])
@@ -470,7 +484,9 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
             angles = (2.0 * math.pi / count) * np.arange(count)[:, None]
             ring = centre + np.cos(angles) * major + np.sin(angles) * minor
         elif kind in ('SOLID', 'TRACE'):
-            corners = [[_dxf_value(entity, 10 + k, 0.0), _dxf_value(entity, 20 + k, 0.0)] for k in (0, 1, 3, 2)]
+            corners = [[_dxf_value(entity, 10 + k, 0.0), _dxf_value(entity, 20 + k, 0.0)] for k in (0, 1, 2)]
+            corners.insert(2, [_dxf_value(entity, 13, corners[2][0]), _dxf_value(entity, 23, corners[2][1])])
+            # (a missing fourth corner is the third: a triangle)
             ring = _clean_ring(corners)
         elif kind == 'INSERT':
             name = _dxf_value(entity, 2, '', str)
@@ -485,6 +501,8 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
             insertion = np.array([_dxf_value(entity, 10, 0.0), _dxf_value(entity, 20, 0.0)])
             columns, rows = _dxf_value(entity, 70, 1, int), _dxf_value(entity, 71, 1, int)
             spacing = np.array([_dxf_value(entity, 44, 0.0), _dxf_value(entity, 45, 0.0)])
+            largest = max(abs(scale[0, 0]), abs(scale[1, 1]))
+            inner_tolerance = tolerance / largest if largest > 0.0 else tolerance   # chord error in block units
             active.add(name)
             for column in range(max(columns, 1)):
                 for row in range(max(rows, 1)):
@@ -493,7 +511,7 @@ def _dxf_rings(entities, blocks, matrix, block_layer, tolerance, rings, notes, a
                     inner = np.column_stack([linear, offset])
                     combined = np.column_stack([matrix[:, :2] @ inner[:, :2], matrix[:, :2] @ inner[:, 2]
                                                 + matrix[:, 2]])
-                    _dxf_rings(items, blocks, combined, layer, tolerance, rings, notes, active)
+                    _dxf_rings(items, blocks, combined, layer, inner_tolerance, rings, notes, active)
             active.discard(name)
             continue
         else:
@@ -545,6 +563,7 @@ _SVG_UNITS = {'mm': 1e-3, 'cm': 1e-2, 'in': 0.0254, 'pt': 0.0254 / 72.0, 'pc': 0
               'q': 2.5e-4, 'um': 1e-6, 'm': 1.0}
 _SVG_SKIPPED = ('defs', 'clipPath', 'mask', 'symbol', 'marker', 'pattern', 'style', 'metadata', 'title', 'desc',
                 'linearGradient', 'radialGradient', 'filter', 'script')
+_SVG_STYLE_KEYS = ('fill', 'fill-rule', 'display', 'visibility', 'stroke', 'stroke-width')
 _INKSCAPE_LABEL = '{http://www.inkscape.org/namespaces/inkscape}label'
 _NUMBER = r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?'
 
@@ -570,21 +589,81 @@ def _svg_scale(root, unit, notes) -> float:
                      'to set it')
         return _CSS_PIXEL
     width_m = width[0] * _SVG_UNITS.get(width[1] or 'px')
-    if len(view_box) == 4 and view_box[2] > 0.0:
-        return width_m / view_box[2]
-    return _CSS_PIXEL
+    if len(view_box) != 4 or not view_box[2] > 0.0:
+        return _CSS_PIXEL
+    scale = width_m / view_box[2]
+    height = _svg_length(root.get('height'))
+    if height is not None and (height[1] in _SVG_UNITS or height[1] == '') and view_box[3] > 0.0:
+        height_scale = height[0] * _SVG_UNITS.get(height[1] or 'px') / view_box[3]
+        if not math.isclose(height_scale, scale, rel_tol=1e-6):
+            if (root.get('preserveAspectRatio') or '').split()[:1] == ['none']:
+                raise ValueError('the SVG drawing is stretched unevenly (preserveAspectRatio="none" with width '
+                                 '/ height not in the viewBox proportions): give unit')
+            notes.append('the drawing\'s width / height do not match its viewBox proportions: the smaller scale '
+                         'is used (shapes keep their proportions; their position is not centred)')
+            scale = min(scale, height_scale)
+    return scale
 
 
-def _svg_style(element, inherited) -> dict:
-    style = dict(inherited)
-    for key in ('fill', 'fill-rule', 'display', 'visibility'):
-        if element.get(key) is not None:
-            style[key] = element.get(key).strip()
-    for item in (element.get('style') or '').split(';'):
+def _svg_declarations(text) -> dict:
+    """{key: value} of the style keys a CSS declaration list sets ('inherit' left out)."""
+    found = {}
+    for item in text.split(';'):
         if ':' in item:
             key, value = (part.strip() for part in item.split(':', 1))
-            if key in ('fill', 'fill-rule', 'display', 'visibility'):
-                style[key] = value
+            value = re.sub(r'\s*!important$', '', value)
+            if key in _SVG_STYLE_KEYS and value != 'inherit':
+                found[key] = value
+    return found
+
+
+def _svg_sheet(root, notes) -> list:
+    """The rules of the drawing's <style> sheets that set a style key: [(specificity, order, tag or None, classes,
+    id or None, {key: value})], ascending in precedence. Simple selectors only (tag, .class, #id, compounds of them,
+    *); any other selector that sets a style key raises ValueError."""
+    rules = []
+    for element in root.iter():
+        if _svg_tag(element) != 'style':
+            continue
+        text = re.sub(r'/\*.*?\*/', '', ''.join(element.itertext()), flags=re.S)
+        text = re.sub(r'@[^{};]*;', '', text)
+        while True:   # @media / @font-face / ... blocks (one level of nested rules)
+            match = re.search(r'@[^{}]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}', text)
+            if match is None:
+                break
+            if any(_svg_declarations(body) for body in re.findall(r'\{([^{}]*)\}', match.group(0))):
+                notes.append('style sheet @-rules (@media, ...) are not applied')
+            text = text[:match.start()] + text[match.end():]
+        for selectors, body in re.findall(r'([^{}]+)\{([^{}]*)\}', text):
+            declarations = _svg_declarations(body)
+            if not declarations:
+                continue
+            for selector in (part.strip() for part in selectors.split(',')):
+                match = re.fullmatch(r'([A-Za-z][\w-]*|\*)?((?:[.#][\w-]+)*)', selector)
+                if match is None or not selector:
+                    raise ValueError(f'SVG style rule {selector!r} sets {", ".join(declarations)}: only simple '
+                                     'selectors (element, .class, #id, *) are supported')
+                parts = re.findall(r'([.#])([\w-]+)', match.group(2))
+                classes = frozenset(name for mark, name in parts if mark == '.')
+                ids = [name for mark, name in parts if mark == '#']
+                tag = None if match.group(1) in (None, '*') else match.group(1)
+                specificity = (len(ids), len(classes), int(tag is not None))
+                rules.append((specificity, len(rules), tag, classes, ids[0] if ids else None, declarations))
+    return sorted(rules, key=lambda rule: rule[:2])
+
+
+def _svg_style(element, inherited, sheet) -> dict:
+    """The element's style: inherited, its presentation attributes, the style sheet's rules, its style attribute."""
+    style = dict(inherited)
+    for key in _SVG_STYLE_KEYS:
+        if element.get(key) is not None and element.get(key).strip() != 'inherit':
+            style[key] = element.get(key).strip()
+    if sheet:
+        tag, classes, name = _svg_tag(element), set((element.get('class') or '').split()), element.get('id')
+        for _, _, rule_tag, rule_classes, rule_id, declarations in sheet:
+            if (rule_tag in (None, tag) and rule_classes <= classes and rule_id in (None, name)):
+                style.update(declarations)
+    style.update(_svg_declarations(element.get('style') or ''))
     return style
 
 
@@ -632,7 +711,8 @@ def _read_svg(path, unit, tolerance, notes) -> list:
     scale = _svg_scale(root, unit, notes)
     tolerance = 1e-3 * scale if tolerance is None else tolerance
     identity = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    style = _svg_style(root, {'fill': 'black', 'fill-rule': 'nonzero'})
+    sheet = _svg_sheet(root, notes)
+    style = _svg_style(root, {'fill': 'black', 'fill-rule': 'nonzero'}, sheet)
     layers = {}   # layer -> [(rings in user units, nonzero)]
     for index, child in enumerate(root):
         if _svg_tag(child) == 'g':
@@ -641,7 +721,7 @@ def _read_svg(path, unit, tolerance, notes) -> list:
                     or f'group{index + 1}')
         else:
             name = path.stem
-        _svg_shapes(child, identity, style, tolerance / scale, layers.setdefault(name, []), notes)
+        _svg_shapes(child, identity, style, sheet, tolerance / scale, layers.setdefault(name, []), notes)
     result = []
     for name, shapes in layers.items():
         if shapes:   # SVG y runs down: the model's y is -y
@@ -650,19 +730,23 @@ def _read_svg(path, unit, tolerance, notes) -> list:
     return result
 
 
-def _svg_shapes(element, matrix, style, tolerance, shapes, notes):
+def _svg_shapes(element, matrix, style, sheet, tolerance, shapes, notes):
     """Append (rings in root user units, nonzero) of the filled shapes of element and its children to shapes."""
     tag = _svg_tag(element)
     if tag in _SVG_SKIPPED or not tag:
         return
-    style = _svg_style(element, style)
+    style = _svg_style(element, style, sheet)
     if style.get('display') == 'none' or style.get('visibility') in ('hidden', 'collapse'):
         return
     if element.get('transform'):
         matrix = _compose(matrix, _svg_transform(element.get('transform')))
     if tag in ('g', 'a', 'switch'):
-        for child in element:
-            _svg_shapes(child, matrix, style, tolerance, shapes, notes)
+        children = [child for child in element if _svg_tag(child) and _svg_tag(child) not in _SVG_SKIPPED]
+        if tag == 'switch' and len(children) > 1:   # its first child is the one a viewer draws
+            notes.append('<switch> elements: only their first child is imported')
+            children = children[:1]
+        for child in children:
+            _svg_shapes(child, matrix, style, sheet, tolerance, shapes, notes)
         return
     if tag not in ('rect', 'circle', 'ellipse', 'polygon', 'polyline', 'path'):
         notes.append(f'<{tag}> elements are not imported' + (' (no area)' if tag == 'line' else ''))
@@ -670,6 +754,9 @@ def _svg_shapes(element, matrix, style, tolerance, shapes, notes):
     if style.get('fill', 'black').lower() in ('none', 'transparent'):
         notes.append('shapes without fill (outlines only) are not imported')
         return
+    if style.get('stroke', 'none').lower() not in ('none', 'transparent') and style.get('stroke-width') not in (
+            '0', '0px', '0.0'):
+        notes.append('strokes (outlines drawn around filled shapes) are not imported: only the fills')
     determinant = abs(float(np.linalg.det(matrix[:, :2])))
     if determinant == 0.0:
         return
@@ -680,6 +767,8 @@ def _svg_shapes(element, matrix, style, tolerance, shapes, notes):
 
 
 def _svg_number(element, name, default=0.0) -> float:
+    if '%' in (element.get(name) or ''):
+        raise ValueError(f'SVG {name}="{element.get(name)}": percentage lengths are not supported')
     value = _svg_length(element.get(name))
     if value is None:
         return default
@@ -890,7 +979,7 @@ class _Gerber:
         self.digits, self.zeros, self.unit = None, 'L', None
         self.apertures, self.macros, self.aperture = {}, set(), None
         self.x = self.y = 0.0
-        self.mode, self.multi_quadrant = 'G01', True
+        self.mode, self.multi_quadrant, self.last_operation = 'G01', None, None   # None: no G74 / G75 / D01-3 yet
         self.region, self.contour, self.contours = False, [], []
         self.polarity, self.objects, self.repeat, self.name = 'D', [], None, None
 
@@ -992,9 +1081,12 @@ class _Gerber:
             else:
                 position = {'X': (target, 0), 'Y': (target, 1), 'I': (offset, 0), 'J': (offset, 1)}[letter]
                 position[0][position[1]] = self.coordinate(value)
-        if operation is None and any(letter in 'XY' for letter, _ in codes):
-            operation = 1   # deprecated modal D01
+        if operation is None and any(letter in 'XYIJ' for letter, _ in codes):
+            if self.last_operation is None:
+                raise ValueError(f'Gerber coordinates without an operation (D01 / D02 / D03): {command!r}')
+            operation = self.last_operation   # deprecated: the operation code is modal
         if operation is not None:
+            self.last_operation = operation
             self.operate(operation, np.array(target), np.array(offset))
 
     def g_code(self, code):
@@ -1005,7 +1097,7 @@ class _Gerber:
         elif code == 37:
             self.close_contour()
             if self.contours:
-                self.objects.append((self.polarity, [list(self.contours)]))
+                self.objects.append((self.polarity, [[contour] for contour in self.contours]))   # contours unite
             self.region, self.contours = False, []
         elif code in (74, 75):
             self.multi_quadrant = code == 75
@@ -1040,6 +1132,9 @@ class _Gerber:
         """Points from here (excluded) to target (included) along the current interpolation."""
         if self.mode == 'G01':
             return target[None, :]
+        if self.multi_quadrant is None:
+            raise ValueError('a Gerber arc before the quadrant mode is set: G75 (multi quadrant) must come before '
+                             'the first arc')
         if not self.multi_quadrant:
             raise ValueError('single-quadrant Gerber arcs (G74) are not supported')
         centre = here + offset
@@ -1079,6 +1174,8 @@ class _Gerber:
             rest = values[3:]
         else:
             raise ValueError(f'Gerber aperture template {template} with {len(values)} values is not supported')
+        if len(rest) > 1:
+            raise ValueError(f'Gerber aperture D{self.aperture}: rectangular holes are not supported')
         if rest and rest[0] > 0.0:
             rings.append(_circle_ring(0.0, 0.0, 0.5 * rest[0], self.tolerance))
         return rings
@@ -1106,6 +1203,8 @@ class _Gerber:
         raise ValueError('Gerber draws are supported with circular apertures (and straight rectangle draws) only')
 
     def close_contour(self):
+        if self.contour and not np.allclose(self.contour[0], self.contour[-1], rtol=0.0, atol=self.tolerance):
+            self.notes.append('an open region contour was closed by a straight line')
         if len(self.contour) >= 3:
             ring = _clean_ring(self.contour)
             if len(ring) >= 3:

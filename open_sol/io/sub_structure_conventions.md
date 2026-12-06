@@ -38,4 +38,7 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   without a length unit where one is required, ...) raises ValueError. Region rules differ per format and are the
   writers' conventions read back: GDS union per layer / datatype, DXF even-odd per layer (holes as inner
   polylines), SVG per element fill-rule (`boolean(nonzero=...)`) and y flipped, Gerber polarity in file order.
-  GDS layers come back as 'L/D' names (the export writes numbers, not names), DXF names upper case.
+  GDS layers come back as 'L/D' names (the export writes numbers, not names), DXF names upper case. Gerber: every
+  contour of a G36/G37 region is its own operand (they unite), arcs need G75 first, coordinates without D code repeat
+  the last operation. SVG: `<style>` sheets apply with simple selectors only (tag, .class, #id; others that set a
+  fill raise). DXF ELLIPSE coordinates are world coordinates: the OCS mirror of extrusion (0, 0, -1) is not applied.

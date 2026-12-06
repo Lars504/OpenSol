@@ -464,6 +464,129 @@ def _model_checks(add, folder):
     add('unknown_layer_refused', _raises(lambda: layout_model(layout, materials={'nothing': 'x'})))
 
 
+# ---- review regressions ----
+def _dxf_text(*entities):
+    return '0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n13\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n' + ''.join(
+        '\n'.join(f'{code}\n{value}' for code, value in entity) + '\n' for entity in entities) + \
+        '0\nENDSEC\n0\nEOF\n'
+
+
+_GERBER_CONTOURS = """%FSLAX46Y46*%
+%MOMM*%
+%ADD10C,0.5*%
+G01*
+G36*
+X0Y0D02*
+X1000000Y0D01*
+X1000000Y1000000D01*
+X0Y1000000D01*
+X0Y0D01*
+X500000Y500000D02*
+X1500000Y500000D01*
+X1500000Y1500000D01*
+X500000Y1500000D01*
+X500000Y500000D01*
+G37*
+D10*
+X5000000Y0D03*
+X7000000Y0*
+M02*
+"""
+
+_GERBER_ARC = """%FSLAX46Y46*%
+%MOMM*%
+%ADD10C,0.1*%
+D10*
+X0Y0D02*
+G03*
+X1000000Y1000000I1000000J0D01*
+M02*
+"""
+
+_SVG_CSS = """<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10">
+  <style>/* fills by class */ .outline { fill: none; stroke: #000 } rect.solid { fill: #f00 }
+    @media print { .solid { fill: none } }</style>
+  <g id="layer-css"><rect class="outline" width="10" height="10"/><rect class="solid" x="1" y="1" width="2" height="2"/>
+  </g>
+</svg>
+"""
+
+
+def _box(x0, y0, z0, x1, y1, z1):
+    """Triangles (12, 3, 3) of a box, counter-clockwise seen from outside."""
+    def c(i, j, k):
+        return ((x0, x1)[i], (y0, y1)[j], (z0, z1)[k])
+
+    quads = ((c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)), (c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)),
+             (c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)), (c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)),
+             (c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)), (c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)))
+    return [triangle for a, b, d, e in quads for triangle in ((a, b, d), (a, d, e))]
+
+
+def _review_checks(add, folder):
+    from ..io.fab_import import read_layout
+    from .fab_layout import Layout, LayoutLayer
+    from .layout_import import layout_model
+    from .polygon_booleans import boolean, loops, ring_area
+
+    # a ring with an island in its hole: the hole belongs to the ring, the island stays an island
+    def square(a, b):
+        return [(a * _UM, a * _UM), (b * _UM, a * _UM), (b * _UM, b * _UM), (a * _UM, b * _UM)]
+
+    rings = loops(boolean([[square(0, 10), square(1, 9), square(2, 8)]]))
+    model, _, _ = layout_model(Layout((LayoutLayer('cu', tuple(rings)),), (), False), offset=(0.0, 0.0), margin=0.0)
+    by_name = {item.name: item for item in model.geometry}
+    tops = [by_name[name] for name in model.materials[0].selection]
+    area = {name: round(abs(ring_area(item.params['points'])) / _UM ** 2, 9) for name, item in by_name.items()
+            if item.kind == 'polygon'}
+    pieces = sorted((item.kind, area.get(item.name) or area[item.params['base']],
+                     [area[name] for name in item.params.get('subtract', [])]) for item in tops)
+    add('island_in_hole', pieces == [('difference', 100.0, [64.0]), ('polygon', 36.0, [])], pieces)
+
+    # STL: a 0.05 um layer under a 0.8 um block keeps its own slice
+    triangles = _box(0, 0, 0, 10, 10, 0.05) + _box(2, 2, 0.05, 8, 8, 0.85)
+    data = bytearray(80) + struct.pack('<I', len(triangles))
+    for triangle in triangles:
+        data += struct.pack('<12fH', 0.0, 0.0, 0.0, *(value for point in triangle for value in point), 0)
+    (folder / 'thin.stl').write_bytes(bytes(data))
+    layout, _ = read_layout(folder / 'thin.stl', unit=1e-6, tolerance=1e-6)
+    model, _, _ = layout_model(layout, offset=(0.0, 0.0, 0.0), margin=0.0)
+    prisms = sorted((item.params['z0'] / _UM, item.params['z1'] / _UM) for item in model.geometry)
+    add('stl_thin_layer', len(prisms) == 2 and np.allclose(prisms, [(0.0, 0.05), (0.05, 0.85)], rtol=1e-6), prisms)
+
+    # Gerber: the contours of one region unite; coordinates without D code repeat the last operation (a flash)
+    layout, _ = read_layout(_write(folder / 'contours.gbr', _GERBER_CONTOURS))
+    region = list(layout.layers[0].loops)
+    expected = (1.75 + 2.0 * math.pi * 0.25 ** 2) * 1e-6
+    add('gerber_contours_unite', len(region) == 3 and _relative(_areas(layout)['contours'], expected) <= 5e-3,
+        {'loops': len(region), 'area': _areas(layout), 'expected': expected})
+    add('gerber_arc_needs_g75', _raises(lambda: read_layout(_write(folder / 'arc.gbr', _GERBER_ARC))))
+
+    # DXF: a mirrored-OCS ellipse stays in world coordinates; a three-corner SOLID; paper space left out
+    text = _dxf_text(((0, 'ELLIPSE'), (8, 'E'), (10, 5.0), (20, 0.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0),
+                      (40, 0.5), (41, 0.0), (42, 6.283185), (230, -1.0)),
+                     ((0, 'SOLID'), (8, 'T'), (10, 1.0), (20, 1.0), (11, 3.0), (21, 1.0), (12, 2.0), (22, 3.0)),
+                     ((0, 'CIRCLE'), (8, 'P'), (67, 1), (10, 0.0), (20, 0.0), (40, 1.0)))
+    layout, _ = read_layout(_write(folder / 'review.dxf', text))
+    areas = _areas(layout)
+    ellipse = next((np.concatenate(layer.loops) for layer in layout.layers if layer.name == 'E'), None)
+    add('dxf_ellipse_world', ellipse is not None and np.allclose([ellipse[:, 0].min(), ellipse[:, 0].max()],
+                                                                 [4 * _UM, 6 * _UM], atol=1e-9 * _UM)
+        and _relative(areas['E'], 0.5 * math.pi * _UM ** 2) <= _SAMPLED,
+        None if ellipse is None else {'x': [ellipse[:, 0].min(), ellipse[:, 0].max()], 'area': areas['E']})
+    add('dxf_three_corner_solid', _relative(areas.get('T', 0.0), 2.0 * _UM ** 2) <= 1e-12, areas.get('T'))
+    add('dxf_paper_space', 'P' not in areas and any('paper-space' in note for note in layout.notes),
+        {'layers': list(areas), 'notes': list(layout.notes)})
+
+    # SVG: class fills of a style sheet; percentages refused
+    layout, _ = read_layout(_write(folder / 'css.svg', _SVG_CSS))
+    add('svg_style_sheet', _relative(_areas(layout).get('css', 0.0), 4e-6) <= 1e-12
+        and any('without fill' in note for note in layout.notes), {'areas': _areas(layout),
+                                                                    'notes': list(layout.notes)})
+    add('svg_percent_refused', _raises(lambda: read_layout(_write(
+        folder / 'pct.svg', _SVG_CSS.replace('width="2"', 'width="50%"')))))
+
+
 def _nonzero_checks(add):
     from .polygon_booleans import boolean
 
@@ -485,6 +608,7 @@ def _check_layout_import(results_by_name):
         _round_trip_checks(add, Path(folder))
         _reader_checks(add, Path(folder))
         _model_checks(add, Path(folder))
+        _review_checks(add, Path(folder))
     return checks.result()
 
 
@@ -504,7 +628,10 @@ LAYOUT_IMPORT_SELFTEST_CASES = (
             'an unfilled circle noted, an arc), Gerber (a region with a cleared flash, a round draw, step and '
             'repeat: 11 mm2), ASCII STL cube (no unit refused, one prism). Models: a 3D stack, layers left out, '
             'adding to a given model (its material extended, a note for shapes outside its domain), unknown layers '
-            'refused. error = failed sub-checks, tolerance 0.'),
+            'refused. Regressions: a ring with an island in its hole (the hole stays with the ring), a 0.05 um STL layer '
+            '(its own slice), the contours of one Gerber region united and a modal flash, an arc before G75 refused, a '
+            'DXF ellipse with a mirrored OCS, a three-corner SOLID, paper space left out, SVG class fills of a style '
+            'sheet, percentages refused. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_layout_import,
         max_wall_time=300.0),

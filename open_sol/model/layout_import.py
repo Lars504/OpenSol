@@ -26,15 +26,15 @@ def layer_material_name(layer) -> str:
 
 
 def layout_model(layout, base=None, materials=None, stack=None, offset=None, margin=None, slices=None,
-                 tolerance=1e-9, title='Imported layout') -> tuple:
+                 title='Imported layout') -> tuple:
     """(ModelSpec, records [{layer, material, objects}], notes) of the layout's layers as geometry objects and
     materials. base: the ModelSpec to add to (a copy is changed; None: a new model sized around the layout);
     materials {layer: material name, or None to leave the layer out} (default layer_material_name); stack {layer: (z0,
     z1) [m]} gives plane layers their z interval in a 3D model (every plane layer needs one there; with no base a
     stack or a solid layer makes the new model 3D); offset (dx, dy[, dz]) [m] moves the layout (default: a new model
     puts its lower corner at the margin, a given model keeps the coordinates); margin [m] (new models; default
-    DEFAULT_MARGIN of the largest extent); slices = z steps of solid layers that are no stack of z-extruded shapes;
-    tolerance [m] joins slice heights closer than it. ValueError for a layout the model cannot take."""
+    DEFAULT_MARGIN of the largest extent); slices = z steps of solid layers that are no stack of z-extruded shapes.
+    ValueError for a layout the model cannot take."""
     materials = dict(materials or {})
     stack = {name: (float(z0), float(z1)) for name, (z0, z1) in (stack or {}).items()}
     unknown = sorted((set(materials) | set(stack)) - {layer.name for layer in layout.layers})
@@ -76,7 +76,7 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
             z0, z1 = stack.get(layer.name, (None, None))
             shaped.append((layer, name, [(list(layer.loops), z0, z1)]))
         else:
-            shaped.append((layer, name, _mesh_slices(layer.name, layer.triangles, tolerance, slices)))
+            shaped.append((layer, name, _mesh_slices(layer.name, layer.triangles, slices)))
     points = np.concatenate([ring for _, _, parts in shaped for part in parts for ring in part[0]])
     lower, upper = points.min(axis=0), points.max(axis=0)
     z_values = [z for _, _, parts in shaped for _, z0, z1 in parts for z in (z0, z1) if z is not None]
@@ -97,6 +97,9 @@ def layout_model(layout, base=None, materials=None, stack=None, offset=None, mar
         size = upper - lower + 2.0 * pad if offset is None else upper + shift[:2] + pad
         spec.domain = DomainSpec(size_x=float(size[0]), size_y=float(size[1]),
                                  size_z=(float(max(z_values) + shift[2] + pad) if three_d else None))
+        if np.any(lower + shift[:2] < 0.0) or (three_d and min(z_values) + shift[2] < 0.0):
+            notes.append('the offset moves shapes below 0, outside the simulated region (it starts at 0): those '
+                         'parts are not simulated')
     else:
         notes += _outside_domain(spec, lower + shift[:2], upper + shift[:2],
                                  (min(z_values) + shift[2], max(z_values) + shift[2]) if three_d else None)
@@ -144,12 +147,13 @@ def _outside_domain(spec, lower, upper, z_span) -> list:
 def _region_objects(spec, material, rings, z_params, taken) -> list:
     """Add polygon objects (and a difference per outer loop with holes) of a region's loops to spec.geometry; the
     names of the top-level objects."""
-    areas = [ring_area(ring) for ring in rings]
-    outers = [index for index, area in enumerate(areas) if area > 0.0]
-    holes = {index: [] for index in outers}
-    for index, area in enumerate(areas):
-        if area < 0.0:
-            holes[_container(rings, outers, areas, rings[index])].append(index)
+    areas = np.array([ring_area(ring) for ring in rings])
+    boxes = np.array([np.r_[ring.min(axis=0), ring.max(axis=0)] for ring in rings]).reshape(-1, 4)
+    outers = np.flatnonzero(areas > 0.0)
+    outers = outers[np.argsort(areas[outers], kind='stable')]   # smallest first
+    holes = {int(index): [] for index in outers}
+    for index in np.flatnonzero(areas < 0.0):
+        holes[_container(rings, outers, areas, boxes, int(index))].append(int(index))
     tops = []
 
     def polygon(ring, label):
@@ -171,13 +175,18 @@ def _region_objects(spec, material, rings, z_params, taken) -> list:
     return tops
 
 
-def _container(rings, outers, areas, hole) -> int:
-    """The smallest outer loop around a point inside the hole."""
-    point = _inner_point(hole)
-    around = [index for index in outers if _contains(rings[index], point)]
-    if not around:
-        raise RuntimeError('layout import: a hole lies inside no outer loop')
-    return min(around, key=lambda index: areas[index])
+def _container(rings, outers, areas, boxes, hole) -> int:
+    """The smallest outer loop (outers: smallest first) around the hole: larger than it, its box around the hole's,
+    holding a point inside the hole (an island inside the hole holds such a point too, but is smaller)."""
+    box = boxes[hole]
+    candidates = outers[(areas[outers] > -areas[hole]) & np.all(boxes[outers, :2] <= box[:2], axis=1)
+                        & np.all(boxes[outers, 2:] >= box[2:], axis=1)]
+    if len(candidates):
+        point = _inner_point(rings[hole])
+        for index in candidates:
+            if _contains(rings[index], point):
+                return int(index)
+    raise RuntimeError('layout import: a hole lies inside no outer loop')
 
 
 def _inner_point(ring) -> np.ndarray:
@@ -210,10 +219,10 @@ def _unique(label, taken) -> str:
 
 
 # ---- solids ----
-def _mesh_slices(name, triangles, tolerance, slices) -> list:
+def _mesh_slices(name, triangles, slices) -> list:
     """[(loops, z0, z1)] of a closed triangle mesh: between consecutive vertex heights when every face is horizontal
-    or vertical (exact), else `slices` equal z steps (each the section at its mid-height); identical neighbouring
-    slices joined."""
+    or vertical (exact: every distinct vertex height bounds a slice, so no thin layer is lost), else `slices` equal z
+    steps (each the section at its mid-height); identical neighbouring slices joined."""
     vertices, inverse = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
     faces = inverse.reshape(-1, 3)
     corners = vertices[faces]
@@ -226,7 +235,6 @@ def _mesh_slices(name, triangles, tolerance, slices) -> list:
     z = vertices[:, 2]
     if prismatic:
         heights = np.unique(z)
-        heights = heights[np.r_[True, np.diff(heights) > tolerance]]
     elif slices is None:
         raise ValueError(f"layer '{name}': the solid has slanted or curved faces, so it is no stack of z-extruded "
                          'shapes: give slices (z steps) to approximate it by a staircase')
