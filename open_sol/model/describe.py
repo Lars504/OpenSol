@@ -837,6 +837,13 @@ _RESULTS_NOTES = (
         '(binary STL, one file per layer likewise); prints per layer its item count (GDS: its layer / datatype) and '
         'file, then the notes (objects skipped or exported as drawn); exit 1 when the model or an option does not '
         'fit (e.g. a 3D model without --z for a plane format).',
+        'import-layout FILE ... --out MODEL.json [--model BASE.json] [--material LAYER=NAME ...] [--stack LAYER=Z0:Z1 '
+        '...] [--offset DX,DY[,DZ]] [--margin M] [--slices N] [--unit M] [--cell NAME] [--tolerance M] [--title TEXT] '
+        '[--json]: CPU-only model geometry from fabrication files (api.import_layout): .gds (layers LAYER/DATATYPE), '
+        '.dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file), .stl (one solid per file); each '
+        'layer becomes polygon objects painted by one material (LAYER= leaves a layer out), added to --model or to a '
+        'new model sized around the layout; prints per layer its material, object count and file, then the notes; '
+        'exit 1 when a file or an option does not fit (e.g. a plane layer without --stack in a 3D model).',
         'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
@@ -873,7 +880,8 @@ _RESULTS_NOTES = (
     ('Exit codes', (
         '0: success (check without errors, run completed, every selftest passed, describe / template / show done).',
         '1: model errors (check), a run status other than completed, a failed or erroring selftest, an incomplete '
-        'documentation table (describe), a model or option an export cannot take.',
+        'documentation table (describe), a model or option an export cannot take, a file or option a layout import '
+        'cannot take.',
         '2: usage errors: bad arguments, a missing model file, an unknown describe topic, template key or selftest '
         'name, an existing template FILE without --force.',
     )),
@@ -1331,8 +1339,36 @@ _RESULTS_NOTES = (
         'of them: ValueError, a 3D boolean). unfold: on Cartesian mirror planes (symmetric / antisymmetric faces, '
         'symmetry features) the run\'s half is cut at the plane and joined with its mirror image (both faces of one '
         'axis: ValueError); clip: layers cut to the simulated window (STL of a 3D model: also 0 <= z <= size_z). '
-        'cad_solid objects are skipped with a note; notes also list empty layers and drawn shells. ValueError for a '
-        '1D model, a missing or stray z / thickness, an unsupported suffix or option.',
+        'cad_solid objects are skipped with a note; notes also list empty layers, drawn shells and polygons that '
+        'collapse on the GDS / Gerber grid. A drawn shell on a mirror plane gains a mirrored copy when it lies on the '
+        "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "
+        '1D model, a missing or stray z / thickness, layer_numbers naming no layer, an unsupported suffix or option.',
+        "import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None, "
+        "margin=None, slices=None, tolerance=None, title='Imported layout') -> {model, layers: [{layer, material, "
+        'objects, file}], notes, file}: CPU-only model geometry from fabrication files (one path or a list; layers of '
+        "one name merged): .gds / .gdsii (each layer / datatype pair a layer named 'L/D': the union of its "
+        'boundaries, boxes and paths (path types 0, 1, 2, 4), cell references and arrays flattened from the top cell, '
+        'default the one no other references; units from the file), .dxf (ASCII; each DXF layer the even-odd region '
+        'of its closed polylines (bulge arcs), circles, full ellipses and solids, blocks inserted; unit from $INSUNITS '
+        'or unit), .svg (each top-level group a layer (inkscape:label, title or id), the union of its filled paths, '
+        'rects, circles, ellipses, polygons and polylines, each by its fill-rule, transforms applied, y flipped; unit '
+        'from width / viewBox or unit), .gbr / .ger (RS-274X: regions, flashes of C / R / O / P apertures, draws with '
+        'circular apertures, dark / clear polarity, step and repeat; the layer named by %TF.FileFunction% or the file) '
+        'and .stl (binary or ASCII, one solid layer; unit from an open_sol header or unit). Every plane layer becomes '
+        'polygon objects (an outer loop with holes: a difference of polygons) selected by one material (materials '
+        '{layer: name, or None to leave it out}; default the layer name as an identifier, a material of that name in '
+        'model extended), z-extruded over stack {layer: (z0, z1) [m]} in a 3D model (each plane layer needs one '
+        'there). An STL solid is cut into z slices of polygon prisms: exactly between its vertex heights when every '
+        'face is horizontal or vertical (as solid exports write), else in slices equal steps (required then); '
+        'identical neighbouring slices joined. model (ModelSpec, dict or file) receives the objects at their file '
+        'coordinates plus offset (dx, dy[, dz]) [m], its materials first (the new ones paint after them; a note when '
+        'shapes leave its domain); without it a new model (title) is sized around the layout with margin [m] on '
+        'every side (default a tenth of the largest extent) and the layout moved to it, 3D when stack is given or a '
+        'layer is a solid. tolerance [m] = chord error of curves (default: the GDS database unit, 1e-6 for Gerber, '
+        '1e-3 file units for DXF / SVG). Notes list what was not imported (text, open lines, unfilled shapes, layers '
+        'left out). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
+        'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
+        'not fit.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '

@@ -10,11 +10,13 @@ import numpy as np
 
 from ..core.backend import gpu_available
 from ..io.fab_export import GDS_DATABASE_UNIT, SOLID_FORMATS, fab_format, write_layout
+from ..io.fab_import import read_layout
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
 from ..model.expressions import error_message, evaluate_parameters
 from ..model.fab_layout import plane_layout, solid_layout
+from ..model.layout_import import layout_model
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec
@@ -103,6 +105,33 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
                  'collapsed to no area: not written' for record in records if record.get('collapsed')]
     return {'files': list(dict.fromkeys(record['file'] for record in records)), 'layers': records,
             'notes': list(layout.notes) + collapsed}
+
+
+def import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None,
+                  margin=None, slices=None, tolerance=None, title='Imported layout') -> dict:
+    """CPU-only model geometry from fabrication files (one path or a list): .gds (GDSII; layers named
+    'layer/datatype'), .dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file) and .stl (one solid
+    layer per file). Each layer becomes polygon objects (outer loops with holes: differences) painted by one material
+    (materials {layer: name, or None to leave it out}; default: the layer name as an identifier). model: the model to
+    add to (ModelSpec, dict or model file; its materials keep their place, the new ones paint after them), default a
+    new model sized around the layout (margin [m] on every side, default a tenth of the largest extent). 3D: stack
+    {layer: (z0, z1) [m]} extrudes plane layers (required for each of them in a 3D model; with no model a stack or an
+    STL layer makes a new 3D one); STL solids are cut into z prisms, exactly when their faces are horizontal or
+    vertical, else into slices steps. offset (dx, dy[, dz]) [m] moves the layout (default: a new model puts its lower
+    corner at the margin, a given model keeps the file coordinates). unit [m] = one DXF / SVG / STL file unit (GDS
+    and Gerber carry theirs), cell = the GDS top cell, tolerance [m] = chord error of curves. out: also save the
+    model there. Returns {'model', 'layers': [{layer, material, objects, file}], 'notes', 'file'}; ValueError for a
+    file or option that does not fit."""
+    base = None if model is None else _as_spec(model)
+    layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
+    spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
+                                        margin=margin, slices=slices, tolerance=1e-9 if tolerance is None else tolerance,
+                                        title=title)
+    for record in records:
+        record['file'] = sources[record['layer']]
+    if out is not None:
+        save_model(spec, out)
+    return {'model': spec, 'layers': records, 'notes': notes, 'file': None if out is None else str(out)}
 
 
 # ---- shared helpers ----

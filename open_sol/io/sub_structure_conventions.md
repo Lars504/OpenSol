@@ -32,3 +32,10 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   go through `polygon_booleans.hole_free_polygons` (keyholes; GDSII bisects above 8190 points); DXF and SVG keep
   holes as separate loops (SVG fill-rule evenodd). Floats are passed through `float()` before formatting (numpy
   scalars print differently). OASIS and STEP / IGES are not written (no 3D booleans).
+- Fab imports (`fab_import.read_layout` -> a model.fab_layout Layout, metres): each reader returns per layer one
+  region (`_region`: exact booleans, so overlaps and holes are resolved at read time) and appends a note for anything
+  it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell`, a DXF / STL / SVG
+  without a length unit where one is required, ...) raises ValueError. Region rules differ per format and are the
+  writers' conventions read back: GDS union per layer / datatype, DXF even-odd per layer (holes as inner
+  polylines), SVG per element fill-rule (`boolean(nonzero=...)`) and y flipped, Gerber polarity in file order.
+  GDS layers come back as 'L/D' names (the export writes numbers, not names), DXF names upper case.

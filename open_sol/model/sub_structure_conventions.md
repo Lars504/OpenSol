@@ -186,6 +186,13 @@ templates, describe. Current state, no changelog.
   holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
   slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
   clockwise; writers of hole-free formats use `hole_free_polygons` (keyholes, bisection above max_points).
+- Layout imports (`layout_import.layout_model` of an io.fab_import Layout; api.import_layout, CLI `import-layout`):
+  every layer becomes polygon objects (a hole: a difference of polygons, never a keyhole polygon, whose doubled
+  bridge edges the meshers' PSLG would not take) and one material, appended after the model's materials (paint order:
+  imports win). Object and material names must be identifiers (`layer_material_name`) and unique in the geometry /
+  selection namespace. STL solids become z prisms only: exact for stacks of z-extruded shapes (faces horizontal or
+  vertical), else a staircase of `slices` steps the caller asks for (refused without it); there is no mesh geometry
+  kind.
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,
   build masks float32 clamped centres, so cells on an exact boundary can differ (likewise a prism end exactly on a
   cell centre: float32 in `_section`, float64 in `contains_points_3d`; tests comparing them keep ends off centres).

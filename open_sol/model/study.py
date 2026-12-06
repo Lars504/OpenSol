@@ -2226,6 +2226,7 @@ def _selftest_cases():
     from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
     from .selftests_fab_layout import FAB_LAYOUT_SELFTEST_CASES   # fab exports: booleans, layouts, files
+    from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
     from .selftests_interface import INTERFACE_SELFTEST_CASES
@@ -2248,7 +2249,8 @@ def _selftest_cases():
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
-            *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES)
+            *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
+            *LAYOUT_IMPORT_SELFTEST_CASES)
 
 
 def register(registry):

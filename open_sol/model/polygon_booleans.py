@@ -95,15 +95,19 @@ def box_ring(x0, y0, x1, y1) -> np.ndarray:
 
 
 # ---- decomposition ----
-def boolean(positive, negative=(), mode='any') -> Trapezoids:
+def boolean(positive, negative=(), mode='any', nonzero=()) -> Trapezoids:
     """Trapezoids of the points inside any ('any') or every ('all') positive operand and inside no negative operand;
     an operand is a list of rings ((n, 2) points, closed implicitly), a point being inside it when inside an odd
-    number of them. Union: boolean(operands); intersection: mode 'all'; difference: boolean([a], [b, c, ...])."""
+    number of them (even-odd), or for the operands indexed in nonzero (positive first, then negative) when the rings
+    wind around it a non-zero number of times. Union: boolean(operands); intersection: mode 'all'; difference:
+    boolean([a], [b, c, ...])."""
     if mode not in ('any', 'all'):
         raise ValueError(f"boolean mode must be 'any' or 'all', got {mode!r}")
     positive, negative = list(positive), list(negative)
     operands = positive + negative
-    x_lo, y_lo, x_hi, y_hi, operand = _edges(operands)
+    winding = np.zeros(len(operands), dtype=bool)
+    winding[list(nonzero)] = True
+    x_lo, y_lo, x_hi, y_hi, operand, upward = _edges(operands)
     present = np.zeros(len(operands), dtype=bool)
     present[operand] = True
     if not positive or not present[:len(positive)].any() or (mode == 'all' and not present[:len(positive)].all()):
@@ -128,14 +132,24 @@ def boolean(positive, negative=(), mode='any') -> Trapezoids:
     owner = operand[edge]
     count = len(edge)
 
-    # each operand's incidences alternate entering / leaving in x order within a slab (even-odd)
+    # each operand's incidences alternate entering / leaving in x order within a slab (even-odd); a nonzero operand
+    # is entered / left where its running winding number turns non-zero / zero (other incidences change nothing)
     group_order = np.lexsort((np.arange(count), owner, slab))
     grouped_slab, grouped_owner = slab[group_order], owner[group_order]
     group_first = np.ones(count, dtype=bool)
     group_first[1:] = (grouped_slab[1:] != grouped_slab[:-1]) | (grouped_owner[1:] != grouped_owner[:-1])
+    group_start = np.maximum.accumulate(np.where(group_first, np.arange(count), 0))
     rank = np.empty(count, dtype=np.int64)
-    rank[group_order] = np.arange(count) - np.maximum.accumulate(np.where(group_first, np.arange(count), 0))
+    rank[group_order] = np.arange(count) - group_start
     sign = np.where(rank % 2 == 0, 1, -1)
+    if winding.any():
+        turns = np.where(upward[edge[group_order]], 1, -1)
+        running = np.cumsum(turns)
+        running -= np.where(group_start > 0, running[group_start - 1], 0)   # per group
+        before = np.where(group_first, 0, np.roll(running, 1))
+        change = np.empty(count, dtype=np.int64)
+        change[group_order] = (running != 0).astype(np.int64) - (before != 0).astype(np.int64)
+        sign = np.where(winding[owner], change, sign)
     is_positive = owner < len(positive)
     slab_first = np.ones(count, dtype=bool)
     slab_first[1:] = slab[1:] != slab[:-1]
@@ -175,8 +189,8 @@ def boolean(positive, negative=(), mode='any') -> Trapezoids:
 
 
 def _edges(operands) -> tuple:
-    """(x_lo, y_lo, x_hi, y_hi, operand) arrays of the non-horizontal ring edges of the operands, lower end first
-    (horizontal edges never cross a slab interior)."""
+    """(x_lo, y_lo, x_hi, y_hi, operand, upward) arrays of the non-horizontal ring edges of the operands, lower end
+    first, upward = the ring runs from the lower to the upper end (horizontal edges never cross a slab interior)."""
     parts = []
     for index, rings in enumerate(operands):
         for ring in rings:
@@ -188,11 +202,12 @@ def _edges(operands) -> tuple:
             start, end = ring[slanted], following[slanted]
             upward = (start[:, 1] < end[:, 1])[:, None]
             lower, upper = np.where(upward, start, end), np.where(upward, end, start)
-            parts.append((lower[:, 0], lower[:, 1], upper[:, 0], upper[:, 1], np.full(len(lower), index)))
+            parts.append((lower[:, 0], lower[:, 1], upper[:, 0], upper[:, 1], np.full(len(lower), index),
+                          upward[:, 0]))
     if not parts:
         empty = np.zeros(0)
-        return empty, empty, empty, empty, np.zeros(0, dtype=np.int64)
-    return tuple(np.concatenate([part[column] for part in parts]) for column in range(5))
+        return empty, empty, empty, empty, np.zeros(0, dtype=np.int64), np.zeros(0, dtype=bool)
+    return tuple(np.concatenate([part[column] for part in parts]) for column in range(6))
 
 
 def _x_at(x_lo, y_lo, x_hi, y_hi, y):

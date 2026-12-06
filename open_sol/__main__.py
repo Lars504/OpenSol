@@ -1,4 +1,4 @@
-"""Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study | export;
+"""Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study | export | import-layout;
 every command leaves a file.
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
@@ -206,6 +206,38 @@ def _build_parser():
                                help='override a model parameter expression (repeatable), e.g. --set w=450e-9')
     export_parser.add_argument('--json', action='store_true', help='print the result as JSON')
     export_parser.set_defaults(handler=_export)
+
+    import_parser = commands.add_parser(
+        'import-layout', help='model geometry from fabrication files: .gds (layers named LAYER/DATATYPE), .dxf, .svg '
+                              '(top-level groups), .gbr / .ger (Gerber, one layer per file), .stl (one solid per file)')
+    import_parser.add_argument('files', nargs='+', help='files to import (layers of the same name are merged)')
+    import_parser.add_argument('--out', required=True, help='model JSON file to write')
+    import_parser.add_argument('--model', help='model JSON file to add the layout to (default: a new model sized '
+                                               'around it)')
+    import_parser.add_argument('--material', action='append', default=[], metavar='LAYER=NAME', dest='materials',
+                               type=_layer_material_pair,
+                               help="material of a layer (repeatable; LAYER= leaves the layer out; default the layer "
+                                    "name as an identifier, '1/0' -> L1_0)")
+    import_parser.add_argument('--stack', action='append', default=[], metavar='LAYER=Z0:Z1', type=_layer_stack_pair,
+                               help='z interval [m] of a plane layer in a 3D model (repeatable; required for each '
+                                    'plane layer there; makes a new model 3D)')
+    import_parser.add_argument('--offset', type=_offset_values, metavar='DX,DY[,DZ]',
+                               help='move the layout [m] (default: a new model puts its lower corner at the margin, '
+                                    'a given model keeps the file coordinates)')
+    import_parser.add_argument('--margin', type=float, metavar='M',
+                               help='new model: space around the layout [m] (default a tenth of its largest extent)')
+    import_parser.add_argument('--slices', type=int, metavar='N',
+                               help='STL solids with slanted or curved faces: z steps of their staircase')
+    import_parser.add_argument('--unit', type=float, metavar='M',
+                               help='length of one DXF / SVG / STL file unit [m] (overrides the file; GDS and Gerber '
+                                    'carry theirs)')
+    import_parser.add_argument('--cell', help='GDS top cell (default: the one cell no other references)')
+    import_parser.add_argument('--tolerance', type=float, metavar='M',
+                               help='chord error of curves [m] (default: the GDS database unit, 1e-6 for Gerber, '
+                                    'unit / 1000 otherwise)')
+    import_parser.add_argument('--title', default='Imported layout', help='title of a new model')
+    import_parser.add_argument('--json', action='store_true', help='print the result (without the model) as JSON')
+    import_parser.set_defaults(handler=_import_layout)
     return parser
 
 
@@ -231,6 +263,38 @@ def _layer_number_pair(text):
     if not equals or not name.strip() or match is None:
         raise argparse.ArgumentTypeError(f'--layer takes NAME=NUMBER or NAME=NUMBER/DATATYPE, got {text!r}')
     return name.strip(), (int(match.group(1)), int(match.group(2) or 0))
+
+
+def _layer_material_pair(text):
+    """argparse type of --material LAYER=NAME: (layer, name or None for an empty NAME)."""
+    layer, equals, name = text.rpartition('=')
+    if not equals or not layer.strip():
+        raise argparse.ArgumentTypeError(f'--material takes LAYER=NAME (LAYER= leaves the layer out), got {text!r}')
+    return layer.strip(), name.strip() or None
+
+
+def _layer_stack_pair(text):
+    """argparse type of --stack LAYER=Z0:Z1: (layer, (z0, z1))."""
+    layer, equals, value = text.rpartition('=')
+    parts = value.split(':')
+    try:
+        interval = tuple(float(part) for part in parts)
+    except ValueError:
+        interval = ()
+    if not equals or not layer.strip() or len(interval) != 2:
+        raise argparse.ArgumentTypeError(f'--stack takes LAYER=Z0:Z1 (metres), got {text!r}')
+    return layer.strip(), interval
+
+
+def _offset_values(text):
+    """argparse type of --offset DX,DY[,DZ]."""
+    try:
+        values = tuple(float(part) for part in text.split(','))
+    except ValueError:
+        values = ()
+    if len(values) not in (2, 3):
+        raise argparse.ArgumentTypeError(f'--offset takes DX,DY or DX,DY,DZ (metres), got {text!r}')
+    return values
 
 
 # ---- commands ----
@@ -887,6 +951,32 @@ def _export(args):
         print(f"{record['layer']}: {record['items']} items{layer_text} -> {record['file']}")
     for note in result['notes']:
         print(f'note: {note}')
+    return 0
+
+
+def _import_layout(args):
+    """import-layout: a model with the geometry of fab files; exit 1 when a file or an option does not fit."""
+    model_path = None if args.model is None else Path(args.model)
+    if model_path is not None and not model_path.is_file():
+        return _usage_error(f'no such model file: {model_path}')
+    missing = [name for name in args.files if not Path(name).is_file()]
+    if missing:
+        return _usage_error(f"no such file: {', '.join(missing)}")
+    try:
+        result = api.import_layout(args.files, model=model_path, out=args.out, materials=dict(args.materials),
+                                   stack=dict(args.stack), unit=args.unit, cell=args.cell, offset=args.offset,
+                                   margin=args.margin, slices=args.slices, tolerance=args.tolerance, title=args.title)
+    except (ValueError, KeyError, TypeError) as exc:   # file, model or option errors
+        print(f'open_sol import-layout: {error_message(exc)}', file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json({key: value for key, value in result.items() if key != 'model'})
+        return 0
+    for record in result['layers']:
+        print(f"{record['layer']} -> material {record['material']}: {record['objects']} objects ({record['file']})")
+    for note in result['notes']:
+        print(f'note: {note}')
+    print(f"model written to {result['file']}")
     return 0
 
 

@@ -6,44 +6,44 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-96
-- open_sol/core/: lines 98-141
-- open_sol/coupling/: lines 143-170
-- open_sol/fem/: lines 172-248
-- open_sol/gui/: lines 250-285
-- open_sol/io/: lines 287-291
-- open_sol/materials/: lines 293-311
-- open_sol/mesh_study/: lines 313-323
-- open_sol/model/: lines 325-405
-- open_sol/physics/: lines 407-409
-- open_sol/physics/acoustics/: lines 411-429
-- open_sol/physics/em/: lines 431-556
-- open_sol/physics/em/solvers/: lines 558-582
-- open_sol/physics/em3d/: lines 584-636
-- open_sol/physics/eme/: lines 638-656
-- open_sol/physics/fluid/: lines 658-669
-- open_sol/physics/heat/: lines 671-696
-- open_sol/physics/magnetic/: lines 698-729
-- open_sol/physics/mechanics/: lines 731-827
-- open_sol/physics/membrane/: lines 829-847
-- open_sol/physics/nlfd/: lines 849-869
-- open_sol/physics/potential/: lines 871-888
-- open_sol/physics/semiconductor/: lines 890-903
-- open_sol/solvers/: lines 905-926
-- open_sol/viz/: lines 928-940
-- open_sol/web/: lines 942-971
+- open_sol/app_state/: lines 52-97
+- open_sol/core/: lines 99-142
+- open_sol/coupling/: lines 144-171
+- open_sol/fem/: lines 173-249
+- open_sol/gui/: lines 251-286
+- open_sol/io/: lines 288-294
+- open_sol/materials/: lines 296-314
+- open_sol/mesh_study/: lines 316-326
+- open_sol/model/: lines 328-413
+- open_sol/physics/: lines 415-417
+- open_sol/physics/acoustics/: lines 419-437
+- open_sol/physics/em/: lines 439-564
+- open_sol/physics/em/solvers/: lines 566-590
+- open_sol/physics/em3d/: lines 592-644
+- open_sol/physics/eme/: lines 646-664
+- open_sol/physics/fluid/: lines 666-677
+- open_sol/physics/heat/: lines 679-704
+- open_sol/physics/magnetic/: lines 706-737
+- open_sol/physics/mechanics/: lines 739-835
+- open_sol/physics/membrane/: lines 837-855
+- open_sol/physics/nlfd/: lines 857-877
+- open_sol/physics/potential/: lines 879-896
+- open_sol/physics/semiconductor/: lines 898-911
+- open_sol/solvers/: lines 913-934
+- open_sol/viz/: lines 936-948
+- open_sol/web/: lines 950-980
 
 ## open_sol/
 
 - `__init__.py`: Open_sol - GPU 2D / 3D multiphysics (FDTD / FDFD electromagnetics, modes, heat, currents / electrostatics, semiconductors, mechanics, acoustics, fluid): ModelSpec -> validate -> build -> run_study
-- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study; every command leaves a file
+- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study | export | import-layout; every command leaves a file
 - `simulation.py`: Simulation scripting API: a Domain with named physics solvers and couplings stepped by one MultiphysicsRunner (Simulation(size_x, size_y, dx) = the single 2D EM-FDTD convenience path).
 
 ## open_sol/api/
 
-- `__init__.py`: Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results. run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process
+- `__init__.py`: Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results, export_layout / import_layout (fab files). run and live Results use the GPU on the calling thread: never mix them with a ...
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
-- `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure.
+- `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout (fab files).
 - `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read.
 - `results.py`: Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory): fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close
 - `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
@@ -70,6 +70,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `flow_story.py`: The reading path of the browser's solve flow (web.flow_api, static/flow.js): the run of a model told as numbered cards in run order, for a reader who knows the equations but not the names of the methods
 - `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
+- `layout_export.py`: File > Export layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields for a model (which apply to which fab format of io.fab_export and to which layer choice, their defaults: the cut height at mid-height of a ...
 - `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...
 - `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
 - `math_markup.py`: Equations of the solve flow (core.solve_method teaching fields) from the TeX subset its module docstring defines to MathML Core (`tex_to_mathml`: the browser renders it natively, no script library) and to one readable Unicode text ...
@@ -287,6 +288,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/io/
 
 - `__init__.py`: Model files (JSON), field / result export (.npz, .csv) and saved run results (summary.json, results.npz); CPU only.
+- `fab_export.py`: Fabrication files of model.fab_layout Layouts (CPU, stdlib + numpy): GDSII stream (.gds), DXF R12 (.dxf), SVG (.svg), Gerber RS-274X with X2 file attributes (.gbr, one file per layer) and binary STL (.stl, one file per layer)
+- `fab_import.py`: Fabrication files read into model.fab_layout Layouts (CPU, stdlib + numpy): GDSII stream (.gds), DXF (.dxf), SVG (.svg), Gerber RS-274X (.gbr / .ger, one layer per file) and STL (.stl, binary or ASCII, one solid layer per file), lengths in ...
 - `model_io.py`: Model files (UTF-8 JSON) and result export (.npz / .csv); CPU only (numpy), safe on the GUI thread.
 - `results_io.py`: Saved run results: summary.json (digests), results.npz (arrays), log.txt and model.json; CPU only (numpy).
 
@@ -337,6 +340,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
 - `expressions.py`: Safe arithmetic expressions over parameters, coordinates and physics fields (numpy / cupy generic).
+- `fab_layout.py`: Fabrication layouts of a model (CPU, host numpy): per layer (a material, the region it paints with the paint order applied, or a top-level object as drawn) the exact plane region of the geometry as boundary loops, or the closed triangle ...
 - `field_access.py`: FieldAccess: the grid-kind part of the Session reads of one mesh view (fields, cuts, profiles, volumes, derived-value reductions), implemented per kind by field_access_tensor, field_access_triangles and field_access_tetrahedra.
 - `field_access_tensor.py`: TensorAccess (Cartesian 2D / 3D windows), MappedAccess (polar / spherical windows, cylindrical sectors) and LineAccess (1D models): the FieldAccess of tensor-grid Session views.
 - `field_access_tetrahedra.py`: TetrahedraAccess: the FieldAccess of tetrahedron-mesh Session views (renderers provide sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values).
@@ -345,9 +349,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `geometry.py`: Geometry objects: kinds, entity listings, evaluation, rasterisation (numpy or cupy via ``xp``) and outlines
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
+- `layout_import.py`: Model geometry of an imported fab Layout (io.fab_import; CPU, host numpy): every plane layer's region as polygon objects (an outer loop with holes: a difference of polygons) painted by one material per layer, z-extruded over the layer's ...
 - `mesh_refinement.py`: Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the 'uniform' sequence (every size x factor), the 'adaptive' tensor bands from marked indicator cells and the adaptive triangle / ...
 - `mesh_transfer.py`: S7.2 grid transfers between the meshes of one build: the transfer factory (tensor <-> tensor: core.grid_transfer; a triangle mesh: fem.transfer through TriangleTransfer) and the rule of where a cross-mesh coupling's transform runs.
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
+- `polygon_booleans.py`: Exact polygon booleans by a scanline trapezoid decomposition (host numpy, no package imports): union, intersection and difference of even-odd ring sets as Trapezoids, their boundary loops (outer counter-clockwise, holes clockwise), ...
 - `result_views.py`: Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts, the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and ...
 - `scene_3d.py`: 3D preview scene of a 3D model (view_3d C; numpy only, GUI-thread safe): surface faces of every domain object in its material's paint order and of the sheets, point / line glyphs and highlights; drawn by viz.scene_figure (no model import ...
 - `schema.py`: Self-describing parameter / feature / physics / coupling / study types, templates, selftest cases and the discovered type registry.
@@ -364,9 +370,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_diffusion_adjoint.py`: Self-tests of the diffusion adjoint (core.fv_adjoint) and of the optimization study on the diffusion physics: the adjoint dJ/d density of heat (planar, axisymmetric), electric_currents and electrostatics models against central differences ...
 - `selftests_display.py`: Self-tests of the display reduction (viz.display_reduce) and its users: the block reduction rules on uniform and graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, shapes, detail windows, element-mesh nodes with ...
 - `selftests_estimation.py`: Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation, residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the conductivity ...
+- `selftests_fab_layout.py`: Self-tests of the fab exports (CPU, specs() empty, check({}) directly): exact polygon booleans (model.polygon_booleans) against closed-form areas, loop orientation and vertex counts, keyholes and bisection, watertight extrusions; layouts ...
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six ...
 - `selftests_interface.py`: Self-tests of interface-aware sampling (outline samples, one-sided least-squares extrapolation on Cartesian and polar windows) and of max / min over mirror images; registered by model.study.register.
+- `selftests_layout_import.py`: Self-tests of the fab imports (CPU, specs() empty, check({}) directly): every fab export read back by io.fab_import (areas, layers, holes), hand-written files of each format exercising the readers (GDS references, arrays and paths; DXF ...
 - `selftests_line.py`: Self-tests of 1D models (DomainSpec.size_y null): a heated two-layer slab / cylinder / sphere and a two-dielectric slab / coax / spherical capacitor against the exact discrete chains and their closed forms, plus the banded solver on ...
 - `selftests_mesh.py`: CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per ...
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
@@ -955,6 +963,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `forms_schema.py`: Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms): GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies one field edit ...
 - `iterations_api.py`: Iterations routes of the browser GUI (the Results tab 'Iterations'): the worker's core.iteration_log of the running or last build / run job as plot groups (app_state.results_iterations: titles, legends, readings), every curve packed into ...
 - `jsonify.py`: JSON conversion of backend data for the browser: numpy arrays never become JSON lists, they go to the bounded ArrayStore and the JSON holds {'$array': id, 'shape', 'dtype'} (bytes at GET /array/<id>, little-endian, C order).
+- `layout_api.py`: Export layout routes of the browser GUI (File > Export layout…): fabrication files of the document's geometry through api.export_layout (CPU, numpy: run on the request thread, as the 3D preview's scene_figure), the dialog's fields, texts ...
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
