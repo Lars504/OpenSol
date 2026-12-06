@@ -25,3 +25,10 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   from live ones (iteration_history, the core.iteration_log curves, is a `_NUMERIC_SUMMARY_TREES` slot: a diverged
   loop records inf / nan). Export metadata (.npz / .csv '#' lines) is Python JSON: NaN / Infinity tokens, read back by
   json.loads.
+- Fab files (`fab_export.write_layout` of a model.fab_layout Layout; api.export_layout): GDSII, DXF R12, SVG are one
+  file of all layers; Gerber and STL are one file per layer ('<stem>_<layer>.<ext>', names made file-safe and
+  unique). Coordinates are written on an integer grid only in GDSII (database unit) and Gerber (FSLAX46Y46, mm), so
+  the default chord tolerance follows that grid (api `export_layout`). GDSII and Gerber regions take no holes: they
+  go through `polygon_booleans.hole_free_polygons` (keyholes; GDSII bisects above 8190 points); DXF and SVG keep
+  holes as separate loops (SVG fill-rule evenodd). Floats are passed through `float()` before formatting (numpy
+  scalars print differently). OASIS and STEP / IGES are not written (no 3D booleans).

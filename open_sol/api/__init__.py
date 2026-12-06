@@ -1,4 +1,5 @@
-"""Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results.
+"""Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
+export_layout (fab files).
 run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 This facade re-exports the public names of the submodules (common, check_report, run_pipeline, results, pages,
 selftest_runner); code patching one of their internals patches the submodule that looks it up."""
@@ -7,14 +8,14 @@ from ..model.study import (BuildFailed, Built, LogEvent, Progress, StudyFailed, 
                            SweepValueDone)
 from ..model.templates import template_entries
 from .check_report import check, profile_machine
-from .common import API_REFERENCE_PATH, API_TEMPLATES_PATH, load, save, scene_figure, template
+from .common import API_REFERENCE_PATH, API_TEMPLATES_PATH, export_layout, load, save, scene_figure, template
 from .results import Results
 from .run_pipeline import ProgressPrinter, RunError, export_session_html, run, save_session_run
 from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_FILES,  # noqa: F401 (public, not in __all__)
                               selftest, selftest_examples)
 
 __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
-           'save_session_run', 'export_session_html', 'scene_figure', 'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
+           'save_session_run', 'export_session_html', 'scene_figure', 'export_layout', 'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
            'ProgressPrinter',
            # run() progress events (open_sol.model.study dataclasses)
            'LogEvent', 'SweepStep', 'SweepValueDone', 'Built', 'BuildFailed', 'StudyStarted', 'Progress',

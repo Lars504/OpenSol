@@ -1,5 +1,6 @@
 """Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log
-and error texts) and its model-file entry points: template / load / save, the 3D scene_figure."""
+and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout (fab
+files)."""
 import os
 import time
 import warnings
@@ -8,10 +9,12 @@ from pathlib import Path
 import numpy as np
 
 from ..core.backend import gpu_available
+from ..io.fab_export import GDS_DATABASE_UNIT, SOLID_FORMATS, fab_format, write_layout
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
 from ..model.expressions import error_message, evaluate_parameters
+from ..model.fab_layout import plane_layout, solid_layout
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec
@@ -61,6 +64,43 @@ def _save_scene_figure(spec, parameter_values, path, field_planes=(), highlight=
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=200)
     return str(path)
+
+
+_GERBER_TOLERANCE = 1e-6   # [m] default chord tolerance of Gerber (PCB) layouts
+
+
+def export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, tolerance=None,
+                  background=False, unfold=True, clip=False, layer_numbers=None, database_unit=GDS_DATABASE_UNIT,
+                  cell='TOP') -> dict:
+    """CPU-only fabrication file of the model geometry by the suffix of path: .gds (GDSII), .dxf (DXF R12), .svg,
+    .gbr (Gerber RS-274X, one file per layer) or .stl (binary, one file per layer). Layers: 'material' (each
+    material's painted region, the paint order applied; the background material only with background) or 'object'
+    (each top-level domain object as drawn). Plane formats: a 2D model's plane or a 3D model's cut at height z [m];
+    STL: a 2D model extruded to thickness [m], a 3D model's objects. unit [m] = one file length unit (default 1e-6;
+    Gerber: millimetres), tolerance [m] = chord error of curves (default: database_unit for GDS, 1e-6 for Gerber,
+    unit / 1000 otherwise); unfold adds the mirror image on mirror planes, clip cuts to the simulated window; GDS:
+    layer_numbers {layer: number or (number, datatype)}, database_unit [m], cell. Returns {'files', 'layers': [{layer,
+    file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the format cannot take."""
+    suffix = fab_format(path)
+    model_spec = _as_spec(spec)
+    apply_parameters(model_spec, parameters)
+    values = evaluate_parameters(model_spec.parameters)
+    if tolerance is None:
+        tolerance = (database_unit if suffix == '.gds' else _GERBER_TOLERANCE if suffix == '.gbr'
+                     else 1e-3 * (1e-6 if unit is None else unit))
+    options = dict(layers=layers, tolerance=tolerance, background=background, unfold=unfold, clip=clip)
+    if suffix in SOLID_FORMATS:
+        if z is not None:
+            raise ValueError('z cuts plane formats only: an STL file holds the solid')
+        layout = solid_layout(model_spec, values, thickness=thickness, **options)
+    else:
+        if thickness is not None:
+            raise ValueError('thickness extrudes STL solids only: a plane format holds the region')
+        layout = plane_layout(model_spec, values, z=z, **options)
+    records = write_layout(layout, path, unit=unit, database_unit=database_unit, layer_numbers=layer_numbers,
+                           cell=cell)
+    return {'files': list(dict.fromkeys(record['file'] for record in records)), 'layers': records,
+            'notes': list(layout.notes)}
 
 
 # ---- shared helpers ----

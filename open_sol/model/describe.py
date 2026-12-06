@@ -830,6 +830,13 @@ _RESULTS_NOTES = (
         'figures/ and mesh_study_report.json; recorded variants are skipped unless --force (all) or --retry-failed '
         '(those that did not complete); --max-cells skips larger variants (default 2e7); exit 1 when a part '
         'raised.',
+        'export MODEL.json FILE [--layers material|object] [--z Z] [--thickness T] [--unit M] [--tolerance M] '
+        '[--background] [--no-unfold] [--clip] [--layer NAME=N[/D] ...] [--cell NAME] [--set NAME=EXPR ...] [--json]: '
+        'CPU-only fabrication file of the model geometry (api.export_layout) by the FILE suffix: .gds (GDSII), .dxf '
+        '(DXF R12), .svg, .gbr (Gerber RS-274X, one file per layer: FILE_<layer>.gbr when there are several) or .stl '
+        '(binary STL, one file per layer likewise); prints per layer its item count (GDS: its layer / datatype) and '
+        'file, then the notes (objects skipped or exported as drawn); exit 1 when the model or an option does not '
+        'fit (e.g. a 3D model without --z for a plane format).',
         'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
@@ -866,7 +873,7 @@ _RESULTS_NOTES = (
     ('Exit codes', (
         '0: success (check without errors, run completed, every selftest passed, describe / template / show done).',
         '1: model errors (check), a run status other than completed, a failed or erroring selftest, an incomplete '
-        'documentation table (describe).',
+        'documentation table (describe), a model or option an export cannot take.',
         '2: usage errors: bad arguments, a missing model file, an unknown describe topic, template key or selftest '
         'name, an existing template FILE without --force.',
     )),
@@ -1302,6 +1309,30 @@ _RESULTS_NOTES = (
         'draws it: translucent objects in their material colours, points / lines as markers, highlight = entity names '
         'drawn in the highlight colour, z_stretch scales the box height only (thin layers), view = (elevation, '
         'azimuth) in degrees; objects that do not resolve are left out with a RuntimeWarning.',
+        "export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, "
+        "tolerance=None, background=False, unfold=True, clip=False, layer_numbers=None, database_unit=1e-9, "
+        "cell='TOP') -> {files, layers: [{layer, file, items, gds_layer}], notes}: CPU-only fabrication file of the "
+        'model geometry by the suffix of path: .gds (GDSII: polygons without holes, holes joined by keyhole bridges, '
+        'at most 8190 vertices each, larger ones halved; integer coordinates on database_unit [m], user unit = unit; '
+        'layer_numbers {layer: number or (number, datatype)}, others 1, 2, ... in layer order; one structure cell), '
+        '.dxf (DXF R12: closed POLYLINEs, outer loops and holes, one DXF layer per layer, $INSUNITS from unit), .svg '
+        '(one group per layer, even-odd fill, y up, width / height in mm), .gbr (Gerber RS-274X with X2 attributes, '
+        'millimetres, G36 regions with keyhole holes; one file per layer, <stem>_<layer>.gbr when there are several) '
+        "or .stl (binary, closed outward-wound shells; one file per layer likewise). layers 'material': each "
+        "material's painted region (a later material wins where they overlap, as in the run; the background material, "
+        "selection 'all' = the simulated window, only with background=True); 'object': each top-level domain object as "
+        'drawn. Composites (union, intersection, difference, array) are exact polygon booleans of the outlines, '
+        'curves sampled with a chord error <= tolerance [m] (default: database_unit for .gds, 1e-6 for .gbr, unit / '
+        '1000 otherwise; unit [m] = one file length unit, default 1e-6, Gerber fixed to mm). Plane formats: a 2D '
+        "model's plane, a 3D model's cut at height z [m] (required). STL: a 2D model extruded from 0 to thickness [m] "
+        '(required); a 3D model in z slices between the ends of its z-extruded objects (untapered z prisms, boxes, '
+        'cylinder_z: exact, paint order applied, identical neighbouring slices joined), spheres, tapered and x / y '
+        'extruded prisms as drawn closed shells (unions of them: their shells together; an intersection or difference '
+        'of them: ValueError, a 3D boolean). unfold: on Cartesian mirror planes (symmetric / antisymmetric faces, '
+        'symmetry features) the run\'s half is cut at the plane and joined with its mirror image (both faces of one '
+        'axis: ValueError); clip: layers cut to the simulated window (STL of a 3D model: also 0 <= z <= size_z). '
+        'cad_solid objects are skipped with a note; notes also list empty layers and drawn shells. ValueError for a '
+        '1D model, a missing or stray z / thickness, an unsupported suffix or option.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '

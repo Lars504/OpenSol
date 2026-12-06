@@ -568,12 +568,12 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
-  cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
-  meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
+  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, per-physics meshes / build / Session,
+  triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
   estimation, run-time estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
-- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
+- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
   groups, model tree and its menus, solve

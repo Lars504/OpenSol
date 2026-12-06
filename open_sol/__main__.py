@@ -1,5 +1,5 @@
-"""Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study; every
-command leaves a file.
+"""Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study | export;
+every command leaves a file.
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
@@ -173,6 +173,39 @@ def _build_parser():
                                    help='skip variants with more cells (default 2e7; not recorded)')
     mesh_study_parser.add_argument('--max-wall-time', type=float, metavar='S', help='stop each run after S seconds')
     mesh_study_parser.set_defaults(handler=_mesh_study)
+
+    export_parser = commands.add_parser(
+        'export', help='fabrication file of the model geometry by the FILE suffix: .gds (GDSII), .dxf (DXF R12), '
+                       '.svg, .gbr (Gerber, one file per layer), .stl (binary STL, one file per layer)')
+    export_parser.add_argument('model', help='model JSON file')
+    export_parser.add_argument('file', help='file to write (.gds, .dxf, .svg, .gbr or .stl)')
+    export_parser.add_argument('--layers', choices=('material', 'object'), default='material',
+                               help="'material' (default): each material's painted region, the paint order applied; "
+                                    "'object': each top-level domain object as drawn")
+    export_parser.add_argument('--z', type=float, metavar='Z',
+                               help='plane formats of a 3D model: height of the cut [m] (required there)')
+    export_parser.add_argument('--thickness', type=float, metavar='T',
+                               help='STL of a 2D model: extrusion height [m] (required there)')
+    export_parser.add_argument('--unit', type=float, metavar='M',
+                               help='length of one file unit [m] (default 1e-6: micrometres; Gerber: millimetres)')
+    export_parser.add_argument('--tolerance', type=float, metavar='M',
+                               help='chord error of curved outlines [m] (default: the GDS database unit, 1e-6 for '
+                                    'Gerber, unit / 1000 otherwise)')
+    export_parser.add_argument('--background', action='store_true',
+                               help="also export the background material (selection 'all': the simulated window)")
+    export_parser.add_argument('--no-unfold', action='store_true',
+                               help='keep the half a mirror plane cuts off (default: add its mirror image)')
+    export_parser.add_argument('--clip', action='store_true', help='cut the layers to the simulated window')
+    export_parser.add_argument('--layer', action='append', default=[], metavar='NAME=N[/D]', dest='layer_numbers',
+                               type=_layer_number_pair,
+                               help='GDS layer number (and datatype) of a layer (repeatable; others numbered 1, 2, '
+                                    '... in paint order)')
+    export_parser.add_argument('--cell', default='TOP', help='GDS structure name (default TOP)')
+    export_parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
+                               type=_override_pair,
+                               help='override a model parameter expression (repeatable), e.g. --set w=450e-9')
+    export_parser.add_argument('--json', action='store_true', help='print the result as JSON')
+    export_parser.set_defaults(handler=_export)
     return parser
 
 
@@ -189,6 +222,15 @@ def _override_pair(text):
     if not equals or not name.strip() or not expression.strip():
         raise argparse.ArgumentTypeError(f'--set takes NAME=EXPR, got {text!r}')
     return name.strip(), expression.strip()
+
+
+def _layer_number_pair(text):
+    """argparse type of --layer NAME=N[/D]: (name, (number, datatype)); a malformed one is a usage error (exit 2)."""
+    name, equals, value = text.rpartition('=')
+    match = re.fullmatch(r'\s*(\d+)\s*(?:/\s*(\d+)\s*)?', value)
+    if not equals or not name.strip() or match is None:
+        raise argparse.ArgumentTypeError(f'--layer takes NAME=NUMBER or NAME=NUMBER/DATATYPE, got {text!r}')
+    return name.strip(), (int(match.group(1)), int(match.group(2) or 0))
 
 
 # ---- commands ----
@@ -821,6 +863,31 @@ def _number(value):
     if isinstance(value, float):
         return f'{value:.6g}'
     return str(value)
+
+
+def _export(args):
+    """export: write the fab file(s) of the model geometry; exit 1 when the model or an option does not fit."""
+    model_path = Path(args.model)
+    if not model_path.is_file():
+        return _usage_error(f'no such model file: {model_path}')
+    try:
+        result = api.export_layout(model_path, args.file, parameters=dict(args.overrides), layers=args.layers,
+                                   z=args.z, thickness=args.thickness, unit=args.unit, tolerance=args.tolerance,
+                                   background=args.background, unfold=not args.no_unfold, clip=args.clip,
+                                   layer_numbers=dict(args.layer_numbers), cell=args.cell)
+    except (ValueError, KeyError, TypeError) as exc:   # model, parameter or option errors
+        print(f'open_sol export: {error_message(exc)}', file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json(result)
+        return 0
+    for record in result['layers']:
+        number = record.get('gds_layer')
+        layer_text = f'  GDS {number[0]}/{number[1]}' if number else ''
+        print(f"{record['layer']}: {record['items']} items{layer_text} -> {record['file']}")
+    for note in result['notes']:
+        print(f'note: {note}')
+    return 0
 
 
 def _print_json(data):

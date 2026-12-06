@@ -173,6 +173,19 @@ templates, describe. Current state, no changelog.
   picking / consumed, scene_3d tops, `_section_preview`). Estimate rasters group distance sources by size
   (`meshing.SizedUnions`), so curved copies share one transform. Not yet: `smallest_side` takes the array's whole box
   (auto sizes); the fem mesher's PSLG crossing search over 1e4 curves is untimed.
+- Fab layouts (`fab_layout` -> io.fab_export; api.export_layout, CLI `export`): exact regions by
+  `polygon_booleans` of the outlines sampled within the chord tolerance (`arc_segments`), never rasters; shapes at a
+  height only through `geometry._section`, so a new kind or 3D option extends `_section` and, for solids,
+  `fab_layout._sliceable` / `_object_triangles` (else it is refused or drawn as a shell). Material layers apply
+  `material_paint_order` (a later material wins; a background 'all' only with background=True); mirror faces unfold
+  (mapped domains and both faces of one axis are refused). 3D solids: z slices between the ends of sliceable leaves
+  (untapered z prisms, boxes, z cylinders), each slice's region at its mid-height; spheres, tapered and x / y prisms
+  are drawn shells, refused inside an intersection / difference (no 3D booleans); a cad_solid is skipped with a note.
+  Anything skipped or approximated goes into `Layout.notes` (shown by every front end), never silently.
+- Polygon booleans (`polygon_booleans`): loops are stitched and triangles matched on exact float equality, which
+  holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
+  slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
+  clockwise; writers of hole-free formats use `hole_free_polygons` (keyholes, bisection above max_points).
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,
   build masks float32 clamped centres, so cells on an exact boundary can differ (likewise a prism end exactly on a
   cell centre: float32 in `_section`, float64 in `contains_points_3d`; tests comparing them keep ends off centres).
