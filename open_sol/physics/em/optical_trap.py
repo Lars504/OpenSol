@@ -882,9 +882,11 @@ def levitated_bead(optics, scatterer, trap_record, density, detection_direction,
                          f"(detection direction 'forward'), got {detection_direction!r}")
     index = scatterer.medium_index
     if abs(index - 1.0) > VACUUM_INDEX_TOLERANCE or abs(optics.immersion_index - optics.medium_index) > 1e-12 * index:
-        raise ValueError(f'levitated bead: the bead must be levitated in vacuum (or a dilute gas): medium index '
-                         f'{index:.6g} (the last radial cell) and immersion index {optics.immersion_index:.6g} must '
-                         f'both be 1 within {VACUUM_INDEX_TOLERANCE:g}')
+        raise ValueError(f'levitated bead: the bead must be levitated in vacuum: the medium index {index:.6g} (the '
+                         f'last radial cell) must be 1 within {VACUUM_INDEX_TOLERANCE:g} and the optical trap\'s '
+                         f'immersion index {optics.immersion_index:.6g} must equal it (no interface is modelled around '
+                         'a levitated bead; the optical_trap validation asks immersion_index 1, so give the last '
+                         'radial cell eps_r = mu_r = 1)')
     height = float(trap_record.height)
     if not math.isfinite(height):
         raise ValueError(f'levitated bead: no stable trap at focus depth {trap_record.focus_depth:.6g} m (the axial '

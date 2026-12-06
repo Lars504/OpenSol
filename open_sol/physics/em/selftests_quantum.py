@@ -106,7 +106,12 @@ def _check_cavity(results_by_name):
 # ---- em_fdfd_loss_budget_leaky_slab: y-periodic (normal incidence) dielectric slab in air between x CPMLs ----
 # Fabry-Perot slab of index n, thickness d (continuum, exp(+j omega t)): r^2 exp(-2 j n k d) = 1, r = (n - 1) / (n + 1),
 # so k = (pi m - j ln r) / (n d) and kappa = 2 Im(omega) = (2 c / (n d)) ln((n + 1) / (n - 1)) for EVERY order m
-# (Q ~ 80 here). Lossless run: all of it leaves the window (kappa_out), split between two plane-wave mode monitors one
+# (Q ~ 80 here). The reference is its exact discrete twin on the uniform Yee line (_slab_linewidth): per medium
+# 2 sin(K / 2) = n omega h / c (K per cell, complex at a complex omega), the interface between centre nodes N and N + 1
+# reflects rho = (e^{-jK} - e^{-jK_1}) / (e^{-jK_1} - e^{jK}) (K_1 air), and the N slab cells resonate at e^{2 j K (N -
+# 1)} = rho^2. At 22 cells per wavelength in the slab it differs from the continuum by ~-1.7 % (cos(K / 2) of the group
+# velocity -1.0 %, |rho| vs r -1.0 %, N - 1 vs N +0.3 %), beyond a 1e-2 check of the continuum form; the discrete twin
+# leaves only the CPML reflection. Lossless run: all of it leaves the window (kappa_out), split between two plane-wave mode monitors one
 # cell inside the window's interior rows, which see the outgoing wave one cell later: sum of the escapes = exp(-kappa h
 # / c) ~ 1 - 1e-3, half each. Lossy run: eps -> eps (1 - j rho) in every material (uniform loss tangent, the CPML cells
 # too), so r is unchanged and the identity's mass term is exactly kappa_absorption = rho (Re(omega)^2 - Im(omega)^2) /
@@ -120,15 +125,16 @@ _SLAB_RHO = 1e-3                              # loss tangent of the lossy run
 _SLAB_PORTS = ('port_left', 'port_right')
 _SLAB_TOLERANCES = {
     'budget_residual': 1e-6,                  # identity residual at Q ~ 80 (machine-precision vectors: ~1e-12)
-    'linewidth closed form': 1e-2,            # continuum Fabry-Perot vs 22 cells per wavelength in the slab:
-                                              # discrete dispersion (k h)^2 / 24 ~ 3.4e-3 and the CPML reflection
+    'linewidth closed form': 5e-3,            # the discrete Fabry-Perot twin (header): the CPML reflection only
     'lossless absorption': 1e-9,              # |linewidth_absorption| / linewidth with eps real (round-off)
     'out-flow share': 1e-6,                   # |linewidth_out / linewidth - 1| of the lossless run (= its residual)
     'escape sum': 5e-3,                       # |escape_efficiency - 1|: one cell of leaky-wave growth ~1e-3 and the
                                               # port projection of the complex-k wave at the target-omega mode
     'escape split': 5e-3,                     # |escape:<port> - 0.5| (symmetric slab)
     'loss tangent absorption': 1e-9,          # kappa_absorption vs rho Re(omega^2) / Re(omega): round-off
-    'lossy radiation': 1e-2,                  # lossy linewidth_radiation vs the lossless closed form (O(rho) + mesh)
+    # lossy linewidth_radiation vs the lossless discrete twin: the uniform loss tangent keeps the eigenvector, so
+    # kappa_out changes only by Re(omega) (O(rho / Q)); plus the CPML reflection
+    'lossy radiation': 5e-3,
 }
 
 
@@ -171,16 +177,37 @@ def _slab_specs():
     return cpu_specs({'lossless': _slab_spec(False), 'lossy': _slab_spec(True)})
 
 
-def _slab_linewidth():
-    """Continuum Fabry-Perot energy decay rate / (2 pi) [Hz] of the lossless slab (every order)."""
+def _slab_linewidth(frequency):
+    """Energy decay rate / (2 pi) [Hz] of the lossless slab's resonance at Re f ~ frequency [Hz] on its uniform Yee
+    line (header: the discrete twin of the Fabry-Perot condition, secant iteration in the complex omega from the
+    continuum rate)."""
+    def condition(omega):
+        k_air = 2.0 * cmath.asin(omega * _SLAB_CELL / (2.0 * C0))
+        k_slab = 2.0 * cmath.asin(_SLAB_INDEX * omega * _SLAB_CELL / (2.0 * C0))
+        reflection = ((cmath.exp(-1j * k_slab) - cmath.exp(-1j * k_air))
+                      / (cmath.exp(-1j * k_air) - cmath.exp(1j * k_slab)))
+        return 1.0 - reflection ** 2 * cmath.exp(-2j * k_slab * (_SLAB_CELLS - 1))
+
     thickness = _SLAB_CELLS * _SLAB_CELL
-    kappa = 2.0 * C0 / (_SLAB_INDEX * thickness) * math.log((_SLAB_INDEX + 1.0) / (_SLAB_INDEX - 1.0))
-    return kappa / (2.0 * math.pi)
+    continuum = 2.0 * C0 / (_SLAB_INDEX * thickness) * math.log((_SLAB_INDEX + 1.0) / (_SLAB_INDEX - 1.0))
+    previous = complex(2.0 * math.pi * float(frequency), 0.5 * continuum)
+    current = previous * (1.0 + 1e-4)
+    previous_value = condition(previous)
+    for _ in range(100):
+        value = condition(current)
+        if value == previous_value:
+            break
+        step = value * (current - previous) / (value - previous_value)
+        previous, previous_value, current = current, value, current - step
+        if abs(step) <= 1e-15 * abs(current):
+            break
+    else:
+        raise ValueError(f'slab reference: the discrete Fabry-Perot condition did not converge near {frequency!r} Hz')
+    return 2.0 * current.imag / (2.0 * math.pi)
 
 
 def _check_slab(results_by_name):
     errors, tolerances, details = {}, {}, {}
-    reference = _slab_linewidth()
 
     def add(item, value):
         errors[item] = max(errors.get(item, 0.0), float(value))
@@ -190,8 +217,11 @@ def _check_slab(results_by_name):
         rows = _rows(results)
         if len(rows) < _N_RESONANCES:
             raise ValueError(f'{run}: expected {_N_RESONANCES} loss budget rows, got {len(rows)}')
+        references = []
         for row in rows[:_N_RESONANCES]:
             linewidth, frequency = float(row['linewidth']), float(row['frequency'])
+            reference = _slab_linewidth(frequency)
+            references.append(reference)
             add(f'{run}: budget_residual', row['budget_residual'])
             if run == 'lossless':
                 add(f'{run}: linewidth closed form', abs(linewidth / reference - 1.0))
@@ -208,7 +238,7 @@ def _check_slab(results_by_name):
         details[run] = {column: float_list(row[column] for row in rows[:_N_RESONANCES])
                         for column in ('frequency', 'linewidth', 'linewidth_absorption', 'linewidth_radiation',
                                        'escape_efficiency', 'budget_residual')}
-    details['linewidth_closed_form'] = reference
+        details[run]['linewidth_discrete_closed_form'] = float_list(references)
     return tolerance_units_result(errors, tolerances, details)
 
 
@@ -611,7 +641,7 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'factor or sign error is O(1)), |linewidth_absorption / linewidth - 1| <= 1e-8, |linewidth_out| / '
                     "linewidth <= 1e-12 (exactly 0), absorption:<fill> / linewidth - 1 and absorption:'(no material)' "
                     'likewise, q_factor vs the closed form 1e-6 (the eigenfrequency case tolerance). measured = error '
-                    '= the worst item in tolerance units, tolerance 1. Written, not run.',
+                    '= the worst item in tolerance units, tolerance 1.',
         specs=_cavity_specs,
         check=_check_cavity),
     SelfTestCase(
@@ -621,17 +651,20 @@ QUANTUM_EM_SELFTEST_CASES = (
                     f'incidence): a slab of index {_SLAB_INDEX:g}, {_SLAB_CELLS} cells of {_SLAB_CELL * 1e9:g} nm '
                     f'(d = 6.64 um, order 30 at 1549.3 nm, Q ~ 80) between {_AIR_CELLS}-cell air gaps and x CPMLs. '
                     "Run 'lossless' with two mode_monitor ports (plane waves) one cell inside the interior window "
-                    'rows: linewidth vs the continuum closed form (2 c / (n d)) ln((n + 1) / (n - 1)) / (2 pi), the '
-                    'same for every order, within 1e-2 (22 cells per wavelength in the slab: (k h)^2 / 24 ~ 3.4e-3, '
-                    'and the CPML), |linewidth_absorption| / linewidth <= 1e-9, |linewidth_out / linewidth - 1| <= '
+                    'rows: linewidth vs the closed form within 5e-3 (the CPML reflection): the discrete Yee twin of the '
+                    'Fabry-Perot condition, e^{2 j K (N - 1)} = rho^2 with 2 sin(K / 2) = n omega h / c per medium and '
+                    'the cell-interface reflection rho = (e^{-jK} - e^{-jK_air}) / (e^{-jK_air} - e^{jK}), solved in '
+                    'the complex omega per row (the continuum (2 c / (n d)) ln((n + 1) / (n - 1)) lies ~1.7 % above '
+                    'it at 22 cells per wavelength), |linewidth_absorption| / linewidth <= 1e-9, |linewidth_out / '
+                    'linewidth - 1| <= '
                     '1e-6, |escape_efficiency - 1| <= 5e-3 and |escape:<port> - 0.5| <= 5e-3 (the ports see the '
                     'outgoing leaky wave one cell after the window boundary: exp(-kappa h / c) ~ 1 - 1e-3, plus the '
                     "port projection of the complex-k wave on the target-omega mode). Run 'lossy': eps_r (1 - j "
                     f'rho), rho = {_SLAB_RHO:g}, in every material (CPML cells too: r is unchanged), no ports: '
                     'linewidth_absorption = rho (f - linewidth^2 / (4 f)) to 1e-9 (the exact mass term of a uniform '
-                    'loss tangent for the solved omega) and linewidth_radiation vs the lossless closed form within '
-                    '1e-2 (O(rho) plus the mesh); budget_residual <= 1e-6 in both runs. measured = error = the '
-                    'worst item in tolerance units, tolerance 1. Written, not run.',
+                    'loss tangent for the solved omega) and linewidth_radiation vs the lossless discrete closed form '
+                    'within 5e-3 (the eigenvector is the lossless one: O(rho / Q) plus the CPML); budget_residual <= '
+                    '1e-6 in both runs. measured = error = the worst item in tolerance units, tolerance 1.',
         specs=_slab_specs,
         check=_check_slab),
     SelfTestCase(
@@ -644,7 +677,7 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'Closed form: U = P L_x / c [J/m] and photons_per_watt = L_x / (c hbar omega), for em_fdfd_ez and '
                     f'em_fdfd_hz; relative tolerance {_WAVE_TOLERANCE:g} ((k h)^2 / 24 ~ 2.7e-4 of the discrete wave '
                     'impedance and velocity, CPML reflection ripple). measured = error = the worst item in tolerance '
-                    'units, tolerance 1. Written, not run.',
+                    'units, tolerance 1.',
         specs=_wave_specs,
         check=_check_wave),
     SelfTestCase(
@@ -655,7 +688,7 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'linewidth = 2 frequency_imag of the resonance_table row of the same solve to 1e-12 (wiring and '
                     'the merged numbering), |linewidth_absorption| / linewidth <= 1e-6 (lossless silicon: the '
                     'identity gives round-off; all decay is radiation into the PML). measured = error = the worst '
-                    'item in tolerance units, tolerance 1. Written, not run.',
+                    'item in tolerance units, tolerance 1.',
         specs=_bor_specs,
         check=_check_bor),
     SelfTestCase(
@@ -669,7 +702,7 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'straight guided mode loses by absorption only, so the power-theorem absorption omega eps0 sum '
                     'Im(eps) |E|^2 dA / (4 P) over the solve\'s E points must carry the eigenvalue\'s Im(beta) (the '
                     'discrete Poynting identity of the projected Yee cell holds to first order at interfaces). '
-                    'measured = error = the worst item in tolerance units, tolerance 1. Written, not run.',
+                    'measured = error = the worst item in tolerance units, tolerance 1.',
         specs=_modes_specs,
         check=_check_modes),
     SelfTestCase(

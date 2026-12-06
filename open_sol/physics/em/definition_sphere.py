@@ -258,7 +258,11 @@ _LEVITATED_PARAMS = (
                          ('forward_interference', 'Forward intensity (scattered light beating with the beam)')),
           help="'phase_sensitive': the collected share of the position information with an ideal reference in "
                "every direction (the upper bound); 'forward_interference': intensity detection of the forward "
-               "light, where the transmitted trapping beam is the reference (detection_direction 'forward').",
+               "light, where the transmitted trapping beam is the reference (detection_direction 'forward'), every "
+               'direction weighted optimally (the bound of split / quadrant detectors). Both are shares of the '
+               'position information; the quantum columns treat the rest as uncorrelated loss, which ignores the '
+               'correlation of imprecision and backaction where the reference is out of phase with the position '
+               'signal (exact for a small bead at the focus).',
           tip='How the light is detected: an ideal interferometer, or the usual split detector behind the bead.'),
     Param('detector_efficiency', 'float', 1.0, label='Detector efficiency', unit='1', min=0.0, max=1.0,
           min_exclusive=True,
@@ -282,10 +286,10 @@ _LEVITATED_DESCRIPTION = (
     'detection_scheme), Epstein gas damping. Quantum (model.quantum_seam.levitated): gas heating Gamma_gas n_th, '
     'measurement rate, imprecision and backaction noise, cold-damping feedback occupation at the optimal damping, '
     "conditional occupation. Result 'table', one row per wavelength and axis (1 = x, 2 = y, 3 = z): axis, "
-    'trap_frequency [Hz], stiffness, zero_point_motion, recoil_heating [quanta/s], gas_damping [Hz], gas_heating, '
-    'total_heating, '
+    'trap_frequency [Hz], stiffness, zero_point_motion, recoil_heating [quanta/s], gas_damping [Hz] (Gamma_gas / (2 '
+    'pi), Gamma_gas the energy damping rate), gas_heating and total_heating [quanta/s], '
     'detection_efficiency, measurement_rate, imprecision_noise [m^2/Hz] and backaction_noise [N^2/Hz] (one-sided), '
-    'feedback_occupation, optimal_feedback_damping [Hz], conditional_occupation, then wavelength, '
+    'feedback_occupation, optimal_feedback_damping [Hz] (Gamma_fb / (2 pi)), conditional_occupation, then wavelength, '
     'thermal_occupation, equilibrium_occupation (no feedback), minimum_occupation, information_forward / '
     '_backward (phase-sensitive shares of each side), forward_interference, scattered_power [W]; extras '
     'occupation_scan per row, feedback_damping, focus_depth, height, bead_radius, mass, scattered_rate per '

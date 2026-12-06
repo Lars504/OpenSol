@@ -829,7 +829,8 @@ type's vocabulary and refusals are in its help texts and validation.
   the parked system is refreshed; W and n0^2 (`_mode_window`) are taken before parking, from the host operator.
 - Requests: the owner's apply asks for its own numbers; the partner's number is asked by the partner's create
   (`request_partner_mode_fields`, a spec scan), because the partner may be built after the owner. Kept fields make
-  the eigen solve skip the E2 polish, as a budget does.
+  the eigen solve skip the E2 polish, as a budget does, but only `loss_budget_request` computes the pencil budget
+  (it is None with kept fields alone: never read its keys on the polish-skip flag).
 - Refused at run time (validation where the spec shows it): polar grid, Bloch phase, mirror faces, conformal PEC
   (fields / areas of cut cells), triangles (feature grids), Kerr on anisotropic hz cells, Kerr with a partner.
 - Evaluation: eigenfrequency after `_solve_resonance_snapshots` (all physics solved), quantum_noise after the

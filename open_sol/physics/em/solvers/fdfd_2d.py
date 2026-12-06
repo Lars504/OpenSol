@@ -413,8 +413,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._line_factor = _REJECTED
             self.eigen_solve = solve_resonances(*arguments, **options, warnings=self._eigen_size_warnings())
         budgets = None
-        if budgeted:   # operator parts on the host operator before it goes (resonance_budget.pencil_budget)
-            request = self.loss_budget_request
+        request = self.loss_budget_request   # None with kept mode fields alone: no budget (only the polish skip)
+        if request is not None:   # operator parts on the host operator before it goes (resonance_budget.pencil_budget)
             budgets = pencil_budget(host_operator, mass, arguments[2], self.eigen_solve.resonances, cell_areas,
                                     in_window, energy_constant=energy_constant, region_labels=request['labels'],
                                     region_names=request['region_names'])

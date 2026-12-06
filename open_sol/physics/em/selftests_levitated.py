@@ -23,6 +23,8 @@ _DENSITY = 2200.0                    # kg/m^3, fused silica
 # ---- dipole limit (no run): a 2 nm silica sphere in vacuum, x = k R = 0.012
 _DIPOLE_RADIUS = 2e-9
 _DIPOLE_ORDERS = 3                   # a_2 / a_1 ~ x^2 / 10 ~ 1e-5; order 3 is far below round-off
+_DIPOLE_TILT = 1e-5                  # rad off +z: plane_wave_coefficients refuses theta = 0 (the pole); O(tilt^2) on the
+                                     # closed forms (z-axis ones), O(1e-16 / tilt) Legendre-slope round-off at m = 0
 _DIPOLE_FREQUENCIES = (1.5e5, 1.7e5, 4.0e4)   # Hz, any positive values: recoil scales as 1 / Omega
 _DETECTION_APERTURES = (0.3, 0.6, 0.9, 1.0)
 _EFFICIENCY_FLOOR = 0.01             # efficiencies below it are judged in absolute terms (small-NA z fractions)
@@ -51,7 +53,10 @@ _MODEL_OUTER = 0.1e-6
 _MODEL_ORDERS = 6                    # a_6 ~ x^12: far below the 1 nm discretisation error
 _MODEL_TRAP = {'numerical_aperture': 0.9, 'fill_factor': 1.0, 'immersion_index': 1.0, 'power': 0.2,
                'focus_depths': [2e-6], 'lateral_range': 0.3e-6}
-_MODEL_BEAD = {'bead_density': _DENSITY, 'gas_pressure': 1.0, 'gas_temperature': 300.0, 'gas_molecular_mass': 28.97,
+# 1e-3 Pa: gas heating Gamma_gas n_th ~ 1e6 quanta/s (paraxial estimate; still above the recoil), and the rotating-wave
+# optimal feedback damping stays below the trap frequencies (at 1 Pa it would exceed Omega_z several times: overdamped,
+# outside the closed forms the optimum comes from)
+_MODEL_BEAD = {'bead_density': _DENSITY, 'gas_pressure': 1e-3, 'gas_temperature': 300.0, 'gas_molecular_mass': 28.97,
                'detection_direction': 'backward', 'detection_na': 0.9, 'feedback_damping': [1e3, 1e4]}
 # classical columns vs the same feature with exact Mie coefficients: the 1 nm radial discretisation (as the optical
 # trap's own model self-test); closed forms on the table's own numbers (stiffness, mass, gas, x_zpf) and the quantum
@@ -61,13 +66,15 @@ _MODEL_TOLERANCES = {'mie': 1e-2, 'closed_form': 1e-12, 'trap_table': 1e-12, 'qu
 
 def _dipole_pattern():
     """(scatterer, InformationPattern) of the 2 nm silica sphere at the origin in an x-polarised unit plane wave along
-    +z (exact Mie coefficients): the plane wave moves with the bead as exp(i k z), so dp_z = i k p, dp_x = dp_y = 0."""
+    +z (exact Mie coefficients; tilted by _DIPOLE_TILT in the x-z plane, theta^ = x^ there): the plane wave moves with
+    the bead as exp(i k k^ . r), so dp_i = i k k^_i p."""
     from .optical_trap import information_pattern, plane_wave_coefficients
     scatterer = _exact_scatterer(_DIPOLE_RADIUS, _N_SILICA, 1.0, _WAVELENGTH, _DIPOLE_ORDERS, 2.0 * _DIPOLE_RADIUS)
-    p, q = plane_wave_coefficients(scatterer.max_order, 0.0, 0.0, 1.0, 0.0)
+    p, q = plane_wave_coefficients(scatterer.max_order, _DIPOLE_TILT, 0.0, 1.0, 0.0)
     k = 2.0 * math.pi / _WAVELENGTH
-    dp, dq = np.zeros((3,) + p.shape, dtype=np.complex128), np.zeros((3,) + q.shape, dtype=np.complex128)
-    dp[2], dq[2] = 1j * k * p, 1j * k * q
+    direction = np.array([math.sin(_DIPOLE_TILT), 0.0, math.cos(_DIPOLE_TILT)])
+    dp = 1j * k * direction[:, None, None] * p[None]
+    dq = 1j * k * direction[:, None, None] * q[None]
     return scatterer, information_pattern(scatterer, _WAVELENGTH, (0.0, 0.0, 0.0), p, q, dp, dq)
 
 
@@ -233,7 +240,8 @@ LEVITATED_SELFTEST_CASES = (
         description=(
             'CPU check of the levitated-bead functions of physics/em/optical_trap (no model run): a '
             f'{_DIPOLE_RADIUS * 1e9:g} nm silica sphere (n {_N_SILICA:g}) in vacuum at {_WAVELENGTH * 1e6:g} um, '
-            'exact Mie coefficients, in an x-polarised plane wave along +z. scattered_power: the photon rate x hbar '
+            f'exact Mie coefficients, in an x-polarised plane wave along +z (tilted {_DIPOLE_TILT:g} rad: the '
+            'expansion refuses the pole). scattered_power: the photon rate x hbar '
             "omega vs C_sca |E0|^2 / (2 eta0) "
             f"({_DIPOLE_TOLERANCES['scattered_power']:g}). recoil: x_zpf^2 int |d beta|^2 vs "
             'quantum.dipole_recoil_heating, the dipole closed form N hbar k^2 (1/5, 2/5, 7/5) / (2 m Omega) '
@@ -258,7 +266,8 @@ LEVITATED_SELFTEST_CASES = (
             'Model run of em_fdfd_sphere (cpu, frequency_domain at 1.064 um): a silica bead of radius '
             f'{_MODEL_RADIUS * 1e9:g} nm in vacuum ({_MODEL_CELL * 1e9:g} nm radial cells to '
             f'{_MODEL_OUTER * 1e6:g} um), orders 1..{_MODEL_ORDERS}, a plane_wave, an optical_trap of an NA 0.9 '
-            'vacuum objective (0.2 W, focus 2 um) and a levitated_bead (1 Pa air, backward detection NA 0.9, two '
+            f"vacuum objective (0.2 W, focus 2 um) and a levitated_bead ({_MODEL_BEAD['gas_pressure']:g} Pa air, "
+            'backward detection NA 0.9, two '
             'feedback dampings). mie: trap frequency, stiffness, recoil heating, detection efficiency and scattered '
             'power vs optical_trap.levitated_bead with exact Mie coefficients '
             f"({_MODEL_TOLERANCES['mie']:g}: the radial discretisation). closed_form: trap frequency = sqrt(k / m), "
