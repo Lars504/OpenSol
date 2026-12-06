@@ -25,8 +25,22 @@
    OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null, OS.canvasFigureBox(container) -> the
    Figure box shown there too (the Results Field tab's, as the Qt Field tab embeds the canvas PlotPanel; after
    OSPlot.load(); one export file for every box).
+   Animation player hooks (animation.js plays and records; the frames are the server's, animation_api.py):
+   OS.canvasAnimationFrame(frame) -> Promise<bool>: frame {key, index} shows that frame of the prepared animation in
+   the field view (GET /api/animation/frame_image: the field_image reply, so look, title and colour bar follow),
+   null the shown field again; true once THAT frame is drawn, false when a later call superseded it, the frame was
+   refused or stale, or the canvas has no field view; OS.canvasPrefetchFrames(key, indices) reads those frames ahead
+   (one at a time, at most FRAME_PREFETCH_MAX kept; a pan / zoom / resize / colour change drops them);
+   OS.canvasRecording(flag): while set, draw() leaves out the overlays and the hover highlight (a clean movie);
+   OS.canvasElement() -> the <canvas> (it holds the whole figure: title, colour bar, axes / scale bar);
+   OS.canvasAnimationSlot() -> the player's <div data-role="animation-bar"> under the scene bar (shown in the field
+   view only); OS.canvasFieldName() -> 'physics.component' of the drawn field ('' without one).
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
-   position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool};
+   position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool},
+   'canvas_mounted' {} (the model panel's elements exist: the animation slot), 'canvas_animation_ended' {reason:
+   'scene_field' | 'document' | 'mode' | 'field' | 'stale' | 'unavailable' | 'error', message} (the field view left
+   the animation by itself: a new shown field, New / Open, another view, a refused frame; never after the player's own
+   canvasAnimationFrame(null));
    received: 'profile_line_set' {p0, p1} | {p0: null, p1: null} (start the profile tool), 'results_meshes' (redraw
    the field view's Show mesh), 'scene_sweep' (a running sweep's value), 'highlight'. */
 (function () {
@@ -58,6 +72,7 @@
   const TEXT_BOX_DARK = 'rgba(20,22,28,0.6)';
   const TEXT_PAD = 3;               // label text to its box edge [px]
   const TEXT_LINE_PX = 15;          // label line height (12 px font)
+  const FRAME_PREFETCH_MAX = 6;     // animation frame replies read ahead (each an image of the view's backing pixels)
 
   let el = null, area = null, wrap = null, canvas = null, ctx = null, ui = {};
   let scene = null;                 // decoded /api/scene payload
@@ -104,6 +119,15 @@
   let profileEmitted = 0;
   let rec = null;                   // Export plot: draw() records its items here while set
   let generation = null;            // the server's document generation of the shown scene (a new one: documentReplaced)
+  // the animation player (animation.js through OS.canvasAnimationFrame): the field view reads frame {key, index} of
+  // the server's prepared animation instead of the shown field; each call is a new request object, so its waiter
+  // knows whether the reply drawn is its own
+  let frameRequest = { frame: null };   // the latest call: frame {key, index} | null (the shown field)
+  let frameWaiter = null;           // {request, resolve}: that call's Promise, settled once its frame is drawn
+  const frameCache = new Map();     // `${key}|${index}` -> Promise [reply, indices, lut] read at frameCacheView
+  let frameCacheView = '';          // the view window + colour query of the cached frame replies
+  const framePrefetch = { key: null, indices: [], reading: false };   // OS.canvasPrefetchFrames' wanted frames
+  let recording = false;            // OS.canvasRecording: no overlays / hover highlight (a movie is being recorded)
 
   // ---------------------------------------------------------------- data
   // an array id the server's ArrayStore evicted before it was read (404): readReply asks for the reply again (new
@@ -188,7 +212,7 @@
       if (applyNodeView()) return;   // switched view: that load draws
       if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
-      else if (data.mode !== 'field' || data.field_key == null) dropField();
+      else if (data.mode !== 'field' || data.field_key == null) dropField(data.mode !== 'field' ? 'mode' : 'field');
       if (hoverRequest) loadHover();
       await loadSelection();
     } catch (error) {
@@ -205,7 +229,7 @@
   function documentReplaced() {
     // gui.canvas._on_document_replaced (+ preview_3d's): drop the old model's field, fit, shape in progress, view
     // choices and node view; the profile tool ends; the field view returns to the geometry view
-    dropField(); fitted = null; selection = null; hover = null;
+    dropField('document'); fitted = null; selection = null; hover = null;
     cancelDrawing();
     if (tool === 'profile') setTool('select');
     profile = null;
@@ -259,8 +283,10 @@
     });
   }
 
-  function dropField() {
-    // the shown field goes (another view, a new model): an image reply in flight is not shown
+  function dropField(reason = 'field') {
+    // the shown field goes (another view, a new model): an image reply in flight is not shown; an animation ends
+    endAnimation(reason);
+    settleFrame(false);
     ++fieldToken; fieldAgain = false;
     clearTimeout(imageTimer);
     field = null;
@@ -278,19 +304,26 @@
   }
 
   async function fetchField() {
-    const token = fieldToken;
+    const token = fieldToken, request = frameRequest, frame = request.frame;
     if (!view) return;   // the fit (applyFit) asks again
-    const query = new URLSearchParams({ ...viewWindow(), ...colorQuery() });
+    const viewKey = new URLSearchParams({ ...viewWindow(), ...colorQuery() }).toString();
     try {
-      // the server's latest frame: a live frame evicted meanwhile is read again as the newer one
-      const [data, indices, lut] = await readReply(async () => {
-        const reply = await OS.api('/api/scene/field_image?' + query);
-        if (token !== fieldToken || !reply.available) return [reply, null, null];
-        const sameLut = field && field.data.colormap === reply.colormap;   // a colormap's table never changes
-        return [reply, reply.image ? await fetchArray(reply.image) : null,
-                sameLut ? field.lut : await fetchArray(reply.lut)];
-      });
+      // the server's latest frame: a live frame evicted meanwhile is read again as the newer one; an animation frame:
+      // its prefetched reply (dropped once drawn: a frame is asked again only after the player moved on)
+      let reply;
+      if (frame) {
+        const id = `${frame.key}|${frame.index}`, entry = frameReply(frame, viewKey);
+        try { reply = await entry; } finally { if (frameCache.get(id) === entry) frameCache.delete(id); }
+      } else {
+        reply = await readImage('/api/scene/field_image?' + viewKey, token);
+      }
+      const [data, indices, lut] = reply;
       if (token !== fieldToken) return;
+      if (frame && !data.available) {   // stale (another animation, a newer shown field) or refused: the shown field
+        endAnimation(data.stale ? 'stale' : 'unavailable', data.message);
+        loadField();
+        return;
+      }
       if (!data.available) { dropField(); draw(); return; }
       const look = [data.key, data.colormap, data.low, data.high, data.log].join('|');
       const kept = field && field.look === look ? field.images.slice(-1) : [];
@@ -306,10 +339,110 @@
       // gui.canvas.show_field: the profile line reads the new field (or the tool's first line is placed)
       if (newKey && tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
       draw();
+      if (frameWaiter && frameWaiter.request === request) settleFrame(true);
     } catch (error) {
       if (error instanceof ArrayEvicted && fieldAgain) return;   // a newer frame's load follows (replay, live run)
-      if (token === fieldToken) OS.showError(`Model view field: ${error.message || error}`);
+      if (token !== fieldToken) return;
+      OS.showError(`Model view field: ${error.message || error}`);
+      if (frame) { endAnimation('error', ''); loadField(); }
+      else if (frameWaiter && frameWaiter.request === request) settleFrame(false);
     }
+  }
+
+  function readImage(url, token) {
+    // [reply, indices, lut] of a view image reply (the shown field's or an animation frame's) with its arrays; an
+    // evicted array id reads the reply again (readReply). token: a dropped field's reply skips its arrays (null: a
+    // prefetch, read whole)
+    return readReply(async () => {
+      const reply = await OS.api(url);
+      if ((token !== null && token !== fieldToken) || !reply.available) return [reply, null, null];
+      const sameLut = field && field.data.colormap === reply.colormap;   // a colormap's table never changes
+      return [reply, reply.image ? await fetchArray(reply.image) : null,
+              sameLut ? field.lut : await fetchArray(reply.lut)];
+    });
+  }
+
+  // ---------------------------------------------------------------- animation frames (animation.js' player)
+  // The player steps frames through OS.canvasAnimationFrame and waits for each to be drawn (a slow frame slows the
+  // playback, never skips: a movie records every frame); the frames are view images as the shown field's, so pan /
+  // zoom / resize / colours re-read the shown frame through the usual loadField path
+  function frameReply(frame, viewKey) {
+    // Promise [reply, indices, lut] of an animation frame at this view window and colours: the prefetched one, else
+    // read now (kept until drawn, so a prefetch of the same frame waits for this read)
+    if (frameCacheView !== viewKey) { frameCache.clear(); frameCacheView = viewKey; }
+    const id = `${frame.key}|${frame.index}`;
+    let entry = frameCache.get(id);
+    if (!entry) {
+      entry = readImage(`/api/animation/frame_image?key=${encodeURIComponent(frame.key)}&index=${frame.index}&${viewKey}`, null);
+      entry.catch(() => {});   // a prefetched frame's failure is reported when it is shown
+      frameCache.set(id, entry);
+    }
+    return entry;
+  }
+
+  // an animation key as POST /api/animation answers it (animation_api: an integer; a string is taken too)
+  function isAnimationKey(key) { return (typeof key === 'string' && key !== '') || Number.isInteger(key); }
+
+  function settleFrame(drawn) {
+    if (!frameWaiter) return;
+    const waiter = frameWaiter;
+    frameWaiter = null;
+    waiter.resolve(drawn);
+  }
+
+  function endAnimation(reason, message) {
+    // the field view leaves the animation by itself (a new shown field, New / Open, another view, a stale or refused
+    // frame): the player resets on 'canvas_animation_ended'; the caller reads the shown field when it stays
+    if (!frameRequest.frame) return;
+    frameRequest = { frame: null };
+    ++fieldToken;   // a frame reply in flight is not drawn
+    frameCache.clear();
+    framePrefetch.key = null; framePrefetch.indices = [];
+    settleFrame(false);
+    OS.emit('canvas_animation_ended', { reason, message: message || '' });
+  }
+
+  function showAnimationFrame(frame) {
+    // OS.canvasAnimationFrame: the field view shows frame {key, index} (null: the shown field); Promise of true once
+    // that frame is drawn, false when superseded (a later call), refused / stale, or without a field view
+    if (frame !== null && !(frame && isAnimationKey(frame.key) && Number.isInteger(frame.index) && frame.index >= 0)) {
+      throw new TypeError(`OS.canvasAnimationFrame: frame must be null or {key, index}, got ${JSON.stringify(frame)}`);
+    }
+    settleFrame(false);   // the previous call's frame is superseded
+    if (frame === null && !frameRequest.frame) return Promise.resolve(true);   // the view shows the shown field
+    if (frame !== null && (!el || choices.mode !== 'field')) return Promise.resolve(false);   // no field view
+    const request = frameRequest = { frame: frame && { key: frame.key, index: frame.index } };
+    const promise = new Promise((resolve) => { frameWaiter = { request, resolve }; });
+    if (frame === null) { ++fieldToken; frameCache.clear(); framePrefetch.indices = []; }   // no late frame over it
+    loadField();
+    return promise;
+  }
+
+  function prefetchFrames(key, indices) {
+    // OS.canvasPrefetchFrames: read these frames ahead, in order, one at a time (a burst of reads would make the
+    // server's ArrayStore evict ids before they are fetched); cached frames neither wanted nor asked for go
+    if (!isAnimationKey(key) || !Array.isArray(indices)
+        || !indices.every((index) => Number.isInteger(index) && index >= 0)) {
+      throw new TypeError(`OS.canvasPrefetchFrames: expected (key, [index, ...]), got ${JSON.stringify([key, indices])}`);
+    }
+    framePrefetch.key = key;
+    framePrefetch.indices = indices.slice(0, FRAME_PREFETCH_MAX);
+    const keep = new Set(framePrefetch.indices.map((index) => `${key}|${index}`));
+    const asked = frameRequest.frame;
+    if (asked) keep.add(`${asked.key}|${asked.index}`);
+    for (const id of [...frameCache.keys()]) if (!keep.has(id)) frameCache.delete(id);
+    prefetchNext();
+  }
+
+  function prefetchNext() {
+    if (framePrefetch.reading || !view || !el || choices.mode !== 'field' || framePrefetch.key === null) return;
+    const viewKey = new URLSearchParams({ ...viewWindow(), ...colorQuery() }).toString();
+    if (frameCacheView !== viewKey) { frameCache.clear(); frameCacheView = viewKey; }
+    const key = framePrefetch.key;
+    const index = framePrefetch.indices.find((at) => !frameCache.has(`${key}|${at}`));
+    if (index === undefined) return;
+    framePrefetch.reading = true;
+    frameReply({ key, index }, viewKey).catch(() => {}).finally(() => { framePrefetch.reading = false; prefetchNext(); });
   }
 
   function scheduleImage() {
@@ -879,7 +1012,7 @@
     const ticks = drawnTicks = axesShown() ? axisTicks() : null;
     if (ticks && figure.style.grid) drawGrid(colors.fg, ticks);
     if (scene.valid) drawModel(ink2);
-    if (scene.valid && !rec) drawOverlays();
+    if (scene.valid && !rec && !recording) drawOverlays();   // a movie (recording) is clean as an export
     ctx.restore();
     if (fieldShown()) drawColorbar(colors.fg);
     if (ticks) drawAxes(colors.fg, ticks); else drawScaleBar();
@@ -903,7 +1036,7 @@
     }
     drawCutLine();
     drawSelection();
-    drawHover();
+    if (!recording) drawHover();   // a tree / settings hover is no part of a movie
   }
 
   function drawMesh(dark) {
@@ -1477,6 +1610,7 @@
   function syncControls() {
     for (const button of ui.modes) button.setAttribute('aria-pressed', String(button.dataset.mode === choices.mode));
     ui.fieldStyle.hidden = choices.mode !== 'field';
+    ui.animationSlot.hidden = choices.mode !== 'field';   // the player (animation.js) animates the field view only
     // gui.canvas._update_browser_button: the field view with a field
     ui.browser.hidden = !(scene && scene.mode === 'field' && scene.field_name);
     syncViewRow();
@@ -2174,6 +2308,7 @@
         <button type="button" data-act="browser" hidden>View in browser</button>
         <span class="num" data-role="readout" style="color:var(--ink-2);margin-left:auto;white-space:nowrap"></span>
       </div>
+      <div data-role="animation-bar" hidden></div>
       <div data-role="view-row" hidden style="display:flex;gap:6px;align-items:center;padding:2px 4px">
         <select data-act="view"></select>
         <span data-role="layer-box">Layer <select data-act="layer"></select></span>
@@ -2226,7 +2361,7 @@
            stretchBox: q('[data-role="stretch-box"]'),
            stretch: q('[data-act="stretch"]'),
            qualityBox: q('[data-role="quality-box"]'), quality: q('[data-act="quality"]'),
-           qualityLegend: q('[data-role="quality-legend"]') };
+           qualityLegend: q('[data-role="quality-legend"]'), animationSlot: q('[data-role="animation-bar"]') };
     mountQualityLegend(q);
     for (const [mode, label] of MODES) {
       const button = document.createElement('button');
@@ -2317,6 +2452,7 @@
     applyTexts();
     syncControls();
     loadScene();   // the first state may have arrived before the mount
+    OS.emit('canvas_mounted', {});   // the animation player fills its slot
   }
 
   function update(state) {
@@ -2482,6 +2618,7 @@
     // A live run's frames: the last frame stays drawn until the new one lands, and a scene load in flight is not
     // cancelled (frames faster than a load showed none and lagged the Results panel); it reloads once it ends
     OS.on('scene_field', () => {
+      endAnimation('scene_field');   // the shown field changed: the prepared animation was the old one's
       if (!el) return;
       if (choices.mode !== 'field') { choices.mode = 'field'; loadScene(); return; }
       if (sceneLoading) reloadAgain = true; else loadScene();
@@ -2493,7 +2630,10 @@
     });
     // the Results panel's colours of the shown field (gui.canvas set_colormap / set_symmetric): the image again and
     // the scene (outlines turn light over a dark colormap)
-    OS.on('scene_field_style', () => { if (el && choices.mode === 'field' && field) { loadField(); scheduleReload(); } });
+    OS.on('scene_field_style', () => {
+      frameCache.clear();   // prefetched animation frames carry the old colours
+      if (el && choices.mode === 'field' && field) { loadField(); scheduleReload(); }
+    });
     OS.on('issues', () => { if (el) scheduleReload(); });   // element counts / budgets move the estimates
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
@@ -2525,6 +2665,13 @@
         if (el) loadScene();
       },
       canvasProfileLine: () => (profile ? { p0: profile.p0.slice(), p1: profile.p1.slice() } : null),
+      // the animation player's hooks (animation.js; header)
+      canvasAnimationFrame: showAnimationFrame,
+      canvasPrefetchFrames: prefetchFrames,
+      canvasRecording: (flag) => { recording = !!flag; draw(); },
+      canvasElement: () => canvas,
+      canvasAnimationSlot: () => (ui.animationSlot || null),
+      canvasFieldName: () => (field && field.data.field) || '',
     });
     loadTools();
     // the Results panel's shown field (results.js dispatches it): the canvas field view shows the same one

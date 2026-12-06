@@ -42,6 +42,8 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   is written (never a `<script src>`); a page keeps its own orbit frame, camera fit and Record button glue. Its top
   level declares only functions and constants that read nothing of the page, and it never holds a closing script tag
   or a data marker (render_page refuses both). A new page file joins pyproject's package-data, as page_common.js.
+  The web GUI serves page_common.js too, wrapped in a function as /static/video.js (web.animation_api: its MP4
+  recorder for canvas movies; `recordVideo` awaits `step`, which may return a Promise): its top-level rule holds there.
   CSS (theme variables, `.empty[hidden]`) is still per page: change both.
 - Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'

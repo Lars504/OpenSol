@@ -3,8 +3,8 @@
    /api/command) and redraws from GET /api/state whenever an /events message says the document changed.
    Self-contained: no external scripts, fonts or CDNs.
 
-   PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, mesh.js, results.js,
-   flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
+   PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, video.js (served:
+   viz/page_common.js's recorder), animation.js, mesh.js, field_tools.js, results.js, iterations.js, flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
    DOMContentLoaded.
    Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
