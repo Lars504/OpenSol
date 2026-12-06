@@ -197,6 +197,9 @@ CONTRACTS = (
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
              'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
              skip=SELFTEST_MODULES),
+    Contract('quantum_module_level', 'open_sol.quantum imports only core.constants and itself at module level (numpy '
+             'there, scipy inside functions): the package imports light', importers=tree('quantum'), scope='module',
+             only=('core.constants',) + tree('quantum')),
     Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
              'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
              skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),

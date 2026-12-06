@@ -50,6 +50,8 @@ open_sol/
 ├── fem/             # triangle / tetrahedron / line meshes, mesher, gmsh I/O, elements, dofs, assembly, sampling,
 │                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
+├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
+│                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 └── gui/             # PySide6 + pyqtgraph application
@@ -557,6 +559,8 @@ first bring the background physics (those without the study's hook) to a station
   Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
   estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
+- `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
+  series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

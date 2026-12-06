@@ -3,18 +3,22 @@ homodyne current (closed loop by state augmentation), the conditional-state occu
 record achieves), and the rotating-wave closed forms used as references."""
 # Cold damping: the force on P is -Gamma_fb x (velocity estimate), P = (dX/dt) / Omega_m. The current y = h X + noise
 # (h = transduction at Omega_m: the response of y over that of X to a test force on P, real up to the readout phase)
-# passes a low-pass z' = omega_f (y - z) whose derivative z' drives the force -k z', k = Gamma_fb (1 + e^2) / (Omega_m h),
-# e = Omega_m / omega_f: K(W) = (1 + e^2) (-i W / Omega_m) omega_f / (omega_f - i W) per unit X, = -i + e at W = Omega_m,
-# so the damping at Omega_m is Gamma_fb exactly and the spring shift Gamma_fb e / 2. State space: A_f = -omega_f, b_f =
-# omega_f, c_f = k omega_f, d_f = -k omega_f, actuator = the mode's P unit vector. The realised damping is read from the
-# closed-loop eigenvalue. Relative deviations from the rotating-wave closed form: ~Gamma omega_f / Omega_m^2 (broadband
-# imprecision noise passed by the derivative), ~e^2 (filter), ~Gamma / Omega_m (counter-rotating terms).
+# passes a low-pass z' = omega_f (y - z) whose derivative z' drives the force -k z', k = Gamma_fb (1 + e^2) /
+# (Omega_m h), e = Omega_m / omega_f: K(W) = (1 + e^2) (-i W / Omega_m) omega_f / (omega_f - i W) per unit X, = -i + e
+# at W = Omega_m, so the damping at Omega_m is Gamma_fb exactly and the spring shift Gamma_fb e / 2 (a readout phase
+# phi of h turns the damping into Gamma_fb (cos phi - e sin phi)). State space with the filter state scaled to O(1)
+# variance (s = z / sqrt(omega_f): the Lyapunov solve stays accurate): A_f = -omega_f, b_f = sqrt(omega_f), c_f = k
+# omega_f sqrt(omega_f), d_f = -k omega_f (force -k z' = -k omega_f (y - z)), actuator = the mode's P unit vector. The
+# realised damping is read from the closed-loop eigenvalue. Relative deviations from the rotating-wave closed form:
+# ~Gamma omega_f / Omega_m^2 (broadband imprecision noise passed by the derivative), ~e^2 (filter), ~Gamma / Omega_m
+# (counter-rotating terms).
 # Rotating-wave closed forms (mechanical damping Gamma_m, bath n_th, backaction heating Gamma_ba [quanta/s] of an
 # efficiency-eta quantum-limited position measurement: imprecision S_X = 1 / (8 eta Gamma_ba) two-sided, quadrature
 # units): cold damping n = (Gamma_m n_th + Gamma_ba + Gamma_fb^2 / (16 eta Gamma_ba) - Gamma_fb / 2) / (Gamma_m +
-# Gamma_fb), smallest at Gamma_fb = -Gamma_m + sqrt(Gamma_m^2 + (Gamma_m n_th + Gamma_ba + Gamma_m / 2) 16 eta Gamma_ba),
-# -> (1 / sqrt(eta) - 1) / 2 for Gamma_m n_th << Gamma_ba. Conditional state (Riccati averaged over a period, V = v I):
-# 4 eta Gamma_ba v^2 + Gamma_m v - (Gamma_m (n_th + 1/2) + Gamma_ba) = 0, n = v - 1/2 -> (1 / sqrt(eta) - 1) / 2 again.
+# Gamma_fb), smallest at Gamma_fb = -Gamma_m + sqrt(Gamma_m^2 + (Gamma_m n_th + Gamma_ba + Gamma_m / 2) 16 eta
+# Gamma_ba), -> (1 / sqrt(eta) - 1) / 2 for Gamma_m n_th << Gamma_ba. Conditional state (Riccati averaged over a
+# period, V = v I): 4 eta Gamma_ba v^2 + Gamma_m v - (Gamma_m (n_th + 1/2) + Gamma_ba) = 0, n = v - 1/2 -> (1 /
+# sqrt(eta) - 1) / 2 again.
 import math
 
 import numpy as np
@@ -53,7 +57,8 @@ def transduction(model, mode, measurement, oscillator_frequency):
     x_row[x_slot] = 1.0
     force = np.zeros(model.dimension)
     force[p_slot] = 1.0
-    frequency = positive('oscillator_frequency', oscillator_frequency) * (1.0 + _TRANSDUCTION_OFFSET) / (2.0 * math.pi)
+    omega = positive('oscillator_frequency', oscillator_frequency)
+    frequency = omega * (1.0 + _TRANSDUCTION_OFFSET) / (2.0 * math.pi)
     path = model.resolvent(frequency, np.vstack([current, x_row]), force)
     return complex(path[0, 0, 0] / path[0, 1, 0])
 
@@ -69,7 +74,8 @@ def cold_damping_filter(feedback_damping, oscillator_frequency, transduction_val
         raise ValueError(f'transduction must be finite and non-zero, got {transduction_value!r}')
     ratio = omega / bandwidth
     gain = feedback_damping * (1.0 + ratio * ratio) / (omega * transduction_value)
-    return np.array([[-bandwidth]]), np.array([bandwidth]), np.array([gain * bandwidth]), -gain * bandwidth
+    root = math.sqrt(bandwidth)
+    return np.array([[-bandwidth]]), np.array([root]), np.array([gain * bandwidth * root]), -gain * bandwidth
 
 
 def cold_damping(model, mode, channel, feedback_damping, angle=0.0, efficiency=1.0, filter_bandwidth=None,

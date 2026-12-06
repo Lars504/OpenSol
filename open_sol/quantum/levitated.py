@@ -178,9 +178,9 @@ class LevitatedAxis:
 
     def results(self, filter_bandwidth=None):
         """{'frequency' [Hz], 'thermal_occupation', 'equilibrium_occupation' (closed form, exact for this model; inf
-        without gas damping),
-        'conditional_occupation' and its '_rwa', 'optimal_feedback_damping' [1/s], 'feedback_occupation' at it and its
-        '_rwa', 'minimum_occupation' (1 / sqrt(eta) - 1) / 2, 'measurement_rate' eta Gamma_rec [1/s]}."""
+        without gas damping), 'conditional_occupation' and its '_rwa', 'optimal_feedback_damping' [1/s],
+        'feedback_occupation' at it and its '_rwa', 'minimum_occupation' (1 / sqrt(eta) - 1) / 2, 'measurement_rate'
+        eta Gamma_rec [1/s]}."""
         optimum = self.optimal_feedback_damping()
         return {
             'frequency': self.omega / (2.0 * math.pi),

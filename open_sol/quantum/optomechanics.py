@@ -436,8 +436,8 @@ class OptomechanicalSystem:
 
     def results(self):
         """{'n_cav', 'n_cav_roots', 'linewidth' (kappa / 2 pi), 'detuning_effective', 'detuning_bare', 'static_shift'
-        (s n / 2 pi, red), 'laser_frequency' [Hz], 'escape_efficiency' {port}, 'carrier_phase' {port}, 'optical_occupation',
-        'modes': {name: mode_results}}."""
+        (s n / 2 pi, red), 'laser_frequency' [Hz], 'escape_efficiency' {port}, 'carrier_phase' {port},
+        'optical_occupation', 'modes': {name: mode_results}}."""
         return {
             'n_cav': self.n_cav,
             'n_cav_roots': list(self.n_cav_roots),
