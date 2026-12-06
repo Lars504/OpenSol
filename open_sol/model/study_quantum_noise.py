@@ -105,28 +105,29 @@ def _hz(value):
     return float(value) / (2.0 * math.pi)
 
 
-def _drive_optical_mode(run, record):
-    """quantum_seam.OpticalModeData of the driven resonance from the solver's loss budget (rad/s) and the overrides:
-    kappa_ex = external_linewidth or the solved rate of the drive port; kappa = the solved total with the drive port
-    taken at kappa_ex, or the linewidth override; the other solved ports stay open channels. ValueError without a
-    drive-port rate."""
+def _drive_optical_mode(run, record, number=None, linewidth='linewidth', external_linewidth='external_linewidth'):
+    """quantum_seam.OpticalModeData of the driven resonance (number None: the record's optical_mode; a parametric
+    source passes its idler with the idler_* value names) from the solver's loss budget (rad/s) and the overrides:
+    kappa_ex = record.values[external_linewidth] or the solved rate of the port; kappa = the solved total with the port
+    taken at kappa_ex, or the record.values[linewidth] override; the other solved ports stay open channels. ValueError
+    without a port rate."""
     from .quantum_seam import OpticalModeData
     values = record.values
-    number = int(values[OPTICAL_MODE_PARAM])
+    number = int(values[OPTICAL_MODE_PARAM] if number is None else number)
     budget = run.solver(record.physics).loss_budget(number)
     port = values.get(DRIVE_PORT_PARAM) or DRIVE_EXTERNAL_PORT
     ports = {str(name): float(rate) for name, rate in budget['kappa_ports'].items()}
-    if values['external_linewidth'] > 0.0:
-        kappa_external, external_source = hz_to_rad(values['external_linewidth']), 'override'
+    if values[external_linewidth] > 0.0:
+        kappa_external, external_source = hz_to_rad(values[external_linewidth]), 'override'
     elif ports.get(port, 0.0) > 0.0:
         kappa_external, external_source = ports[port], 'port'
     else:
-        raise ValueError(f"{CAVITY_DRIVE_FEATURE} '{record.feature}': the drive port '{port}' of resonance {number} of "
+        raise ValueError(f"{record.kind} '{record.feature}': the port '{port}' of resonance {number} of "
                          f"'{record.physics}' has no solved decay rate (ports: {', '.join(ports) or 'none'}): set "
-                         'external_linewidth')
+                         f'{external_linewidth}')
     kappa, kappa_source = float(budget['kappa']) - ports.get(port, 0.0) + kappa_external, 'solve'
-    if values['linewidth'] > 0.0:
-        kappa, kappa_source = hz_to_rad(values['linewidth']), 'override'
+    if values[linewidth] > 0.0:
+        kappa, kappa_source = hz_to_rad(values[linewidth]), 'override'
     return OpticalModeData(record.physics, number, float(np.real(budget['omega'])), kappa, kappa_external,
                            float(budget['kappa_absorption']), float(budget['kappa_radiation']),
                            tuple((name, rate) for name, rate in ports.items() if name != port),

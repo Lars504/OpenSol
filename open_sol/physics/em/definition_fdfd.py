@@ -62,7 +62,7 @@ from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
 from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling_feature, request_partner_mode_fields,
                                     squeezing_transfer_feature, stored_photons_feature, stores_mode_fields)
-from .definition_quantum_em import cavity_drive_feature, quantum_readout_feature
+from .definition_quantum_em import cavity_drive_feature, parametric_source_feature, quantum_readout_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
                                fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
@@ -954,6 +954,7 @@ def _fdfd_physics_type(polarization):
         squeezing_transfer_feature(),
         cavity_drive_feature('fdfd'),
         quantum_readout_feature('fdfd'),
+        parametric_source_feature(),
     )
     state_fields = tuple(_Q_ABS_INFO if name == 'q_abs' else renderer_class.field_infos[name]
                          for name in state_field_names)

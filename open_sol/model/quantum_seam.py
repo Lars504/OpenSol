@@ -25,6 +25,28 @@ linearisation (naming the detuning and the largest growth rate) or a source abov
 # quadrature) and turned into the intracavity frame by its carrier phase arg(i Delta_eff - kappa / 2); a readout angle
 # is measured from the amplitude quadrature of the OUTPUT carrier of its port (carrier_phases; a port with no carrier
 # keeps the intracavity frame).
+# Unit table of the squeezed-light sources (parametric_squeezing / kerr_squeezing; open_sol.quantum.parametric takes Hz):
+#   quantity                      record (in)        open_sol.quantum call             seam result (out)
+#   signal / idler kappa, ports   rad/s              DecayChannel(linewidth = / 2 pi)  escape_efficiency 1
+#   signal detuning Delta_s       rad/s              *_oscillator(detuning = / 2 pi)   -
+#   chi2 gain eps (deg.), g|a_p|  rad/s (here)       *_oscillator(gain = / 2 pi Hz)    pump_parameter 1
+#   Kerr shift K, Kerr detuning   rad/s (per photon) kerr_squeezer(/ 2 pi Hz)          photon_number 1
+#   pump power, thresholds        W                  -                                 threshold_power W
+#   analysis frequency f          Hz                 spectra (Hz, unchanged)           -
+#   noise                         -                  SNU (vacuum 1)                    SNU (and dB = 10 log10)
+#   angles                        rad                rad                               rad
+# Pump chain (chi2, PumpData; WP5a H = hbar g (a_p a_s^dag^2 + h.c.), |g| [rad/s] the coupling table's rate): the pump
+# laser omega_L = omega_p + Delta_p [rad/s] brings P / (hbar omega_L) photons/s to the pump port, so |alpha_p|^2 =
+# kappa_pe P / (hbar omega_L (kappa_p^2 / 4 + Delta_p^2)) [photons] (W / (J s) x s^-1 / s^-2 = 1); the signal gain
+# rate is eps = 2 |g| |alpha_p| [rad/s] (degenerate; non-degenerate g |alpha_p|), the pump parameter sigma = eps /
+# (kappa_s / 2) (non-degenerate: 2 g |alpha_p| / sqrt(kappa_s kappa_i)) [1]. sigma = 1 at P_1 = hbar omega_L
+# (kappa_p^2 / 4 + Delta_p^2) kappa_s^2 / (16 g^2 kappa_pe) (non-degenerate kappa_s kappa_i / (4 g^2)), which at
+# Delta_p = 0 is the table's P_th = hbar omega_p kappa_p^2 kappa_s^2 / (64 g^2 kappa_pe): sigma = sqrt(P / P_1)
+# exactly (|alpha_p|^2 is linear in P), so P = P_1 gives sigma = 1. A detuned signal oscillates only at sigma_th =
+# sqrt(1 + (2 Delta_s / kappa_s)^2) (the source's threshold_pump_parameter): threshold_power = P_1 sigma_th^2.
+# Quadratures of a chi2 source: no carrier at the signal, so angles are in the gain frame (the coupling phase only
+# rotates it): angle 0 = the amplified quadrature, pi / 2 = the squeezed one at zero signal detuning. Kerr source: the
+# driven mode's carrier (alpha real), angles from the output carrier amplitude quadrature of the port as above.
 import math
 from dataclasses import dataclass
 
@@ -40,7 +62,8 @@ INPUT_STATES = ('coherent', 'squeezed', 'thermal')   # drive_input_covariance
 EXTERNAL_PORT = 'external'                     # OpticalModeData.port default (= definition_quantum.DRIVE_EXTERNAL_PORT)
 INTERNAL_CHANNEL = '(internal loss)'           # the undetected rest kappa - sum(ports): absorption and radiation
 FEEDBACK_SCAN_POINTS = 41                      # default feedback damping scan (log-spaced)
-_NOT_WIRED = 'quantum package call not wired yet (model.quantum_seam.{} is filled by work package {})'
+CHI2_SOURCE_PROCESSES = ('degenerate', 'nondegenerate')   # parametric_squeezing (= definition_quantum PARAMETRIC_*)
+SIGNAL_PREFIX, IDLER_PREFIX = 'signal', 'idler'           # channel names of a pair: '<prefix>:<channel>'
 _TWO_PI = 2.0 * math.pi
 _OPTICAL = 'optical'                           # = quantum.optomechanics.OPTICAL_MODE
 _BATHS = {'brownian': 'brownian', 'rotating_wave': 'lindblad'}   # MechanicalModeData -> quantum.MechanicalMode bath
@@ -186,6 +209,33 @@ class ReadoutData:
                  f'readout efficiency {self.efficiency!r} must lie in (0, 1]')
         _require(isinstance(self.reference_mode, (int, np.integer)) and self.reference_mode >= 1,
                  f'readout reference_mode {self.reference_mode!r} must be an int >= 1')
+
+
+@dataclass(frozen=True, eq=False)
+class PumpData:
+    """The pump of a chi2 source (header 'Pump chain'): its resonance omega [rad/s] (Re omega), kappa and
+    kappa_external [rad/s] (the port the pump enters), the chi2 coupling |g| [rad/s] of the coupling table, the pump
+    power [W] at its port and the detuning Delta_p = omega_laser - omega_p [rad/s]."""
+    omega: float
+    kappa: float
+    kappa_external: float
+    coupling_rate: float
+    power: float
+    detuning: float = 0.0
+
+    def __post_init__(self):
+        for name in ('omega', 'kappa', 'kappa_external', 'coupling_rate', 'power'):
+            value = getattr(self, name)
+            _require(_finite(value) and value > 0.0, f'pump {name} {value!r} must be finite > 0 (rad/s, W)')
+        _require(self.kappa_external <= self.kappa * (1.0 + _ROUNDOFF),
+                 f'pump kappa_external {self.kappa_external!r} rad/s exceeds kappa {self.kappa!r} rad/s')
+        _require(_finite(self.detuning) and self.omega + self.detuning > 0.0,
+                 f'pump detuning {self.detuning!r} rad/s must be finite with a positive laser frequency')
+
+    def photon_number(self) -> float:
+        """|alpha_p|^2 = kappa_pe P / (hbar omega_L (kappa_p^2 / 4 + Delta_p^2)), omega_L = omega_p + Delta_p."""
+        return (self.kappa_external * self.power
+                / (HBAR * (self.omega + self.detuning) * (0.25 * self.kappa ** 2 + self.detuning ** 2)))
 
 
 # ---- seam functions (bodies: WP4 cooling / readout_spectra / feedback / thermal_occupation / fdt_quantum_weight,
@@ -513,19 +563,179 @@ def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_b
     return result
 
 
-def parametric_squeezing(signal, pump, coupling_rate, pump_power, process, readout, frequencies, idler=None) -> dict:
-    """chi2 parametric squeezing below threshold: signal / idler / pump OpticalModeData, |g| coupling_rate [rad/s],
-    pump_power [W], process 'chi2_degenerate' | 'chi2_nondegenerate', ReadoutData, analysis frequencies f [Hz] ->
-    dict: 'squeezed_noise', 'antisqueezed_noise' (n_f,) [shot-noise units], 'threshold_power' [W],
-    'pump_parameter' (P / P_th), 'escape_efficiency'. ValueError at or above threshold (naming P / P_th)."""
-    raise NotImplementedError(_NOT_WIRED.format('parametric_squeezing', 'WP5b'))
+def _analysis_frequencies(frequencies, label) -> np.ndarray:
+    frequencies = np.asarray(frequencies, dtype=np.float64).reshape(-1)
+    _require(frequencies.size >= 1 and np.all(np.isfinite(frequencies)) and np.all(frequencies >= 0.0),
+             f'{label}: analysis frequencies must be a non-empty finite array >= 0 Hz, got {frequencies!r}')
+    return frequencies
 
 
-def kerr_squeezing(optical, kerr_shift, drive, readout, frequencies) -> dict:
-    """Kerr squeezing of the driven mode: kerr_shift [rad/s per photon, signed], DriveData, ReadoutData, analysis
-    frequencies f [Hz] -> dict as parametric_squeezing ('threshold_power' = the Kerr bistability onset [W]).
-    ValueError in the bistable range."""
-    raise NotImplementedError(_NOT_WIRED.format('kerr_squeezing', 'WP5b'))
+def _prefixed(prefix, channels) -> tuple:
+    """The DecayChannels renamed '<prefix>:<name>' (the signal and idler channels of a pair must differ)."""
+    return tuple(quantum.DecayChannel(f'{prefix}:{channel.name}', channel.linewidth, channel.kind)
+                 for channel in channels)
+
+
+def _noise_db(values, name, label) -> np.ndarray:
+    """10 log10 of a detected noise (n_f,) [SNU]; RuntimeError for a value that is not finite > 0 (no physical state
+    gives one)."""
+    values = np.asarray(values, dtype=np.float64)
+    if not (np.all(np.isfinite(values)) and np.all(values > 0.0)):
+        raise RuntimeError(f'{label}: {name} not finite > 0 (min {float(np.min(values))!r} shot-noise units)')
+    return np.atleast_1d(quantum.to_db(values)).astype(np.float64)
+
+
+def _source_spectra(source, port, frequencies, readout, phase, label) -> dict:
+    """Detected spectra of output `port` of a quantum.LightSource with readout.efficiency: 'squeezed_noise' /
+    'antisqueezed_noise' (min / max over the angle) and 'optimal_angle' [rad, (-pi/2, pi/2], the readout frame: the
+    model angle minus phase], 'output_noise' at readout.angle (+ phase into the model frame), their '_db', the
+    efficiencies and the conservation numbers (uncertainty_margin, commutator_residual, output_commutator_error)."""
+    efficiency = float(readout.efficiency)
+    extremes = source.optimal(port, frequencies, efficiency)
+    result = {'squeezed_noise': np.asarray(extremes['min'], dtype=np.float64),
+              'antisqueezed_noise': np.asarray(extremes['max'], dtype=np.float64),
+              'optimal_angle': _wrap_half_turn(np.asarray(extremes['min_angle'], dtype=np.float64) - phase),
+              'output_noise': np.asarray(source.spectrum(port, frequencies, float(readout.angle) + phase, efficiency),
+                                         dtype=np.float64)}
+    for name in ('squeezed', 'antisqueezed', 'output'):
+        result[f'{name}_db'] = _noise_db(result[f'{name}_noise'], f'{name} noise', label)
+    escape = float(source.escape_efficiency(port))
+    result.update(escape_efficiency=escape, total_efficiency=escape * efficiency, carrier_phase=float(phase),
+                  uncertainty_margin=_uncertainty_margin(source.covariance),
+                  commutator_residual=float(source.system.commutator_residual()),
+                  output_commutator_error=float(source.model.output_commutator_error(frequencies)),
+                  gain_rate=float(source.gain_rate), pump_parameter=float(source.pump_parameter))
+    return result
+
+
+def parametric_squeezing(signal, readout, frequencies, process, pump_parameter=None, pump=None, idler=None,
+                         signal_detuning=0.0) -> dict:
+    """chi2 squeezed light below threshold (header 'Pump chain'): process 'degenerate' (signal OpticalModeData) or
+    'nondegenerate' (signal and idler OpticalModeData, the same port name; channels named 'signal:<channel>' /
+    'idler:<channel>'), driven by exactly one of pump_parameter sigma (>= 0) and pump (PumpData), signal_detuning
+    Delta_s [rad/s] (frame: half the pump laser; non-degenerate: Delta_s = Delta_i), detected at readout.port ('' = the
+    signal port) with readout.efficiency, readout.angle in the gain frame, analysis frequencies f [Hz] -> dict:
+    (n_f,) float64 'squeezed_noise', 'antisqueezed_noise', 'output_noise' (at readout.angle) [SNU] with their '_db',
+    'optimal_angle' [rad]; non-degenerate also 'joint_squeezed_noise' / 'joint_antisqueezed_noise' ((X_s -+ X_i) /
+    sqrt 2 at gain-frame angle 0) with 'joint_squeezed_db' and 'duan_sum' (S(X_s - X_i) + S(P_s + P_i), < 2:
+    entangled), float 'log_negativity' (intracavity); floats 'pump_parameter', 'threshold_pump_parameter' (sigma_th),
+    'threshold_power' [W] (P_1 sigma_th^2; None with pump_parameter), 'pump_photon_number' (None likewise),
+    'gain_rate' [rad/s], 'escape_efficiency', 'total_efficiency', 'carrier_phase' (0), 'uncertainty_margin',
+    'commutator_residual', 'output_commutator_error'. ValueError at or above threshold (naming the pump power and the
+    threshold power, or the pump parameter and its threshold)."""
+    label = f'{process} parametric source'
+    _require(process in CHI2_SOURCE_PROCESSES, f"parametric source process {process!r}; valid: "
+                                               f"{', '.join(CHI2_SOURCE_PROCESSES)} (kerr: kerr_squeezing)")
+    _require((pump_parameter is None) != (pump is None), f'{label}: give exactly one of pump_parameter and pump')
+    _require(isinstance(readout, ReadoutData), f'{label}: readout must be ReadoutData, got {readout!r}')
+    _require(_finite(signal_detuning), f'{label}: signal detuning {signal_detuning!r} rad/s must be finite')
+    frequencies = _analysis_frequencies(frequencies, label)
+    channels = _channels(signal)
+    port = _readout_port(signal, channels, readout)
+    kappa_s = sum(channel.kappa for channel in channels)
+    pair = process == 'nondegenerate'
+    if pair:
+        idler_channels = _channels(idler)
+        _require(idler.port == signal.port, f"{label}: the idler port '{idler.port}' differs from the signal port "
+                                            f"'{signal.port}'")
+        _readout_port(idler, idler_channels, readout)
+        kappa_i = sum(channel.kappa for channel in idler_channels)
+        scale = 0.5 * math.sqrt(kappa_s * kappa_i)
+        threshold = quantum.nondegenerate_threshold(kappa_s, kappa_i, signal_detuning, signal_detuning)
+    else:
+        _require(idler is None, f'{label}: a degenerate source has no idler, got {idler!r}')
+        scale = 0.5 * kappa_s
+        threshold = math.sqrt(1.0 + (2.0 * signal_detuning / kappa_s) ** 2)
+    gain = threshold_power = photons = None
+    if pump is not None:
+        _require(isinstance(pump, PumpData), f'{label}: pump must be PumpData, got {pump!r}')
+        photons = pump.photon_number()
+        rate = (1.0 if pair else 2.0) * pump.coupling_rate * math.sqrt(photons)   # rad/s: g |alpha_p| / eps
+        sigma = rate / scale
+        threshold_power = pump.power / sigma ** 2 * threshold ** 2   # P_1 sigma_th^2 (sigma^2 linear in P)
+        _require(sigma < threshold, f'{label}: pump power {pump.power!r} W is at or above the oscillation threshold '
+                                    f'{threshold_power!r} W (pump parameter {sigma:.6g}, threshold {threshold:.6g}): '
+                                    'the below-threshold model does not apply; lower the pump power')
+        gain = rate / _TWO_PI
+    else:
+        _require(_finite(pump_parameter) and pump_parameter >= 0.0,
+                 f'{label}: pump_parameter {pump_parameter!r} must be finite >= 0')
+        _require(pump_parameter < threshold, f'{label}: pump parameter {pump_parameter!r} is at or above the '
+                                             f'threshold {threshold!r} (sqrt(P / P_th) = 1 at zero signal detuning): '
+                                             'the below-threshold model does not apply; lower it')
+        pump_parameter = float(pump_parameter)
+    detuning = signal_detuning / _TWO_PI
+    try:
+        if pair:
+            source = quantum.nondegenerate_parametric_oscillator(
+                _prefixed(SIGNAL_PREFIX, channels), _prefixed(IDLER_PREFIX, idler_channels), pump_parameter, gain,
+                detuning, detuning)
+        else:
+            source = quantum.degenerate_parametric_oscillator(channels, pump_parameter, gain, detuning)
+    except quantum.UnstableSystemError as error:
+        raise ValueError(f'{label}: {error}') from None
+    detected = f'{SIGNAL_PREFIX}:{port}' if pair else port
+    result = _source_spectra(source, detected, frequencies, readout, 0.0, label)
+    result.update(threshold_pump_parameter=float(threshold), threshold_power=threshold_power,
+                  pump_photon_number=photons)
+    if pair:
+        efficiency, partner = float(readout.efficiency), f'{IDLER_PREFIX}:{port}'
+        result['joint_squeezed_noise'] = np.asarray(
+            source.joint_spectrum(detected, partner, frequencies, 0.0, 0.0, -1.0, efficiency), dtype=np.float64)
+        result['joint_antisqueezed_noise'] = np.asarray(
+            source.joint_spectrum(detected, partner, frequencies, 0.0, 0.0, 1.0, efficiency), dtype=np.float64)
+        result['joint_squeezed_db'] = _noise_db(result['joint_squeezed_noise'], 'joint squeezed noise', label)
+        result['duan_sum'] = np.asarray(source.duan(detected, partner, frequencies, efficiency), dtype=np.float64)
+        result['log_negativity'] = float(source.log_negativity())
+    return result
+
+
+def kerr_onset_power(optical, kerr_shift) -> float:
+    """Pump power [W] at the drive port above which a Kerr mode can be bistable: hbar omega kappa^3 / (3 sqrt 3 |K|
+    kappa_ex) (reached at a cold detuning of sqrt 3 kappa / 2 on the side the Kerr shift moves the resonance)."""
+    return HBAR * optical.omega * optical.kappa ** 3 / (3.0 * math.sqrt(3.0) * abs(kerr_shift) * optical.kappa_external)
+
+
+def kerr_squeezing(optical, kerr_shift, power, detuning, readout, frequencies) -> dict:
+    """Kerr squeezing of one mode (OpticalModeData) pumped through its port (optical.port) with power [W] at detuning
+    Delta [rad/s] from the Kerr-shifted resonance (omega_L = omega_c + K n + Delta), kerr_shift K [rad/s per photon,
+    signed; negative for n2 > 0], detected at readout.port ('' = the pump port) with readout.efficiency, readout.angle
+    from that port's output carrier amplitude quadrature, analysis frequencies f [Hz] -> dict as parametric_squeezing
+    for one mode ('optimal_angle' in the output carrier frame, 'carrier_phase' [rad] of the detected port, 'pump_parameter'
+    |K n| / (kappa / 2), 'threshold_pump_parameter' None, 'threshold_power' = the bistability onset kerr_onset_power)
+    plus 'photon_number' n (n omega_L = kappa_ex P / (hbar (Delta^2 + kappa^2 / 4)), the positive root) and
+    'detuning_bare' Delta + K n [rad/s] (from the cold resonance). ValueError on the unstable middle branch (Delta (2 K
+    n - Delta) >= kappa^2 / 4), naming the power and the onset."""
+    label = 'Kerr source'
+    _require(isinstance(readout, ReadoutData), f'{label}: readout must be ReadoutData, got {readout!r}')
+    _require(_finite(kerr_shift) and kerr_shift != 0.0,
+             f'{label}: Kerr shift {kerr_shift!r} rad/s per photon must be finite and non-zero (the n2 of the coupling)')
+    _require(_finite(power) and power > 0.0, f'{label}: pump power {power!r} W must be finite > 0')
+    _require(_finite(detuning), f'{label}: detuning {detuning!r} rad/s must be finite')
+    frequencies = _analysis_frequencies(frequencies, label)
+    channels = _channels(optical)
+    port = _readout_port(optical, channels, readout)
+    kappa = sum(channel.kappa for channel in channels)
+    drive = optical.kappa_external * power / (HBAR * (detuning ** 2 + 0.25 * kappa ** 2))   # = n omega_L [1/s]
+    base = optical.omega + detuning
+    discriminant = base ** 2 + 4.0 * kerr_shift * drive
+    _require(base > 0.0 and discriminant > 0.0, f'{label}: no steady state at pump power {power!r} W (the Kerr shift '
+                                                'would exceed the optical frequency)')
+    photons = 2.0 * drive / (base + math.sqrt(discriminant))   # K n^2 + (omega_c + Delta) n - drive = 0
+    shift, onset = kerr_shift * photons, kerr_onset_power(optical, kerr_shift)
+    unstable = (f'{label}: at pump power {power!r} W and detuning {detuning / _TWO_PI:.6g} Hz from the shifted '
+                f'resonance the {photons:.6g} intracavity photons sit on the unstable middle branch of the bistable '
+                f'response (the bistability sets in from {onset:.6g} W): lower the pump power or move the detuning')
+    _require(detuning * (2.0 * shift - detuning) < 0.25 * kappa ** 2, unstable)
+    try:
+        source = quantum.kerr_squeezer(channels, kerr_shift / _TWO_PI, photons, detuning / _TWO_PI)
+    except quantum.UnstableSystemError as error:
+        raise ValueError(f'{unstable} ({error})') from None
+    phase = _carrier_phases(photons, detuning, kappa, channels, optical.port)[port]
+    result = _source_spectra(source, port, frequencies, readout, phase, label)
+    result.update(threshold_pump_parameter=None, threshold_power=onset, pump_photon_number=None,
+                  photon_number=photons, detuning_bare=detuning + shift)
+    return result
 
 
 def squeezing_transfer(transmission, squeezing_db, antisqueezing_db, detector_efficiency) -> dict:

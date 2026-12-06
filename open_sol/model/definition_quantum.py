@@ -76,6 +76,13 @@ DISPLACEMENT_SERIES = (('displacement_imprecision', 'm^2/Hz'), ('displacement_ba
 # feedback_cooling (x = feedback damping [Hz])
 FEEDBACK_SERIES = (('occupation', '1'), ('occupation_rotating_wave', '1'), ('realised_damping', 'Hz'),
                    ('conditional_occupation', '1'))
+# parametric_source (x = analysis frequency [Hz]): PARAMETRIC_SERIES (output_noise / output_noise_db with a fixed-
+# quadrature readout only), PARAMETRIC_PAIR_SERIES for a signal / idler pair
+PARAMETRIC_SERIES = (('squeezed_noise', '1'), ('squeezed_db', 'dB'), ('antisqueezed_noise', '1'),
+                     ('antisqueezed_db', 'dB'), ('optimal_angle', 'deg'), ('output_noise', '1'),
+                     ('output_noise_db', 'dB'))
+PARAMETRIC_PAIR_SERIES = (('joint_squeezed_noise', '1'), ('joint_squeezed_db', 'dB'),
+                          ('joint_antisqueezed_noise', '1'), ('duan_sum', '1'))
 
 
 def mode_series_name(name, physics, mode) -> str:
@@ -551,3 +558,17 @@ FEEDBACK_PARAMS = (
           tip='Bandwidth of the electronic filter of the feedback loop, in hertz. 0 chooses a value well above the '
               'vibration frequency.'),
 )
+
+
+# ---- parametric_source (optical physics): processes, pump inputs and the coupling process each one reads ----
+PARAMETRIC_DEGENERATE, PARAMETRIC_NONDEGENERATE, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR = (
+    'degenerate', 'nondegenerate', 'kerr', 'kerr_pair')
+PARAMETRIC_PROCESSES = (PARAMETRIC_DEGENERATE, PARAMETRIC_NONDEGENERATE, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR)
+PARAMETRIC_PAIR_PROCESSES = (PARAMETRIC_NONDEGENERATE, PARAMETRIC_KERR_PAIR)   # signal and idler modes
+PUMP_PARAMETER_INPUT, PUMP_POWER_INPUT = 'pump_parameter', 'pump_power'
+PUMP_INPUTS = (PUMP_PARAMETER_INPUT, PUMP_POWER_INPUT)
+COUPLING_PARAM = 'coupling'                   # parametric_source: the nonlinear_mode_coupling it reads (pump_power)
+# the nonlinear_mode_coupling process a source reads (= physics.em.nonlinear_coupling CHI2_DEGENERATE /
+# CHI2_NONDEGENERATE / KERR; not imported: this module stays below physics)
+PARAMETRIC_COUPLING_PROCESS = {PARAMETRIC_DEGENERATE: 'chi2_degenerate', PARAMETRIC_NONDEGENERATE: 'chi2_nondegenerate',
+                               PARAMETRIC_KERR: 'kerr', PARAMETRIC_KERR_PAIR: 'kerr'}

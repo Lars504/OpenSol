@@ -2,8 +2,9 @@
 resonance: absorption, ports, radiation; em_fdfd_ez / _hz on tensor grids, em_fdfd_bor, em_modes rings),
 'stored_photons' (stored energy and photons per watt of a driven em_fdfd_ez / _hz solution), 'nonlinear_mode_coupling'
 (chi2 / Kerr vacuum coupling rates between solved em_fdfd_ez / _hz resonances, parametric threshold) and
-'squeezing_transfer' (squeezed light through a driven em_fdfd_ez / _hz structure); the later packages add cavity_drive,
-quantum_readout and parametric_source here."""
+'squeezing_transfer' (squeezed light through a driven em_fdfd_ez / _hz structure), 'cavity_drive' / 'quantum_readout'
+(laser drive and homodyne detection of a resonance for the quantum_noise study) and 'parametric_source' (squeezed light
+of a chi2 or Kerr resonance below threshold, em_fdfd_ez / _hz)."""
 import math
 
 import numpy as np
@@ -19,6 +20,11 @@ from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATUR
 from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
                                          DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
                                          DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS)
+from ...model.definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_DEGENERATE,
+                                         PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR, PARAMETRIC_NONDEGENERATE,
+                                         PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_PROCESSES,
+                                         PARAMETRIC_SERIES, PARAMETRIC_SOURCE_FEATURE, PUMP_INPUTS,
+                                         PUMP_PARAMETER_INPUT, PUMP_POWER_INPUT, READOUT_PARAM)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, OPTOMECHANICAL_STUDIES,
                              QUANTUM_NOISE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
@@ -1120,3 +1126,244 @@ def squeezing_transfer_feature():
                                'waveguide mode.',
                        apply=_apply_squeezing_transfer, result=_squeezing_transfer_result,
                        validate=_validate_squeezing_transfer)
+
+
+# ---- parametric_source: em_fdfd_ez / em_fdfd_hz (tensor grids), quantum_noise study ----
+# Requests the loss budget with its port at apply (as cavity_drive); the quantum_noise parametric stage fills the
+# record (model.study_quantum_noise), a quantum_readout it names is filled from the same numbers.
+_PAIR_VISIBLE = (('process', PARAMETRIC_PAIR_PROCESSES),)
+_CHI2_SOURCE_VISIBLE = (('process', (PARAMETRIC_DEGENERATE, PARAMETRIC_NONDEGENERATE)),)
+_PUMP_POWER_VISIBLE = (('pump', (PUMP_POWER_INPUT,)),)
+_PARAMETRIC_SOURCE_PARAMS = (
+    Param('process', 'choice', PARAMETRIC_DEGENERATE, label='Process', choices=PARAMETRIC_PROCESSES,
+          choice_labels=((PARAMETRIC_DEGENERATE, 'Second order, one squeezed resonance'),
+                         (PARAMETRIC_NONDEGENERATE, 'Second order, signal and idler pair'),
+                         (PARAMETRIC_KERR, 'Kerr, pumped resonance'),
+                         (PARAMETRIC_KERR_PAIR, 'Kerr four-wave-mixing pair (not supported)')),
+          help='degenerate: a chi2 degenerate parametric oscillator below threshold (pump at about twice the '
+               'frequency of optical_mode; quadrature squeezing). nondegenerate: chi2 signal (optical_mode) and idler '
+               '(idler_mode) of one pump (two-mode squeezing: X_s - X_i and P_s + P_i squeezed). kerr: the Kerr '
+               'mode optical_mode driven by its own pump laser (pump_power, pump_detuning), linearised about its '
+               'intracavity field (needs a kerr nonlinear_mode_coupling). kerr_pair is refused: the coupling table '
+               'has no pump-idler cross-Kerr and the pair model assumes equal overlaps of every Kerr term.',
+          tip='Which nonlinear process makes the squeezed light.\n\n- Second order, one resonance: a pump at twice the '
+              'frequency makes one resonance quieter than vacuum in one quadrature.\n- Second order, pair: the pump '
+              'splits into two resonances whose joint noise is quieter than vacuum (entangled light).\n- Kerr: a '
+              'laser drives one resonance; the intensity-dependent index squeezes its own light.\n- Kerr pair: not '
+              'available yet.'),
+    Param('pump', 'choice', PUMP_PARAMETER_INPUT, label='Pump given as', choices=PUMP_INPUTS,
+          choice_labels=((PUMP_PARAMETER_INPUT, 'Fraction of threshold'), (PUMP_POWER_INPUT, 'Pump power')),
+          help='pump_parameter: sigma given directly (chi2 only, no coupling needed). pump_power: the pump power '
+               'and detuning with the nonlinear_mode_coupling named in coupling (its |g| and pump decay rates; '
+               'kerr: its self-Kerr shift); sigma = sqrt(P / P_th) follows.',
+          tip='Give the pump as a fraction of the oscillation threshold, or as a power in watts together with the '
+              'computed nonlinear coupling.'),
+    Param(PUMP_PARAMETER_INPUT, 'float', 0.5, label='Pump parameter', unit='1', min=0.0, min_exclusive=True,
+          visible_if=(('pump', (PUMP_PARAMETER_INPUT,)),),
+          help='sigma = sqrt(P / P_th): the pump amplitude over its value at the oscillation threshold for zero '
+               'signal detuning (degenerate: eps / (kappa / 2), eps the parametric gain rate; non-degenerate: 2 g '
+               '|alpha_p| / sqrt(kappa_s kappa_i)). Must lie below the threshold sqrt(1 + (2 Delta_s / kappa)^2) '
+               '(1 at zero detuning). At zero detuning the best squeezing at zero frequency is 1 - 4 eta sigma / (1 '
+               '+ sigma)^2 shot-noise units, eta = escape x detection efficiency.',
+          tip='How hard the source is pumped, compared with the pump at which it would start to oscillate like a '
+              'laser (1). 0.5 is half that pump amplitude, a quarter of its power. Must stay below 1.'),
+    Param(COUPLING_PARAM, 'str', '', label='Nonlinear coupling', visible_if=_PUMP_POWER_VISIBLE,
+          help='Name of the enabled nonlinear_mode_coupling of this physics that pump_power reads (process '
+               'chi2_degenerate / chi2_nondegenerate / kerr matching process, with the same optical_mode and '
+               'idler_mode); empty = the only one of that process. chi2 needs its pump decay rates '
+               '(partner_linewidth, partner_external_linewidth or a loss_budget port of the pump physics).',
+          tip='The nonlinear coupling feature that gives the strength of the process. Leave empty when there is '
+              'only one.'),
+    Param(PUMP_POWER_INPUT, 'float', 1e-3, label='Pump power', unit='W', min=0.0, min_exclusive=True,
+          visible_if=_PUMP_POWER_VISIBLE,
+          help='Pump power [W] arriving at the pump port (chi2: the port of the coupling\'s pump resonance, rate '
+               'partner_external_linewidth; kerr: the port of this source). chi2 must stay below the oscillation '
+               'threshold (run error naming both).',
+          tip='Power of the pump laser arriving at the resonator, in watts.'),
+    Param('pump_detuning', 'float', 0.0, label='Pump detuning', unit='Hz', visible_if=_PUMP_POWER_VISIBLE,
+          help='chi2: pump laser minus the pump resonance [Hz] (lowers the intracavity pump: P_th grows by 1 + (2 '
+               'Delta_p / kappa_p)^2). kerr: laser minus the Kerr-shifted resonance [Hz] (unique steady state; the '
+               'unstable middle branch of a bistable drive fails the run).',
+          tip='How far the pump laser is tuned from its resonance, in hertz (Kerr: from the resonance as shifted by '
+              'the light).'),
+    Param(OPTICAL_MODE_PARAM, 'int', 1, label='Squeezed resonance', min=1,
+          help='Resonance number (1-based, as the optical solve) of the squeezed mode: the chi2 signal, the pumped '
+               'Kerr mode.',
+          tip='Which resonance of this physics carries the squeezed light (1 = the first one found).'),
+    Param(IDLER_MODE_PARAM, 'int', 2, label='Idler resonance', min=1, visible_if=_PAIR_VISIBLE,
+          help='Pairs: the idler resonance of this physics (not optical_mode); it leaves through the same port.',
+          tip='The second resonance of the pair, which takes the other half of each split pump photon.'),
+    Param(DRIVE_PORT_PARAM, 'str', '', label='Port',
+          help='Name of the enabled mode_monitor through which the squeezed light leaves (kerr: the pump enters) '
+               f"(its solved rate is kappa_ex); empty = an external port '{DRIVE_EXTERNAL_PORT}' of rate "
+               'external_linewidth (> 0 required) added to the solved linewidth.',
+          tip='The waveguide port (mode monitor) through which the squeezed light leaves the resonator. Leave empty '
+              'and give the coupling linewidth for a coupler that is not part of the simulation.'),
+    Param('linewidth', 'float', 0.0, label='Linewidth override', unit='Hz', min=0.0,
+          help='kappa / (2 pi) [Hz] of optical_mode; 0 = the solved total with the port taken at external_linewidth. '
+               'The source is authoritative for its signal rates (the coupling\'s own linewidth only sets its table '
+               'threshold; a different one is noted).',
+          tip='Width of the squeezed resonance in hertz.' + _LINEWIDTH_TIP_END),
+    Param('external_linewidth', 'float', 0.0, label='Coupling linewidth override', unit='Hz', min=0.0,
+          help='kappa_ex / (2 pi) [Hz] of optical_mode into the port; 0 = the solved port rate (required > 0 with '
+               'port empty). <= linewidth. Escape efficiency = kappa_ex / kappa.',
+          tip='How strongly the squeezed resonance is coupled to the output waveguide, as a linewidth in hertz. 0 '
+              'uses the computed value of the port.'),
+    Param('idler_linewidth', 'float', 0.0, label='Idler linewidth override', unit='Hz', min=0.0,
+          visible_if=_PAIR_VISIBLE,
+          help='kappa / (2 pi) [Hz] of idler_mode; 0 = from the solve (as linewidth).',
+          tip='Width of the idler resonance in hertz.' + _LINEWIDTH_TIP_END),
+    Param('idler_external_linewidth', 'float', 0.0, label='Idler coupling linewidth override', unit='Hz', min=0.0,
+          visible_if=_PAIR_VISIBLE,
+          help='kappa_ex / (2 pi) [Hz] of idler_mode into the port; 0 = the solved port rate (required > 0 with port '
+               'empty).',
+          tip='How strongly the idler resonance is coupled to the output waveguide, in hertz. 0 uses the computed '
+              'value.'),
+    Param('signal_detuning', 'float', 0.0, label='Signal detuning', unit='Hz', visible_if=_CHI2_SOURCE_VISIBLE,
+          help='chi2: Delta_s / (2 pi) [Hz] = half the pump laser frequency minus the signal resonance (non-'
+               'degenerate: the same for the idler, frame omega_s + omega_i = the pump laser). 0 = exact '
+               'resonance, as P_th assumes; the solved frequency_mismatch of the coupling is reported, not applied '
+               '(a real device is tuned to resonance). Raises the threshold to sqrt(1 + (2 Delta_s / kappa)^2).',
+          tip='How far half the pump frequency lies from the squeezed resonance, in hertz. 0 means exactly on '
+              'resonance, the usual operating point.'),
+    Param(READOUT_PARAM, 'str', '', label='Measurement',
+          help='Name of a quantum_readout of this physics that detects this light (its detection_efficiency, '
+               'quadrature, quadrature_angle and port; its result is filled from this source and it needs no '
+               'cavity_drive); empty = ideal detection (efficiency 1, the quietest quadrature) at port.',
+          tip='Name of the measurement feature that detects this light. Leave empty for a perfect detector at the '
+              'quietest quadrature.'),
+)
+_PARAMETRIC_SOURCE_DESCRIPTION = (
+    'Squeezed light of one resonance (or a signal / idler pair) below threshold for the quantum_noise study (other '
+    'studies leave the result empty): chi2 degenerate / non-degenerate parametric oscillation, or single-mode Kerr '
+    'squeezing of a pumped resonance (kerr_pair refused). Decay rates as cavity_drive (the loss budget the feature '
+    'requests with its port, overridden by linewidth / external_linewidth [Hz]); the pump as pump_parameter sigma '
+    '(chi2) or pump_power [W] and pump_detuning [Hz] with a nonlinear_mode_coupling of this physics (chi2: |alpha_p|^2 '
+    '= kappa_pe P / (hbar omega_L (kappa_p^2 / 4 + Delta_p^2)), gain eps = 2 |g| |alpha_p| (non-degenerate g '
+    '|alpha_p|), sigma = eps / (kappa_s / 2) = sqrt(P / P_th), P_th the coupling table threshold for the same rates; '
+    'kerr: n intracavity photons of the drive at detuning Delta from the Kerr-shifted resonance, linearised H = (-Delta '
+    '+ K n) a^dag a + (K n / 2)(a^dag^2 + a^2)). Detection: the quantum_readout named in readout (efficiency, fixed or '
+    "optimal quadrature, port), else ideal. Result 'xy' vs analysis frequency [Hz]: "
+    f"{', '.join(name for name, _unit in PARAMETRIC_SERIES[:5])} (output_noise, output_noise_db at the readout angle "
+    'with a fixed-quadrature readout) [shot-noise units: 1 = vacuum, below 1 squeezed; dB = 10 log10, negative = below '
+    'shot noise], optimal_angle [deg, (-90, 90]] of the squeezed quadrature; pairs add '
+    f"{', '.join(name for name, _unit in PARAMETRIC_PAIR_SERIES)} ((X_s -+ X_i) / sqrt 2 of the two outputs at "
+    'gain-frame angle 0; duan_sum = S(X_s - X_i) + S(P_s + P_i), below 2 = entangled). Angles: chi2 in the gain frame '
+    '(0 = the amplified quadrature, 90 deg = the squeezed one at zero signal detuning; the coupling phase only rotates '
+    'it), kerr from the amplitude quadrature of the light leaving the port. Extras: process, pump, pump_parameter, '
+    'threshold_pump_parameter (sigma_th = sqrt(1 + (2 Delta_s / kappa)^2); None for kerr), threshold_power [W] (chi2 '
+    'the oscillation threshold at these detunings, None without pump_power; kerr the bistability onset hbar omega '
+    'kappa^3 / (3 sqrt 3 |K| kappa_ex)), pump_power [W], escape_efficiency, detection_efficiency, total_efficiency, '
+    'best_squeezing_db and frequency_of_best [Hz], frequency, linewidth, external_linewidth, signal_detuning [Hz], '
+    'port, readout, coupling, angle_reference, sources, idler (pairs), log_negativity (pairs, intracavity), '
+    'photon_number and detuning_bare [Hz] (kerr), uncertainty_margin, commutator_residual, output_commutator_error '
+    "(checked by the conservation checks 'quantum_uncertainty' / 'quantum_commutator'), notes. Run errors: at or "
+    'above threshold (naming the power and the threshold), the unstable Kerr branch.')
+
+
+def _apply_parametric_source(ctx, solver, feature_spec, values, selection):
+    physics_spec = _owning_physics(ctx.spec, feature_spec)
+    _request_drive_budget('fdfd', solver, physics_spec, feature_spec, values.get(DRIVE_PORT_PARAM) or '')
+    return _record(solver, physics_spec, feature_spec, PARAMETRIC_SOURCE_FEATURE, values)
+
+
+def _parametric_source_result(session, solver, record, feature_spec, options):
+    return record_result(record, f'the parametric source is solved by the {QUANTUM_NOISE_STUDY} study')
+
+
+def _source_couplings(vctx, physics_spec, process) -> list:
+    """[(FeatureSpec, resolved values)] of the enabled nonlinear_mode_couplings of physics_spec whose process a
+    parametric source of `process` reads (definition_quantum.PARAMETRIC_COUPLING_PROCESS; unresolvable ones left
+    out: reported at the coupling)."""
+    wanted, found = PARAMETRIC_COUPLING_PROCESS[process], []
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == NONLINEAR_COUPLING_FEATURE and isinstance(feature.params, dict):
+            values = vctx.values(_NONLINEAR_COUPLING_PARAMS, feature.params)
+            if values is not None and values['process'] == wanted:
+                found.append((feature, values))
+    return found
+
+
+def _source_coupling_issues(vctx, physics_spec, values, error):
+    """pump_power: one enabled coupling of the matching process (named, or the only one) on the same modes."""
+    process, name = values['process'], values.get(COUPLING_PARAM) or ''
+    wanted = PARAMETRIC_COUPLING_PROCESS[process]
+    couplings = _source_couplings(vctx, physics_spec, process)
+    chosen = [item for item in couplings if not name or item[0].name == name]
+    if name and not chosen:
+        error(f"coupling '{name}' is no enabled {wanted} {NONLINEAR_COUPLING_FEATURE} of '{physics_spec.name}' "
+              f"(enabled {wanted}: {', '.join(feature.name for feature, _values in couplings) or 'none'})")
+        return
+    if len(chosen) != 1:
+        error(f'pump_power needs one enabled {wanted} {NONLINEAR_COUPLING_FEATURE} of this physics (found '
+              f"{len(chosen)}): {'name it in coupling' if chosen else 'add one'}")
+        return
+    feature, coupling = chosen[0]
+    if coupling[OPTICAL_MODE_PARAM] != values[OPTICAL_MODE_PARAM]:
+        error(f"coupling '{feature.name}' reads optical_mode {coupling[OPTICAL_MODE_PARAM]}, this source "
+              f'{values[OPTICAL_MODE_PARAM]}: they must be the same resonance')
+    if process == PARAMETRIC_NONDEGENERATE and coupling[IDLER_MODE_PARAM] != values[IDLER_MODE_PARAM]:
+        error(f"coupling '{feature.name}' reads idler_mode {coupling[IDLER_MODE_PARAM]}, this source "
+              f'{values[IDLER_MODE_PARAM]}: they must be the same resonance')
+
+
+def _validate_parametric_source(vctx, physics_spec, feature_spec, values):
+    """Study warning; process refusals (kerr_pair; kerr without pump_power); port and linewidth rules of the signal
+    (and idler); mode numbers within the study's count; a pump_parameter at or above threshold at zero detuning; the
+    coupling of pump_power; the named readout on this physics (the cross-feature rules: model.study_quantum_noise)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = _quantum_study_issues(vctx, path, PARAMETRIC_SOURCE_FEATURE)
+
+    def error(message):
+        issues.append(Issue('error', path, message))
+
+    process, pump, port = values['process'], values['pump'], values.get(DRIVE_PORT_PARAM) or ''
+    pair = process in PARAMETRIC_PAIR_PROCESSES
+    issues += _port_issues('fdfd', physics_spec, path, port)
+    if process == PARAMETRIC_KERR_PAIR:
+        error('kerr_pair is not supported: the nonlinear_mode_coupling table has no pump-idler cross-Kerr, and the '
+              'four-wave-mixing pair model takes every Kerr overlap equal, so its shifts would be wrong; use kerr '
+              '(squeezing of the pumped resonance) or a chi2 process')
+    if process == PARAMETRIC_KERR and pump != PUMP_POWER_INPUT:
+        error('kerr has no oscillation threshold to scale a pump parameter by (its limit is the bistability): set '
+              'pump to pump_power with a kerr nonlinear_mode_coupling of this resonance')
+    mode, idler = values[OPTICAL_MODE_PARAM], values[IDLER_MODE_PARAM]
+    if pair and idler == mode:
+        error(f'idler_mode {idler} is optical_mode itself: the pair needs two resonances')
+    count = _resonance_count(vctx)
+    numbers = sorted({mode, idler} if pair else {mode})
+    if count is not None and any(number > count for number in numbers):
+        error(f"resonance number(s) {', '.join(str(number) for number in numbers if number > count)} exceed the "
+              f'{count} resonances the study solves (n_optical_resonances)')
+    for prefix in ('', 'idler_') if pair else ('',):
+        total, external = values[f'{prefix}linewidth'], values[f'{prefix}external_linewidth']
+        if not port and external <= 0.0:
+            error(f"no solved port: set {prefix}external_linewidth > 0 (the external port '{DRIVE_EXTERNAL_PORT}') "
+                  'or name a mode_monitor port')
+        if total > 0.0 and external > total:
+            error(f'{prefix}external_linewidth {external:g} Hz exceeds {prefix}linewidth {total:g} Hz')
+    if (pump == PUMP_PARAMETER_INPUT and process != PARAMETRIC_KERR and values['signal_detuning'] == 0.0
+            and values[PUMP_PARAMETER_INPUT] >= 1.0):
+        error(f'pump_parameter {values[PUMP_PARAMETER_INPUT]:g} is at or above the oscillation threshold (1 at zero '
+              'signal detuning): the below-threshold source model does not apply')
+    if pump == PUMP_POWER_INPUT and process != PARAMETRIC_KERR_PAIR:
+        _source_coupling_issues(vctx, physics_spec, values, error)
+    readout = values.get(READOUT_PARAM) or ''
+    readouts = [feature.name for feature in physics_spec.features
+                if feature.enabled and feature.type == QUANTUM_READOUT_FEATURE]
+    if readout and readout not in readouts:
+        error(f"readout '{readout}' is no enabled {QUANTUM_READOUT_FEATURE} of '{physics_spec.name}' (enabled: "
+              f"{', '.join(readouts) or 'none'})")
+    return issues
+
+
+def parametric_source_feature():
+    """FeatureType 'parametric_source' of em_fdfd_ez / em_fdfd_hz (tensor grids)."""
+    return FeatureType(PARAMETRIC_SOURCE_FEATURE, 'Parametric source', 'monitor', None,
+                       params=_PARAMETRIC_SOURCE_PARAMS, result_kind='xy', description=_PARAMETRIC_SOURCE_DESCRIPTION,
+                       summary='Squeezed light from a nonlinear resonator pumped below the point where it would start '
+                               'to oscillate: how far its noise drops below that of vacuum (and how far the other '
+                               'quadrature rises) at each frequency, with the losses on the way to the detector. For '
+                               'the quantum noise study.',
+                       apply=_apply_parametric_source, result=_parametric_source_result,
+                       validate=_validate_parametric_source, memory_estimate=_drive_memory('fdfd'))

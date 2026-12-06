@@ -114,9 +114,12 @@ def _validate_mechanical_bath(vctx, physics_spec, feature_spec, values):
                                       vctx.parameters)
         except (KeyError, ValueError, TypeError):   # reported at the physics
             settings = {}
-        refused = [text for name, text in (('piezoelectric', 'a piezoelectric solid'),
-                                           ('axial_wavenumber', 'guided (2.5D) modes (axial_wavenumber)'))
-                   if settings.get(name) not in (None, False)]
+        refused = [text for name, text, on in (
+                       ('piezoelectric', 'a piezoelectric solid', bool(settings.get('piezoelectric'))),
+                       # axial_wavenumber 0.0 is a guided setting (0.0 == False would hide it)
+                       ('axial_wavenumber', 'guided (2.5D) modes (axial_wavenumber)',
+                        settings.get('axial_wavenumber') is not None))
+                   if on]
         if refused:
             issues.append(Issue('error', path, f"the mode-weighted bath temperature (temperature_physics) does not "
                                                f"model {', '.join(refused)}: set bath_temperature instead"))
