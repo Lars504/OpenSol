@@ -619,7 +619,22 @@ class Results(ResultsPages):
         names = self.field_names() if names is None else names
         owner = '' if physics is None else f' of physics {physics!r}'
         problem = f'is ambiguous ({", ".join(matches)})' if matches else 'is not available'
-        return KeyError(f"field {name!r}{owner} {problem}; fields: {', '.join(names) or 'none'}")
+        reason = '' if matches else self._unlisted_reason(name, physics)
+        return KeyError(f"field {name!r}{owner} {problem}{reason}; fields: {', '.join(names) or 'none'}")
+
+    def _unlisted_reason(self, name, physics) -> str:
+        """' (<why>)' when the live session's renderer refuses that unlisted field with a reason (its field_info raises
+        ValueError, e.g. a solid's om_integrand without an evaluated optomechanical_coupling), else ''."""
+        field_physics, _, component = name.partition('.') if '.' in name else (physics, '', name)
+        if not self.is_live or field_physics is None or field_physics not in self.session.physics:
+            return ''
+        try:
+            self.session.renderer(field_physics).field_info(component)
+        except ValueError as exc:
+            return f' ({exc})'
+        except KeyError:
+            return ''
+        return ''
 
     def _stored_snapshots(self):
         """Host Snapshots: the cache filled after the run (also closed / loaded), else the live session's list."""

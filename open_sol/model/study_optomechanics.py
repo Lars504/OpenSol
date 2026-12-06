@@ -9,22 +9,35 @@ from .study import (LogEvent, _background_fixed_point_params, _background_stage,
                     _scipy_issues, _selected_physics, _solve_static_states, run_clock)
 
 STUDY_NAME = OPTOMECHANICS_STUDY
-_OPTICAL_STAGE = 'Optical solve'
-_MECHANICAL_STAGE = 'Mechanical modes'
+# progress stage names; the stage helpers below (optomechanical_roles, coupled_optical_modes, solve_optical_stage,
+# solve_mechanical_stage) are also the first stages of the quantum_noise study (study_quantum_noise)
+OPTICAL_STAGE = 'Optical solve'
+MECHANICAL_STAGE = 'Mechanical modes'
 _FEATURE = 'optomechanical_coupling'
 
 
-def _roles(physics, selected=()):
+def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_optical=()):
     """(mechanical, optical, background) physics names in runner order: mechanical = solvers with optomechanical
-    couplings (with `selected`, StudySpec.solved_physics: the listed ones), optical = the physics they name (each must
-    be listed then); ValueError when none, for an unknown or unlisted name or a time-stepped background."""
+    couplings (with `selected`, StudySpec.solved_physics: the listed ones), optical = the physics they name plus
+    `extra_optical` (quantum_noise: the physics its optical quantum features solve; each must be listed then);
+    ValueError (naming study_name) when neither a mechanical nor an extra optical physics exists, for an unknown or
+    unlisted name or a time-stepped background."""
     mechanical = [name for name, solver in physics.items()
                   if isinstance(solver, OptomechanicalSolver) and solver.optomechanical_couplings
                   and (not selected or name in selected)]
-    if not mechanical:
-        raise ValueError(f'no solid_mechanics physics has an {_FEATURE} feature: the {STUDY_NAME} study needs one'
+    if not mechanical and not extra_optical:
+        raise ValueError(f'no solid_mechanics physics has an {_FEATURE} feature: the {study_name} study needs one'
                          + (' among StudySpec.solved_physics' if selected else ''))
     optical = []
+    for name in extra_optical:
+        if name not in physics:
+            raise ValueError(f"the {study_name} study solves the optical physics '{name}', which the model does not "
+                             'have')
+        if selected and name not in selected:
+            raise ValueError(f"the {study_name} study solves the optical physics '{name}' (a quantum feature names "
+                             'it), which StudySpec.solved_physics leaves out')
+        if name not in optical:
+            optical.append(name)
     for name in mechanical:
         for coupling in physics[name].optomechanical_couplings:
             if coupling.optical_physics not in physics:
@@ -37,38 +50,50 @@ def _roles(physics, selected=()):
                 optical.append(coupling.optical_physics)
     solved = set(mechanical) | set(optical)
     background = [name for name in physics if name not in solved]
-    _refuse_stepping_background(physics, background, f'an {STUDY_NAME} study')
+    _refuse_stepping_background(physics, background,
+                                f"{'an' if study_name[:1] in 'aeiou' else 'a'} {study_name} study")
     return mechanical, [name for name in physics if name in optical], background
+
+
+def coupled_optical_modes(physics, mechanical) -> dict:
+    """{optical physics: optical_mode of the first optomechanical_coupling naming it} (mechanical order, then coupling
+    order): the mode each optical solve selects."""
+    modes = {}
+    for solid in mechanical:
+        for coupling in physics[solid].optomechanical_couplings:
+            modes.setdefault(coupling.optical_physics, coupling.optical_mode)
+    return modes
 
 
 def _run_optomechanics(session, values, emit, control, service):
     """Background fixed point, background couplings once, the optical solves (the coupled mode selected), the
     vibration modes with the g0 tables, one snapshot per mechanical mode number; mode 1 stays shown."""
     runner = session.runner
-    mechanical, optical, background = _roles(runner.physics, _selected_physics(session))
+    mechanical, optical, background = optomechanical_roles(runner.physics, _selected_physics(session))
     stage = _background_stage(
         session, background, mechanical + optical, values, emit, control, service,
         ('optomechanics', 'an optomechanics study feeds no optical or mechanical mode back into other physics'),
         f"Optomechanics study: optical physics {', '.join(optical)}, mechanical physics {', '.join(mechanical)}; "
         f"background physics {', '.join(background) or 'none'}",
-        [_OPTICAL_STAGE, _MECHANICAL_STAGE])
+        [OPTICAL_STAGE, MECHANICAL_STAGE])
     status, n_found = stage.status, 0
     if status == 'completed':
         _solve_static_states(runner, mechanical, True, emit)
-        status = _solve_optical(session, optical, mechanical, values, stage.stages.stage_emit(_OPTICAL_STAGE),
-                                control, service)
+        status = solve_optical_stage(session, optical, coupled_optical_modes(runner.physics, mechanical), values,
+                                     stage.stages.stage_emit(OPTICAL_STAGE), control, service)
         stage.recorder.fixed_physics |= frozenset(optical)   # their coupled mode stays shown through the snapshots
     if status == 'completed':
-        status, n_found = _solve_mechanical(session, mechanical, values, stage.recorder, stage.live,
-                                            stage.stages.stage_emit(_MECHANICAL_STAGE), control, service)
+        status, n_found = solve_mechanical_stage(session, mechanical, values, stage.recorder, stage.live,
+                                                 stage.stages.stage_emit(MECHANICAL_STAGE), control, service)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found}
 
 
-def _solve_optical(session, optical, mechanical, values, emit, control, service):
+def solve_optical_stage(session, optical, modes, values, emit, control, service):
     """Mode solve (a ModeSolver: em_modes) or eigen-solve (n_optical_resonances: em_fdfd_ez / _hz, em_fdfd_bor per
-    azimuthal order) of every optical physics, then the mode of its first coupling selected for display -> status."""
+    azimuthal order) of every optical physics, then its mode modes[name] (optomechanics: coupled_optical_modes, the
+    first coupling's) selected for display -> status."""
     runner = session.runner
     wall_start = run_clock()
     for index, name in enumerate(optical):
@@ -77,9 +102,7 @@ def _solve_optical(session, optical, mechanical, values, emit, control, service)
         solver = runner.physics[name]
         emit(_count_progress(runner, index / len(optical), index, wall_start,
                              f'Solving the optical modes of {name}; stopping waits for this solve', 'eigen solve'))
-        number = next(coupling.optical_mode for solid in mechanical
-                      for coupling in runner.physics[solid].optomechanical_couplings
-                      if coupling.optical_physics == name)
+        number = modes[name]
         if isinstance(solver, ModeSolver):
             count = solver.solve_modes()
             summary = solver.solve_summary()
@@ -101,7 +124,7 @@ def _solve_optical(session, optical, mechanical, values, emit, control, service)
     return 'completed'
 
 
-def _solve_mechanical(session, mechanical, values, recorder, live, emit, control, service):
+def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, control, service):
     """study._numbered_snapshots of the vibration modes: solve_eigenfrequencies, every coupling's g0 table, labels
     'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling) -> (status, largest count)."""
     runner = session.runner
@@ -137,7 +160,9 @@ def _validate_optomechanics(vctx, values):
     return issues
 
 
-_PARAMS = (
+# the mode counts solve_optical_stage / solve_mechanical_stage read (values['n_optical_resonances'] /
+# ['n_mechanical_modes']); the quantum_noise study lists these same Params
+MODE_COUNT_PARAMS = (
     Param('n_mechanical_modes', 'int', 6, label='Number of vibration modes', min=1, max=100,
           help='Per solid with an optomechanical_coupling: the n + 4 eigenvalues omega^2 nearest (2 pi '
                'target_frequency)^2 (0 = the lowest), ranked by |omega - omega_target|; one g0 row and one snapshot '
@@ -147,8 +172,8 @@ _PARAMS = (
           help='em_fdfd_ez / _hz / _bor optics only: resonances near its wavelength setting (eigenfrequency study '
                'rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes modes.',
           tip='In-plane resonator only: how many light resonances are searched near the wavelength.'),
-    *_background_fixed_point_params('the modes are computed'),
 )
+_PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'))
 _DESCRIPTION = (
     'Vacuum optomechanical coupling g0 between optical and mechanical eigenmodes of one model: every solid_mechanics '
     '(or solid_mechanics_3d) physics with an optomechanical_coupling feature is mechanical, the physics those features '
@@ -163,8 +188,8 @@ _DESCRIPTION = (
     '2.5D modes at k_z = 2 Re beta of that optical mode), the g0 table of every coupling, then one snapshot per '
     'mechanical mode labelled "mechanical mode k: f = <Hz> Hz, g0 / 2 pi = <Hz> Hz" (the first coupling\'s g0); '
     'default stored fields are the primary fields (mode shape, optical intensity); the solid field om_integrand '
-    '(this study only) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the optical '
-    'physics keeps its selected mode. ticks = the mechanical snapshots, summary n_resonances.')
+    '(this study and quantum_noise) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the '
+    'optical physics keeps its selected mode. ticks = the mechanical snapshots, summary n_resonances.')
 
 
 def _time_counts(values):

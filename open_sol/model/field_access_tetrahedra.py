@@ -168,6 +168,22 @@ class TetrahedraAccess(ElementAccess):
         values = np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64)
         return np.broadcast_to(values, (len(points),))
 
+    def values_at(self, physics, field_name, points, location, states):
+        """float64 (n,) renderer.sample values of a field of a physics on this mesh at (n, 3) points [m] (NaN outside
+        the mesh); ValueError for 2D points (no cross-mesh transfers from tetrahedra) or a physics on another mesh."""
+        view = self.view
+        points = np.asarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError(f"field '{physics}.{field_name}': a tetrahedron mesh reads (n, 3) points, got "
+                             f'{points.shape} (no transfers to other meshes)')
+        if view._physics_view(physics) is not view:
+            raise ValueError(f"field '{physics}.{field_name}': physics '{physics}' is not on this tetrahedron mesh")
+        renderer = view.renderer(physics)
+        if not hasattr(renderer, 'sample'):
+            raise ValueError(f"field '{physics}.{field_name}': a renderer on a tetrahedron mesh must provide "
+                             'sample(component, points)')
+        return np.asarray(renderer.sample(field_name, np.ascontiguousarray(points)), dtype=np.float64)
+
     def _point_xyz(self, point):
         """(x, y, z) [m] of point object `point` in a 3D model (the 'at' and mode_volume point)."""
         if not point:

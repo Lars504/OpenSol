@@ -14,15 +14,23 @@ class FieldInfo:
     signed: bool = False     # True -> diverging colormap, symmetric limits about 0
     cmap: str = 'viridis'    # matplotlib colormap name
     primary: bool = False    # default field shown/stored for this physics
-    requires_study: str = ''   # non-empty: exists only in that study type (Session hides it elsewhere, validate rejects it)
+    # non-empty: exists only in that study type, or in each of a tuple of them (schema.OPTOMECHANICAL_STUDIES); Session
+    # hides it elsewhere, validate rejects it; readers take required_studies, never the raw value
+    requires_study: str | tuple = ''
     parity: str = ''         # mirror image rule (core.mirror.PARITIES); '' = 'even' when unsigned, else unknown
     staggered: str = ''      # axes ('x', 'y', 'xy') along which the samples sit on the cells' hi faces (unfolding)
     plane_signs: str = ''    # 'x_lo:1 y_lo:-1': this field's own E parity on those mirror faces, replacing the
     #                          physics' face signs when unfolding (nlfd channels; core.mirror.plane_signs_text)
 
+    @property
+    def required_studies(self) -> tuple:
+        """The study types this component exists in; () = every study."""
+        value = self.requires_study
+        return tuple(value) if isinstance(value, tuple) else ((value,) if value else ())
+
     def available_in(self, study_type):
-        """True when this component exists in a study of study_type (requires_study empty or equal to it)."""
-        return not self.requires_study or self.requires_study == study_type
+        """True when this component exists in a study of study_type (requires_study empty, or naming it)."""
+        return not self.required_studies or study_type in self.required_studies
 
 
 def polar_field_infos(field_infos, axisymmetric):

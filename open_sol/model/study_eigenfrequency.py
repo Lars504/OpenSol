@@ -5,10 +5,11 @@ resonance number."""
 import math
 
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
+from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import EigenfrequencySolver, MultiShiftEigenSolver
-from .study import (_PARITY_SECTORS_PARAM, _background_fixed_point_params, _background_stage, _log_eigen_solve,
-                    _numbered_snapshots, _reselect_first_resonance, _scipy_issues, _selected_physics,
+from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, MultiShiftEigenSolver
+from .study import (_PARITY_SECTORS_PARAM, LogEvent, _background_fixed_point_params, _background_stage,
+                    _log_eigen_solve, _numbered_snapshots, _reselect_first_resonance, _scipy_issues, _selected_physics,
                     _solve_static_states, _solver_roles, _study_solved_types, _with_parity_sectors)
 
 STUDY_NAME = EIGENFREQUENCY_STUDY
@@ -55,9 +56,24 @@ def _run_eigenfrequency(session, values, emit, control, service):
         _solve_static_states(runner, solved, True, emit)
         status, n_found = _solve_resonance_snapshots(session, solved, values, stage.recorder, stage.live,
                                                      stage.stages.stage_emit(_RESONANCE_STAGE), control, service)
+    if status == 'completed':   # every physics solved first: a coupling reads its partner's resonances too
+        _evaluate_mode_couplings(runner.physics, emit)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found}
+
+
+def _evaluate_mode_couplings(physics, emit):
+    """ModeCouplingSolver.evaluate_mode_couplings of every physics owning a nonlinear_mode_coupling record (after all
+    eigen solves); TypeError when its solver lacks the hook."""
+    owners = list(dict.fromkeys(record.physics for record in feature_records(physics, NONLINEAR_COUPLING_FEATURE)))
+    for name in owners:
+        solver = physics[name]
+        if not isinstance(solver, ModeCouplingSolver):
+            raise TypeError(f"physics '{name}' has a {NONLINEAR_COUPLING_FEATURE} feature, but its solver "
+                            f'{type(solver).__name__} has no evaluate_mode_couplings (solver_hooks.ModeCouplingSolver)')
+        solver.evaluate_mode_couplings(physics)
+        emit(LogEvent('info', f'{name}: nonlinear mode couplings evaluated'))
 
 
 def _search_solve(name, solver, values):

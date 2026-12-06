@@ -354,7 +354,7 @@ _SPEC_FIELD_HELP = {
     'StudySpec.solved_physics': "Physics the study solves itself, e.g. ['membrane']; the others run first as "
                                 'stationary background physics (couplings from them into the listed ones allowed). [] '
                                 "= every physics whose solver has the study's solve. frequency_domain, mode_analysis, "
-                                'eigenfrequency, frequency_response and optomechanics only.',
+                                'eigenfrequency, frequency_response, optomechanics and quantum_noise only.',
     'StudySpec.stored_fields': "Output fields stored in snapshots, as 'physics.component' (e.g. 'em.ez'); [] "
                                '(default) = every output field (primary first); snapshots past 1 GB keep only the '
                                'final state.',
@@ -989,7 +989,8 @@ _RESULTS_NOTES = (
         'time-stepped ones).',
         'ticks and tick_unit, what one tick is (time_dependent: runner ticks, step; stationary and optimization: '
         'iterations, iteration; frequency_domain: wavelengths solved, wavelength; mode_analysis: mode snapshots, '
-        'mode; eigenfrequency and optomechanics: resonance snapshots, resonance; thermal_noise: factorisations, '
+        'mode; eigenfrequency, optomechanics and quantum_noise: resonance snapshots, resonance; thermal_noise: '
+        'factorisations, '
         'factorisation; nonlinear_frequency_domain: channel snapshots, channel; frequency_response: frequencies '
         'solved, frequency), t_end (s; 0 in studies without time '
         'steps), warnings [text], errors [text], issues [issue records of a failed build], traceback (text).',
@@ -1030,8 +1031,11 @@ _RESULTS_NOTES = (
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
         'message} (optimization); noise_frequencies [Hz] '
-        '(thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances '
-        '(eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the '
+        '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
+        '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
+        'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
+        '(eigenfrequency, optomechanics, quantum_noise: resonance snapshots); '
+        'response_frequencies [Hz] (frequency_response: the '
         'solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} '
         '(frequency_response with sweep_method adaptive / modal; see that setting); wavelength_sweep {physics: {method, '
         'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
@@ -1099,8 +1103,13 @@ _RESULTS_NOTES = (
         'terminal_current_sum (stationary electric_currents / electrostatics terminals and voltages without '
         'injections, drift_diffusion ohmic contacts; no mirror planes), heat_balance (heat on tensor meshes, last '
         'solve: heat input + boundary inflow = losses + stored rate), resonance_q_positive (resonance tables of a '
-        'physics without gain media: max -1/Q). Above warn_above a warning line; above fail_above an error line and '
-        'status failed (completed / partial runs; message names the check). Results of every sweep value are '
+        'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
+        'ports over-counting the out-flow; warning only), quantum_uncertainty (quantum_noise xy results with an '
+        'uncertainty_margin: 2 x max(0, 1/2 - least symplectic eigenvalue) of the steady covariance; warning above '
+        '1e-6, failed above 1e-3), quantum_commutator (the same results: the larger of commutator_residual and '
+        'output_commutator_error, skipped without either; warning above 1e-8, failed above 1e-4). Above warn_above '
+        'a warning line; above fail_above an error '
+        'line and status failed (completed / partial runs; message names the check). Results of every sweep value are '
         'checked, solver balances only on the last build.',
         'stored_fields ["physics.component"], field_meshes {"physics.component": name of the mesh the field lives on}, '
         'meshes [{name, kind (tensor | triangles), shape (cells incl. padding, null on triangles), elements (triangles, '
@@ -1110,15 +1119,17 @@ _RESULTS_NOTES = (
         'planes every snapshot holds], fields {key: field digest}, results {"physics.feature": result digest, '
         'or {kind, error}}, snapshot_times [s], snapshot_labels [text or null per snapshot: "lambda = <nm> nm" for '
         'frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, "resonance <k>: lambda = <nm> nm, Q = '
-        '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics: "mechanical '
-        'mode <k>: f = <value> Hz, g0 / 2 pi = <value> Hz"; mirror faces add the parity: "mode <k> [x_lo symmetric]: '
+        '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics and '
+        'quantum_noise: "mechanical mode <k>: f = <value> Hz, g0 / 2 pi = <value> Hz", quantum_noise without a '
+        'mechanical physics: one "quantum noise"; mirror faces add the parity: "mode <k> [x_lo symmetric]: '
         '..."), "iteration <k>: J = '
         '<value>" per accepted iteration and "final: J = <value>" for optimization, the mode labels then "thermal '
         'noise" for thermal_noise, "channel <name>: lambda = <nm> nm" for nonlinear_frequency_domain, "f = <value> '
         'Hz" for frequency_response, null for time '
         'snapshots; parity sectors: "<label> [<sector>]" and the combined ones], live_snapshot (index of the snapshot '
         'holding the state Results.field reads when that is not the last: resonance 1 of eigenfrequency / '
-        'optomechanics, mode_index of mode_analysis; else null), snapshot_solutions (per snapshot the physics whose '
+        'optomechanics / quantum_noise, '
+        'mode_index of mode_analysis; else null), snapshot_solutions (per snapshot the physics whose '
         'every field and 3D cut the live GUI session renders from a kept solution; empty lists headless), wavelengths '
         '[m] (frequency_domain only: the solved list in '
         'solve order, one snapshot each: shorter than requested after a cancel or timeout), harmonic_pulse '
@@ -2053,7 +2064,8 @@ def _mesh_section(physics_types):
             'Per-physics meshes: every mesh spans the same domain; its padding (PML, mirror ghosts) and auto sizes '
             'come from the physics on it only. One mesh is required for all EM physics, physics joined by a coupling '
             'whose type does not transfer across meshes, a feature naming another physics, and every physics of a '
-            'thermal_noise, optomechanics or nonlinear_frequency_domain study (validation errors). Cross-mesh '
+            'thermal_noise, optomechanics, quantum_noise or nonlinear_frequency_domain study (validation errors).'
+            ' Cross-mesh '
             'couplings interpolate fields (linear between cell centres, edge-extended into padding) and move '
             'densities conservatively (window totals kept); a state-dependent material property reads fields of '
             'another mesh interpolated. A mesh no physics uses is a warning and is not built. Fields and feature '
@@ -2187,7 +2199,8 @@ def _physics_entry(physics_type):
 
 
 def _field_entry(info):
-    return {'name': info.name, 'label': info.label, 'unit': info.unit, 'requires_study': info.requires_study}
+    return {'name': info.name, 'label': info.label, 'unit': info.unit,
+            'requires_study': ' / '.join(info.required_studies)}
 
 
 def _feature_entry(feature):

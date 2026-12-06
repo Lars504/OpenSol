@@ -579,6 +579,25 @@ class Session:
             return ()
         return self.access.cut_centers(axis)
 
+    def values_at(self, physics, field_name, points) -> np.ndarray:
+        """float64 (n,) values of output field `field_name` of a physics at (n, d) model points [m] on its own mesh
+        (FieldAccess.values_at of its kind: a Cartesian 2D tensor window clamped bilinear between the window centres,
+        triangles FE evaluation, tetrahedra renderer samples, NaN outside the mesh); ValueError where the mesh cannot
+        read points or for a result of another shape."""
+        self._require_open()
+        self._solver(physics)
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] not in (2, 3):
+            raise ValueError(f"values_at '{physics}.{field_name}': points must be (n, 2) or (n, 3), got "
+                             f'{points.shape}')
+        values = self._physics_view(physics).access.values_at(physics, field_name, points, None, {})
+        values = np.asarray(values, dtype=np.float64)
+        if values.ndim == 0:   # a uniform state value
+            values = np.full(len(points), float(values))
+        if values.shape != (len(points),):
+            raise ValueError(f"values_at '{physics}.{field_name}': {values.shape} values for {len(points)} points")
+        return values
+
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature (options passed through as a dict); the callback gets the
         mesh view of the physics (session.domain = its mesh's)."""

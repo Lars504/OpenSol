@@ -24,7 +24,8 @@ from .bor_ports import bor_mode_monitor_result, bor_mode_source_result
 from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY,
                                 FOCUSED_BEAM_APERTURE_TEXT, FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL,
                                 FOCUSED_BEAM_SCAN_TEXT, FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, N_ANGLES_PARAM,
-                                OPTOMECHANICS_STUDY, POINT_SOURCE_SIGN, SPAN_CELLS, _effective_material, _window_axes,
+                                OPTOMECHANICAL_STUDIES, POINT_SOURCE_SIGN, SPAN_CELLS, _effective_material,
+                                _window_axes,
                                 all_solved_wavelengths, apply_component_point_source, apply_focused_beam,
                                 apply_far_field, apply_field_probe, apply_flux_monitor, apply_pec, apply_resonance_table,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
@@ -41,6 +42,7 @@ from .definition_feature_validation import (_box_issues, _focused_beam_row_messa
                                             _line_issues, _line_material_indices, _line_medium_index,
                                             _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
                                             upstream_focus_messages, validate_line_feature)
+from .definition_quantum_em import bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
@@ -762,6 +764,9 @@ _FEATURES = (
                         'factor and how much of each lies in the absorbing layers.',
                 apply=apply_resonance_table, result=object_result(bor_resonance_table_result, with_solver=True),
                 validate=_validate_resonance_table, grids=BOTH_GRIDS),
+    bor_loss_budget_feature(),
+    cavity_drive_feature('bor'),
+    quantum_readout_feature('bor'),
 )
 
 # ---- type ----
@@ -890,7 +895,8 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if not eigen_solved(vctx.spec, physics_spec.name):
         issues.append(Issue('error', path, f'em_fdfd_bor on a triangles mesh solves resonances only (an '
                                            f'{EIGENFREQUENCY_STUDY} study, or as the optical physics an '
-                                           f'optomechanical_coupling names in an {OPTOMECHANICS_STUDY} study); here '
+                                           'optomechanical_coupling (or a quantum feature) names in an '
+                                           f"{' or '.join(OPTOMECHANICAL_STUDIES)} study); here "
                                            f'the {vctx.study_type} study would drive it (driven solves, sources, ports, '
                                            'flux and far field need a tensor mesh)'))
     return issues + fem_size_issues(vctx, physics_spec, settings_values, path, FEM_BOR_SIZE_REMEDY)
@@ -1121,7 +1127,7 @@ EM_FDFD_BOR = PhysicsType(
     + (replace(BORRenderer.field_infos['absorbed_power'], name='q_abs'),),
     output_fields=tuple(BORRenderer.field_infos.values()),
     source_slots=source_slot_docs(BOR_PERMITTIVITY_SLOTS),
-    supported_studies=(EIGENFREQUENCY_STUDY, STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTOMECHANICS_STUDY),
+    supported_studies=(EIGENFREQUENCY_STUDY, STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, *OPTOMECHANICAL_STUDIES),
     default_study={'type': EIGENFREQUENCY_STUDY},
     uses_dispersion=True,
     # shifted: the factors of the order family A(m) (driven systems, shift-invert operators); Automatic sparse_direct =
@@ -1129,7 +1135,7 @@ EM_FDFD_BOR = PhysicsType(
     # eigen mixed factorizations (cuDSS, MUMPS, PARDISO): the Rayleigh-polished complex64 LDL^T (Yee and triangle
     # operators are complex symmetric)
     solver_roles={'linear': CUDSS_LINEAR_ROLE,
-                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True),
+                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True),
                   'shifted': SolverRole('complex_symmetric', 'sparse_direct', precisions=('mixed', 'double'))},
     create=_create,
     domain_requirements=_domain_requirements,

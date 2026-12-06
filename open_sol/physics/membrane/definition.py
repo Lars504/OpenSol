@@ -44,6 +44,7 @@ from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps,
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
+from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
@@ -523,6 +524,51 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
     result['units'] = result['units'] + list(GAS_TABLE_UNITS)
     result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
     return result
+
+
+def _apply_beam_spot_coupling(ctx, solver, feature_spec, values, selection):
+    return BeamSpotCoupling(feature_spec.name, values)
+
+
+def _beam_spot_coupling_result(session, solver, coupling, feature_spec, options):
+    return coupling.table(solver)
+
+
+def _beam_spot_memory(values, n_selected_cells, mesh):
+    """Host item of one beam_spot_coupling table (computed at the first result read): the quadrature of every
+    element (the window elements without holes, booked as all elements of the estimate)."""
+    return MemoryEstimate.from_items(host_items=(
+        ('beam spot quadrature (points, Jacobians, weights and index rows of the film elements)',
+         beam_spot_host_bytes(mesh.n_elements)),))
+
+
+def _validate_beam_spot_coupling(vctx, physics_spec, feature_spec, values):
+    """Errors with mirror features (symmetry / antisymmetry: the spot would read a mirrored film) or periodic axes;
+    warnings outside the eigenfrequency study and for a waist below SPOT_RESOLUTION_ELEMENTS x the smallest element
+    size of the mesh estimate (the run notes the size at the spot)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    if vctx.study_type != EIGENFREQUENCY_STUDY:
+        issues.append(Issue('warning', path, f'beam_spot_coupling is filled only by an {EIGENFREQUENCY_STUDY} study '
+                                             f'(this model runs {vctx.study_type}): its result will be missing'))
+    mesh, waist = vctx.mesh, values.get('waist')
+    if (mesh is not None and mesh.kind == TRIANGLE_MESH and isinstance(waist, (int, float))
+            and waist < SPOT_RESOLUTION_ELEMENTS * float(mesh.dx_min)):
+        issues.append(Issue('warning', path, f'beam_spot_coupling: waist {waist:.3g} m is below '
+                                             f'{SPOT_RESOLUTION_ELEMENTS:g} x the smallest element size '
+                                             f'{float(mesh.dx_min):.3g} m of the mesh: the Gaussian spot is '
+                                             'under-resolved (spot_overlap, effective_mass and g0 carry an '
+                                             'interpolation and quadrature error); refine the mesh at the spot'))
+    mirrors = _enabled_features(physics_spec, *_MIRROR_FEATURES)
+    if mirrors:
+        issues.append(Issue('error', path, f"beam_spot_coupling needs the whole film: remove the mirror feature(s) "
+                                           f"{', '.join(feature.name for feature in mirrors)} (a half model's modes "
+                                           'and spot overlap are not those of the film)'))
+    periodic = _periodic_axes(_settings_of(vctx, physics_spec))
+    if periodic:
+        issues.append(Issue('error', path, f"beam_spot_coupling is not available in a Bloch cell (periodic axes "
+                                           f"{', '.join(periodic)})"))
+    return issues
 
 
 def _rotation(phase_degrees) -> complex:
@@ -1923,6 +1969,38 @@ _SQUEEZE_FILM_PARAMS = (
           tip='Where the gas can escape from the gap: by default at free edges and through holes; clamped edges and '
               'symmetry planes are sealed.'),
 )
+_BEAM_SPOT_PARAMS = (
+    Param('spot_x', 'float', None, label='Spot x', unit='m', optional=True,
+          help='x of the beam centre on the film; empty: the centre of the mesh window.',
+          tip='Where the laser hits the membrane (x); empty = the middle.'),
+    Param('spot_y', 'float', None, label='Spot y', unit='m', optional=True,
+          help='y of the beam centre on the film; empty: the centre of the mesh window.',
+          tip='Where the laser hits the membrane (y); empty = the middle.'),
+    Param('waist', 'float', 5e-5, label='Beam waist', unit='m', min=0.0, min_exclusive=True,
+          help='1/e^2 intensity radius w of the Gaussian spot, I = 2 / (pi w^2) exp(-2 r^2 / w^2). At least half the '
+               'beam power must fall on the film (spot_fraction), else the run fails.',
+          tip='Radius of the laser spot on the membrane.'),
+    Param('cavity_length', 'float', 0.01, label='Cavity length', unit='m', min=0.0, min_exclusive=True,
+          help='Fabry-Perot length L of the membrane-in-the-middle cavity: frequency pull 2 |r| omega_c / L (the '
+               'largest, at the steepest membrane position). Unused when frequency_pull > 0.',
+          tip='Length of the optical cavity the membrane sits in.'),
+    Param('wavelength', 'float', 1.064e-6, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          help='Vacuum wavelength of the cavity light (omega_c = 2 pi c / lambda and the film reflectivity).',
+          tip='Wavelength of the laser in vacuum.'),
+    Param('membrane_index', 'float', 2.0, label='Film refractive index', unit='1', min=1.0,
+          help='Refractive index n of the film for its reflectivity as a lossless slab (silicon nitride: about 2.0 '
+               'at 1064 nm).',
+          tip='Refractive index of the membrane material (silicon nitride: about 2).'),
+    Param('membrane_thickness', 'float', None, label='Film thickness', unit='m', min=0.0, min_exclusive=True,
+          help='Thickness d of the film for its reflectivity |r| = |(n^2 - 1) sin(n k d)| / |(n^2 + 1) sin(n k d) + 2 '
+               'j n cos(n k d)| (required: the membrane physics has no thickness; areal_density = density x d).',
+          tip='Thickness of the membrane (for example 50 nm), used for how much light it reflects.'),
+    Param('frequency_pull', 'float', 0.0, label='Frequency pull', unit='Hz/m', min=0.0,
+          help='dw_c / dx / (2 pi) of the cavity per metre of film displacement; 0 = 2 |r| omega_c / L / (2 pi) from '
+               'the slab reflectivity.',
+          tip='How fast the cavity frequency moves with the membrane, in Hz per metre; 0 computes it from the film '
+              'reflectivity and the cavity length.'),
+)
 
 _FEATURES = (
     FeatureType('clamped', 'Clamped', 'boundary_condition', 'boundary',
@@ -2017,6 +2095,23 @@ _FEATURES = (
                             'enabled films.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS),
+    FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
+                result_kind='table',
+                summary='Estimates the optomechanical coupling of each drum mode to the light of a cavity the '
+                        'membrane sits in (membrane in the middle), read through a laser spot.',
+                description=('Per resonance of the last eigenfrequency solve (triangle meshes, the whole film: no '
+                             'mirror faces or Bloch cells) the Gaussian spot I(r) = 2 / (pi w^2) exp(-2 |r - r0|^2 / '
+                             'w^2) at (spot_x, spot_y) reads the mode u (peak 1): spot_overlap O = |int I u dA| / '
+                             'max |u|, effective_mass = int rho_s |u|^2 dA / O^2 [kg], zero_point_motion = sqrt(hbar / '
+                             '(2 m_eff Omega)) [m], reflectivity |r| of the film as a lossless slab (membrane_index, '
+                             'membrane_thickness, wavelength), g0 = G x_zpf / (2 pi) [Hz] with G = 2 |r| omega_c / '
+                             'cavity_length (the largest membrane-in-the-middle pull) or 2 pi frequency_pull. Columns '
+                             f"{', '.join(BEAM_SPOT_COLUMNS)}; extras spot [m], waist, spot_fraction (beam power on "
+                             'the film, >= 0.5 or the run fails), frequency_pull [Hz/m], notes. A centred spot on '
+                             'the fundamental of a rectangle gives m_eff -> m / 4 for w -> 0. A node at the spot: '
+                             'm_eff inf, g0 0. Degree 6 quadrature on the window elements without holes.'),
+                apply=_apply_beam_spot_coupling, result=_beam_spot_coupling_result,
+                validate=_validate_beam_spot_coupling, memory_estimate=_beam_spot_memory, grids=(TRIANGLE_MESH,)),
     FeatureType(_SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'domain', params=_SQUEEZE_FILM_PARAMS,
                 result_kind='table',
                 summary='Estimates how much a thin gas layer between the membrane and a fixed wall under or over it '
@@ -2162,13 +2257,15 @@ MEMBRANE = PhysicsType(
 def _selftest_cases():
     """The membrane SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import MEMBRANE_SELFTEST_CASES
+    from .selftests_beam_spot import MEMBRANE_BEAM_SPOT_CASES
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
-            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES)
+            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
+            + MEMBRANE_BEAM_SPOT_CASES)
 
 
 def register(registry):

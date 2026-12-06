@@ -34,10 +34,10 @@ _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session' 
 # study summary keys copied into summary.json when the study set them (optimization, thermal_noise, mode_analysis,
 # eigenfrequency / optomechanics, nonlinear_frequency_domain, frequency_response, a reduced frequency_domain sweep;
 # convergence: StudySpec.adaptation,
-# also written as convergence.json; estimation: StudySpec.estimation)
+# also written as convergence.json; estimation: StudySpec.estimation; quantum: quantum_noise, with noise_frequencies)
 _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
                        'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
-                       'wavelength_sweep', 'iteration_history')
+                       'wavelength_sweep', 'iteration_history', 'quantum')
 
 
 class RunError(Exception):

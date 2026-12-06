@@ -1,0 +1,70 @@
+{
+  "title": "Squeezed light through an absorbing section: loss mixes in vacuum noise (FDFD squeezing_transfer, analytic)",
+  "description": "Squeezed light sent through a lossy stretch of a strip: the transmission from the field solve, the squeezing left at the detector against eta V + 1 - eta.\n\n### Model\n- A y-periodic vacuum strip (200 x 6 cells of 20 nm, normal incidence), `em_fdfd_ez`, frequency-domain study at 11 wavelengths 1.5-1.6 um.\n- `source` (`mode_source`): a plane wave launched toward +x only; `section`: 2 um of a conducting medium (eps_r 1, sigma_e = `sigma_abs` = 900 S/m) that absorbs about half the power; `detector` (`mode_monitor`) behind it.\n- `mixed` (`squeezing_transfer`): the source carries light with 10 dB squeezing and 13 dB anti-squeezing (a mixed state: more anti-squeezing than a pure state's), detected with efficiency 0.9. `pure`: 6 dB of pure squeezing (anti-squeezing = squeezing), ideal detection, naming the source and monitor.\n\n### Analytic\nNoise in shot-noise units: a quadrature variance V (1 = vacuum; squeezed light has one quadrature with V < 1, -10 dB = 0.1, and the other above 1). A loss channel of power transmission eta replaces the share 1 - eta of the light by vacuum: V_out = eta V + 1 - eta, with eta = section transmission x detector efficiency. The section transmission is the Airy formula of an absorbing slab: n = sqrt(1 - j sigma / (omega eps0)), r = (1 - n) / (1 + n), delta = k0 n d, T = abs((1 - r^2) exp(-j delta) / (1 - r^2 exp(-2 j delta)))^2.\n\n### Curves & tables tab\n`em.mixed` / `em.pure`: `transmission`, `efficiency`, `squeezing_db` (negative: below shot noise) and `antisqueezing_db` against the wavelength. Even 10 dB at the source leaves only ~2.3 dB after 50 % loss and 0.9 detection: squeezing is fragile, anti-squeezing robust.\n\n### Derived curves tab\n| Curve | Meaning | Expected agreement |\n|---|---|---|\n| `transmission_ratio` | `mixed` transmission / Airy formula | < 3e-3 (grid dispersion (k h)^2 / 24 and the absorbing layers) |\n| `mixed_squeezing_error`, `mixed_antisqueezing_error` | output dB - 10 log10(eta V + 1 - eta) | < 1e-9 dB |\n| `pure_squeezing_error` | the same for `pure` | < 1e-9 dB |\n\n### Notes\nUnder a second on the cpu. The transfer is linear and the same for any Gaussian input; only the transmission comes from the field solve.",
+  "version": 2,
+  "parameters": [
+    {"name": "dx_cell", "expression": "20*nm", "description": "cell size [m]"},
+    {"name": "Lx", "expression": "200*dx_cell", "description": "strip length [m]"},
+    {"name": "Ly", "expression": "6*dx_cell", "description": "strip height [m]; y-periodic"},
+    {"name": "x_src", "expression": "20.5*dx_cell", "description": "x of the source line [m]"},
+    {"name": "x_det", "expression": "180.5*dx_cell", "description": "x of the detector line [m]"},
+    {"name": "x_sec0", "expression": "60*dx_cell", "description": "start of the absorbing section [m]"},
+    {"name": "d_sec", "expression": "100*dx_cell", "description": "length of the absorbing section [m]"},
+    {"name": "sigma_abs", "expression": 900.0, "description": "conductivity of the section [S/m]"},
+    {"name": "sq_mixed", "expression": 10.0, "description": "squeezing of the mixed input [dB]"},
+    {"name": "asq_mixed", "expression": 13.0, "description": "anti-squeezing of the mixed input [dB]"},
+    {"name": "eta_mixed", "expression": 0.9, "description": "detector efficiency of the mixed input"},
+    {"name": "sq_pure", "expression": 6.0, "description": "squeezing of the pure input [dB]; anti-squeezing the same"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "source_line", "kind": "line", "params": {"x0": "x_src", "y0": 0.0, "x1": "x_src", "y1": "Ly"}},
+    {"name": "monitor_line", "kind": "line", "params": {"x0": "x_det", "y0": 0.0, "x1": "x_det", "y1": "Ly"}},
+    {"name": "section", "kind": "rectangle", "params": {"x0": "x_sec0", "y0": 0.0, "x1": "x_sec0 + d_sec", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "absorber", "library": null, "properties": {"eps_r": 1.0, "sigma_e": "sigma_abs"}, "dispersion": null, "selection": ["section"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "wavelength": "1.55*um"},
+      "features": [
+        {"name": "source", "type": "mode_source", "selection": ["source_line"], "params": {"power": 2.0, "mode_number": 1, "direction": "positive"}, "enabled": true},
+        {"name": "detector", "type": "mode_monitor", "selection": ["monitor_line"], "params": {"mode_number": 1}, "enabled": true},
+        {"name": "mixed", "type": "squeezing_transfer", "selection": [],
+         "params": {"squeezing_db": "sq_mixed", "antisqueezing_db": "asq_mixed", "detector_efficiency": "eta_mixed"}, "enabled": true},
+        {"name": "pure", "type": "squeezing_transfer", "selection": [],
+         "params": {"source": "source", "monitor": "detector", "squeezing_db": "sq_pure", "detector_efficiency": 1.0}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "frequency_domain",
+            "settings": {"wavelength_start": "1.5*um", "wavelength_stop": "1.6*um", "n_wavelengths": 11},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "T_min", "expression": "transmission", "selection": [], "operation": "min", "source": "em.mixed"},
+    {"name": "sq_out_min", "expression": "squeezing_db", "selection": [], "operation": "min", "source": "em.mixed"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "transmission_ratio", "inputs": {"T": "em.mixed:transmission"},
+     "expression": "T/abs((1 - ((1 - sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const)))/(1 + sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const))))**2)*exp(-1j*2*pi/x*sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const))*d_sec)/(1 - ((1 - sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const)))/(1 + sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const))))**2*exp(-2*1j*2*pi/x*sqrt(1 - 1j*sigma_abs*x/(2*pi*c_const*eps0_const))*d_sec)))**2",
+     "plot": "transmission_ratio", "label": "transmission / Airy", "unit": "1", "log_x": false, "log_y": false, "reference": 1.0, "tolerance": 0.003},
+    {"name": "mixed_squeezing_error", "inputs": {"S": "em.mixed:squeezing_db", "eff": "em.mixed:efficiency"},
+     "expression": "S - 10*log10(eff*10**(-sq_mixed/10) + 1 - eff)", "plot": "db_error", "label": "mixed squeezing - closed form", "unit": "dB",
+     "log_x": false, "log_y": false, "reference": 0.0, "tolerance": 1e-09},
+    {"name": "mixed_antisqueezing_error", "inputs": {"A": "em.mixed:antisqueezing_db", "eff": "em.mixed:efficiency"},
+     "expression": "A - 10*log10(eff*10**(asq_mixed/10) + 1 - eff)", "plot": "db_error", "label": "mixed anti-squeezing - closed form", "unit": "dB",
+     "log_x": false, "log_y": false, "reference": 0.0, "tolerance": 1e-09},
+    {"name": "pure_squeezing_error", "inputs": {"S": "em.pure:squeezing_db", "eff": "em.pure:efficiency"},
+     "expression": "S - 10*log10(eff*10**(-sq_pure/10) + 1 - eff)", "plot": "db_error", "label": "pure squeezing - closed form", "unit": "dB",
+     "log_x": false, "log_y": false, "reference": 0.0, "tolerance": 1e-09}
+  ]
+}

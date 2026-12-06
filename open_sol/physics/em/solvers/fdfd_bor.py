@@ -2,6 +2,7 @@
 BORPhysics assembles and solves on the host (body_of_revolution) and keeps float32 centre fields for the renderer (the
 state() ones on the run backend, the rendered-only ones host numpy)."""
 import cmath
+import copy
 import math
 import time
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import numpy as np
 from ....core.backend import to_host
 
 from ....core.constants import C0, EPS0, FACES
+from ....core.metric import ring_angle
 from ....core.solver_base import PhysicsSolver
 from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, BORAssembly, BORMaterials, axis_class,
                                   bor_row_scale, box_face_medium, box_force_z, centre_fields, distinct_orders, far_field_power, far_field_samples,
@@ -32,6 +34,7 @@ from ..harmonic import cell_permeability, cell_permittivity, shown_phasor_fields
 from ..materials import register_em_arrays
 from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
+from ..resonance_budget import pencil_budget
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
 
@@ -182,6 +185,11 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         self.order_sum_info = None    # dict (orders, unknowns, linear texts) of the last driven order sum
         self.n_extra_solves = 0       # solve_moved_beam solves (scan positions; solution / monitors untouched)
         self.driven_orders = driven_orders
+        # Quantum features (model.definition_quantum records) and the loss budget (resonance_budget, per order, no
+        # ports) of the eigen solves: request_loss_budget before a solve; loss_budgets[k - 1] per merged resonance
+        self.quantum_features = []
+        self.loss_budget_request = None
+        self.loss_budgets = None
 
     @property
     def azimuthal_order(self) -> int:
@@ -239,12 +247,13 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         azimuthal_orders, all from one assembly (body_of_revolution.solve_bor_resonances; line-block factors batched per
         axis class when the shifted solver is one) -> one EigenSolve (order by order), kept as eigen_solve."""
         self.eigen_solve = None
+        self.loss_budgets = None
         system = self._refresh_system()
         self._release_device_factors()   # the eigen-solve's own factor needs the device memory
         assembly = self.assembly
         orders = self.azimuthal_orders
         factorizations = self._order_factorizations(assembly, orders)
-        solves, warnings = {}, []
+        solves, warnings, budgets = {}, [], {}
         for order, factorization in factorizations:
             order_system = system if order == system.azimuthal_order else assembly.system(order)
             try:
@@ -253,9 +262,43 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             except RejectedLineBlockSolve as exc:
                 warnings.append(f'm = {order}: {exc}; shift-invert by host SuperLU instead')
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver)
+            if self.loss_budget_request is not None:
+                # pencil mass -V eps (energy sign -1), D = 1 (the mass holds the ring volumes); U per ring_angle(m)
+                budgets[order] = pencil_budget(order_system.operator, -order_system.mass, order_system.omega,
+                                               solves[order].resonances, None, order_system.in_window,
+                                               energy_constant=0.5 * EPS0 * ring_angle(order), energy_sign=-1.0)
         self._eigen_assembly, self._eigen_system = assembly, system
         self.eigen_solve = merge_order_solves([solves[order] for order in orders], warnings)
+        if self.loss_budget_request is not None:   # merged order: order by order, as merge_order_solves
+            merged = [budget for order in orders for budget in budgets[order]]
+            for number, budget in enumerate(merged, start=1):
+                budget['resonance_number'] = number
+                budget['azimuthal_order'] = int(self.eigen_solve.resonances[number - 1].azimuthal_order)
+            self.loss_budgets = merged
         return self.eigen_solve
+
+    def request_loss_budget(self, **unused):
+        """Compute the loss budget (resonance_budget.pencil_budget per azimuthal order) of every resonance of the next
+        eigen solves; ValueError for ports or region labels (none on em_fdfd_bor: kappa_out is all radiation)."""
+        if any(value for value in unused.values()):
+            raise ValueError(f"em_fdfd_bor loss budget: {', '.join(sorted(unused))} not supported (no ports or "
+                             'regions on em_fdfd_bor: the out-flow is all radiation)')
+        self.loss_budget_request = {'ports': {}}
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver: the resonance_budget dict (+ azimuthal_order) of resonance `number`
+        (1-based, merged order) of the last eigen solve (a copy); ValueError before an eigen solve, without a
+        requested budget or for a number not found."""
+        if self.eigen_solve is None:
+            raise ValueError("not solved yet: em_fdfd_bor loss budget needs an eigen solve (eigenfrequency or "
+                             'quantum_noise study)')
+        if self.loss_budgets is None:
+            raise ValueError('em_fdfd_bor: no loss budget was requested before the eigen solve (add a loss_budget '
+                             'feature)')
+        if not 1 <= int(number) <= len(self.loss_budgets):
+            raise ValueError(f'loss budget: resonance {number} not found ({len(self.loss_budgets)} resonance(s) '
+                             'solved)')
+        return copy.deepcopy(self.loss_budgets[int(number) - 1])
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the fields and state (in-plane H

@@ -1,0 +1,64 @@
+{
+  "title": "Quantum statistics of thermorefractive noise at 4 K: zero-point fluctuations above k_B T / h (thermal_noise study, analytic)",
+  "description": "Temperature-fluctuation noise of a cosine eigenmode at 4 K with classical and quantum statistics; their ratio against x coth x and both against the exact Lorentzian.\n\n### Model\n- A water-like rectangle (k 0.6 W/(m K), rho cp 4e6 J/(m^3 K)), 2 x 1 um, every face insulated, uniform 50 nm cells, `heat` at T0 = `T_0` = 4 K.\n- Two `thermorefractive_noise` features on every cell with the same weighting w = cos(pi x / Lx), axial wavenumber q0 = 1e7 1/m and a uniform axial profile of length L = 100 um: `noise_classical` (statistics `classical`) and `noise_quantum` (statistics `quantum`).\n- Study `thermal_noise` (the noise follows from the damped heat response by the fluctuation-dissipation theorem), 17 frequencies 10 kHz - 1 THz.\n\n### Analytic\n- The cell-centred cosine is an exact eigenvector of the insulated finite-volume heat operator, so the classical spectrum is one Lorentzian: S(f) = 4 k_B T0^2 L (Lx Ly / 2) K / ((2 pi f rho cp)^2 + K^2), K = k ((2 / dx)^2 sin^2(pi / (2 N)) + q0^2), N = 40 cells along x (corner ~2.4 MHz).\n- Classical statistics give every mode the energy k_B T. Quantum statistics give hbar omega (n + 1/2) with n the Bose-Einstein occupation, i.e. k_B T -> (hbar omega / 2) coth(hbar omega / (2 k_B T)): the spectrum is multiplied by x coth x, x = h f / (2 k_B T0). It matters only where h f is comparable to k_B T: x = 1 at 167 GHz for 4 K; at 1 THz x coth x = 6 (zero-point fluctuations, present even at T = 0, dominate).\n\n### Curves & tables tab\n`heat.noise_classical` and `heat.noise_quantum`: `psd` [1/Hz] on log axes; they part above ~100 GHz.\n\n### Derived curves tab\n| Curve | Meaning | Expected agreement |\n|---|---|---|\n| `statistics_ratio` | quantum psd / classical psd against x coth x | round-off (< 1e-12: identical solves) |\n| `classical_ratio` | classical psd / the Lorentzian, reference 1 | < 1e-5 (float32 material values) |\n| `quantum_ratio` | quantum psd / (x coth x times the Lorentzian), reference 1 | < 1e-5 |\n\n### Derived values tab\n`variance_ratio`: the two features' `variance` keys agree exactly: the variance stays classical (with zero-point fluctuations the integral over all frequencies would diverge).\n\n### Notes\nA second or two on the cpu. Fourier heat conduction is itself classical: at THz frequencies check that the phonon mean free path still allows it; the quantum option only corrects the statistics.",
+  "version": 2,
+  "parameters": [
+    {"name": "T_0", "expression": 4.0, "description": "temperature T0 [K]"},
+    {"name": "k_w", "expression": 0.6, "description": "thermal conductivity [W/(m K)]"},
+    {"name": "rho_w", "expression": 1000.0, "description": "density [kg/m^3]"},
+    {"name": "cp_w", "expression": 4000.0, "description": "specific heat [J/(kg K)]"},
+    {"name": "L_x", "expression": "2*um", "description": "width along x [m]"},
+    {"name": "L_y", "expression": "1*um", "description": "height along y [m]"},
+    {"name": "dx_mesh", "expression": "50*nm", "description": "cell size [m]; 40 cells along x"},
+    {"name": "N_x", "expression": "L_x/dx_mesh", "description": "cells along x"},
+    {"name": "q0", "expression": 10000000.0, "description": "axial wavenumber of the weighting [1/m]"},
+    {"name": "L_int", "expression": "100*um", "description": "interaction length of the uniform axial profile [m]"},
+    {"name": "K_m", "expression": "k_w*((2/dx_mesh)**2*sin(pi/(2*N_x))**2 + q0**2)", "description": "decay conductance of the cosine mode [W/(m^3 K)]"},
+    {"name": "S_pref", "expression": "4*kB_const*T_0**2*L_int*L_x*L_y/2*K_m", "description": "numerator 4 k_B T0^2 L (Lx Ly / 2) K of the Lorentzian; for the curves"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "L_y"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "water_like", "library": null, "properties": {"k": "k_w", "rho": "rho_w", "cp": "cp_w"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_0"},
+      "features": [
+        {"name": "noise_classical", "type": "thermorefractive_noise", "selection": ["all"],
+         "params": {"weighting": "expression", "weight": "cos(pi*x/L_x)", "axial_wavenumber": "q0",
+                    "axial_profile": "uniform", "interaction_length": "L_int", "statistics": "classical"}, "enabled": true},
+        {"name": "noise_quantum", "type": "thermorefractive_noise", "selection": ["all"],
+         "params": {"weighting": "expression", "weight": "cos(pi*x/L_x)", "axial_wavenumber": "q0",
+                    "axial_profile": "uniform", "interaction_length": "L_int", "statistics": "quantum"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "thermal_noise",
+            "settings": {"frequency_start": 10000.0, "frequency_stop": 1000000000000.0, "n_frequencies": 17, "log_spacing": true},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "var_classical", "expression": "variance", "selection": [], "operation": "last", "source": "heat.noise_classical"},
+    {"name": "var_quantum", "expression": "variance", "selection": [], "operation": "last", "source": "heat.noise_quantum"},
+    {"name": "variance_ratio", "expression": "var_quantum/var_classical", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-12},
+    {"name": "weight_max", "expression": "quantum_weight_max", "selection": [], "operation": "last", "source": "heat.noise_quantum"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "statistics_ratio", "inputs": {"Sq": "heat.noise_quantum:psd", "Sc": "heat.noise_classical:psd"},
+     "expression": "Sq/Sc", "plot": "statistics_ratio", "label": "quantum / classical psd", "unit": "1", "log_x": true, "log_y": true,
+     "reference": "(hbar_const*pi*x/(kB_const*T_0))/tanh(hbar_const*pi*x/(kB_const*T_0))", "tolerance": 1e-12},
+    {"name": "classical_ratio", "inputs": {"Sc": "heat.noise_classical:psd"},
+     "expression": "Sc*((2*pi*x*rho_w*cp_w)**2 + K_m**2)/S_pref", "plot": "lorentzian_ratio", "label": "classical psd / Lorentzian", "unit": "1",
+     "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-05},
+    {"name": "quantum_ratio", "inputs": {"Sq": "heat.noise_quantum:psd"},
+     "expression": "Sq*((2*pi*x*rho_w*cp_w)**2 + K_m**2)/S_pref/((hbar_const*pi*x/(kB_const*T_0))/tanh(hbar_const*pi*x/(kB_const*T_0)))", "plot": "lorentzian_ratio", "label": "quantum psd / (x coth x Lorentzian)", "unit": "1",
+     "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-05}
+  ]
+}

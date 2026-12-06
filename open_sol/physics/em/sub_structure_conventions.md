@@ -479,7 +479,9 @@ type's vocabulary and refusals are in its help texts and validation.
   mu) squares the |theta| spread of the wanted pairs, and complex64 lost two of the five nearest resonances of
   em_conical_fem_cudss (bad vectors, Rayleigh move 3e3). A new polish path, map or tolerance below
   SINGLE_BASIS_MIN_TOLERANCE changes `memory_estimates.search_single_basis` (its required `spectral_map`; fdfd3d
-  `_single_basis`) too: memory items and the eigen time recipe's `SolverWork.single_basis`. An eigen solve releases the physics' driven cuDSS factors first
+  `_single_basis`) too: memory items and the eigen time recipe's `SolverWork.single_basis`. The 2D tensor search's
+  flags (own cuDSS, LDL^T, E2 / host mixed polish) are one rule, `memory_estimates.fdfd_eigen_search_flags`, read by
+  the memory items, the solve method and the time recipe: a change of fdfd_2d's polish conditions goes there only. An eigen solve releases the physics' driven cuDSS factors first
   (`_release_device_factors`): two factors never share the device. 2D tensor FDFD on the gpu (no line_block) parks
   its device system during the search (`_park_device_system`: freed, reassembled after it, estimated as
   ASSEMBLY_PHASE items): a new consumer of `self.system` inside solve_eigenfrequencies reads it before the park, a new
@@ -794,9 +796,78 @@ type's vocabulary and refusals are in its help texts and validation.
   Its cost is host numpy per force evaluation (counter trap_force_evaluations, time item SPHERE_TRAP_ITEM); the
   estimates do not know the sample index before the run (`trap_work_estimate` bounds it). The interface reflection of
   the scattered light is not modelled: em_fdfd_bor optical_force on the same layout includes it.
-- Self-tests: selftests_sphere, selftests_optical_trap (registered with em_fdfd_sphere's, the BOR force cross-check
-  included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
+- Levitated bead (feature levitated_bead, `LevitatedBead`, `optical_trap.levitated_bead`; physics and what is not
+  modelled: the module header "Levitated bead"): records after every optical trap of the solve (`_solve` sorts the
+  monitors; it finds its trap by the feature name stored on `SphereOpticalTrap.name`). Vacuum only (immersion index 1,
+  last cell index 1 within 1e-3): the beam far field and forward_interference exist without an interface only. The
+  beam gradient is exact (each quadrature wave times i k_i), no finite step. Detectors and the beam stay fixed: the
+  far field is referred to the lab origin (the -i k k^ F term of d beta). Classical columns never touch
+  open_sol.quantum; the quantum ones come from `model.quantum_seam.levitated`, imported inside the result function.
+  definition_quantum.LEVITATED_COLUMNS lead the table, `LEVITATED_EXTRA_COLUMNS` follow (never reorder: GUI and
+  sweeps read names). Cost: counter bead_information_patterns, time item SPHERE_INFORMATION_ITEM (constants
+  uncalibrated).
+- Self-tests: selftests_sphere, selftests_optical_trap, selftests_levitated (registered with em_fdfd_sphere's, the
+  BOR force cross-check included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
   whispering-gallery FSR, dipole normalisation), em/optical_tweezers_* (the trap through a coverslip).
+
+## Loss budget and stored photons (resonance_budget, definition_quantum_em, selftests_quantum)
+- Identity, sign and unit conventions (kappa = 2 Im omega, energy rate; table columns in Hz = kappa / (2 pi)): the
+  `resonance_budget` header. The pencil part must run on the host operator before the solver drops it (fdfd_2d:
+  before `del host_operator` / parking), so `request_loss_budget` comes before the eigen solve (the feature's apply);
+  `loss_budget(number)` raises without it.
+- Window-edge faces are stretched (PML / wrap): the budget sums only interior window rows (`interior_window_rows`)
+  and folds their couplings to outside rows into the S' diagonal; a new boundary kind keeps that row set exact.
+- A requested budget skips the E2 Rayleigh polish (`rayleigh_symmetrizer` None): the residual is ~ vector error x
+  2 Q, so ARPACK runs to machine precision; mixed (cuDSS) factors still stop near 1e-6 (validation info). The
+  estimates test the skip by `skips_rayleigh_polish` (a `BUDGET_REQUEST_FEATURES` feature or kept mode fields: no
+  complex64 basis); the extra ARPACK restarts are not derivable a priori, so the recipe lists them as not estimated.
+- Ports (em_fdfd_ez / _hz only) are mode_monitors matched by their order in the solver's monitor list (no names on
+  HarmonicModeMonitor): `_add_port_budgets` raises on a count mismatch. `HarmonicModeMonitor.amplitudes` solves the
+  port modes at the given omega and records nothing; the eigen field is scaled by system.omega / omega_res.
+- em_fdfd_bor: pencil mass is -V eps (energy_sign -1), energies times ring_angle(m); no ports or regions (refused in
+  request_loss_budget). em_modes: ring form, needs group_index; radiation = kappa_0 - power-theorem absorption.
+- stored_photons photons_per_watt exists only when every solve had exactly one mode_source (one input power).
+
+## Nonlinear mode coupling and squeezing transfer (nonlinear_coupling, definition_quantum_em)
+- Formulas, every factor 2, the g convention (H = hbar g (a_p a_s^dag^2 + h.c.), no 1/2: DPO gain 2 |g| |alpha_p|),
+  P_th and the SHG identity eta_SHG P_th = (omega_p kappa_se / (omega_s kappa_s))^2: the `nonlinear_coupling` header.
+  Per-photon scale c = sqrt(hbar omega / (4 U' L)) with U' the loss budget's energy on the same rows W: change one,
+  change both.
+- Kept fields live on W only ((3, n_W) complex128, peak-1 scale of Resonance.field); never index them with full-grid
+  indices: map through `np.cumsum(window.rows) - 1`. Two physics on one mesh share the grid but not W (pinned rows
+  differ by polarisation): sums run on W_own & W_partner & selection.
+- hz E at cell centres = the mean of the two faces of each cell of `_weighted_face_fields` of the curl at
+  system.omega, times omega_t / omega_res (complex): needs the current system, so `_keep_mode_fields` runs after
+  the parked system is refreshed; W and n0^2 (`_mode_window`) are taken before parking, from the host operator.
+- Requests: the owner's apply asks for its own numbers; the partner's number is asked by the partner's create
+  (`request_partner_mode_fields`, a spec scan), because the partner may be built after the owner. Kept fields make
+  the eigen solve skip the E2 polish, as a budget does, but only `loss_budget_request` computes the pencil budget
+  (it is None with kept fields alone: never read its keys on the polish-skip flag).
+- Refused at run time (validation where the spec shows it): polar grid, Bloch phase, mirror faces, conformal PEC
+  (fields / areas of cut cells), triangles (feature grids), Kerr on anisotropic hz cells, Kerr with a partner.
+- Evaluation: eigenfrequency after `_solve_resonance_snapshots` (all physics solved), quantum_noise after the
+  optical stage; `record.result` holds the table, `result['rates']` the rad/s numbers the parametric source reads.
+- squeezing_transfer finds its source / monitor objects through `session.features` at result time (they may be built
+  after it); T = |a / incident_amplitude|^2 (the mode monitor's fraction rule), the physics must have that source
+  alone; T in (1, 1 + 1e-6] is used as 1 with a note, larger stops. Physics reaches `model.quantum_seam` only inside
+  the result function.
+
+## Cavity drive, quantum readout, parametric source (definition_quantum_em; run side model/study_quantum_noise)
+- One factory per kind (`cavity_drive_feature(kind)`, `quantum_readout_feature(kind)`, kinds `DRIVE_KINDS`),
+  category 'monitor'. The drive's apply requests the loss budget of its port (fdfd: the mode_monitor of that index,
+  'external' = no solved port; bor / modes: no ports, external_linewidth required); the study, not the feature,
+  computes the numbers. Beside a loss_budget feature the budget memory is counted twice (estimate only).
+- kappa (study `_drive_optical_mode`) = the solved total with the drive port's solved rate (0 for an unsolved
+  'external' port: then added on top) replaced by kappa_ex (external_linewidth, else the solved port rate); the
+  linewidth Param overrides the total. Never add a rate the budget already carries (em_modes rings list 'external').
+- parametric_source (`parametric_source_feature()`, fdfd only: em_fdfd_bor / em_modes not registered) requests the
+  budget as the fdfd drive; the study computes it. The source owns the signal / idler rates (its linewidth Params);
+  the coupling gives |g|, the pump omega and its partner_kappa / partner_kappa_external (`rates`, rad/s; missing ->
+  run error naming what to set) or the self-Kerr. Its validate checks the matching coupling on the same spec
+  (`_source_couplings`: process via `definition_quantum.PARAMETRIC_COUPLING_PROCESS`, same optical_mode / idler_mode);
+  the cross-feature rules (drives, readouts) live in the study. kerr_pair is a listed choice refused in validation (no
+  pump-idler cross-Kerr in the table); kerr is the drive of its own mode (pump_power, pump_detuning from the shifted
+  resonance), never together with a cavity_drive on it.
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:

@@ -34,7 +34,7 @@ from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       memory_by_owner, memory_owner_text, plain_roles_text, size_points_problem)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
-                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICS_STUDY,
+                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
                      GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
@@ -59,7 +59,7 @@ _ENTITY_KIND_TEXT = {'domain': "a domain object or 'all'", 'boundary': 'an outer
 _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
                     'line': line_entities, 'interface': interface_entities}   # selection kind -> entity listing
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
-_ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY, NONLINEAR_STUDY)
+_ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 # physics types whose assembly honours geometry_order 2 (TetrahedronMesh.edge_midpoints: the Nedelec path of
 # fem.assembly3d); every Lagrange assembler (heat, potential, elasticity, magnetostatics, ...) stays affine
@@ -1992,7 +1992,8 @@ class _Validator:
                 continue
             info = physics_type.output_fields[components.index(component)]
             if not info.available_in(self.spec.study.type):
-                self.error(path, f"stored field '{entry}' exists only in a {info.requires_study} study (this study: "
+                self.error(path, f"stored field '{entry}' exists only in a {' / '.join(info.required_studies)} study "
+                                 '(this study: '
                                  f'{self.spec.study.type}); remove it or change the study type')
 
     def _check_stored_cuts(self, path, stored_cuts):

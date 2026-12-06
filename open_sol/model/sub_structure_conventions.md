@@ -341,6 +341,8 @@ templates, describe. Current state, no changelog.
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
+  `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D
+  windows only, clamped to the window centres; tetrahedra: (n, 3) renderer samples, NaN outside, no cross-mesh).
 - Display reduction (`viz.display_reduce`; viz never imports model): `display_field` (live frames, the canvas,
   snapshot display images) reduces the window plane on the run backend before the host copy (TensorAccess caches the
   AxisPlans per (max_pixels, axes); their device index arrays are made once per array module). The pixel count is
@@ -450,7 +452,42 @@ templates, describe. Current state, no changelog.
   scans wavelengths, frequency_response frequencies in Hz. Optomechanics: `em.definition_common.eigen_solved` tells
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
-  om_integrand exists in this study only.
+  om_integrand exists in both `OPTOMECHANICAL_STUDIES` (FieldInfo.requires_study takes a tuple: readers go through
+  `required_studies` / `available_in`, never compare the raw value), filled by the shared mechanical stage.
+- Quantum noise (`study_quantum_noise`): the optomechanics stages through the public helpers of
+  `study_optomechanics` (`optomechanical_roles`, `coupled_optical_modes`, `solve_optical_stage`,
+  `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies), then one handler per quantum
+  feature kind (`_QUANTUM_STAGES`, `(kind, handler(QuantumRun, records))`, run order) or a solver-filled kind
+  (`SOLVER_FILLED_KINDS`). Quantum features attach `definition_quantum.QuantumFeatureRecord`s to the solver's
+  `quantum_features` list (`attach`); a record kind no stage handles is a validation error and a run refusal, never
+  skipped. Optical physics of the study: spec side `definition_quantum.quantum_optical_physics`, run side
+  `record_optical_physics` (one rule; `eigen_solved` reads the spec one). Rates cross into `quantum_seam` in rad/s, Hz
+  only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone, which physics imports
+  inside functions only (import contracts `quantum_importers`, `physics_quantum_seam_lazy`).
+  Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
+  The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
+  dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
+  Then cavity_drive (sets `run.drive`, appends `COOLING_COLUMNS` to the bath tables), quantum_readout (fills
+  `run.readouts`: feature name -> `ReadoutData`), feedback_cooling (reads a readout by name), parametric_source last.
+  A source's numbers are computed once (`_parametric_numbers`, cached in `run.parametric`): a quantum_readout named in
+  a source's `readout` is filled from them by the readout stage (not put in `run.readouts`, needs no drive), the
+  source result by its own stage. The source reuses `_drive_optical_mode` (idler: its number and the idler_* value
+  names), never a copy. Staged records are cleared (result, notes) at run start: no stale result survives.
+- Quantum seam units / frames: the unit table in the `quantum_seam` header (records rad/s, `open_sol.quantum` Hz,
+  one conversion each way). Detuning Delta = omega_L - omega_c (negative = red = cooling) everywhere; drive input
+  covariances are in the input-carrier frame, readout angles from the port's output carrier. `readout_spectra` works
+  without mechanics (shot noise / filtered squeezing). `OpticalModeData.channel_rates` is the one port split (drive
+  port at kappa_external, other ports, internal loss = rest); a negative rest raises. Sources (`parametric_squeezing`,
+  `kerr_squeezing`): the pump chain P -> |alpha_p|^2 -> gain -> sigma is in the header (sigma = sqrt(P / P_1) exactly;
+  threshold_power = P_1 sigma_th^2); chi2 angles are in the gain frame (0 amplified, 90 deg squeezed), Kerr angles
+  from the output carrier; pair channels are named 'signal:<port>' / 'idler:<port>'.
+- Drive / readout / feedback relations (one drive per study, readout and feedback need it, couplings on its optical
+  mode, coupled solids need a bath) are validated in `_drive_relation_issues` on resolved values, the source relations
+  in `_parametric_relation_issues` (no cavity_drive on a source's resonance or on its coupling's pump resonance, one
+  source per readout, no feedback from a source's readout); the per-feature rules stay in the feature validates. An
+  empty feedback readout is the only readout of the drive (a source's readouts never count), as
+  `_solve_feedback_cooling` resolves it from `run.readouts`: change both together. Conservation reads any 'xy' result with `uncertainty_margin`
+  (`quantum_uncertainty`, `quantum_commutator` checks): a new quantum result that carries them is checked for free.
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
   material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
@@ -461,7 +498,7 @@ templates, describe. Current state, no changelog.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
-  `_solver_roles(selected=)` / optomechanics `_roles(selected)`, validate side `_solved_by_study`
+  `_solver_roles(selected=)` / `study_optomechanics.optomechanical_roles(selected)`, validate side `_solved_by_study`
   (`_check_solved_physics`, `_check_background_study`): both must read the list alike. A type definition whose rules
   depend on the study asks `spec.study.solves(name)` (mechanics `definition_common.background_context`).
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls

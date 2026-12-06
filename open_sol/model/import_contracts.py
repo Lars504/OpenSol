@@ -33,6 +33,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition', 'physics.em.selftests_hz'),
     ('physics.em.definition', 'physics.em.selftests_mode_ports'),
     ('physics.em.definition', 'physics.em.selftests_optimization'),
+    ('physics.em.definition', 'physics.em.selftests_quantum'),
     ('physics.em.definition_bloch', 'physics.em.selftests_bloch'),
     ('physics.em.definition_bor', 'physics.em.selftests_bor'),
     ('physics.em.definition_modes', 'physics.em.selftests_carriers'),
@@ -40,6 +41,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition_nonlinear', 'physics.em.selftests_nonlinear'),
     ('physics.em.definition_phase_change', 'physics.em.selftests_phase_change'),
     ('physics.em.definition_resonance', 'physics.em.selftests_resonance'),
+    ('physics.em.definition_sphere', 'physics.em.selftests_levitated'),
     ('physics.em3d.definition', 'physics.em3d.selftests'),
     ('physics.em3d.definition', 'physics.em3d.selftests_bloch3d'),
     ('physics.em3d.definition', 'physics.em3d.selftests_fdfd3d'),
@@ -189,13 +191,32 @@ CONTRACTS = (
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
-             'definition_diffusion_design (imported by physics definitions) never import the model runtime, and '
+             'definition_diffusion_design / definition_quantum (imported by physics definitions) never import the '
+             'model runtime, and '
              'open_sol.materials only inside functions',
-             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design'),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
+                        'model.definition_quantum'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
              'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
-             importers=('model.definition_helpers', 'model.definition_resonance'), never=tree('materials')),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum'),
+             never=tree('materials')),
+    Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
+             'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
+             skip=SELFTEST_MODULES),
+    Contract('quantum_module_level', 'open_sol.quantum imports only core.constants and itself at module level (numpy '
+             'there, scipy inside functions): the package imports light', importers=tree('quantum'), scope='module',
+             only=('core.constants',) + tree('quantum')),
+    Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
+             'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
+             skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
+    Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
+             'by physics definitions and the quantum_noise study) never import the model runtime or physics',
+             importers=('model.quantum_seam', 'model.definition_quantum'),
+             never=PHYSICS_RUNTIME_LAYERS + tree('physics')),
+    Contract('physics_quantum_seam_lazy', 'physics modules import model.quantum_seam inside functions only (the seam '
+             'imports open_sol.quantum: classical runs and get_registry never load it)', importers=tree('physics'),
+             scope='module', never=('model.quantum_seam',)),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

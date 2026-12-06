@@ -30,6 +30,7 @@ from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import GYRATION_ARRAYS, DrudePole, LorentzPole, register_em_arrays
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
+from ..resonance_budget import guided_mode_budget
 from ..subpixel_smoothing import SubpixelSmoothing
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
@@ -255,6 +256,11 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self._conformal_mask = None
         self._conformal_tests = []
         self._pec_cuts = None
+        # Quantum features (model.definition_quantum records) and the ring-form loss budget (resonance_budget.
+        # guided_mode_budget, from the modes of the last solve): request_loss_budget sets the external rate
+        self.quantum_features = []
+        self.loss_budget_request = None
+        self._budget_points = None
 
         shape = (domain.grid.nx, domain.grid.ny)
         # float32 full-grid fields of the selected mode at the cell centres, rewritten in place (zeros before a
@@ -401,6 +407,38 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         point_materials = self.point_materials(self.omega)   # the eps of the solve (_solve: before solved_omega)
         return [nonreciprocal_shift(mode, point_materials, gyration.get('gyration_x'), gyration.get('gyration_y'),
                                     self.wrap_factors) for mode in modes]
+
+    def request_loss_budget(self, external_linewidth=0.0, **unused):
+        """Enable loss_budget(number) with the external (bus) coupling external_linewidth = kappa_ex / (2 pi) [Hz]
+        (0 = none; several requests must agree); ValueError for ports or region labels (a cross-section has neither)."""
+        if any(value for value in unused.values()):
+            raise ValueError(f"em_modes loss budget: {', '.join(sorted(unused))} not supported (ring form: absorption "
+                             'and bend radiation from the cross-section, the external rate from external_linewidth)')
+        external = float(external_linewidth)
+        if not (math.isfinite(external) and external >= 0.0):
+            raise ValueError(f'em_modes loss budget: external_linewidth {external_linewidth!r} Hz must be >= 0')
+        earlier = 0.0 if self.loss_budget_request is None else self.loss_budget_request['external_linewidth']
+        if earlier and external and earlier != external:
+            raise ValueError(f'em_modes loss budget: external_linewidth {external:g} Hz differs from {earlier:g} Hz of '
+                             'an earlier request')
+        self.loss_budget_request = {'external_linewidth': external or earlier}
+        self._budget_points = None   # (n_solves, ModePointMaterials) of loss_budget
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver, ring form (resonance_budget.guided_mode_budget): the budget dict of mode
+        `number` (1-based) of the last solve, with the point materials of its omega (the current materials: call it
+        before they change); ValueError before a solve, without a requested budget, for a mode not found, without the
+        group index or for an evanescent mode."""
+        if self.loss_budget_request is None:
+            raise ValueError(f"em_modes '{self.name}': no loss budget was requested (add a loss_budget feature)")
+        if self.solved_omega is None:
+            raise ValueError(f"not solved yet: em_modes '{self.name}' loss budget needs a mode solve")
+        if not 1 <= int(number) <= len(self.modes):
+            raise ValueError(f'loss budget: mode {number} not found ({len(self.modes)} mode(s) solved)')
+        external = 2.0 * math.pi * self.loss_budget_request['external_linewidth']
+        if self._budget_points is None or self._budget_points[0] != self.n_solves:   # one per solve, every mode
+            self._budget_points = (self.n_solves, self.point_materials())
+        return guided_mode_budget(self.modes[int(number) - 1], self._budget_points[1], int(number), external)
 
     @property
     def bend(self):

@@ -2235,6 +2235,7 @@ def _selftest_cases():
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
+    from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
     from .selftests_solve_flow_teaching import SOLVE_FLOW_TEACHING_SELFTEST_CASES   # solve flow equations / pictures
     from .selftests_subpixel import SUBPIXEL_SELFTEST_CASES
@@ -2250,14 +2251,15 @@ def _selftest_cases():
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
-            *LAYOUT_IMPORT_SELFTEST_CASES)
+            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES)
 
 
 def register(registry):
     """Register the built-in StudyTypes 'time_dependent', 'stationary', 'frequency_domain', 'mode_analysis',
     'eigenfrequency' (study_eigenfrequency), 'optimization' (study_optimization), 'thermal_noise'
-    (study_thermal_noise), 'nonlinear_frequency_domain' (study_nonlinear), 'optomechanics' (study_optomechanics) and
-    'frequency_response' (study_frequency_response), then the model-layer selftest loader."""
+    (study_thermal_noise), 'nonlinear_frequency_domain' (study_nonlinear), 'optomechanics' (study_optomechanics),
+    'quantum_noise' (study_quantum_noise) and 'frequency_response' (study_frequency_response), then the model-layer
+    selftest loader."""
     registry.register_study(StudyType(
         TIME_DEPENDENT_STUDY, 'Time dependent',
         summary='Steps every physics forward in time and stores field snapshots along the way. Needs at least one '
@@ -2336,9 +2338,9 @@ def register(registry):
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
     from . import (study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
-                   study_optomechanics, study_thermal_noise)   # they import this module's helpers
+                   study_optomechanics, study_quantum_noise, study_thermal_noise)   # they import this module's helpers
     for module in (study_eigenfrequency, study_optimization, study_thermal_noise, study_nonlinear, study_optomechanics,
-                   study_frequency_response):   # in this order: the registry's study type order
+                   study_quantum_noise, study_frequency_response):   # in this order: the registry's study type order
         module.register(registry)
     registry.register_selftests(_selftest_cases)
 

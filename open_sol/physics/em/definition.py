@@ -25,6 +25,7 @@ from .selftests_harmonic_fdtd import (CYLINDER_HARMONIC_DESCRIPTION, CYLINDER_HA
 from .selftests_hz import GOLD_NANODISK_HZ_DESCRIPTION, GOLD_NANODISK_HZ_LABEL, gold_nanodisk_hz_spec
 from .selftests_mode_ports import DIRECTIONAL_COUPLER_DESCRIPTION, DIRECTIONAL_COUPLER_LABEL, directional_coupler_spec
 from .selftests_optimization import BEND_DESCRIPTION, BEND_LABEL, BEND_SUMMARY, waveguide_bend_optimization_spec
+from .selftests_quantum import SLAB_SQUEEZER_DESCRIPTION, SLAB_SQUEEZER_LABEL, slab_parametric_squeezer_spec
 
 __all__ = ['DISPERSION_POLE_PARAMS', 'EM_FDFD_BOR', 'EM_FDFD_CONICAL', 'EM_FDFD_EZ', 'EM_FDFD_HZ', 'EM_FDFD_SPHERE',
            'EM_FDTD_BOR', 'EM_FDTD_EZ', 'EM_FDTD_HZ', 'EM_MODES', 'register']
@@ -57,6 +58,7 @@ def _selftest_cases():
     from .selftests_optimization import OPTIMIZATION_SELFTEST_CASES
     from .selftests_polar import POLAR_SELFTEST_CASES
     from .selftests_precision import PRECISION_SELFTEST_CASES
+    from .selftests_quantum import QUANTUM_EM_SELFTEST_CASES
     from .selftests_resonance_region import RESONANCE_REGION_SELFTEST_CASES
     from .selftests_symmetry import SYMMETRY_SELFTEST_CASES
     return [case for cases in (
@@ -66,12 +68,13 @@ def _selftest_cases():
         ADJOINT_BACKEND_SELFTEST_CASES, MATERIAL_FIT_SELFTEST_CASES, EFFECTIVE_INDEX_SELFTEST_CASES,
         CONDUCTING_SHEET_SELFTEST_CASES, BEND_SELFTEST_CASES, SYMMETRY_SELFTEST_CASES, ANISOTROPY_SELFTEST_CASES,
         FDTD_BACKEND_SELFTEST_CASES, PRECISION_SELFTEST_CASES, POLAR_SELFTEST_CASES, FDFD_FEM_SELFTESTS,
-        RESONANCE_REGION_SELFTEST_CASES, GYROTROPY_FDFD_SELFTEST_CASES, FOCUSED_BEAM_SELFTEST_CASES)
+        RESONANCE_REGION_SELFTEST_CASES, GYROTROPY_FDFD_SELFTEST_CASES, FOCUSED_BEAM_SELFTEST_CASES,
+        QUANTUM_EM_SELFTEST_CASES)
         for case in cases]
 
 
 def register(registry):
-    """Register the FDTD then the FDFD types (FDTD material Params stay first per name), the eight templates and the
+    """Register the FDTD then the FDFD types (FDTD material Params stay first per name), the nine templates and the
     FDTD / FDFD selftest loader (_selftest_cases), then
     em_modes (definition_modes.register),
     em_fdfd_bor (definition_bor.register), em_fdtd_bor (definition_fdtd_bor.register), em_fdfd_conical
@@ -110,6 +113,10 @@ def register(registry):
                                cylinder_harmonic_fdtd_spec, summary=CYLINDER_HARMONIC_SUMMARY)
     registry.register_template('waveguide_bend_optimization', BEND_LABEL, BEND_DESCRIPTION,
                                waveguide_bend_optimization_spec, summary=BEND_SUMMARY)
+    registry.register_template(
+        'slab_parametric_squeezer', SLAB_SQUEEZER_LABEL, SLAB_SQUEEZER_DESCRIPTION, slab_parametric_squeezer_spec,
+        summary='Squeezed light: a slab resonance pumped below the threshold of a parametric oscillator makes one '
+                'quadrature of its output quieter than vacuum. Noise spectrum at the detector.')
     registry.register_selftests(_selftest_cases)
     register_resonance(registry)   # resonance_monitor: 'disk_resonator' template + its self-tests
     register_bloch(registry)       # Bloch k (A6): 'bloch_band_diagram' template + oblique Fresnel self-tests

@@ -50,6 +50,8 @@ open_sol/
 ├── fem/             # triangle / tetrahedron / line meshes, mesher, gmsh I/O, elements, dofs, assembly, sampling,
 │                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
+├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
+│                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -116,7 +118,8 @@ first bring the background physics (those without the study's hook) to a station
   or study-name literal is never written out in code (comparisons, defaults, dict keys, `grids=` tuples, StudySpec
   types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
   solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
-  literals.
+  literals. A rule about "optical modes + vibration modes + g0" tests `in schema.OPTOMECHANICAL_STUDIES`
+  (optomechanics, quantum_noise), never `== OPTOMECHANICS_STUDY` (only what that study alone does).
 - `ruff check --select F open_sol tools_profilers examples` stays clean. Its F821 false positives (a lambda / nested
   def called before the enclosing scope `del`s the name; numba dispatchers published through `globals()`) carry a
   `# noqa: F821 (reason)`; a package-level re-export carries `# noqa: F401 (re-exported)` or sits in `__all__`.
@@ -536,7 +539,8 @@ first bring the background physics (those without the study's hook) to a station
   monitors, slab modes, mode ports), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, conical k_z,
   em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
-  subpixel smoothing, definitions and self-tests, effective index.
+  subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,
+  nonlinear mode coupling and squeezing transfer, cavity drive / quantum readout / parametric source).
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
   and cuDSS (decision), cascade adjoint, self-tests.
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
@@ -554,8 +558,9 @@ first bring the background physics (those without the study's hook) to a station
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), thermoelastic damping, viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused
-  sweep builds, couplings and optics hooks, memory estimates, self-tests.
+  tangents), thermoelastic damping, mechanical bath (quantum features, mode numbering), viscoelastic moduli and the
+  N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
+  self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), couplings, not built / open (incl. pressure_acoustics).
@@ -571,8 +576,11 @@ first bring the background physics (those without the study's hook) to a station
   cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, per-physics meshes / build / Session,
   triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
-  studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow, solve methods, solve flow teaching); registry / templates / describe; import contracts.
+  studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
+  parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods,
+  solve flow teaching); registry / templates / describe; import contracts.
+- `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
+  series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

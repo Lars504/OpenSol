@@ -555,10 +555,9 @@ def later_factorisations(context) -> bool:
     return study.type in (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY)
 
 
-def _off_diagonal_items(context, n_cells, sparse_row):
-    """em_fdfd_hz with eps_xy (a material sets it or a coupling writes eps_xy_update) or a material gyration_z: (run
-    items, host items) of the coupled change array (eps_xy) / the assembled gyration, the two face couplings, the 4
-    extra operator entries per row and the larger factor."""
+def _off_diagonal_sets(context) -> tuple:
+    """(eps_xy, gyration_z) of an em_fdfd_hz physics: whether a material sets eps_xy or a coupling writes eps_xy_update,
+    and whether a material sets gyration_z (either gives the assembly face couplings: HarmonicSystem.off_diagonal)."""
     def writes_xy(coupling):
         if not (coupling.enabled and coupling.type in _OFF_DIAGONAL_WRITERS
                 and coupling.target == context.physics_spec.name):
@@ -566,7 +565,14 @@ def _off_diagonal_items(context, n_cells, sparse_row):
         needed = _OFF_DIAGONAL_WRITERS[coupling.type]
         return needed is None or any(context.material_sets(name) for name in needed)
     off_diagonal = context.material_sets('eps_xy') or any(writes_xy(coupling) for coupling in context.spec.couplings)
-    gyrotropic = context.material_sets(GYRATION_Z)   # magneto-optic: the same couplings, eta_xy != eta_yx
+    return bool(off_diagonal), bool(context.material_sets(GYRATION_Z))
+
+
+def _off_diagonal_items(context, n_cells, sparse_row):
+    """em_fdfd_hz with eps_xy (a material sets it or a coupling writes eps_xy_update) or a material gyration_z: (run
+    items, host items) of the coupled change array (eps_xy) / the assembled gyration, the two face couplings, the 4
+    extra operator entries per row and the larger factor."""
+    off_diagonal, gyrotropic = _off_diagonal_sets(context)   # gyration_z, magneto-optic: eta_xy != eta_yx
     if not (off_diagonal or gyrotropic):
         return [], []
     run_items = [('eps_xy coupled change (float32)', FLOAT32_BYTES * n_cells)] if off_diagonal else []
@@ -873,14 +879,11 @@ def fdfd_memory_estimate(polarization):
         # (and its eps_xy couplings) and reassembles it afterwards, so it is alive only around the assemblies
         parked = eigen and solver_backend(context.spec) == 'gpu' and not line_block_items
         if eigen:   # no driven solve: the shift-invert factor instead
-            from .cross_section_modes import cpml_cross_section
-            bloch = bool(bloch_active_axes(settings_values))
+            # the search rule the eigen time recipe and the solve method read too (own_cudss: not line_block_items)
+            _, ldlt, polished_double = fdfd_eigen_search_flags(settings_values, context, polarization, n_cells)
             host_items, eigen_transient, external_items, external_extra, eigen_parts = _eigen_items(
-                context, n_cells, sparse_row, superlu=not line_block_items,
-                ldlt=not fdfd_general_lu(settings_values, context, polarization),   # fdfd_2d._symmetrizer: D A
-                # unless Bloch / gyration_z; E2 (_adjoint_symmetrizer: no Bloch phase, eps_xy or gyration_z) polishes
-                # a complex A on any factor: an open model (a lossy closed one is booked unpolished)
-                polished_double=not bloch and not off_diagonal_run and cpml_cross_section(settings_values))
+                context, n_cells, sparse_row, superlu=not line_block_items, ldlt=ldlt, polished_double=polished_double)
+            eigen_parts['polished_double'] = polished_double
             superlu_host = not line_block_items and eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS
             transient_items += eigen_transient
             run_items += line_block_items
@@ -991,7 +994,6 @@ def fdfd_memory_estimate(polarization):
             labels = {'system': system_labels,
                       'assembly': HeldObject(assembly_item[1], until='assemble'), 'solution': solution_item[0],
                       'factor': factor_labels + ([label for label, _ in off_diagonal_host] if superlu_host else []),
-                      'off_diagonal': bool(off_diagonal_run),
                       'solve': solve_labels, 'adjoint': adjoint_labels, 'reduced': reduced_labels,
                       'scan': [label for label, _ in drive_host]
                       + [HeldObject(label, until='scan') for _, label, _ in drive_transient]}
@@ -1026,8 +1028,6 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
         factorization = eigen_parts['factorization']
         symmetric = factorization in LDLT_FACTORIZATIONS and not general
         mixed = eigen_mixed(factorization, n_cells)
-        # E2: an off-diagonal-free (no eps_xy), non-general D A gets the Rayleigh polish on any factor when A is complex
-        rayleigh = not general and not labels['off_diagonal'] and _fdfd_complex_operator(settings_values, context)
         eigen = (context.solvers or {}).get('eigen')
         return resonance_search_method(
             unknowns=n_cells, unknowns_text='one number per cell', row_entries=5,
@@ -1039,7 +1039,9 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
             search=eigen_parts['search'], assembled=assembled, assembly_work=(HELMHOLTZ_ASSEMBLY_ITEM,),
             factor=eigen_parts['factor'] + labels['factor'], applied=eigen_parts['applied'],
             kept_vectors=eigen_parts['kept'],
-            shown=(labels['solution'],), operator_term=None, polished=(symmetric and mixed) or rayleigh, field=field,
+            shown=(labels['solution'],), operator_term=None,
+            # own mixed cuDSS LDL^T, else fdfd_eigen_search_flags' polished_double (E2, an own host mixed LDL^T)
+            polished=(symmetric and mixed) or eigen_parts['polished_double'], field=field,
             formulation=helmholtz_formulation(polarization, eigen=True), symmetrizer=CELL_AREAS)
     if back_end not in HOST_FACTOR_BACK_ENDS + CUDSS_BACK_ENDS:
         return None
@@ -1072,6 +1074,30 @@ def fdfd_general_lu(settings_values, context, polarization) -> bool:
     phase, or an hz gyration_z), so its cuDSS / MUMPS / PARDISO factor is a general LU (an eigen one too) and an
     adjoint solve on cuDSS factorises the transpose (memory items here; definition_fdfd's time recipe)."""
     return bool(bloch_active_axes(settings_values)) or (polarization == 'hz' and context.material_sets(GYRATION_Z))
+
+
+def fdfd_eigen_search_flags(settings_values, context, polarization, unknowns) -> tuple:
+    """(own_cudss, ldlt, polished_double) of fdfd_2d.solve_eigenfrequencies' resonance search: the one rule of its memory
+    items (fdfd_memory_estimate), solve method (_fdfd_method) and definition_fdfd's eigen time recipe, which all reach
+    search_single_basis through it (context: a MemoryContext or a TimeContext). own_cudss: the eigen role's own cuDSS
+    factor (a line_block 'linear' node's kept factor serves the search instead); ldlt: an own factor is the LDL^T of
+    D A (_eigen_symmetrizer: none with a Bloch phase or gyration_z, fdfd_general_lu); polished_double, the polish
+    beyond search_single_basis' own mixed cuDSS rule: E2 on any factor of a complex A (_fdfd_complex_operator; the
+    rayleigh_symmetrizer _adjoint_symmetrizer is None with a Bloch phase, gyration_z or eps_xy (system.off_diagonal)
+    and is skipped for a loss budget or kept mode fields: skips_rayleigh_polish), or an own host mixed LDL^T
+    (mumps_mixed / pardiso_mixed from MIXED_EIGEN_MIN_UNKNOWNS rows: solve_resonances polishes every mixed LDL^T)."""
+    from .definition_quantum_em import skips_rayleigh_polish   # a loss budget / kept mode fields: no E2 polish
+    ldlt = not fdfd_general_lu(settings_values, context, polarization)
+    own_factor = not _line_block_linear(context)
+    factorization = eigen_factorization(context.solvers)
+    off_diagonal = polarization == 'hz' and any(_off_diagonal_sets(context))
+    rayleigh = (ldlt and not off_diagonal and not skips_rayleigh_polish(context.spec, context.physics_spec.name)
+                and _fdfd_complex_operator(settings_values, context))
+    host_mixed = (own_factor and ldlt and factorization in LDLT_FACTORIZATIONS
+                  and factorization in HOST_DIRECT_FACTORIZATIONS and host_direct_precision(factorization) == 'mixed'
+                  and int(unknowns) >= MIXED_EIGEN_MIN_UNKNOWNS)
+    own_cudss = own_factor and factorization in CUDSS_FACTORIZATIONS
+    return own_cudss, ldlt, bool(rayleigh or host_mixed)
 
 
 def has_adjoint_objective(context) -> bool:
@@ -1176,15 +1202,20 @@ def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, a
         formulation=helmholtz_formulation(polarization, eigen=True, element_order=order))
 
 
+def _line_block_linear(context) -> bool:
+    """Whether the physics' 'linear' role resolves to a line_block solver (its kept factor serves the eigen search)."""
+    resolved = (context.solvers or {}).get('linear')
+    return resolved is not None and resolved.solver_type.name == 'line_block'
+
+
 def _line_block_run_items(settings_values, mesh, context, polarization):
     """Run items of a line_block 'linear' solver (fdfd_line_block): the bound operator and one kept factor; [] for any
     other solver. A rejected or adjoint solve's host SuperLU is not counted, nor a frequency_domain wavelength batch
     (it takes only what line_block.MEMORY_FRACTION of the free memory holds at run time)."""
-    resolved = (context.solvers or {}).get('linear')
-    if resolved is None or resolved.solver_type.name != 'line_block':
+    if not _line_block_linear(context):
         return []
     from .fdfd_line_block import fdfd_line_block_bytes
-    precision = resolved.values.get('precision', 'mixed')
+    precision = context.solvers['linear'].values.get('precision', 'mixed')
     operator, factor = fdfd_line_block_bytes(mesh.nx, mesh.ny, settings_values['bc_x_lo'] == 'periodic',
                                              settings_values['bc_y_lo'] == 'periodic', precision,
                                              entries_per_row=9 if polarization == 'hz' else 5)

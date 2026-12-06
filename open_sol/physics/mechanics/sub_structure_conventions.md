@@ -250,10 +250,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 ## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`)
 - Conventions, face rule, overlaps (ez / hz / cross-section / backward / crystal), normalisation, m_eff, Brillouin gain
   and the subpixel staircase: the two module headers; the solid hands its data only through `modal_overlap_data()`.
-- om_integrand (`requires_study=OPTOMECHANICS_STUDY`) is not in `state_fields` (`state()` has no such array): a new
+- om_integrand (`requires_study=OPTOMECHANICAL_STUDIES`: both run `solve_mechanical_stage`, whose coupling evaluate
+  fills the integrands) is not in `state_fields` (`state()` has no such array): a new
   study-only renderer field must stay out too. Tensor meshes only: `SolidFEMRenderer` drops it from its `field_infos`,
   since default snapshots store every listed field (`_stored_field_keys`) and a listed field the renderer cannot read
-  fails the study.
+  fails the study. For the same reason a tensor solid lists it only when its own study evaluates one of its couplings
+  (`optomechanics.integrand_refusal`: an enabled coupling and `optomechanics_study`, which create sets from
+  `solid_study`, so a background solid of solved_physics has none); an uncoupled or background solid of such a study
+  drops it (`field_info` raises the reason) and validate refuses it as a stored field (definition
+  `_stored_integrand_issues`): change the rule in both.
 - Case gotcha: a sin(pi j / N) roller mode is even about the centre, its S_yy odd: zero overlap with TE0
   (om_forward_brillouin_gain uses sin(2 pi j / N)).
 
@@ -330,6 +335,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the optics book (em `brillouin_drive_items`): the bind books only its centred copies (`_centred_copies`) and, with
   several positions, the previous position's field arrays beside the next read. `result()` is built once per bind and
   records and kept (references and peak fits), handed out as a deep copy.
+- Quantum statistics need no option here (heat's thermorefractive_noise has one): psd is the classical high-T value
+  per sideband, psd_stokes / psd_anti_stokes the quantum sidebands (`sideband_factors` = quantum
+  `fdt_sideband_prefactors` / (2 k_B T), pinned by brillouin_fdt_oscillator); change both together.
 - Not built: 3D (em_fdfd_3d has no driven solve or 3D focused source; a water focal volume is ~5e7 Yee unknowns and a
   P2 phonon side ~1e7 dofs, beyond a direct factor; brillouin.py already works on six Voigt components, so a
   `fem/elastic_drives3d.py` twin plus a solid_mechanics_3d registration would be additive, an analytic Debye
@@ -466,6 +474,32 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Accuracy vs Lifshitz-Roukes (selftests_thermoelastic.py): planar tensor 0.4 % at 16 cells over h (8: 1 % off the
   Debye peak), tensor axisymmetric +5 / +1.4 / +0.45 % at 4 / 8 / 16 cells, P2 triangles / tetrahedra ~0.3 % at 4 / 2
   elements over h; slender-beam theory itself is (h / L)^2 off (~0.5 % at L / h = 20).
+
+## Mechanical bath (`bath.py`, `definition_quantum_mech.py`; Params / table helpers in model/definition_quantum.py)
+- The 2D tensor, triangle and tetrahedra solids are `MechanicalBathSolver`s (`mode_weights`, `resonance_quality`) and
+  carry `quantum_features`; 3D tensor solids have neither (matrix-free modes; the feature is tetrahedra-only there).
+- Weights are quadrature points of the solid window cells / elements in model coordinates (PML excluded,
+  axisymmetric x ring_angle r); the bath temperature reads them through `Session.values_at` on the heat physics' mesh
+  (same mesh by the 'ref' rule; a tensor read clamps to the window centres, a point outside a FE mesh is NaN -> error).
+- 'dissipation' is eta x strain density and falls back to the strain density when no solid cell sets
+  mechanical_loss_factor; the tensor weights refuse guided and piezoelectric modes, tetrahedra piezoelectric solids.
+- `resonance_quality`: tensor = 1 / q_factor + u^H (eta K) u / (omega^2 u^H M u) (the tensor pencil drops eta; guided
+  / piezo + eta raise), triangles = the damped pencil, tetrahedra + squeeze-film gas. Q <= 0 raises.
+- Q priority (definition_quantum.mode_quality): override, TED q_total of a coupling's quality_from (read straight
+  from `thermoelastic_dampings[...].rows(solver)`), damped pencil, coupling mechanical_quality_factor, else ValueError.
+  It applies in eigenfrequency / optomechanics too (result evaluated at the first read, cached per eigen_solve).
+- quantum_noise eigen-solves only solids with an enabled optomechanical_coupling: a bath on another solid is a
+  validation error there; the bath stage fills `record.result` (staged records are cleared at run start).
+- With a cavity_drive the bath tables gain `COOLING_COLUMNS` (filled by the drive stage, not the bath stage).
+  feedback_cooling (`definition_quantum_mech`) is a quantum record on the solid; it reads an em quantum_readout by name
+  (empty = the only one) and sweeps the feedback damping (empty list = `quantum_seam.default_feedback_dampings`).
+- Mode numbers of the quantum features (mechanical_mode, the bath's first_mode) count in the eigen-solve's order:
+  ranked by |omega - omega_target| from the solid's target_frequency, so mode 1 may be a mode the light does not
+  couple to (g0 ~ 0: no cooling, a readout that carries nothing). Templates and examples pick the coupled mode from
+  the g0 table (target_frequency on it, or mechanical_mode) and say so.
+- feedback_cooling through a cavity readout needs a bad cavity: the readout phase atan(2 Omega_m / kappa) above 60
+  degrees is refused at run time (quantum sub file "Feedback"), so a resolved-sideband cooling model and a feedback
+  model use different linewidths (examples `multiphysics/analytic_quantum_noise_disk_*`).
 
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and

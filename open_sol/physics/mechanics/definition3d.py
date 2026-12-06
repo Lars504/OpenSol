@@ -56,7 +56,8 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
                                  lowest_modes_method, modal_method, newton_steps, prestress_steps, response_method,
                                  static_method, with_method)
-from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY
+from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
@@ -538,9 +539,10 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                      "rectangular-cell mesh's iterative solver cannot solve the indefinite coupled "
                                      'operator')]
     issues = []
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, 'piezoelectric: the optomechanics study is not modelled for a piezoelectric '
-                                           'solid (its modes carry the potential); turn piezoelectric off'))
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
+                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
+                                           'off'))
     grounded = False
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
@@ -610,8 +612,8 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f"the {FREQUENCY_RESPONSE_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): this rectangular-cell mesh solves by matrix-free CG, which "
                                            'cannot factor the complex K (1 + j eta) - omega^2 M'))
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, f"the {OPTOMECHANICS_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f"the {vctx.study_type} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): the overlap with em_fdfd_bor optics samples the "
                                            'finite-element modes; this rectangular-cell mesh has none'))
     if vctx.study_type != EIGENFREQUENCY_STUDY:
@@ -2322,6 +2324,9 @@ _FEATURES = (
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
+    mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
+                                                 'piezoelectric solid with temperature_physics)'),
+    feedback_cooling_feature((TETRAHEDRON_MESH,)),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '
@@ -2420,7 +2425,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       OPTOMECHANICS_STUDY),
+                       *OPTOMECHANICAL_STUDIES),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
@@ -2461,11 +2466,12 @@ def _selftest_cases():
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
     from .selftests_swept_plate import SWEPT_PLATE_CASES
+    from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + SQUEEZE_FILM_CASES
-            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES)
+            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES)
 
 
 def register(registry):

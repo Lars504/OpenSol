@@ -10,7 +10,7 @@ from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureTy
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
-                                HOST_DIRECT_NAMES, OPTOMECHANICS_STUDY, PERIODIC_BC_HELP, all_solved_wavelengths,
+                                HOST_DIRECT_NAMES, OPTOMECHANICAL_STUDIES, PERIODIC_BC_HELP, all_solved_wavelengths,
                                 apply_pec,
                                 boundary_settings_params, eigen_backend_kwargs, em_material_params, fem_size_issues,
                                 first_solved_wavelength, kept_line_block_factors, make_validate_physics, mesh_kind,
@@ -20,6 +20,7 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
 from .cross_section_modes import (BEND_MODELS, LINE_BLOCK_BOTH_PERIODIC_TEXT, cpml_cross_section, line_block_axis,
                                   mode_default_basis, mode_eigen_count, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
+from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import fem_modes_polished, modes_memory_estimate, pec_memory_estimate
@@ -140,7 +141,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'maximum element size thick, pml_* stretch, pec outer side (pml_kappa_max 1 suits leaky modes, the '
                'default 15 evanescent tails); pec_domain removes its elements (E = 0 on their outline). On triangles '
                'periodic faces, bend_radius, shg_overlap, bend_overlap, a line_block shifted solver and thermal_noise '
-               '/ optomechanics studies are validation errors; no subpixel smoothing or conformal boundaries.',
+               '/ optomechanics / quantum_noise studies are validation errors; no subpixel smoothing or conformal '
+               'boundaries.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + bloch_params(
@@ -148,8 +150,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     'exp(-j k L) per meshed period L along the axis (fields ~ exp(j (omega t - beta z))), e.g. a photonic-crystal '
     'fibre supercell or a waveguide array at phase step k L; k and k + 2 pi / L are the same state. Phased operator '
     'wrap entries (same cost, operator no longer symmetric); displayed centre fields carry the phase across the wrap. '
-    'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics studies '
-    '(overlaps assume k = 0). Typical: pi / L (first zone edge).',
+    'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics / '
+    'quantum_noise studies (overlaps assume k = 0). Typical: pi / L (first zone edge).',
     'Phase step of the mode from one period of the cross-section to the next along {axis}, in radians per metre, '
     'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.')
 
@@ -437,6 +439,9 @@ _FEATURES = (
                 summary='Turns the selected domains into a perfect metal, following the mesh cells. Use it for '
                         'idealised metal walls or hollow metal waveguides.',
                 apply=apply_pec, memory_estimate=pec_memory_estimate(0), grids=BOTH_GRIDS),
+    modes_loss_budget_feature(),
+    cavity_drive_feature('modes'),
+    quantum_readout_feature('modes'),
 )
 
 # ---- type ----
@@ -546,7 +551,7 @@ def _bloch_issues(vctx, physics_spec, settings_values, path):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'shg_overlap needs Bloch k = 0: its 2 omega modes would need the Bloch wave vector '
                                 '2 k; set bloch_kx / bloch_ky to 0'))
-    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs the em_modes modes at Bloch k = 0 (its '
                                            'overlaps assume no phase step across the period); set bloch_kx / bloch_ky '
                                            'to 0'))
@@ -600,7 +605,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if settings_values['bend_radius'] != 0.0:
         issues.append(Issue('error', path, 'bend_radius is not available on a triangles mesh yet; use a tensor mesh '
                                            'for bent guides'))
-    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs em_modes on a tensor mesh (its overlaps '
                                            'read the Yee cross-section fields)'))
     return issues + fem_size_issues(vctx, physics_spec, settings_values, path)
@@ -770,7 +775,7 @@ EM_MODES = PhysicsType(
                        for name in ('e_intensity', 'sz', *MODE_PERMITTIVITY_ARRAYS, 'sigma_e')),
     output_fields=tuple(ModeRenderer.field_infos.values()),
     source_slots=source_slot_docs(MODE_PERMITTIVITY_SLOTS),
-    supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY),
+    supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES),
     default_study={'type': MODE_ANALYSIS_STUDY},
     uses_dispersion=True,
     create=_create,
