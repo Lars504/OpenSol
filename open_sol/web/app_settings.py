@@ -39,6 +39,7 @@ THEME = 'theme'
 FRONT_TABS = 'front_tabs'                     # {area: id of the panel last brought to the front there}
 WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running browser-GUI servers
 QT_SETTINGS_IMPORTED = 'qt_settings_imported'  # True once qt_settings.import_qt_settings ran for this file
+CANVAS_PLAY_AFTER_RUN = 'canvas_play_after_run'  # the model canvas plays its field's animation once after a run
 THEMES = ('system', 'light', 'dark')
 _MAX_LAYOUT_SIZES = 16
 
@@ -178,6 +179,7 @@ SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
             FRONT_TABS: Setting({}, _check_front_tabs, merge=True),
             WINDOWS: Setting({}, _check_windows, merge=True),
             QT_SETTINGS_IMPORTED: Setting(False, _check_bool),
+            CANVAS_PLAY_AFTER_RUN: Setting(True, _check_bool),
             **{key: Setting({}, _check_style_entries, merge=True) for key in PLOT_STYLE_KEYS}}
 
 

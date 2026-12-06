@@ -79,6 +79,8 @@ async function videoConfig(w, h) {
 async function recordVideo(config, seconds, step, grab, button) {
   // round(seconds * VIDEO_FPS) frames spanning exactly `seconds` (a whole number of periods loops without a seam):
   // step(dt) advances the view by dt seconds and draws it, grab() returns the canvas holding that picture right after.
+  // step may return a Promise (awaited before the grab: the web GUI canvas draws a frame once its image request
+  // lands); the field viewer / mode player steps are synchronous (awaiting a plain value only yields a microtask).
   // Stops early on video.stop (what was encoded is kept); returns the MP4 Blob, or null when no frame was encoded
   const n = Math.max(1, Math.round(seconds * VIDEO_FPS)), dt = seconds / n, us = 1e6 / VIDEO_FPS;
   const staging = document.createElement('canvas'); staging.width = config.width; staging.height = config.height;
@@ -96,7 +98,7 @@ async function recordVideo(config, seconds, step, grab, button) {
   });
   encoder.configure(config);
   for (let i = 0; i < n && !video.stop && !failure; i++) {
-    step(i ? dt : 0);
+    await step(i ? dt : 0);
     sc.drawImage(grab(), 0, 0, config.width, config.height);
     const frame = new VideoFrame(staging, { timestamp: Math.round(i * us), duration: Math.round(us) });
     try { encoder.encode(frame, { keyFrame: i % (VIDEO_KEY_SECONDS * VIDEO_FPS) === 0 }); sent++; } finally { frame.close(); }

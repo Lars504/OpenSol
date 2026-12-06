@@ -23,7 +23,8 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              the field the canvas field view shows (the Field tab's, read by app.read_results_field)
                              -> {available, key, note} | {available: false, message}; SSE scene_field {key}. The
                              geometry under it: sweep_value, else a kept sweep value's, else a finished sweep's
-                             session value (its study summary's parameters), else the model's
+                             session value (its study summary's parameters), else the model's. The body is kept with
+                             the field (`app.scene_field.query()`: animation_api reads the frames of its animations)
   POST /api/scene/field_style {colormap: name | null, symmetric: bool | null, color_range: [low, high] | null}: the
                              Results panel's colours of the shown field changed (gui.canvas set_colormap /
                              set_symmetric, show_field's color_range: a replay's fixed limits), no re-read -> {key};
@@ -33,7 +34,7 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              (canvas_field.view_window / view_image: the ONE image of the canvas, fit and zoom alike)
                              as uint8 colour indices (255 = not finite) over `window` [m] (null: nothing visible) +
                              lookup table, levels, colour bar ticks, the field's `extent` and the title of this image
-                             (its reduction)
+                             (its reduction); `field_image_reply` builds it (animation_api's frame images too)
   GET  /api/scene/mesh_view  (view query) ?u0=&u1=&v0=&v1= [m] &nu=&nv= (the plot's CSS pixels): the scene mesh's lines
                              in this view (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a density
                              shade for the closer ones; the scene's `mesh.viewed` says whether to ask); &quality=<measure>
@@ -55,6 +56,7 @@ replace).
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
 document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per
 (document generation, revision, estimate inputs, mesh, sweep value, view, shown field plane and extent)."""
+import copy
 import html
 import json
 import math
@@ -173,8 +175,8 @@ def _field_style(body) -> FieldStyle:
 
 
 class _FieldState:
-    """The shown field (a CPU FieldData read on the worker), its cells and colours; replaced as a whole under
-    its lock."""
+    """The shown field (a CPU FieldData read on the worker), its cells and colours, and the results query it was read
+    by; replaced as a whole under its lock."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -183,12 +185,15 @@ class _FieldState:
         self.cells = None             # canvas_scene.field_cells of the field: view images, hover, colour limits
         self.style = FieldStyle()
         self.sweep_value = None       # (parameter, value) of the shown results (a finished sweep's), None = the model
+        self._query = None            # the POST /api/scene/field body (a results field query: animation_api's reads)
 
-    def set(self, field, style, sweep_value=None):
+    def set(self, field, style, sweep_value=None, query=None):
         cells = field_cells(field)
+        query = None if query is None else copy.deepcopy(query)
         with self.lock:
             self.key += 1
             self.field, self.cells, self.style, self.sweep_value = field, cells, style, sweep_value
+            self._query = query
             return self.key
 
     def set_style(self, style):
@@ -201,11 +206,18 @@ class _FieldState:
         with self.lock:
             self.key += 1
             self.field, self.cells, self.style, self.sweep_value = None, None, FieldStyle(), None
+            self._query = None
 
     def snapshot(self):
         """(key, field, cells, style, sweep value)."""
         with self.lock:
             return self.key, self.field, self.cells, self.style, self.sweep_value
+
+    def query(self):
+        """(key, a copy of the results query the shown field was read by: the POST /api/scene/field body | None);
+        compare the key with snapshot()'s, a field posted in between has another."""
+        with self.lock:
+            return self.key, None if self._query is None else copy.deepcopy(self._query)
 
 
 class _RunningSweep:
@@ -962,7 +974,7 @@ def _post_field(app, req):
         # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
         session_parameters = None if results_spec is None else built_parameters(results_spec, study)
         sweep_value = results_sweep_value(study, None if kept in (None, '') else int(kept), session_parameters)
-    key = app.scene_field.set(field, style, sweep_value)
+    key = app.scene_field.set(field, style, sweep_value, body)
     app.broadcast('scene_field', {'key': key})
     return {'available': True, 'key': key, 'note': note}
 
@@ -1011,6 +1023,17 @@ def _get_field_image(app, req):
     key, field, cells, style, _ = app.scene_field.snapshot()
     if field is None:
         return {'key': key, 'available': False, 'message': canvas_texts.NO_FIELD_TEXT}
+    return field_image_reply(app, req, key, field, cells, style)
+
+
+def field_image_reply(app, req, key, field, cells, style, color_range=None):
+    """The GET /api/scene/field_image reply of a field shown in the canvas field view (key: the scene_field key the
+    image belongs to) for the view query of req (u0..v1, nu, nv, low / high / log): field (its title, info, axes) on
+    cells (canvas_scene.NativeCells: what the image is reduced from) in style (FieldStyle: colormap, symmetric), with
+    color_range (low, high) replacing the style's when given (animation_api: an animation's fixed range over every
+    frame). One reply rule for the shown field and animation frames, so the canvas draws both alike."""
+    if color_range is not None:
+        style = replace(style, color_range=(float(color_range[0]), float(color_range[1])))
     view_range, pixels = _view_pixels(req)
     scale = _color_query(req, field, cells, style)
     window = view_window(cells, view_range, pixels)

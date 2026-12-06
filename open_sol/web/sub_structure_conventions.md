@@ -242,6 +242,47 @@ there and in `static/` together.
   header). The 3D preview panel (`preview3d`) renders on the
   server (one matplotlib render at a time) and only while visible (ResizeObserver).
 
+## Canvas animation and movies (`animation_api`, `static/animation.js`)
+
+- The animation is of the canvas's shown field (`app.scene_field`, its results query kept beside it:
+  `scene_field.query()`; compare its key with `snapshot()`'s, they are two locked reads): 'replay' (the Field tab's
+  Play frames, `app.read_results_frames`: the held replay of results_api, shared, never a second copy) or 'phase' (a
+  `_re` / `_im` field and its partner: `model.field_data.phasor_partner` / `phase_animates`, the View in browser
+  page's rule too, one place). ONE prepared animation per process, tied to the scene_field key it was prepared for: a
+  newer shown field, a newer prepare, `built`, `study_started` or a document replace drops it; a stale frame request
+  is `{stale: true}`, never an error.
+- Frames are made per request: unfolded replay frames and phase combinations (field cos + sign partner sin on the
+  shown field's cells; frame 0 IS the shown field's cells: 0 x a NaN partner cell would blank it), only the last
+  FRAMES_KEPT cached; never hold every unfolded frame or PHASE_FRAMES copies. One colour range spans the animation
+  (replay: over the unfolded frames; phase: +-max modulus) and replaces the style's color_range in
+  `scene_api.field_image_reply` (the Figure low / high / log still win). Choices read nothing
+  (`results_replay_count` shares `_replay_source`'s refusals), so a prepare can still refuse.
+- A frame is a view image like the shown field's (`frame_image` = the field_image reply with the scene_field key):
+  look stacking, title (the frame's moment), colour bar, pan / zoom / resize and Figure limits go through canvas.js'
+  usual `loadField` path. Never post an animation frame to `/api/scene/field`: that makes the animation stale. Every
+  SSE scene_field ends the canvas animation (`endAnimation`, local event `canvas_animation_ended` {reason}); the player
+  (animation.js) reaches the canvas only through the `OS.canvasAnimation*` hooks (canvas.js header).
+- `OS.canvasAnimationFrame` resolves only once THAT frame is drawn; playback and recording await it before the next
+  (a slow frame slows the movie, never skips one): a new frame-image code path settles the waiter (`settleFrame`) on
+  every exit, or the player hangs. Prefetched frame replies hold fetched arrays (not ids), valid for one view window
+  and colour query; `scene_field_style` clears them.
+- A movie is the canvas backing store, frame by frame (`OSVideo.record`, viz/page_common.js `recordVideo`, which
+  awaits its `step`), so it is exactly the figure: draw anything a movie must hold into the canvas, never into DOM over
+  it. `OS.canvasRecording(true)` leaves out overlays and the hover highlight (the selection stays, as Export plot).
+  A movie has no page behind the canvas (transparent pixels encode black): while recording draw() fills the whole
+  canvas with the panel colour (`--panel`) unless the Figure style has its own background.
+  Keep the animation bar's item widths fixed: a reflow resizes the canvas mid-recording. Recording rate is at most
+  the movie's VIDEO_FPS (every frame in the movie); without WebCodecs H.264 MediaRecorder records a real-time play.
+- `/static/video.js` is an exact route over the '/static' prefix (page_common.js wrapped as window.OSVideo; its
+  `video` state is set by the wrapper's `record(..., control)`): never put a static/video.js file there. Movies go
+  up as base64 chunks of at most MOVIE_CHUNK_BYTES raw to `<path>.partial` (offset 0 recreates it, others must equal
+  its size), renamed only after the final chunk's signature check; animation.js checks the suffix before recording.
+- Auto-play after a run (setting `canvas_play_after_run`): on study_finished the player waits (AUTO_WAIT_MS) for the
+  Results panel's next scene_field, plays the choices' `auto` kind once (a timed replay, else the phase; labelled
+  snapshots never) while the canvas is on screen; a field posted again inside the wait restarts it; bar use or a new
+  run cancels it.
+- The hover readout and the profile line still read the shown field during an animation, not the frame.
+
 ## Plots (`static/plot.js`, `plot_export`)
 
 - `OSPlot` (API: plot.js header) is the browser's ResultPlotView; Export plot is WYSIWYG only if the owner gives

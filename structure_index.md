@@ -31,7 +31,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/semiconductor/: lines 890-903
 - open_sol/solvers/: lines 905-926
 - open_sol/viz/: lines 928-940
-- open_sol/web/: lines 942-970
+- open_sol/web/: lines 942-971
 
 ## open_sol/
 
@@ -341,7 +341,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_access_tensor.py`: TensorAccess (Cartesian 2D / 3D windows), MappedAccess (polar / spherical windows, cylindrical sectors) and LineAccess (1D models): the FieldAccess of tensor-grid Session views.
 - `field_access_tetrahedra.py`: TetrahedraAccess: the FieldAccess of tetrahedron-mesh Session views (renderers provide sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values).
 - `field_access_triangles.py`: TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy rasters, quadrature-sample derived values).
-- `field_data.py`: Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names; model.session re-exports them.
+- `field_data.py`: Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names; model.session re-exports them
 - `geometry.py`: Geometry objects: kinds, entity listings, evaluation, rasterisation (numpy or cupy via ``xp``) and outlines
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
@@ -934,7 +934,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_viewer.py`: Self-contained HTML field viewer: scalar fields on 2D maps or 3D cut planes, turned and coloured in the browser.
 - `mode_player.py`: Self-contained HTML mode player: animated complex mode shapes on a surface mesh beside their band diagram.
 - `network_figures.py`: Matplotlib figures of S-parameter sweeps (pyplot-free Figures): |S_ij| in dB versus frequency and a Smith chart of reflection coefficients (api Results.network, core.touchstone data).
-- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step.
+- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step; ...
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).
@@ -943,6 +943,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - `__init__.py`: Browser GUI of open_sol: ``python -m open_sol.web [model.json]`` starts a local server (server.py: one document and one GPU worker per process) and opens its page; the browser is a thin view, every decision is made in Python
 - `__main__.py`: (no module docstring)
+- `animation_api.py`: Animation of the model canvas's shown field and its movie export (the Qt "View in browser" field viewer's Play / Record, on the canvas: the movie is what canvas.js draws, Figure style, colour bar, scale bar or axes and title included)
 - `app.py`: Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open the browser.
 - `app_settings.py`: Qt-free settings of the browser GUI (the QSettings of gui/ in a JSON file).
 - `compare_api.py`: Compare runs routes of the browser GUI (static/compare.js; every rule and text: app_state.run_compare): saved run folders and 'This run' (the worker's last finished run, as Save run would write it) side by side, the first run the reference

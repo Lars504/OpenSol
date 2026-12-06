@@ -1,5 +1,6 @@
 """Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names;
-model.session re-exports them."""
+model.session re-exports them. Also the phasor-partner rule of the phase animations (phasor_partner, phase_animates:
+the View in browser pages of api.pages and the web canvas animation, one rule)."""
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -106,3 +107,24 @@ def blank_field(field_data):
 def host_float32(device_values):
     """Fresh C-contiguous float32 numpy copy of a device (or numpy) array."""
     return np.array(to_host(device_values), dtype=np.float32, order='C')
+
+
+def phasor_partner(key, field_names):
+    """(partner key, sign) of a phasor field 'physics.<base>_re' / '_im' whose partner ('_im' / '_re') is among
+    field_names ('physics.component' keys): the field at phase wt is field cos(wt) + sign * partner sin(wt), i.e.
+    Re / Im[(re + j im) exp(j wt)] (time convention exp(+j wt)): sign -1 for the '_re' field (re cos - im sin), +1 for
+    the '_im' field (im cos + re sin). (None, 1.0) for any other field. Animate only when phase_animates(info)."""
+    physics, _, component = key.partition('.')
+    base, _, part = component.rpartition('_')
+    if not base or part not in ('re', 'im'):
+        return None, 1.0
+    partner = f"{physics}.{base}_{'im' if part == 're' else 're'}"
+    if partner not in field_names:
+        return None, 1.0
+    return partner, (-1.0 if part == 're' else 1.0)
+
+
+def phase_animates(info):
+    """True when a phasor field's phase animation means something (FieldInfo info): a signed quantity that is not a
+    phase itself (parity 'phase_*': the argument of a phasor, a '_re' / '_im' name notwithstanding)."""
+    return bool(info.signed) and not str(info.parity or '').startswith('phase_')
