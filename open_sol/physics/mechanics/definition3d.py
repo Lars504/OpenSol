@@ -57,6 +57,7 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  modal_method, newton_steps, prestress_steps, response_method, static_method,
                                  with_method)
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_quantum_mech import mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
@@ -2316,6 +2317,8 @@ _FEATURES = (
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
+    mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
+                                                 'piezoelectric solid with temperature_physics)'),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '

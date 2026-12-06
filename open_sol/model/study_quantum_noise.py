@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .definition_helpers import study_frequencies
-from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, NONLINEAR_COUPLING_FEATURE,
-                                 OPTICAL_MODE_PARAM, OPTICAL_QUANTUM_FEATURES, PARTNER_MODE_PARAM,
-                                 PARTNER_PHYSICS_PARAM, QUANTUM_FEATURES, feature_records, record_optical_physics)
+from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, MECHANICAL_BATH_FEATURE,
+                                 NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM, OPTICAL_QUANTUM_FEATURES,
+                                 PARTNER_MODE_PARAM, PARTNER_PHYSICS_PARAM, QUANTUM_FEATURES, bath_modes, bath_table,
+                                 feature_records, rad_to_hz, record_optical_physics, thermal_occupation)
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -40,6 +41,9 @@ class QuantumRun:
     control: object
     service: object
     summary: dict = field(default_factory=dict)   # the run summary 'quantum' (JSON-able; non-finite floats survive io)
+    # the bath stage's definition_quantum.bath_modes dicts (MechanicalModeData fields; g0 rad/s, NaN without a coupling
+    # row), one per bathed mode; [] before it or without a mechanical_bath
+    mechanical_modes: list = field(default_factory=list)
 
     def solver(self, name):
         """The solver of physics `name`."""
@@ -54,6 +58,36 @@ class QuantumRun:
         self.control.checkpoint(self.service)
 
 
+def _solve_mechanical_bath(run, records):
+    """Quantum stage of MECHANICAL_BATH_FEATURE: each record's bath table (definition_quantum.bath_table: Q, the
+    mode-weighted bath temperature, n_th) on its solid's modes of the mechanical stage, then run.mechanical_modes (the
+    MechanicalModeData dicts with the g0 of the solid's first evaluated optomechanical_coupling) and the summary
+    'mechanical' entries per bathed mode; ValueError for a bath on a solid the mechanical stage did not solve."""
+    for record in records:
+        run.checkpoint()
+        if record.physics not in run.mechanical:
+            raise ValueError(f"{MECHANICAL_BATH_FEATURE} '{record.feature}': physics '{record.physics}' was not "
+                             f'eigen-solved by the mechanical stage (it needs an enabled {_COUPLING_FEATURE} in the '
+                             f'{STUDY_NAME} study)')
+        record.result = bath_table(run.session, run.solver(record.physics), record)
+        table = record.result
+        run.emit(LogEvent('info', f"{record.physics}: mechanical bath '{record.feature}': "
+                                  + '; '.join(f'mode {row[0]} Q = {row[2]:.4g} ({quality}), T = {row[4]:.4g} K '
+                                              f'({temperature}), n_th = {row[5]:.4g}'
+                                              for row, quality, temperature in zip(table['rows'],
+                                                                                   table['quality_sources'],
+                                                                                   table['temperature_sources']))))
+    run.mechanical_modes = bath_modes(run.session, records)
+    bathed = {mode['physics'] for mode in run.mechanical_modes}
+    run.summary['mechanical'] = (
+        [{'physics': name} for name in run.mechanical if name not in bathed]
+        + [{'physics': mode['physics'], 'mode': mode['mode'], 'frequency': rad_to_hz(mode['omega']),
+            'quality_factor': mode['quality_factor'], 'bath_temperature': mode['bath_temperature'],
+            'thermal_occupation': thermal_occupation(mode['omega'], mode['bath_temperature']),
+            'g0': rad_to_hz(mode['g0']) if np.isfinite(mode['g0']) else float('nan')}
+           for mode in run.mechanical_modes])
+
+
 # --- extension points ------------------------------------------------------------------------------------------------
 # Quantum stages in run order: (feature kind, handler(run: QuantumRun, records: its QuantumFeatureRecords)) -> None. A
 # handler fills record.result of every record it gets (the run raises RuntimeError otherwise), may add notes and
@@ -61,7 +95,7 @@ class QuantumRun:
 # design B4.2) and calls run.checkpoint() between records. Planned entries: WP3 (MECHANICAL_BATH_FEATURE, ...) first
 # (the bath numbers every later stage reads); WP4 (CAVITY_DRIVE_FEATURE, ...), (QUANTUM_READOUT_FEATURE, ...),
 # (FEEDBACK_COOLING_FEATURE, ...); WP5b (PARAMETRIC_SOURCE_FEATURE, ...). The handlers call model.quantum_seam.
-_QUANTUM_STAGES = ()
+_QUANTUM_STAGES = ((MECHANICAL_BATH_FEATURE, _solve_mechanical_bath),)
 # Kinds whose records the solver (or the feature's result callback) fills without a quantum stage: WP2
 # LOSS_BUDGET_FEATURE (LossBudgetSolver after the optical eigen-solve), WP5a NONLINEAR_COUPLING_FEATURE
 # (ModeCouplingSolver.evaluate_mode_couplings, called by this run after the optical stage).
@@ -268,7 +302,9 @@ _DESCRIPTION = (
     'columns are X / (2 pi) in Hz (kappa / (2 pi) full width at half maximum of the energy decay), occupations in '
     'quanta, noise in shot-noise units (SNU) or dB. Without quantum features the run equals an optomechanics run '
     '(same g0 tables). One cavity_drive per model. ticks = the mechanical snapshots; summary n_resonances, '
-    'noise_frequencies [Hz] and quantum {features, optical [{physics, mode}], mechanical [{physics}], extended by '
+    'noise_frequencies [Hz] and quantum {features, optical [{physics, mode}], mechanical [{physics}; a '
+    'mechanical_bath replaces its solid\'s entry by one per bathed mode {physics, mode, frequency [Hz], '
+    'quality_factor, bath_temperature [K], thermal_occupation, g0 [Hz] (NaN without a coupling row)}], extended by '
     'the quantum stages}.')
 
 

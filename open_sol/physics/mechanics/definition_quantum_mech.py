@@ -1,0 +1,162 @@
+"""Model-layer definition of the quantum features of the solids: mechanical_bath (quality factor, bath temperature and
+thermal occupation of the vibration modes; the bath stage of the quantum_noise study); validation, apply, result and
+memory estimate (its Params and table helpers live in model.definition_quantum). Registered by definition.py (2D tensor
+and triangle meshes) and definition3d.py (tetrahedra); the later packages add feedback_cooling here. No cupy at module
+level."""
+from ...core.constants import TETRAHEDRON_MESH
+from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
+from ...model.definition_quantum import (BATH_COLUMNS, BATH_PARAMS, BATH_WEIGHTINGS, MECHANICAL_BATH_FEATURE,
+                                         QUALITY_SOURCES, TEMPERATURE_FIELD, TEMPERATURE_PHYSICS_PARAM,
+                                         QuantumFeatureRecord, attach, bath_table, record_result)
+from ...model.schema import (FREE_MESH_KINDS, QUANTUM_NOISE_STUDY, STATIONARY_STUDY, FeatureType, Issue, feature_path,
+                             resolve_values)
+from .definition_common import MODAL_STUDIES, solid_study
+
+_COUPLING_FEATURE = 'optomechanical_coupling'   # = definition_optomechanics._FEATURE
+_MODAL_STUDIES_TEXT = ' / '.join(MODAL_STUDIES)
+# mode-weight host floats per quadrature point (coordinates, weight, temperature, strains, scratch) and points per
+# unknown of the solid (2 x 2 Gauss per cell; degree 2 x order rules per element): a heuristic, uncalibrated
+_FLOATS_PER_POINT = 24
+_POINTS_PER_UNKNOWN = 4
+
+
+def _owning_physics(spec, feature_spec):
+    """PhysicsSpec holding feature_spec (identity); RuntimeError when none does."""
+    for physics in spec.physics:
+        if any(feature is feature_spec for feature in physics.features):
+            return physics
+    raise RuntimeError(f"feature '{feature_spec.name}' belongs to no physics of the model")
+
+
+class MechanicalBathRuntime:
+    """Runtime of one mechanical_bath feature: its QuantumFeatureRecord (attached to the solver's quantum_features;
+    the quantum_noise bath stage fills record.result) and, in the other modal studies, the table of the last eigen-solve
+    (computed on the first result read, kept while that solve is the solver's)."""
+
+    def __init__(self, record):
+        self.record = record
+        self._kept = None   # (eigen_solve, table)
+
+    def table(self, session, solver) -> dict:
+        solve = getattr(solver, 'eigen_solve', None)
+        if self._kept is not None and self._kept[0] is solve:
+            return self._kept[1]
+        table = bath_table(session, solver, self.record)
+        self._kept = (solve, table)
+        return table
+
+
+def _apply_mechanical_bath(ctx, solver, feature_spec, values, selection):
+    physics_spec = _owning_physics(ctx.spec, feature_spec)
+    plain = {name: (list(value) if isinstance(value, (list, tuple)) else value) for name, value in values.items()}
+    return MechanicalBathRuntime(attach(solver, QuantumFeatureRecord(feature_spec.name, MECHANICAL_BATH_FEATURE,
+                                                                     physics_spec.name, plain)))
+
+
+def _mechanical_bath_result(session, solver, runtime, feature_spec, options):
+    if session.spec.study.type == QUANTUM_NOISE_STUDY:
+        return record_result(runtime.record, 'the mechanical bath table is filled by the quantum_noise bath stage')
+    return runtime.table(session, solver)
+
+
+def _temperature_physics_issues(vctx, path, physics_spec, name):
+    """The temperature physics is another physics whose type outputs the absolute temperature field and runs
+    stationary (the background stage solves it before the modes)."""
+    if name == physics_spec.name:
+        return [Issue('error', path, f"temperature_physics names the solid '{name}' itself: name a heat physics")]
+    other = next((physics for physics in vctx.spec.physics if physics.name == name), None)
+    if other is None:   # reported by the generic ref check
+        return []
+    try:
+        other_type = vctx.registry.physics_type(other.type)
+    except KeyError:   # reported at that physics
+        return []
+    issues = []
+    if not any(info.name == TEMPERATURE_FIELD for info in other_type.output_fields):
+        issues.append(Issue('error', path, f"temperature_physics '{name}' is a {other.type} physics without an "
+                                           f"absolute temperature field '{TEMPERATURE_FIELD}': name a heat physics"))
+    if STATIONARY_STUDY not in other_type.supported_studies:
+        issues.append(Issue('error', path, f"temperature_physics '{name}' ({other.type}) has no {STATIONARY_STUDY} "
+                                           'solve: the bath reads it as a background physics'))
+    return issues
+
+
+def _validate_mechanical_bath(vctx, physics_spec, feature_spec, values):
+    """Warning when the solid gets no eigen-solve; errors in quantum_noise for a solid without an enabled
+    optomechanical_coupling (it would not be eigen-solved there) or one the study does not solve, for a temperature
+    physics that cannot give T and, with temperature_physics, for guided or piezoelectric modes; an info when both a
+    bath_temperature and a temperature_physics are given."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    study = solid_study(vctx.spec, physics_spec.name)
+    model_study = vctx.spec.study.type
+    if model_study == QUANTUM_NOISE_STUDY:
+        coupled = any(feature.enabled and feature.type == _COUPLING_FEATURE for feature in physics_spec.features)
+        if not coupled:
+            issues.append(Issue('error', path, f'in a {QUANTUM_NOISE_STUDY} study a mechanical_bath needs an enabled '
+                                               f'{_COUPLING_FEATURE} on the same solid: only solids with one are '
+                                               'eigen-solved (the others run as background physics)'))
+        if study != QUANTUM_NOISE_STUDY:
+            issues.append(Issue('error', path, f"the {QUANTUM_NOISE_STUDY} study does not solve '{physics_spec.name}' "
+                                               '(StudySpec.solved_physics leaves it out): its modes get no bath'))
+    elif study not in MODAL_STUDIES:
+        issues.append(Issue('warning', path, f'mechanical_bath is evaluated only after an {_MODAL_STUDIES_TEXT} '
+                                             f'eigen-solve of this solid (it runs {study}): its result will be missing'))
+    temperature_physics = values.get(TEMPERATURE_PHYSICS_PARAM)
+    if temperature_physics:
+        issues.extend(_temperature_physics_issues(vctx, path, physics_spec, temperature_physics))
+        try:
+            settings = resolve_values(vctx.registry.physics_type(physics_spec.type).settings,
+                                      physics_spec.settings if isinstance(physics_spec.settings, dict) else {},
+                                      vctx.parameters)
+        except (KeyError, ValueError, TypeError):   # reported at the physics
+            settings = {}
+        refused = [text for name, text in (('piezoelectric', 'a piezoelectric solid'),
+                                           ('axial_wavenumber', 'guided (2.5D) modes (axial_wavenumber)'))
+                   if settings.get(name) not in (None, False)]
+        if refused:
+            issues.append(Issue('error', path, f"the mode-weighted bath temperature (temperature_physics) does not "
+                                               f"model {', '.join(refused)}: set bath_temperature instead"))
+        if isinstance(feature_spec.params, dict) and 'bath_temperature' in feature_spec.params:
+            issues.append(Issue('info', path, f"bath_temperature is ignored: the bath temperature comes from "
+                                              f"'{temperature_physics}' ({values['weighting']}-weighted)"))
+    return issues
+
+
+def _mechanical_bath_memory(values, n_selected_cells, mesh):
+    """Host items of one mode-weighted temperature read (heuristic, uncalibrated): the quadrature points, weights and
+    strains of one mode at a time over the solid's unknowns."""
+    kind = mesh.kind
+    unknowns = int(mesh.n_nodes) + int(mesh.n_edges) if kind in FREE_MESH_KINDS else int(mesh.n_cells)
+    if kind == TETRAHEDRON_MESH:
+        unknowns *= 2   # more quadrature points per element in 3D
+    return MemoryEstimate.from_items(host_items=(
+        ('mechanical bath mode weights (quadrature points, weights, strains, temperatures; heuristic)',
+         _FLOATS_PER_POINT * _POINTS_PER_UNKNOWN * FLOAT64_BYTES * unknowns),))
+
+
+def mechanical_bath_feature(grids, where_text):
+    """The mechanical_bath FeatureType on the mesh kinds grids; where_text names them for the description."""
+    return FeatureType(
+        MECHANICAL_BATH_FEATURE, 'Mechanical bath', 'monitor', None, params=BATH_PARAMS, result_kind='table',
+        summary='Lists the quality factor, bath temperature and thermal phonon number of vibration modes: the heat '
+                'bath the quantum noise study couples each mode to.',
+        description=(
+            f'The thermal bath of vibration modes first_mode .. first_mode + n_modes - 1 of the last eigen-solve, '
+            f'{where_text}. Q in this order: quality_factor (> 0), the q_total of the thermoelastic_damping feature an '
+            "optomechanical_coupling names (quality_from), the damped pencil's Q (mechanical_loss_factor, elastic "
+            'PML; tensor meshes: the loss factor perturbatively, u^H (eta K) u / u^H K u; tetrahedra: + squeeze-film '
+            "gas), the coupling's mechanical_quality_factor; none fails the run naming the mode. Bath temperature: "
+            f"bath_temperature, or with temperature_physics the mean of that heat physics' {TEMPERATURE_FIELD} (same "
+            f"mesh, a background stationary solve) weighted by the mode's {' / '.join(BATH_WEIGHTINGS)} energy "
+            'density at quadrature points of the solid (2 x 2 Gauss per tensor cell, degree 2 x order per element; '
+            'PML excluded; axisymmetric whole rings). n_th = 1 / expm1(hbar Omega / (k_B T)). Result '
+            f"'table', one row per mode: {', '.join(BATH_COLUMNS)} (damping_rate Omega / (2 pi Q), "
+            'thermal_decoherence_rate n_th Omega / (2 pi Q), qf_product Q f, all Hz) with extras quality_sources '
+            f"({' / '.join(QUALITY_SOURCES)}) and temperature_sources ('value' or the heat physics) per row, "
+            'bath_model, weighting, temperature_physics. eigenfrequency / optomechanics: evaluated at the first '
+            'result read; quantum_noise: by its bath stage (the solid needs an optomechanical_coupling there), '
+            'which hands the modes with their g0 to the quantum stages. Not modelled with temperature_physics: '
+            'guided and piezoelectric modes.'),
+        apply=_apply_mechanical_bath, result=_mechanical_bath_result, validate=_validate_mechanical_bath,
+        memory_estimate=_mechanical_bath_memory, grids=grids)

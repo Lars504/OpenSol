@@ -113,10 +113,18 @@ def _bor_result(session, solver, record, feature_spec, options):
 
 
 def _modes_result(session, solver, record, feature_spec, options):
+    """Rows of the guided modes (evanescent ones, |power| < 1e-3 W, carry no ring resonance: skipped with a note)."""
     if solver.solved_omega is None:
         raise ValueError('not solved yet: the ring loss budget needs a mode solve (mode_analysis, or the optical solve '
                          'of an optomechanics / quantum_noise study)')
-    return budget_table(_counted_budgets(solver, record.values, len(solver.modes)))
+    limit = int(record.values.get('max_resonances') or 0)
+    numbers = range(1, (len(solver.modes) if limit == 0 else min(limit, len(solver.modes))) + 1)
+    guided = [number for number in numbers if abs(solver.modes[number - 1].power) >= 1e-3]
+    table = budget_table([solver.loss_budget(number) for number in guided])
+    skipped = [number for number in numbers if number not in guided]
+    if skipped:
+        table['notes'].append(f"modes {', '.join(map(str, skipped))} are evanescent (no guided power): no ring rows")
+    return table
 
 
 def _eigen_study_issues(vctx, physics_spec, feature_spec):
