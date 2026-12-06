@@ -24,6 +24,10 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
 - Line plates (`solver_line.py`, k_y != 0) carry the Poisson terms of the strip energy like `plate_ports.PlateStrip`:
   2 (1 - nu) D k^2 in the slope term and -nu D k^2 (C + C^T), C = int phi phi''. A change to one strip energy changes
   the other (free-edge flexural modes depend on it).
+- beam_spot_coupling (`beam_spot.py`, triangles only): the membrane has no thickness setting, so the feature's
+  membrane_thickness (required) only feeds the slab reflectivity and is not checked against areal_density. It reads
+  the whole film: mirror features and Bloch cells are refused (validation and runtime), PML and hole elements take no
+  part. Overlap / m_eff normalise by max |field| over the dofs (not the continuum peak).
 
 ## Solve methods (model sub file "Solve methods")
 - `_response_method` (frequency_response: assemble at the first frequency, ports, combine,

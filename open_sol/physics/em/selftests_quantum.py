@@ -326,7 +326,7 @@ def _modes_specs():
     physics.features.append(FeatureSpec(_BUDGET, 'loss_budget', params={'external_linewidth': _MODES_EXTERNAL,
                                                                         'max_resonances': 1}))
     next(material for material in spec.materials if material.name == 'silicon').properties['sigma_e'] = _MODES_SIGMA_E
-    return {'strip': spec}
+    return cpu_specs({'strip': spec})
 
 
 def _check_modes(results_by_name):

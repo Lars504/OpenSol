@@ -320,6 +320,8 @@ templates, describe. Current state, no changelog.
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
+  `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D
+  windows only, clamped to the window centres; tetrahedra: (n, 3) renderer samples, NaN outside, no cross-mesh).
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics
@@ -418,6 +420,8 @@ templates, describe. Current state, no changelog.
   `record_optical_physics` (one rule; `eigen_solved` reads the spec one). Rates cross into `quantum_seam` in rad/s, Hz
   only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone (import contracts).
   Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
+  The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
+  dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
   material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new

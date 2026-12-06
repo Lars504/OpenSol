@@ -800,6 +800,22 @@ type's vocabulary and refusals are in its help texts and validation.
   BOR force cross-check included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
   whispering-gallery FSR, dipole normalisation), em/optical_tweezers_* (the trap through a coverslip).
 
+## Loss budget and stored photons (resonance_budget, definition_quantum_em, selftests_quantum)
+- Identity, sign and unit conventions (kappa = 2 Im omega, energy rate; table columns in Hz = kappa / (2 pi)): the
+  `resonance_budget` header. The pencil part must run on the host operator before the solver drops it (fdfd_2d:
+  before `del host_operator` / parking), so `request_loss_budget` comes before the eigen solve (the feature's apply);
+  `loss_budget(number)` raises without it.
+- Window-edge faces are stretched (PML / wrap): the budget sums only interior window rows (`interior_window_rows`)
+  and folds their couplings to outside rows into the S' diagonal; a new boundary kind keeps that row set exact.
+- A requested budget skips the E2 Rayleigh polish (`rayleigh_symmetrizer` None): the residual is ~ vector error x
+  2 Q, so ARPACK runs to machine precision; mixed (cuDSS) factors still stop near 1e-6 (validation info).
+- Ports (em_fdfd_ez / _hz only) are mode_monitors matched by their order in the solver's monitor list (no names on
+  HarmonicModeMonitor): `_add_port_budgets` raises on a count mismatch. `HarmonicModeMonitor.amplitudes` solves the
+  port modes at the given omega and records nothing; the eigen field is scaled by system.omega / omega_res.
+- em_fdfd_bor: pencil mass is -V eps (energy_sign -1), energies times ring_angle(m); no ports or regions (refused in
+  request_loss_budget). em_modes: ring form, needs group_index; radiation = kappa_0 - power-theorem absorption.
+- stored_photons photons_per_watt exists only when every solve had exactly one mode_source (one input power).
+
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:
   `subpixel_smoothing` / `core.interface_geometry` / `model.subpixel_geometry` headers. The solvers own their

@@ -2646,6 +2646,7 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_quantum import QUANTUM_BATH_CASES
     from .selftests_thermoelastic import THERMOELASTIC_CASES
     from .selftests_viscoelastic import VISCOELASTIC_CASES
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
@@ -2656,7 +2657,7 @@ def _selftest_cases(registry):
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
-            + THERMOELASTIC_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
+            + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

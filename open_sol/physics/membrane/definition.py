@@ -2087,13 +2087,15 @@ MEMBRANE = PhysicsType(
 def _selftest_cases():
     """The membrane SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import MEMBRANE_SELFTEST_CASES
+    from .selftests_beam_spot import MEMBRANE_BEAM_SPOT_CASES
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
-            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES)
+            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
+            + MEMBRANE_BEAM_SPOT_CASES)
 
 
 def register(registry):

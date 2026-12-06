@@ -470,6 +470,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   Debye peak), tensor axisymmetric +5 / +1.4 / +0.45 % at 4 / 8 / 16 cells, P2 triangles / tetrahedra ~0.3 % at 4 / 2
   elements over h; slender-beam theory itself is (h / L)^2 off (~0.5 % at L / h = 20).
 
+## Mechanical bath (`bath.py`, `definition_quantum_mech.py`; Params / table helpers in model/definition_quantum.py)
+- The 2D tensor, triangle and tetrahedra solids are `MechanicalBathSolver`s (`mode_weights`, `resonance_quality`) and
+  carry `quantum_features`; 3D tensor solids have neither (matrix-free modes; the feature is tetrahedra-only there).
+- Weights are quadrature points of the solid window cells / elements in model coordinates (PML excluded,
+  axisymmetric x ring_angle r); the bath temperature reads them through `Session.values_at` on the heat physics' mesh
+  (same mesh by the 'ref' rule; a tensor read clamps to the window centres, a point outside a FE mesh is NaN -> error).
+- 'dissipation' is eta x strain density and falls back to the strain density when no solid cell sets
+  mechanical_loss_factor; the tensor weights refuse guided and piezoelectric modes, tetrahedra piezoelectric solids.
+- `resonance_quality`: tensor = 1 / q_factor + u^H (eta K) u / (omega^2 u^H M u) (the tensor pencil drops eta; guided
+  / piezo + eta raise), triangles = the damped pencil, tetrahedra + squeeze-film gas. Q <= 0 raises.
+- Q priority (definition_quantum.mode_quality): override, TED q_total of a coupling's quality_from (read straight
+  from `thermoelastic_dampings[...].rows(solver)`), damped pencil, coupling mechanical_quality_factor, else ValueError.
+  It applies in eigenfrequency / optomechanics too (result evaluated at the first read, cached per eigen_solve).
+- quantum_noise eigen-solves only solids with an enabled optomechanical_coupling: a bath on another solid is a
+  validation error there; the bath stage fills `record.result` (a stale result survives a failed rerun before it).
+
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and
   wire `follow_load` / `follow_held_values`. Only the FEM solids are RerunSolvers (`reset_records`), so a tensor solid
