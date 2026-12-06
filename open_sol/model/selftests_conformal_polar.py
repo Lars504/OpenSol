@@ -21,7 +21,7 @@ _POLAR_CENTRE = (1.3e-6 * math.cos(0.25), 1.3e-6 * math.sin(0.25))   # drawing p
 _INNER_RADIUS, _OUTER_RADIUS = 83.7e-9, 206.1e-9
 _T_INNER, _T_OUTER = 350.0, 300.0
 _FLUX = 1e8                            # W/m^2 into the conductor at rho = a (rise q a ln(b / a) ~ 7.5 K at k = 1)
-_HELD_TOLERANCE = 5e-3                 # Shortley-Weller cut cells (second order everywhere), as conformal_heat_annulus
+_HELD_TOLERANCE = 5e-3                 # Shortley-Weller cut cells (second order everywhere), as conformal_heat_k_switch
 _FLUX_TOLERANCE = 1e-2                 # far band beyond _FAR_CELLS (the exact total of the local (dr, r dphi) chords);
 #                                        the ring is first order as in conformal_heat_outline
 # ---- outline geometry (CPU) on the same logical cells (unit-free: lengths in m) ----

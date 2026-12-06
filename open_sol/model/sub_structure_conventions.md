@@ -63,7 +63,7 @@ templates, describe. Current state, no changelog.
   DerivedValueSpec.expression), no own code.
 - Interface selections (`interface_sampling.py`; SelectionSpec kind 'interface' + side, 2D only): a derived value whose
   selection is exactly one interface selection reduces one-sided outline samples (INTERFACE_VARIABLES shadow
-  parameters; no mirror images). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
+  parameters; mirror images reflect normal_* / tangent_* too). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
   `interface_line_profile` (api and GUI alike; polar: live / GUI read `field(native=True)`, saved results and snapshots
   the image); `projection` reads the x component and its `partner_component` (validate checks it is an output field).
   A side thinner than ~4 cells has no usable samples (error).
@@ -101,7 +101,10 @@ templates, describe. Current state, no changelog.
   solve it computes itself, e.g. em3d_conformal_pec_cavity's host ARPACK operators) plus per-run plumbing
   (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check:
   a reference solve of its own, or its reads, usually tetrahedron point location (check code sampling its own lattice
-  per component re-pays it; read through the Session or reuse one `locate` result).
+  per component re-pays it; read through the Session or reuse one `locate` result). 'output' = run() after the study
+  plus the summary `results_seconds`: the derived values evaluated right after each `_run_built` study and a sweep
+  value's `_feature_results` (resonance fits), timed outside `study_seconds`. A new post-study result pass inside the
+  study loop is timed into `results_seconds` too (pass the summary to `_feature_results`), else it lands in 'other'.
 - `SelfTestCase.backends`: without a usable GPU the check gets the cpu runs only (a cpu-vs-gpu check must cope); with
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
@@ -363,6 +366,11 @@ templates, describe. Current state, no changelog.
   peak / mean reduced), analysis paths through `analysis_data` (raises on a peak / mean FieldData, drops the image);
   a new FieldData producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are
   display data only. The snapshot byte budget (`study._field_bytes`) and results.npz carry the image (io sub file).
+- Derived values over the unfolded model: every access kind reduces the drawn selection plus its images over the
+  mirror faces it touches through `FieldAccess._mirror_images` (one rule; core sub file "Mirror planes"): an image
+  equal to the drawn part reuses its sum (even integrands cost nothing), mean = unfolded integral / (2^k drawn
+  measure). Every field read there needs a parity (renderer FieldInfo, else the type's state_fields entry; none:
+  ValueError), so a new field read by mirrored derived values declares `FieldInfo.parity`.
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics
@@ -433,7 +441,12 @@ templates, describe. Current state, no changelog.
   it (the next value builds anew); table `builds` counts builds. Feature values / settings are not range-checked per
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
   wavelength, AC frequency > 0, doping >= 0: a ValueError fails that value). `estimate_overheads` prices the one
-  build, `estimate_time` still every value's run.
+  build, `estimate_time` still every value's run. A repainted operator coefficient re-assembles and sets the solver up
+  inside the run (a multigrid re-setup reaches the build peak): memory estimators book their run re-assembly phases
+  when `definition_helpers.material_follows_sweep` says so (potential, heat; others still only for state-following
+  materials). The build sees only the value spec (`sweep_value_spec`: study.sweep None), so an estimator asking
+  whether a sweep reuses its build reads `definition_helpers.reused_sweep` (the value spec's
+  `StudySpec.reused_sweep`, a plain attribute that is never saved), never `study.sweep`.
 - Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
   value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
@@ -594,10 +607,14 @@ templates, describe. Current state, no changelog.
   `definition_helpers.eigen_search_counts` / `frequency_sweep_counts` / `reduced_sweep_time_items` /
   `reduced_sweep_memory_items` (eigenfrequency / frequency_response), `scalar_harmonic_build_items` /
   `harmonic_frequency_items` (fem.harmonic systems on triangles), `coupling_target` / `material_follows_state`
-  (re-solves on change, counted 'bounded'). Items counted from another module's code (those helpers from fem.dofs /
+  (re-solves on change, counted 'bounded'), `TimeContext.static_solves` (stationary fixed point: the loop graph of
+  `fixed_point_physics` holds the couplings and the state-dependent material values, a value reading a physics'
+  field feeding every physics as study._stationary_roles' DynamicMaterialUpdate). Items counted from another module's code (those helpers from fem.dofs /
   elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator) change with that code.
   `estimate_overheads` (build and output) stays outside estimate_time, so time_check and study totals never include
-  it; calibrate its guesses from the selftest time split. Its build part is one generic item per owner of the memory
+  it; calibrate its guesses from the selftest time split. Its output part also prices every run's post-study
+  results (`definition_resonance.resonance_fit_items`: one resonance fit per monitor and run, also for reused builds,
+  priced on the profile's measured 'resonance_fit' curve), which the summary measures as `results_seconds` ("CLI time split"). Its build part is one generic item per owner of the memory
   items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
   host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
   seconds of that step disagree). Counter-timed study work done at build (a factorisation in

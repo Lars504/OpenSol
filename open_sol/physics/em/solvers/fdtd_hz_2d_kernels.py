@@ -8,15 +8,16 @@ import numpy as np
 from ....core.backend import cp
 from ....core.kernels import real_raw_twin, twin
 
-from .fdtd_ez_2d_kernels import (drude_e_correction, h_coefficients, host_coefficient, launch, lorentz_e_correction,
-                                 numba_coefficient, q_accum_je_half)
+from .fdtd_ez_2d_kernels import (CPML_DEVICE, _DISSIPATION_LINE, _add_pole_dissipation_host, drude_e_correction,
+                                 h_coefficients, host_coefficient, host_cpml_step, host_field_sets, launch,
+                                 lorentz_e_correction, numba_coefficient)
 from ..yee_grid import face_partner
 
 
 __all__ = [
     'launch', 'h_coefficients', 'lorentz_p_update', 'lorentz_e_correction',
     'update_hz_kernel', 'update_exy_kernel', 'e_face_coefficients', 'drude_j_update', 'drude_e_correction',
-    'drude_j_update_power', 'lorentz_p_update_power', 'q_accum_je_half', 'q_accum_hz',
+    'drude_j_update_power', 'lorentz_p_update_power', 'q_accum_hz',
 ]
 
 
@@ -24,92 +25,135 @@ __all__ = [
 # faces (spacing dy_j -> inv_dy_e[j]), E_y[i, j] / E_y[i-1, j] on its hi / lo x faces (inv_dx_e[i]). The j = 0 / i = 0
 # lo-face samples wrap to E_x[i, ny-1] / E_y[nx-1, j] on periodic axes and read 0 otherwise (tangential E = 0 half a
 # cell beyond the outermost centres, PEC, like the never-updated last face row / column). da / db from h_coefficients;
-# CPML kappa is folded into inv_d*_e. Bloch wraps (lo samples): this * wrap_cos - partner * wrap_sin, as the E_z
-# kernels (fdtd_ez_2d_kernels header; a real-only engine passes partner = this, cos 1, sin 0).
-_UPDATE_HZ_SOURCE = r"""
+# CPML kappa is folded into inv_d*_e. Bloch wraps (lo samples): this * wrap_cos - partner * wrap_sin; field sets and
+# the fused CPML (H_z -= db psi(dEy/dx) on x layers, += db psi(dEx/dy) on y layers) as the E_z kernels
+# (fdtd_ez_2d_kernels header).
+_UPDATE_HZ_SOURCE = CPML_DEVICE + r"""
 extern "C" __global__
 void update_hz_kernel(
-    real_t* __restrict__ hz,
-    const real_t* __restrict__ ex,
-    const real_t* __restrict__ ey,
+    real_t* hz_0, const real_t* ex_0, const real_t* ey_0,
+    real_t* hz_1, const real_t* ex_1, const real_t* ey_1,
     const real_t* __restrict__ da,
     const real_t* __restrict__ db,
     const real_t* __restrict__ inv_dx_e,
     const real_t* __restrict__ inv_dy_e,
-    int nx, int ny, int periodic_x, int periodic_y, int h_uniform,
-    const real_t* __restrict__ ex_partner,
-    const real_t* __restrict__ ey_partner,
-    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y)
+    int nx, int ny, int periodic_x, int periodic_y, int h_uniform, int n_sets,
+    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y,
+    CPML_AXIS_PARAMS(x), CPML_AXIS_PARAMS(y))
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
     int i = blockIdx.y * blockDim.y + threadIdx.y;
-    if (i >= nx || j >= ny) return;
+    int s = blockIdx.z;
+    if (i >= nx || j >= ny || s >= n_sets) return;
+    real_t* __restrict__ hz = s ? hz_1 : hz_0;
+    const real_t* __restrict__ ex = s ? ex_1 : ex_0;
+    const real_t* __restrict__ ey = s ? ey_1 : ey_0;
+    const real_t* __restrict__ ex_partner = s ? ex_0 : ex_1;
+    const real_t* __restrict__ ey_partner = s ? ey_0 : ey_1;
+    real_t sin_x = s ? -wrap_sin_x : wrap_sin_x;
+    real_t sin_y = s ? -wrap_sin_y : wrap_sin_y;
     int idx = i * ny + j;
-    real_t curl = 0;
-    if (j >= 1)          curl += (ex[idx] - ex[idx - 1])             * inv_dy_e[j];
+    real_t d_y, d_x;   // the curl's dEx (y) and dEy (x) differences, read again by the CPML psi
+    if (j >= 1)          d_y = ex[idx] - ex[idx - 1];
     else if (periodic_y) {
         int wrapped = idx + ny - 1;
-        curl += (ex[idx] - (ex[wrapped] * wrap_cos_y - ex_partner[wrapped] * wrap_sin_y)) * inv_dy_e[j];
+        d_y = ex[idx] - (ex[wrapped] * wrap_cos_y - ex_partner[wrapped] * sin_y);
     }
-    else                 curl += ex[idx]                             * inv_dy_e[j];
-    if (i >= 1)          curl -= (ey[idx] - ey[idx - ny])            * inv_dx_e[i];
+    else                 d_y = ex[idx];
+    real_t curl = d_y * inv_dy_e[j];
+    if (i >= 1)          d_x = ey[idx] - ey[idx - ny];
     else if (periodic_x) {
         int wrapped = (nx - 1) * ny + j;
-        curl -= (ey[idx] - (ey[wrapped] * wrap_cos_x - ey_partner[wrapped] * wrap_sin_x)) * inv_dx_e[i];
+        d_x = ey[idx] - (ey[wrapped] * wrap_cos_x - ey_partner[wrapped] * sin_x);
     }
-    else                 curl -= ey[idx]                             * inv_dx_e[i];
+    else                 d_x = ey[idx];
+    curl -= d_x * inv_dx_e[i];
     int hc = h_uniform ? 0 : idx;
-    hz[idx] = da[hc] * hz[idx] + db[hc] * curl;
+    real_t b = db[hc];
+    real_t value = da[hc] * hz[idx] + b * curl;
+    int r;
+    if (nr_x && (r = rm_x[i]) >= 0)   // x layers: H_z -= db psi(dEy/dx)
+        value -= b * cpml_psi_step(psi_x, (s * nr_x + r) * ny + j, cf_x, nr_x, r, d_x);
+    if (nr_y && (r = rm_y[j]) >= 0)   // y layers: H_z += db psi(dEx/dy)
+        value += b * cpml_psi_step(psi_y, (s * nx + i) * nr_y + r, cf_y, nr_y, r, d_y);
+    hz[idx] = value;
 }
 """
 
 
-def _update_hz_host(hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
-                    ey_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
-    da, db = (host_coefficient(values, h_uniform, hz.shape) for values in (da, db))
-    curl = np.empty_like(hz)
-    curl[:, 1:] = (ex[:, 1:] - ex[:, :-1]) * inv_dy_e[1:]
-    if periodic_y:
-        curl[:, 0] = (ex[:, 0] - (ex[:, -1] * wrap_cos_y - ex_partner[:, -1] * wrap_sin_y)) * inv_dy_e[0]
-    else:
-        curl[:, 0] = ex[:, 0] * inv_dy_e[0]
-    curl[1:] -= (ey[1:] - ey[:-1]) * inv_dx_e[1:, None]
-    if periodic_x:
-        curl[0] -= (ey[0] - (ey[-1] * wrap_cos_x - ey_partner[-1] * wrap_sin_x)) * inv_dx_e[0]
-    else:
-        curl[0] -= ey[0] * inv_dx_e[0]
-    hz *= da
-    curl *= db
-    hz += curl
+def _update_hz_host(hz_0, ex_0, ey_0, hz_1, ex_1, ey_1, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y,
+                    h_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y,
+                    rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
+    da, db = (host_coefficient(values, h_uniform, hz_0.shape) for values in (da, db))
+    for s, (hz, ex, ey), (_, ex_partner, ey_partner), sin_x, sin_y in host_field_sets(
+            n_sets, (hz_0, ex_0, ey_0), (hz_1, ex_1, ey_1), wrap_sin_x, wrap_sin_y):
+        curl = np.empty_like(hz)
+        curl[:, 1:] = (ex[:, 1:] - ex[:, :-1]) * inv_dy_e[1:]
+        if periodic_y:
+            curl[:, 0] = (ex[:, 0] - (ex[:, -1] * wrap_cos_y - ex_partner[:, -1] * sin_y)) * inv_dy_e[0]
+        else:
+            curl[:, 0] = ex[:, 0] * inv_dy_e[0]
+        curl[1:] -= (ey[1:] - ey[:-1]) * inv_dx_e[1:, None]
+        if periodic_x:
+            curl[0] -= (ey[0] - (ey[-1] * wrap_cos_x - ey_partner[-1] * sin_x)) * inv_dx_e[0]
+        else:
+            curl[0] -= ey[0] * inv_dx_e[0]
+        hz *= da
+        curl *= db
+        hz += curl
+        layer = host_cpml_step(rm_x, cf_x, psi_x, nr_x, s, 0, lambda rows: ey[rows] - ey[rows - 1])
+        if layer is not None:
+            rows, psi = layer
+            hz[rows] -= db[rows] * psi
+        layer = host_cpml_step(rm_y, cf_y, psi_y, nr_y, s, 1, lambda rows: ex[:, rows] - ex[:, rows - 1])
+        if layer is not None:
+            rows, psi = layer
+            hz[:, rows] += db[:, rows] * psi
 
 
 def _update_hz_numba(numba):
     @numba.njit(parallel=True, cache=True)
-    def kernel(hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
-               ey_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
+    def kernel(s, hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
+               ey_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
         for prange_i in numba.prange(nx):
             i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
             for j in range(ny):
                 if j >= 1:
-                    curl = (ex[i, j] - ex[i, j - 1]) * inv_dy_e[j]
+                    d_y = ex[i, j] - ex[i, j - 1]
                 elif periodic_y:
-                    curl = (ex[i, j] - (ex[i, ny - 1] * wrap_cos_y - ex_partner[i, ny - 1] * wrap_sin_y)) * inv_dy_e[j]
+                    d_y = ex[i, j] - (ex[i, ny - 1] * wrap_cos_y - ex_partner[i, ny - 1] * sin_y)
                 else:
-                    curl = ex[i, j] * inv_dy_e[j]
+                    d_y = ex[i, j]
+                curl = d_y * inv_dy_e[j]
                 if i >= 1:
-                    curl -= (ey[i, j] - ey[i - 1, j]) * inv_dx_e[i]
+                    d_x = ey[i, j] - ey[i - 1, j]
                 elif periodic_x:
-                    curl -= (ey[i, j] - (ey[nx - 1, j] * wrap_cos_x - ey_partner[nx - 1, j] * wrap_sin_x)) * inv_dx_e[i]
+                    d_x = ey[i, j] - (ey[nx - 1, j] * wrap_cos_x - ey_partner[nx - 1, j] * sin_x)
                 else:
-                    curl -= ey[i, j] * inv_dx_e[i]
-                if h_uniform:
-                    hz[i, j] = da[0, 0] * hz[i, j] + db[0, 0] * curl
-                else:
-                    hz[i, j] = da[i, j] * hz[i, j] + db[i, j] * curl
+                    d_x = ey[i, j]
+                curl -= d_x * inv_dx_e[i]
+                a = da[0, 0] if h_uniform else da[i, j]
+                b = db[0, 0] if h_uniform else db[i, j]
+                value = a * hz[i, j] + b * curl
+                if nr_x > 0 and rm_x[i] >= 0:
+                    r = rm_x[i]
+                    psi = cf_x[0, r] * psi_x[s, r, j] + cf_x[1, r] * d_x * cf_x[2, r]
+                    psi_x[s, r, j] = psi
+                    value -= b * psi
+                if nr_y > 0 and rm_y[j] >= 0:
+                    r = rm_y[j]
+                    psi = cf_y[0, r] * psi_y[s, i, r] + cf_y[1, r] * d_y * cf_y[2, r]
+                    psi_y[s, i, r] = psi
+                    value += b * psi
+                hz[i, j] = value
 
-    def call(hz, ex, ey, da, db, *args):   # uniform storage (1,) -> (1, 1): every indexed array is 2D (numba trap)
-        uniform = args[6]
-        kernel(hz, ex, ey, numba_coefficient(da, uniform), numba_coefficient(db, uniform), *args)
+    def call(hz_0, ex_0, ey_0, hz_1, ex_1, ey_1, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform,
+             n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y, *cpml):
+        da, db = numba_coefficient(da, h_uniform), numba_coefficient(db, h_uniform)   # (1, 1): 2D (numba trap)
+        for s, (hz, ex, ey), (_, ex_partner, ey_partner), sin_x, sin_y in host_field_sets(
+                n_sets, (hz_0, ex_0, ey_0), (hz_1, ex_1, ey_1), wrap_sin_x, wrap_sin_y):
+            kernel(s, hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
+                   ey_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, *cpml)
     return call
 
 
@@ -121,56 +165,90 @@ update_hz_kernel = real_raw_twin('em2d.update_hz', _UPDATE_HZ_SOURCE, 'update_hz
 # eps_y dEy/dt = -dHz/dx - sigma_y Ey on the hi-x face: -(H_z[i+1, j] - H_z[i, j]) inv_dx_h[i].
 # The last face row / column wraps to H_z of cell 0 on periodic axes (inv_d*_h[n-1] = 1 / wrap spacing) and is never
 # updated otherwise (stays 0). ca_* / cb_* from e_face_coefficients; CPML kappa is folded into inv_d*_h. Bloch wraps
-# (hi samples): this * wrap_cos + partner * wrap_sin.
-_UPDATE_EXY_SOURCE = r"""
+# (hi samples): this * wrap_cos + partner * wrap_sin; field sets and the fused CPML (E_x += cb_x psi(dHz/dy) on y
+# layers, E_y -= cb_y psi(dHz/dx) on x layers) as the E_z kernels.
+_UPDATE_EXY_SOURCE = CPML_DEVICE + r"""
 extern "C" __global__
 void update_exy_kernel(
-    real_t* __restrict__ ex,
-    real_t* __restrict__ ey,
-    const real_t* __restrict__ hz,
+    real_t* ex_0, real_t* ey_0, const real_t* hz_0,
+    real_t* ex_1, real_t* ey_1, const real_t* hz_1,
     const real_t* __restrict__ ca_x,
     const real_t* __restrict__ cb_x,
     const real_t* __restrict__ ca_y,
     const real_t* __restrict__ cb_y,
     const real_t* __restrict__ inv_dx_h,
     const real_t* __restrict__ inv_dy_h,
-    int nx, int ny, int periodic_x, int periodic_y, int ca_uniform,
-    const real_t* __restrict__ hz_partner,
-    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y)
+    int nx, int ny, int periodic_x, int periodic_y, int ca_uniform, int n_sets,
+    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y,
+    CPML_AXIS_PARAMS(x), CPML_AXIS_PARAMS(y))
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
     int i = blockIdx.y * blockDim.y + threadIdx.y;
-    if (i >= nx || j >= ny) return;
+    int s = blockIdx.z;
+    if (i >= nx || j >= ny || s >= n_sets) return;
+    real_t* __restrict__ ex = s ? ex_1 : ex_0;
+    real_t* __restrict__ ey = s ? ey_1 : ey_0;
+    const real_t* __restrict__ hz = s ? hz_1 : hz_0;
+    const real_t* __restrict__ hz_partner = s ? hz_0 : hz_1;
+    real_t sin_x = s ? -wrap_sin_x : wrap_sin_x;
+    real_t sin_y = s ? -wrap_sin_y : wrap_sin_y;
     int idx = i * ny + j;
     int ac = ca_uniform ? 0 : idx;
     real_t h = hz[idx];
-    if (j < ny - 1)      ex[idx] = ca_x[ac] * ex[idx] + cb_x[idx] * (hz[idx + 1]  - h) * inv_dy_h[j];
+    int r;
+    if (j < ny - 1) {
+        real_t difference = hz[idx + 1] - h;
+        real_t c = cb_x[idx];
+        real_t value = ca_x[ac] * ex[idx] + c * difference * inv_dy_h[j];
+        if (nr_y && (r = rm_y[j]) >= 0)   // y layers: E_x += cb_x psi(dHz/dy)
+            value += c * cpml_psi_step(psi_y, (s * nx + i) * nr_y + r, cf_y, nr_y, r, difference);
+        ex[idx] = value;
+    }
     else if (periodic_y) ex[idx] = ca_x[ac] * ex[idx] + cb_x[idx]
-                                   * (hz[i * ny] * wrap_cos_y + hz_partner[i * ny] * wrap_sin_y - h) * inv_dy_h[j];
-    if (i < nx - 1)      ey[idx] = ca_y[ac] * ey[idx] - cb_y[idx] * (hz[idx + ny] - h) * inv_dx_h[i];
+                                   * (hz[i * ny] * wrap_cos_y + hz_partner[i * ny] * sin_y - h) * inv_dy_h[j];
+    if (i < nx - 1) {
+        real_t difference = hz[idx + ny] - h;
+        real_t c = cb_y[idx];
+        real_t value = ca_y[ac] * ey[idx] - c * difference * inv_dx_h[i];
+        if (nr_x && (r = rm_x[i]) >= 0)   // x layers: E_y -= cb_y psi(dHz/dx)
+            value -= c * cpml_psi_step(psi_x, (s * nr_x + r) * ny + j, cf_x, nr_x, r, difference);
+        ey[idx] = value;
+    }
     else if (periodic_x) ey[idx] = ca_y[ac] * ey[idx] - cb_y[idx]
-                                   * (hz[j] * wrap_cos_x + hz_partner[j] * wrap_sin_x - h) * inv_dx_h[i];
+                                   * (hz[j] * wrap_cos_x + hz_partner[j] * sin_x - h) * inv_dx_h[i];
 }
 """
 
 
-def _update_exy_host(ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
-                     ca_uniform, hz_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
-    ca_x, ca_y = (host_coefficient(values, ca_uniform, hz.shape) for values in (ca_x, ca_y))
-    ex[:, :-1] = ca_x[:, :-1] * ex[:, :-1] + cb_x[:, :-1] * (hz[:, 1:] - hz[:, :-1]) * inv_dy_h[:-1]
-    if periodic_y:
-        ex[:, -1] = ca_x[:, -1] * ex[:, -1] + cb_x[:, -1] * (
-            hz[:, 0] * wrap_cos_y + hz_partner[:, 0] * wrap_sin_y - hz[:, -1]) * inv_dy_h[-1]
-    ey[:-1] = ca_y[:-1] * ey[:-1] - cb_y[:-1] * (hz[1:] - hz[:-1]) * inv_dx_h[:-1, None]
-    if periodic_x:
-        ey[-1] = ca_y[-1] * ey[-1] - cb_y[-1] * (
-            hz[0] * wrap_cos_x + hz_partner[0] * wrap_sin_x - hz[-1]) * inv_dx_h[-1]
+def _update_exy_host(ex_0, ey_0, hz_0, ex_1, ey_1, hz_1, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x,
+                     periodic_y, ca_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y,
+                     rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
+    ca_x, ca_y = (host_coefficient(values, ca_uniform, hz_0.shape) for values in (ca_x, ca_y))
+    for s, (ex, ey, hz), (_, _, hz_partner), sin_x, sin_y in host_field_sets(
+            n_sets, (ex_0, ey_0, hz_0), (ex_1, ey_1, hz_1), wrap_sin_x, wrap_sin_y):
+        ex[:, :-1] = ca_x[:, :-1] * ex[:, :-1] + cb_x[:, :-1] * (hz[:, 1:] - hz[:, :-1]) * inv_dy_h[:-1]
+        if periodic_y:
+            ex[:, -1] = ca_x[:, -1] * ex[:, -1] + cb_x[:, -1] * (
+                hz[:, 0] * wrap_cos_y + hz_partner[:, 0] * sin_y - hz[:, -1]) * inv_dy_h[-1]
+        ey[:-1] = ca_y[:-1] * ey[:-1] - cb_y[:-1] * (hz[1:] - hz[:-1]) * inv_dx_h[:-1, None]
+        if periodic_x:
+            ey[-1] = ca_y[-1] * ey[-1] - cb_y[-1] * (
+                hz[0] * wrap_cos_x + hz_partner[0] * sin_x - hz[-1]) * inv_dx_h[-1]
+        layer = host_cpml_step(rm_x, cf_x, psi_x, nr_x, s, 0, lambda rows: hz[rows + 1] - hz[rows])
+        if layer is not None:
+            rows, psi = layer
+            ey[rows] -= cb_y[rows] * psi
+        layer = host_cpml_step(rm_y, cf_y, psi_y, nr_y, s, 1, lambda rows: hz[:, rows + 1] - hz[:, rows])
+        if layer is not None:
+            rows, psi = layer
+            ex[:, rows] += cb_x[:, rows] * psi
 
 
 def _update_exy_numba(numba):
     @numba.njit(parallel=True, cache=True)
-    def kernel(ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
-               ca_uniform, hz_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
+    def kernel(s, ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
+               ca_uniform, hz_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y,
+               nr_y):
         for prange_i in numba.prange(nx):
             i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
             for j in range(ny):
@@ -178,19 +256,39 @@ def _update_exy_numba(numba):
                 a_y = ca_y[0, 0] if ca_uniform else ca_y[i, j]
                 h = hz[i, j]
                 if j < ny - 1:
-                    ex[i, j] = a_x * ex[i, j] + cb_x[i, j] * (hz[i, j + 1] - h) * inv_dy_h[j]
+                    difference = hz[i, j + 1] - h
+                    c = cb_x[i, j]
+                    value = a_x * ex[i, j] + c * difference * inv_dy_h[j]
+                    if nr_y > 0 and rm_y[j] >= 0:
+                        r = rm_y[j]
+                        psi = cf_y[0, r] * psi_y[s, i, r] + cf_y[1, r] * difference * cf_y[2, r]
+                        psi_y[s, i, r] = psi
+                        value += c * psi
+                    ex[i, j] = value
                 elif periodic_y:
                     ex[i, j] = a_x * ex[i, j] + cb_x[i, j] * (
-                        hz[i, 0] * wrap_cos_y + hz_partner[i, 0] * wrap_sin_y - h) * inv_dy_h[j]
+                        hz[i, 0] * wrap_cos_y + hz_partner[i, 0] * sin_y - h) * inv_dy_h[j]
                 if i < nx - 1:
-                    ey[i, j] = a_y * ey[i, j] - cb_y[i, j] * (hz[i + 1, j] - h) * inv_dx_h[i]
+                    difference = hz[i + 1, j] - h
+                    c = cb_y[i, j]
+                    value = a_y * ey[i, j] - c * difference * inv_dx_h[i]
+                    if nr_x > 0 and rm_x[i] >= 0:
+                        r = rm_x[i]
+                        psi = cf_x[0, r] * psi_x[s, r, j] + cf_x[1, r] * difference * cf_x[2, r]
+                        psi_x[s, r, j] = psi
+                        value -= c * psi
+                    ey[i, j] = value
                 elif periodic_x:
                     ey[i, j] = a_y * ey[i, j] - cb_y[i, j] * (
-                        hz[0, j] * wrap_cos_x + hz_partner[0, j] * wrap_sin_x - h) * inv_dx_h[i]
+                        hz[0, j] * wrap_cos_x + hz_partner[0, j] * sin_x - h) * inv_dx_h[i]
 
-    def call(ex, ey, hz, ca_x, cb_x, ca_y, *args):   # uniform storage (1,) -> (1, 1) (numba trap: 2D arrays only)
-        uniform = args[7]
-        kernel(ex, ey, hz, numba_coefficient(ca_x, uniform), cb_x, numba_coefficient(ca_y, uniform), *args)
+    def call(ex_0, ey_0, hz_0, ex_1, ey_1, hz_1, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x,
+             periodic_y, ca_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y, *cpml):
+        ca_x, ca_y = numba_coefficient(ca_x, ca_uniform), numba_coefficient(ca_y, ca_uniform)   # (1, 1): 2D
+        for s, (ex, ey, hz), (_, _, hz_partner), sin_x, sin_y in host_field_sets(
+                n_sets, (ex_0, ey_0, hz_0), (ex_1, ey_1, hz_1), wrap_sin_x, wrap_sin_y):
+            kernel(s, ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
+                   ca_uniform, hz_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, *cpml)
     return call
 
 
@@ -334,62 +432,61 @@ lorentz_p_update = twin('em2d.hz_lorentz_p_update', cp.ElementwiseKernel(
     'hz_lorentz_p_update'), _lorentz_p_update_host)
 
 
-# Face pole power density [W/m^3] on a pole box, added to the full-grid face totals q_accum_hz splits, as two halves of
-# the time-centred work (E^n half fused into the pole update below, E^{n+1} half via the shared q_accum_je_half after
-# every E correction): Drude J^{n+1/2} (E^n + E^{n+1}) / 2 (scale 1), Lorentz (P^{n+1} - P^n) / dt (E^n + E^{n+1}) / 2
-# (scale 1 / dt, dp from lorentz_p_update). Pairing with E^{n+1} alone biases the loss (see fdtd_ez_2d_kernels).
-# Fused pole update + E^n power half (one launch instead of two while accumulating), the same arithmetic as
-# q_accum_je_half (half_inv_dt = 0.5 / dt).
-def _drude_j_update_power_host(damping, drive, weight, e, current, power):
+# Face pole dissipation density [W/m^3] on a pole box, added to the full-grid face totals q_accum_hz splits, fused into
+# the pole update (one launch while accumulating): (-d / D_f) xbar^2 / dt with the face drive D_f = drive x weight
+# (dissipation form and its identity: fdtd_ez_2d_kernels "Pole loss in dissipation form"); power_factor = -damping
+# (Drude) or -damping / dt (Lorentz). The update itself is the plain kernel's arithmetic, so J / P match it bit for bit.
+def _drude_j_update_power_host(damping, drive, weight, power_factor, e, current, power):
+    previous = current.copy()
     _drude_j_update_host(damping, drive, weight, e, current)
-    power += 0.5 * current * e
+    _add_pole_dissipation_host(power_factor, drive * weight, previous, current, power)
 
 
 drude_j_update_power = twin('em2d.hz_drude_j_update_power', cp.ElementwiseKernel(
-    'T damping, T drive, T weight, T e',
-    'T current, T power',
-    '''
-    current += damping * current + drive * weight * e;
-    power += (T)0.5 * current * e;
-    ''',
+    'T damping, T drive, T weight, T loss_factor, T e',
+    'T current, T q',
+    'T previous = current;\nT drive_cell = drive * weight;\ncurrent += damping * current + drive * weight * e;\n'
+    + _DISSIPATION_LINE.format(current='current', q_type='T'),
     'hz_drude_j_update_power'), _drude_j_update_power_host)
 
 
-def _lorentz_p_update_power_host(damping, restoring, drive, weight, half_inv_dt, e, p, dp, power):
+def _lorentz_p_update_power_host(damping, restoring, drive, weight, power_factor, e, p, dp, power):
+    previous = dp.copy()
     _lorentz_p_update_host(damping, restoring, drive, weight, e, p, dp)
-    power += dp * half_inv_dt * e
+    _add_pole_dissipation_host(power_factor, drive * weight, previous, dp, power)
 
 
 lorentz_p_update_power = twin('em2d.hz_lorentz_p_update_power', cp.ElementwiseKernel(
-    'T damping, T restoring, T drive, T weight, T half_inv_dt, T e',
-    'T p, T dp, T power',
-    '''
-    dp += damping * dp - restoring * p + drive * weight * e;
-    p += dp;
-    power += dp * half_inv_dt * e;
-    ''',
+    'T damping, T restoring, T drive, T weight, T loss_factor, T e',
+    'T p, T dp, T q',
+    'T previous = dp;\nT drive_cell = drive * weight;\ndp += damping * dp - restoring * p + drive * weight * e;\n'
+    'p += dp;\n' + _DISSIPATION_LINE.format(current='dp', q_type='T'),
     'hz_lorentz_p_update_power'), _lorentz_p_update_power_host)
 
 
-# Loss accounting q += dt * (cell share of sigma_f E_f^2 + P_f) over the up to four E faces of cell (i, j), P_f = the
-# face pole power total: X_hi = ex[i, j] (partner cell (i, j+1)), X_lo = ex[i, j-1], Y_hi = ey[i, j] (partner
-# (i+1, j)), Y_lo = ey[i-1, j]; lo faces wrap on periodic axes and are absent at index 0 otherwise. The face's dual
-# cell covers w_self / 2 of each adjacent cell (h_f = (w_self + w_partner) / 2 across the face), and sigma_f / pole
-# weights are the matching width-weighted face_average, so its ohmic loss splits exactly as 0.5 sigma_cell E_f^2 per
-# cell; its pole power density P_f gives the cell m_self h_f / (m_self w_self + m_partner w_partner) (pole membership m;
-# 0.5 when neither cell has a pole), i.e. the face energy by pole-covered dual area. A non-periodic last face (its own
-# partner, the cell itself) goes wholly to the cell, so every face's loss is assigned exactly once. has_pole_power = 0:
-# no poles (pole_power_x / pole_power_y / pole_cell are dummies and never read). cell_dx / cell_dy = cell widths [m].
-# q float32 (q_accum); fields, pole power totals, widths and dt real_t (dtype from ex: argument 1). Runs on the cell
-# box (i0, j0, box_nx, box_ny) that can receive loss (FDTDEngine2D_Hz._loss_box_launch); the twin adds on it alone.
-# sigma_e (float32, read at the cell itself only): the full grid, or with sigma_on_box = 1 a C-contiguous
-# (box_nx, box_ny) copy of the loss box (a parked MaterialGrid sigma_e).
+# Loss accounting q += dt * (cell share of sigma_f E_f^2 + P_f + N_f) over the up to four E faces of cell (i, j), P_f =
+# the face pole power total, N_f = the face nonlinear (TPA / FCA) power total: X_hi = ex[i, j] (partner cell (i, j+1)),
+# X_lo = ex[i, j-1], Y_hi = ey[i, j] (partner (i+1, j)), Y_lo = ey[i-1, j]; lo faces wrap on periodic axes and are
+# absent at index 0 otherwise. The face's dual cell covers w_self / 2 of each adjacent cell (h_f = (w_self + w_partner)
+# / 2 across the face), and sigma_f / pole / medium weights are the matching width-weighted face_average, so its ohmic
+# loss splits exactly as 0.5 sigma_cell E_f^2 per cell; its pole power density P_f gives the cell m_self h_f / (m_self
+# w_self + m_partner w_partner) (pole membership m; 0.5 when neither cell has a pole), i.e. the face energy by
+# pole-covered dual area; N_f likewise by nonlinear-medium membership (its own mask: a metal | Kerr face gives the pole
+# power to the metal cell and the TPA power to the Kerr cell). A non-periodic last face (its own partner, the cell
+# itself) goes wholly to the cell, so every face's loss is assigned exactly once. has_pole_power / has_nonlinear_power
+# = 0: those totals and their mask are dummies, never read. cell_dx / cell_dy = cell widths [m]. q float32 (q_accum);
+# fields, power totals, widths and dt real_t (dtype from ex: argument 1). Runs on the cell box (i0, j0, box_nx, box_ny)
+# that can receive loss (FDTDEngine2D_Hz._loss_box_launch); the twin adds on it alone. sigma_e (float32, read at the
+# cell itself only): the full grid, or with sigma_on_box = 1 a C-contiguous (box_nx, box_ny) copy of the loss box (a
+# parked MaterialGrid sigma_e).
 _Q_ACCUM_HZ_SOURCE = r"""
-__device__ __forceinline__ real_t pole_share(
-    const bool* pole_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner)
+// Share of a face's power density for cell self_idx by membership (own_face: the whole face).
+__device__ __forceinline__ real_t member_share(
+    const bool* member_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner, bool own_face)
 {
-    real_t m_self = pole_cell[self_idx] ? (real_t)1 : (real_t)0;
-    real_t m_partner = pole_cell[partner_idx] ? (real_t)1 : (real_t)0;
+    if (own_face) return (real_t)1;
+    real_t m_self = member_cell[self_idx] ? (real_t)1 : (real_t)0;
+    real_t m_partner = member_cell[partner_idx] ? (real_t)1 : (real_t)0;
     real_t covered_width = m_self * w_self + m_partner * w_partner;
     return (covered_width > (real_t)0) ? m_self * (real_t)0.5 * (w_self + w_partner) / covered_width : (real_t)0.5;
 }
@@ -397,15 +494,16 @@ __device__ __forceinline__ real_t pole_share(
 // Power density [W/m^3] one face assigns to cell self_idx; own_face = non-periodic last face (partner = the cell);
 // w_self / w_partner = the two cells' widths across the face.
 __device__ __forceinline__ real_t face_loss(
-    real_t e, const real_t* pole_power, int face_idx, real_t half_sigma,
-    const bool* pole_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner, bool own_face,
-    int has_pole_power)
+    real_t e, int face_idx, real_t half_sigma, int self_idx, int partner_idx, real_t w_self, real_t w_partner,
+    bool own_face, const real_t* pole_power, const bool* pole_cell, int has_pole_power,
+    const real_t* nonlinear_power, const bool* nonlinear_cell, int has_nonlinear_power)
 {
     real_t loss = (own_face ? (real_t)2 : (real_t)1) * half_sigma * e * e;
-    if (has_pole_power) {
-        real_t share = own_face ? (real_t)1 : pole_share(pole_cell, self_idx, partner_idx, w_self, w_partner);
-        loss += share * pole_power[face_idx];
-    }
+    if (has_pole_power)
+        loss += member_share(pole_cell, self_idx, partner_idx, w_self, w_partner, own_face) * pole_power[face_idx];
+    if (has_nonlinear_power)
+        loss += member_share(nonlinear_cell, self_idx, partner_idx, w_self, w_partner, own_face)
+                * nonlinear_power[face_idx];
     return loss;
 }
 
@@ -418,9 +516,12 @@ void q_accum_hz(
     const real_t* __restrict__ pole_power_y,
     const float* __restrict__ sigma_e,
     const bool* __restrict__ pole_cell,
+    const real_t* __restrict__ nonlinear_power_x,
+    const real_t* __restrict__ nonlinear_power_y,
+    const bool* __restrict__ nonlinear_cell,
     const real_t* __restrict__ cell_dx,
     const real_t* __restrict__ cell_dy,
-    int nx, int ny, int periodic_x, int periodic_y, int has_pole_power, real_t dt,
+    int nx, int ny, int periodic_x, int periodic_y, int has_pole_power, int has_nonlinear_power, real_t dt,
     int i0, int j0, int box_nx, int box_ny, int sigma_on_box)
 {
     int box_j = blockIdx.x * blockDim.x + threadIdx.x;
@@ -435,26 +536,30 @@ void q_accum_hz(
     // X_hi: ex[i, j], partner (i, j+1); the last column wraps to (i, 0) or is the cell's own face.
     bool own_x = (j == ny - 1) && !periodic_y;
     int partner_j = (j < ny - 1) ? j + 1 : (own_x ? j : 0);
-    power += face_loss(ex[idx], pole_power_x, idx, half_sigma, pole_cell, idx, i * ny + partner_j,
-                       cell_dy[j], cell_dy[partner_j], own_x, has_pole_power);
+    power += face_loss(ex[idx], idx, half_sigma, idx, i * ny + partner_j, cell_dy[j], cell_dy[partner_j], own_x,
+                       pole_power_x, pole_cell, has_pole_power, nonlinear_power_x, nonlinear_cell,
+                       has_nonlinear_power);
     // X_lo: ex[i, j-1] (wraps to ex[i, ny-1]); the face index equals its partner cell's index.
     if (j >= 1 || periodic_y) {
         int lo_j = (j >= 1) ? j - 1 : ny - 1;
         int lo_x = i * ny + lo_j;
-        power += face_loss(ex[lo_x], pole_power_x, lo_x, half_sigma, pole_cell, idx, lo_x,
-                           cell_dy[j], cell_dy[lo_j], false, has_pole_power);
+        power += face_loss(ex[lo_x], lo_x, half_sigma, idx, lo_x, cell_dy[j], cell_dy[lo_j], false,
+                           pole_power_x, pole_cell, has_pole_power, nonlinear_power_x, nonlinear_cell,
+                           has_nonlinear_power);
     }
     // Y_hi: ey[i, j], partner (i+1, j); the last row wraps to (0, j) or is the cell's own face.
     bool own_y = (i == nx - 1) && !periodic_x;
     int partner_i = (i < nx - 1) ? i + 1 : (own_y ? i : 0);
-    power += face_loss(ey[idx], pole_power_y, idx, half_sigma, pole_cell, idx, partner_i * ny + j,
-                       cell_dx[i], cell_dx[partner_i], own_y, has_pole_power);
+    power += face_loss(ey[idx], idx, half_sigma, idx, partner_i * ny + j, cell_dx[i], cell_dx[partner_i], own_y,
+                       pole_power_y, pole_cell, has_pole_power, nonlinear_power_y, nonlinear_cell,
+                       has_nonlinear_power);
     // Y_lo: ey[i-1, j] (wraps to ey[nx-1, j]).
     if (i >= 1 || periodic_x) {
         int lo_i = (i >= 1) ? i - 1 : nx - 1;
         int lo_y = lo_i * ny + j;
-        power += face_loss(ey[lo_y], pole_power_y, lo_y, half_sigma, pole_cell, idx, lo_y,
-                           cell_dx[i], cell_dx[lo_i], false, has_pole_power);
+        power += face_loss(ey[lo_y], lo_y, half_sigma, idx, lo_y, cell_dx[i], cell_dx[lo_i], false,
+                           pole_power_y, pole_cell, has_pole_power, nonlinear_power_y, nonlinear_cell,
+                           has_nonlinear_power);
     }
     q[idx] += (float)(power * dt);
 }
@@ -462,8 +567,8 @@ void q_accum_hz(
 
 
 def _pole_share_host(self_member, partner_member, self_width, partner_width):
-    """pole_share of the cuda source in the widths' dtype: m_self (w_self + w_partner) / 2 / covered width, 0.5 when
-    uncovered."""
+    """member_share of the cuda source (not own face) in the widths' dtype: m_self (w_self + w_partner) / 2 / covered
+    width, 0.5 when uncovered."""
     real = self_width.dtype.type
     m_self = self_member.astype(self_width.dtype)
     m_partner = partner_member.astype(self_width.dtype)
@@ -472,8 +577,29 @@ def _pole_share_host(self_member, partner_member, self_width, partner_width):
     return np.where(covered > 0.0, m_self * 0.5 * (self_width + partner_width) / safe, real(0.5))
 
 
-def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, cell_dx, cell_dy, nx, ny,
-                     periodic_x, periodic_y, has_pole_power, dt, i0, j0, box_nx, box_ny, sigma_on_box):
+def _member_power_host(power_x, power_y, member_cell, cell_dx, cell_dy, partner_i, partner_j, own_x, own_y,
+                       lo_x_valid, lo_y_valid):
+    """Per-cell power density of the face totals (power_x on E_x, power_y on E_y faces) shared by membership
+    (member_share of the cuda source) over the four faces of every cell."""
+    dx_rows, dy_columns = cell_dx[:, None], cell_dy[None, :]
+    lo_cell_x = np.roll(member_cell, 1, axis=1)
+    lo_cell_y = np.roll(member_cell, 1, axis=0)
+    share = np.where(own_x, np.float32(1.0),
+                     _pole_share_host(member_cell, member_cell[:, partner_j], dy_columns, cell_dy[partner_j][None, :]))
+    power = share * power_x
+    share = np.where(own_y, np.float32(1.0),
+                     _pole_share_host(member_cell, member_cell[partner_i], dx_rows, cell_dx[partner_i][:, None]))
+    power += share * power_y
+    lo_share = _pole_share_host(member_cell, lo_cell_x, dy_columns, np.roll(cell_dy, 1)[None, :])
+    power += np.where(lo_x_valid, lo_share * np.roll(power_x, 1, axis=1), np.float32(0.0))
+    lo_share = _pole_share_host(member_cell, lo_cell_y, dx_rows, np.roll(cell_dx, 1)[:, None])
+    power += np.where(lo_y_valid, lo_share * np.roll(power_y, 1, axis=0), np.float32(0.0))
+    return power
+
+
+def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, nonlinear_power_x, nonlinear_power_y,
+                     nonlinear_cell, cell_dx, cell_dy, nx, ny, periodic_x, periodic_y, has_pole_power,
+                     has_nonlinear_power, dt, i0, j0, box_nx, box_ny, sigma_on_box):
     nx, ny = int(nx), int(ny)
     box = (slice(int(i0), int(i0) + int(box_nx)), slice(int(j0), int(j0) + int(box_ny)))
     if sigma_on_box:   # the loss-box copy: 0 off the box, whose cells are never added below
@@ -481,7 +607,6 @@ def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, 
         full[box] = sigma_e
         sigma_e = full
     half_sigma = 0.5 * sigma_e.astype(ex.dtype, copy=False)
-    dx_rows, dy_columns = cell_dx[:, None], cell_dy[None, :]
     # hi faces: partner j + 1 / i + 1; the non-periodic last face is the cell's own (factor 2, share 1)
     partner_j, partner_i = _partner_index(ny, periodic_y), _partner_index(nx, periodic_x)
     own_x = np.zeros(ny, dtype=bool)
@@ -503,19 +628,11 @@ def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, 
         lo_y_valid[0] = False
     power += np.where(lo_x_valid, half_sigma * lo_ex * lo_ex, np.float32(0.0))
     power += np.where(lo_y_valid, half_sigma * lo_ey * lo_ey, np.float32(0.0))
+    geometry = (cell_dx, cell_dy, partner_i, partner_j, own_x, own_y, lo_x_valid, lo_y_valid)
     if has_pole_power:
-        lo_cell_x = np.roll(pole_cell, 1, axis=1)
-        lo_cell_y = np.roll(pole_cell, 1, axis=0)
-        share = np.where(own_x, np.float32(1.0),
-                         _pole_share_host(pole_cell, pole_cell[:, partner_j], dy_columns, cell_dy[partner_j][None, :]))
-        power += share * pole_power_x
-        share = np.where(own_y, np.float32(1.0),
-                         _pole_share_host(pole_cell, pole_cell[partner_i], dx_rows, cell_dx[partner_i][:, None]))
-        power += share * pole_power_y
-        lo_share = _pole_share_host(pole_cell, lo_cell_x, dy_columns, np.roll(cell_dy, 1)[None, :])
-        power += np.where(lo_x_valid, lo_share * np.roll(pole_power_x, 1, axis=1), np.float32(0.0))
-        lo_share = _pole_share_host(pole_cell, lo_cell_y, dx_rows, np.roll(cell_dx, 1)[:, None])
-        power += np.where(lo_y_valid, lo_share * np.roll(pole_power_y, 1, axis=0), np.float32(0.0))
+        power += _member_power_host(pole_power_x, pole_power_y, pole_cell, *geometry)
+    if has_nonlinear_power:
+        power += _member_power_host(nonlinear_power_x, nonlinear_power_y, nonlinear_cell, *geometry)
     q[box] += (power * dt)[box]
 
 

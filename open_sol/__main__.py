@@ -3,6 +3,7 @@ every command leaves a file.
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -611,6 +612,31 @@ def _mesh_study(args):
 
 # ---- output helpers ----
 _RESULT_INDENT = '      '   # second line of a test (its result), under the start line
+_colour_streams = {}   # stream -> whether it shows ANSI colours (decided once per stream)
+
+
+def _red(text, stream):
+    """text in red (ANSI) when stream is a colour terminal; unchanged for files, pipes and with NO_COLOR set."""
+    if stream not in _colour_streams:
+        _colour_streams[stream] = _ansi_colour_on(stream)
+    return f'\x1b[31m{text}\x1b[0m' if _colour_streams[stream] else text
+
+
+def _ansi_colour_on(stream):
+    """Whether stream takes ANSI colours; a Windows console is switched to virtual-terminal mode first."""
+    if os.environ.get('NO_COLOR') or not getattr(stream, 'isatty', lambda: False)():
+        return False
+    if sys.platform != 'win32':
+        return True
+    if stream not in (sys.stdout, sys.stderr):
+        return False
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-11 if stream is sys.stdout else -12)   # STD_OUTPUT_HANDLE / STD_ERROR_HANDLE
+    mode = ctypes.c_uint32()
+    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))   # ENABLE_VIRTUAL_TERMINAL_PROCESSING
 
 
 def _print_example(record, stream):
@@ -618,10 +644,13 @@ def _print_example(record, stream):
     failure message."""
     tag = {'passed': 'PASS', 'failed': 'FAIL', 'no_tolerance': 'NOTOL'}.get(record['status'], 'ERROR')
     flags = f"  [{', '.join(record['flags'])}]" if record['flags'] else ''
-    print(f"{_RESULT_INDENT}{tag:5} worst error / tolerance {_number(record['worst_ratio'])}{flags}  "
-          f"({_time_split_text(record)}){_deviations_text(record)}", file=stream, flush=True)
+    status_text = f"{tag:5} worst error / tolerance {_two_digits(record['worst_ratio'])}{flags}"
+    if tag in ('FAIL', 'ERROR'):
+        status_text = _red(status_text, stream)
+    print(f"{_RESULT_INDENT}{status_text}  ({_time_split_text(record)}){_deviations_text(record)}", file=stream,
+          flush=True)
     if record['status'] in ('failed', 'error') and record['message']:
-        print(f"{_RESULT_INDENT * 2}{record['message']}", file=stream, flush=True)
+        print(f"{_RESULT_INDENT * 2}{_red(record['message'], stream)}", file=stream, flush=True)
 
 
 def _print_selftest_record(record, stream):
@@ -717,11 +746,13 @@ def _print_case(record, stream):
     comparison = ''
     if tag != 'ERROR':
         relation = '<=' if status == 'passed' else '>'
-        comparison = f" error {_number(record['error'])} {relation} tolerance {_number(record['tolerance'])}"
-    print(f"{_RESULT_INDENT}{tag:5}{comparison}  ({_time_split_text(record)}){_deviations_text(record)}",
+        comparison = f" error {_number(record['error'])} {relation} tolerance {_two_digits(record['tolerance'])}"
+    status_text = _red(f'{tag:5}{comparison}', stream) if tag != 'PASS' else f'{tag:5}{comparison}'
+    print(f"{_RESULT_INDENT}{status_text}  ({_time_split_text(record)}){_deviations_text(record)}",
           file=stream, flush=True)
     if record['message']:
-        print(f"{_RESULT_INDENT * 2}{record['message']}", file=stream, flush=True)
+        message = _red(record['message'], stream) if tag != 'PASS' else record['message']
+        print(f"{_RESULT_INDENT * 2}{message}", file=stream, flush=True)
 
 
 def _check_lines(report, model_path):
@@ -918,6 +949,15 @@ def _write_show_report(out_dir, report, as_json, stream):
 def _default_out(model_path, out):
     """--out, else '<model dir>/<model stem>_out'."""
     return Path(out) if out else model_path.parent / f'{model_path.stem}_out'
+
+
+def _two_digits(value):
+    """Two significant digits of a tolerance or error / tolerance ratio ('0.0018'); None -> 'n/a', strings unchanged."""
+    if value is None:
+        return 'n/a'
+    if isinstance(value, (int, float)):
+        return f'{float(value):.2g}'
+    return str(value)
 
 
 def _number(value):

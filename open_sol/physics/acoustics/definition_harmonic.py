@@ -36,7 +36,7 @@ from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
-from ...solvers.direct_estimates import device_pencil_bytes
+from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, device_pencil_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
@@ -764,8 +764,9 @@ def _recipe_terms(settings_values, context, three_d, cudss) -> tuple:
 
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host SuperLU factor (none on cuDSS), pencil copies, vectors and assembly COO (uncalibrated);
-    on cuDSS the kept DevicePencil, solution and publish maps (run items), p_b of a publish (transient) and the factor
-    outside the pool; pencil terms and cuDSS / MUMPS / PARDISO factors real without PML and impedance (_pencil_terms)."""
+    on cuDSS the kept DevicePencil, rhs buffer, solution and publish maps (run items), one solve's vectors and p_b of a
+    publish (transients) and the factor outside the pool; pencil terms and cuDSS / MUMPS / PARDISO factors real without
+    PML and impedance (_pencil_terms)."""
     if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, three_d, dofs, entries = _counts(settings_values, mesh)
@@ -773,12 +774,13 @@ def _memory_estimate(settings_values, mesh, context):
     fill = FEM_FILL_FACTOR_3D[order] if three_d else FEM_FILL_FACTOR
     back_end = resolved_back_end(context.solvers)
     cudss = back_end in CUDSS_BACK_ENDS
+    mixed_factor = back_end == 'cudss_mixed'
     dimensions = 3 if three_d else 2
     term_value_bytes, complex_pencil = _pencil_terms(settings_values, context, three_d)
     # the HarmonicSystem's factor, refreshed per frequency on one plan and kept for the session (no CSR copies in the
-    # pool beside the DevicePencil: pressure_acoustics_rigid_disk measured within 4 %)
+    # pool beside the DevicePencil, whose maps hold the planned values)
     factors = (((solver_item('linear', 'cuDSS factor of K + j omega C - omega^2 M'), dofs, entries,
-                 COMPLEX128_BYTES if complex_pencil else FLOAT64_BYTES, dimensions, back_end == 'cudss_mixed'),)
+                 COMPLEX128_BYTES if complex_pencil else FLOAT64_BYTES, dimensions, mixed_factor),)
                if cudss else ())
     local = _LOCAL_DOFS[(dimensions, order)]
     factor = 0 if cudss else int(fill * host_lu_bytes(dofs, dimensions=dimensions))
@@ -806,10 +808,17 @@ def _memory_estimate(settings_values, mesh, context):
     # fem.harmonic on a cuDSS back end keeps the reduced K, M (+ C) values on the device (sparse_direct.DevicePencil)
     # and keeps a direct solve's solution there (R6, dropped before the next factorisation): complex128 full-numbering
     # values, int32 free / fixed ids
-    shown_items, transient_items = [], []
+    shown_items, transient_items, solve_items, solve_transients = [], [], [], []
     if cudss:
         pencil_items = [(solver_item('linear', 'device pencil terms, index maps and per-frequency transients'),
                          device_pencil_bytes(entries, term_value_bytes, symmetric=True))]
+        # the plan's rhs buffer and row scale (run) and one solve's vectors (mixed: the GMRES-IR basis and directions,
+        # freed when the solve returns); a real factor solves the complex rhs as its two real parts, so the vectors are
+        # complex-sized either way (as membrane's frequency response)
+        solve_items = [(solver_item('linear', 'cuDSS rhs buffer and row scale'),
+                        solve_buffer_bytes(dofs, COMPLEX128_BYTES, mixed_factor))]
+        solve_transients = [(CUDSS_SOLVE_PHASE, solver_item('linear', 'cuDSS solve vectors (mixed: the GMRES basis)'),
+                             solve_peak_bytes(dofs, COMPLEX128_BYTES, mixed_factor))]
         shown_items = [('kept device solution (complex128 + int32 ids per full dof)',
                         KEPT_SOLUTION_BYTES_PER_DOF * dofs),
                        # the device publish (R6): int32 element dofs, active dof / element masks, the centroid basis
@@ -826,12 +835,14 @@ def _memory_estimate(settings_values, mesh, context):
     labels = {'factor': [label for label, _ in factor_items], 'pencil': [label for label, _ in pencil_items],
               'shown': [label for label, _ in shown_items] + [label for _, label, _ in transient_items],
               'assembled': [label for label, _ in assembled], 'assembly': assembly[0],
-              'reduced': [label for label, _ in reduced[:3]], 'modes': [label for label, _ in reduced[3:]]}
+              'reduced': [label for label, _ in reduced[:3]], 'modes': [label for label, _ in reduced[3:]],
+              'solve': [label for label, _ in solve_items] + [label for _, label, _ in solve_transients]}
     host_items = (*factor_items, *(pencil_items if host_direct is not None else ()), *assembled, assembly, *reduced)
-    run_items = (*(pencil_items if cudss else ()), *shown_items)
+    run_items = (*(pencil_items if cudss else ()), *solve_items, *shown_items)
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
-        host_items=host_items, run_items=run_items, transient_items=transient_items, **cudss_external(factors),
+        host_items=host_items, run_items=run_items, transient_items=(*transient_items, *solve_transients),
+        **cudss_external(factors),
         methods=(_sweep_method(settings_values, mesh, context, back_end or 'superlu', labels, factors),))
 
 
@@ -901,7 +912,8 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     solver_steps = frequency_sweep_steps(
         'linear', back_end, study=study, symmetric=True, centre=centre,
         solution='One solve gives the complex sound pressure at every unknown for that frequency.',
-        factor=tuple(labels['factor']) + tuple(label for label, *_ in factors), reduced=tuple(labels['reduced']),
+        factor=tuple(labels['factor']) + tuple(label for label, *_ in factors), solve=tuple(labels['solve']),
+        reduced=tuple(labels['reduced']),
         modes=tuple(labels['modes']))
     fields = MethodStep(
         'fields', 'Write the fields back to the mesh',
@@ -1137,8 +1149,9 @@ _FEATURES = (
                 description='Even mirror plane on outer faces (x_lo ... z_hi): the face is sound hard (n . grad p = 0, '
                             'as an unset face; the total field with a background, so the solve is unchanged) and '
                             'becomes a model mirror plane (core.mirror): fields unfold p even across it (v normal to '
-                            'it odd; Unfold mirror planes, Results.field(unfold=True)) and field derived integrals '
-                            'reaching it count twice. Feature results count the unfolded structure: a surface_pressure '
+                            'it odd; Unfold mirror planes, Results.field(unfold=True)) and field derived values '
+                            'reaching it add the signed image (even fields integrate x 2, odd ones to 0). Feature '
+                            'results count the unfolded structure: a surface_pressure '
                             'selection reaching the plane doubles its area, weight_integral and p_weighted (the weight '
                             'mirrored onto the image; p_mean is the mean over both halves), a selected outer face that '
                             'is the plane counts once; object outline pieces lying on the plane are dropped by every '
@@ -1163,8 +1176,8 @@ _FEATURES = (
                             'results count the unfolded structure: a surface_pressure selection reaching the plane '
                             'doubles its area and weight_integral, while its p_mean / p_weighted get no part from that '
                             'plane (p cancels with its image); a point source on the plane radiates nothing '
-                            '(validation warns). Session integrals of the signed p_re / p_im reaching the plane '
-                            'still double (core.mirror assumes an even integrand there). A background_pressure_field '
+                            '(validation warns). Derived values reaching the plane add the signed image, so integrals '
+                            'of p_re / p_im give 0 and of |p|^2 x 2. A background_pressure_field '
                             'must be odd about the plane: a plane or standing wave never is (validation error), an '
                             'expression is not checked. With symmetry it gives parity_sectors (a source without '
                             'definite parity runs both; frequency_probe and surface_pressure combine as linear '

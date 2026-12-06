@@ -172,7 +172,9 @@ def parity_tag(spec, physics_names) -> str:
 
 def touch_factor(faces, touched) -> float:
     """2 per mirror face of `faces` that is in `touched`: a selection, line, plane or box touching a mirror plane joins
-    its image, so its total over the unfolded model is that many times the drawn one (mirror-even integrands)."""
+    its image, so its total over the unfolded model is that many times the drawn one. Mirror-even integrands only
+    (feature totals of powers, charges, currents); derived values sum the signed images instead
+    (model.field_access FieldAccess._mirror_images)."""
     return float(2 ** sum(1 for face in faces if face in touched))
 
 

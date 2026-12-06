@@ -28,7 +28,7 @@ _BEAM_SLENDERNESS = 40.0    # L / h of the simply supported beam (half modelled:
 _BEAM_SLENDERNESS_3D = 20.0
 _PLATE_SLENDERNESS = 20.0   # R / h of the clamped plate
 _CLAMPED_PLATE_ROOT = 10.2158   # (lambda a)^2 of the fundamental axisymmetric mode of a clamped circular plate
-_OMEGA_TAU = {'low': 0.3, 'peak': 1.0, 'high': 3.0}
+_PEAK_OMEGA_TAU = 1.0       # tensor beam run; omega tau 0.04 .. 3: examples/mechanics/silicon_beam_thermoelastic_damping
 _LOSS_FACTOR = 1e-4         # mechanical_loss_factor of the 'peak' / triangle beam: q_other = 1 / eta
 _TOLERANCE = 1e-2           # 1 / Q_TED versus Lifshitz-Roukes (thin-beam / plate theory: shear and clamp ~ (h / L)^2)
 _SHIFT_TOLERANCE = 2e-2     # relative frequency shift versus Lifshitz-Roukes
@@ -201,21 +201,14 @@ def _add_combined(checks, run, row):
 
 
 def _tensor_specs():
-    specs = {f'beam_{name}': _beam_spec(TENSOR_MESH, 16, omega_tau, _LOSS_FACTOR if name == 'peak' else None)
-             for name, omega_tau in _OMEGA_TAU.items()}
-    specs['plate'] = _plate_spec(TENSOR_MESH, 16)
-    return specs
+    return {'beam': _beam_spec(TENSOR_MESH, 16, _PEAK_OMEGA_TAU, _LOSS_FACTOR), 'plate': _plate_spec(TENSOR_MESH, 16)}
 
 
 def _check_tensor(results_by_name):
     checks = SubChecks()
-    for name, omega_tau in _OMEGA_TAU.items():
-        row = _add_damping(checks, f'beam_{name}', results_by_name[f'beam_{name}'],
-                           _diffusivity(_beam_omega(_BEAM_SLENDERNESS), omega_tau), _TOLERANCE)
-        if name == 'peak':
-            _add_combined(checks, 'beam_peak', row)
-        else:
-            checks.add('beam_' + name + ' q_other', math.isinf(float(row['q_other'])), float(row['q_other']))
+    row = _add_damping(checks, 'beam', results_by_name['beam'],
+                       _diffusivity(_beam_omega(_BEAM_SLENDERNESS), _PEAK_OMEGA_TAU), _TOLERANCE)
+    _add_combined(checks, 'beam', row)
     _add_damping(checks, 'plate', results_by_name['plate'], _diffusivity(_plate_omega(), 1.0), _TOLERANCE,
                  plate=True, shift=False)
     return checks.result()
@@ -252,15 +245,15 @@ _TED_2D_CASES = (
         name='solid_thermoelastic_damping',
         label='Solid mechanics: thermoelastic damping of a beam and a plate (Zener)',
         description=('thermoelastic_damping of solid_mechanics on uniform tensor meshes (' + _MATERIAL_TEXT + '). '
-                     f'Runs beam_low / _peak / _high: half of a simply supported plane-stress beam, L / h = '
-                     f'{_BEAM_SLENDERNESS:g}, 16 square cells over h, conductivity for omega tau = '
-                     f"{', '.join(f'{value:g}' for value in _OMEGA_TAU.values())} (Euler-Bernoulli omega); the first "
-                     f'mode must match {_THEORY} within {_TOLERANCE:g} (relative; 1 / Q within 0.4 %: at 8 cells '
+                     f'Run beam: half of a simply supported plane-stress beam, L / h = {_BEAM_SLENDERNESS:g}, 16 square '
+                     f'cells over h, conductivity for omega tau = {_PEAK_OMEGA_TAU:g} (Euler-Bernoulli omega); the '
+                     f'first mode must match {_THEORY} within {_TOLERANCE:g} (relative; 1 / Q within 0.4 %: at 8 cells '
                      'over h the bilinear temperature misses 1 % off the peak) and the shift within '
-                     f'{_SHIFT_TOLERANCE:g}. beam_peak sets a '
-                     f'mechanical_loss_factor {_LOSS_FACTOR:g}: q_other = 1 / eta (perturbative on the undamped '
-                     f'tensor pencil, {_LOSS_TOLERANCE:g}) and q_total = 1 / (1 / q_ted + 1 / q_other); the others '
-                     f'q_other inf. Run plate: a clamped circular plate, R / h = {_PLATE_SLENDERNESS:g}, '
+                     f'{_SHIFT_TOLERANCE:g}; a mechanical_loss_factor {_LOSS_FACTOR:g}: q_other = 1 / eta '
+                     f'(perturbative on the undamped tensor pencil, {_LOSS_TOLERANCE:g}) and q_total = 1 / (1 / q_ted + '
+                     '1 / q_other). The same beam across omega tau 0.04 .. 3 without other loss is the example '
+                     'mechanics/silicon_beam_thermoelastic_damping (1 / Q and q_total vs Lifshitz-Roukes, 1e-2). Run '
+                     f'plate: a clamped circular plate, R / h = {_PLATE_SLENDERNESS:g}, '
                      'axisymmetric, 16 cells over h, omega tau 1 (Kirchhoff omega): 1 / Q against the same '
                      'Lifshitz-Roukes form with the plate strength Delta (1 + nu) / (1 - nu) (biaxial flexure: '
                      f'hoop row), within {_TOLERANCE:g} (bilinear cells: +5 % at 4, +1.4 % at 8, +0.45 % at 16 cells '

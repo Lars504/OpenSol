@@ -158,14 +158,58 @@ def resonance_monitor_feature(probe_declaration, summary, description_note=''):
 
 def _trace_duration(context):
     """Resolved study duration (time_dependent) or max_duration (frequency_domain pulse, an upper bound) [s] or None."""
-    study = context.spec.study
+    return _study_trace_duration(context.spec, context.registry, context.parameters)
+
+
+def _study_trace_duration(spec, registry, parameters):
+    """_trace_duration of a spec, its registry and evaluated parameters."""
+    study = spec.study
     try:
-        params = context.registry.study_type(study.type).params
-        values = resolve_values(params, study.settings if isinstance(study.settings, dict) else {}, context.parameters)
+        params = registry.study_type(study.type).params
+        values = resolve_values(params, study.settings if isinstance(study.settings, dict) else {}, parameters)
     except (KeyError, ValueError, TypeError):
         return None
     duration = values.get('duration', values.get('max_duration'))
     return duration if isinstance(duration, (int, float)) else None
+
+
+def resonance_fit_items(spec, parameters, registry, prefix=''):
+    """Output TimeItems of one run's resonance fits (core.resonance harmonic_inversion: one per enabled
+    resonance_monitor, run once after the study and cached): its matrix pencils' flops at the decimated sample count
+    of its band over the study duration from its start_time (an empty start: from 0, the pulse end is not known here:
+    an upper figure), priced on the profile's measured 'resonance_fit' curve (its flops at the host gemm rate without).
+    [] without such a feature or a resolvable duration."""
+    from ..core.resonance import analysis_flops, decimated_samples_bound
+    from ..core.time_estimate import ResonanceFit, TimeItem
+    duration = _study_trace_duration(spec, registry, parameters)
+    if duration is None:
+        return []
+    items = []
+    for physics_spec in spec.physics:
+        monitors = [feature for feature in physics_spec.features if feature.enabled and feature.type == FEATURE_NAME]
+        if not monitors:
+            continue
+        try:
+            physics_type = registry.physics_type(physics_spec.type)
+        except KeyError:   # validation reports it
+            continue
+        for feature in monitors:
+            try:
+                feature_type = physics_type.feature_type(FEATURE_NAME)
+                values = resolve_values(feature_type.params, feature.params, parameters)
+                band = 'wavelength' if 'wavelength_min' in values else 'frequency'
+                lower, upper = values[f'{band}_min'], values[f'{band}_max']
+                frequency_min, frequency_max = (C0 / upper, C0 / lower) if band == 'wavelength' else (lower, upper)
+            except (KeyError, ValueError, TypeError, ZeroDivisionError):   # validation reports it
+                continue
+            start = values.get('start_time') or 0.0   # empty = the pulse end, not known here: from 0
+            n_samples = decimated_samples_bound(duration - start, frequency_min, frequency_max)
+            flops = analysis_flops(n_samples, _spec_point_count(spec, feature))
+            if flops > 0.0:   # stacked probes lengthen the QR only: the curve's one-probe seconds x the flop ratio
+                fit = ResonanceFit(float(n_samples), flops / analysis_flops(n_samples, 1), flops)
+                items.append(TimeItem(f"{prefix}resonance fit '{physics_spec.name}.{feature.name}' ({n_samples} "
+                                      'samples)', 'fit', 1.0, 'bounded', (fit,)))
+    return items
 
 
 def point_trace_items(context, mesh, trace_types, dt=None):
@@ -214,8 +258,13 @@ def _point_count(context, feature):
     every other type 1."""
     if feature.type != FEATURE_NAME:
         return 1
+    return _spec_point_count(context.spec, feature)
+
+
+def _spec_point_count(spec, feature):
+    """Probe points of a resonance_monitor feature of spec (named selections expanded; at least 1)."""
     from .geometry import expand_entities
     try:
-        return max(1, len(expand_entities(context.spec, feature.selection)))
+        return max(1, len(expand_entities(spec, feature.selection)))
     except (ValueError, KeyError, TypeError):   # a bad selection: validation reports it
         return 1

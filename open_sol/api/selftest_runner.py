@@ -311,8 +311,14 @@ def _selected_cases(registry, names, heavy):
     registered = [case.name for case in cases]
     unknown = [name for name in names if name not in registered and name not in BUILTIN_SELFTESTS]
     if unknown:
-        raise KeyError(f"unknown selftest {', '.join(map(str, unknown))}; available: "
-                       f"{', '.join([*BUILTIN_SELFTESTS, *registered])}")
+        import difflib
+        known = [*BUILTIN_SELFTESTS, *registered]
+        guesses = []
+        for name in unknown:
+            close = difflib.get_close_matches(str(name), known, n=3)
+            guesses.append(f"{name}" + (f" (did you mean {', '.join(close)}?)" if close else ''))
+        others = '; the other names are known' if len(unknown) < len(names) else ''
+        raise KeyError(f"unknown selftest {', '.join(guesses)}{others} (selftest --list lists all)")
     return ([name for name in BUILTIN_SELFTESTS if name in names], [case for case in cases if case.name in names],
             'named')
 
@@ -330,7 +336,7 @@ def set_outcome(record, measured, expected, error, tolerance, details):
     passed = math.isfinite(error) and error <= tolerance
     record.update(status='passed' if passed else 'failed', measured=json_safe(measured),
                   expected=json_safe(expected), error=error, tolerance=tolerance, details=json_safe(details),
-                  message='' if passed else f'error {error:.4g} is not <= tolerance {tolerance:.4g}')
+                  message='' if passed else f'error {error:.4g} is not <= tolerance {tolerance:.2g}')
 
 
 def set_error(record, exc):
@@ -692,7 +698,8 @@ def _selftest_run(spec, run_dir, max_wall_time):
 def _run_timing(summary, run_seconds):
     """Selftest run 'timing' from its summary.json: build / study seconds (every build and run of a sweep, refinement
     or parity-sector study summed), output seconds (run() after the study: summary, host copies, files = run_seconds -
-    summary wall_time), cells, ticks, cell ticks per second (time_dependent only), the summary 'solvers' record with
+    summary wall_time; plus the summary results_seconds: derived values and sweep feature results after each study,
+    e.g. resonance fits), cells, ticks, cell ticks per second (time_dependent only), the summary 'solvers' record with
     its work counters (a performance baseline for one machine) and the run-time check against the estimate (None
     without a machine profile)."""
     build = summary.get('build') or {}
@@ -702,9 +709,11 @@ def _run_timing(summary, run_seconds):
                              if time_stepped and study_seconds and ticks and n_cells else None)
     before_output = summary.get('wall_time')
     build_seconds = summary.get('build_seconds_total')
+    results_seconds = float(summary.get('results_seconds') or 0.0)
     return {'build_seconds': build.get('build_seconds') if build_seconds is None else build_seconds,
             'study_seconds': study_seconds,
-            'output_seconds': None if before_output is None else max(run_seconds - before_output, 0.0),
+            'output_seconds': (None if before_output is None
+                               else max(run_seconds - before_output, 0.0) + results_seconds),
             'n_cells': n_cells, 'ticks': ticks, 'cell_ticks_per_second': cell_ticks_per_second,
             'solvers': summary.get('solvers') or {}, 'time_check': summary.get('time_check')}
 

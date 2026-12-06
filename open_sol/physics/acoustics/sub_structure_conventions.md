@@ -88,8 +88,9 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   dropped. A new cache keyed to the system is dropped there too, never left to the gc.
 - Device publish: one fused kernel (`_centroid_state_kernel`, gpu only: device values exist only after a cuDSS solve;
   the host route `_centroid_values` must give the same state) writes the float32 fields; p_b is uploaded per publish,
-  not kept. Between frequencies the pool holds only the DevicePencil terms, the int32 ids / publish maps and the
-  element state (fem.harmonic drops the kept device values before each factorisation).
+  not kept. Between frequencies the pool holds only the DevicePencil terms, the plan's rhs buffer and row scale, the
+  int32 ids / publish maps and the element state (fem.harmonic drops the kept device values before each
+  factorisation); a solve adds its vectors (cudss_mixed: the GMRES-IR basis, 26 complex vectors: the largest transient).
 - Estimates by term dtype (`definition_harmonic._pencil_terms`): K, M complex only with a PML, C only with an
   impedance; a cuDSS / MUMPS / PARDISO factor of neither is real (two real rhs per solve), host SuperLU always complex.
 

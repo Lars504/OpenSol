@@ -6,7 +6,8 @@ import math
 from ..core.constants import TRIANGLE_MESH
 from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
-from .spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec
+from .spec import (DomainSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec,
+                   SweepSpec)
 
 # synthetic profile: every curve linear, so a price is size x rate exactly (log-log interpolation of a line)
 _SECONDS_PER_BYTE = 1e-9
@@ -19,7 +20,7 @@ _PRICE_RTOL = 1e-9
 _EXPECTED_CURVES = ('fused', 'dot', 'spmv', 'gemm', 'host_gemm', 'gemm_single', 'host_stream', 'host_lu_2d',
                     'host_solve_2d', 'host_lu_2d_complex', 'host_solve_2d_complex', 'host_lu_3d', 'host_solve_3d',
                     'block_inverse_32', 'block_inverse_128', 'block_inverse_single_32', 'block_inverse_single_128',
-                    'matrix_inverse', 'matrix_inverse_single')
+                    'matrix_inverse', 'matrix_inverse_single', 'resonance_fit')
 _BANDWIDTH_RANGE = (0.1e9, 1e12)          # B/s: a fused-kernel bandwidth outside it is a broken benchmark
 _SIZE = (4e-6, 4e-6)                      # m
 _DX = 50e-9                               # m
@@ -196,7 +197,7 @@ def _check_recipes(results_by_name):
     from .expressions import evaluate_parameters
     from .schema import get_registry
     from .templates import template_entries, template_model
-    from .time_estimate import estimate_overheads, estimate_time
+    from .time_estimate import estimate_overheads, estimate_time, fixed_point_physics
 
     registry = get_registry()
     profile = _synthetic_profile()
@@ -226,6 +227,15 @@ def _check_recipes(results_by_name):
     add('heat_stationary', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
         and any(item.label.startswith("physics 'p'") for item in estimate.items),
         message or [te.item_text(item) for item in estimate.items])
+    # k(T): the stationary study loops on the state-dependent material (no coupling), a guessed fixed point
+    nonlinear = heat.copy()
+    nonlinear.materials = [MaterialSpec('m', properties={'k': '1 + p_T/300'})]
+    loops = sorted(fixed_point_physics(nonlinear, registry))
+    solves, _ = estimate_time(nonlinear, {}, registry, profile=profile)
+    rhs = [item for item in (solves.items if solves is not None else ()) if 'right-hand side' in item.label]
+    add('material_fixed_point', loops == ['p'] and not fixed_point_physics(heat, registry)
+        and len(rhs) == 1 and rhs[0].count_kind == 'guess' and rhs[0].count > 1.0,
+        {'loops': loops, 'rhs': [te.item_text(item) for item in rhs]})
     swept = heat.copy()
     swept.parameters = [ParameterSpec('power', 1.0)]
     swept.study.sweep = SweepSpec('power', [1.0, 2.0, 3.0])
@@ -264,6 +274,7 @@ def _check_recipes(results_by_name):
     add('fdtd_steps', len(steps) == 1 and steps[0].count == expected_steps and steps[0].count_kind == 'exact'
         and steps[0].counter == ('ticks',) and _priced_well(estimate),
         message or {'steps': [te.item_text(item) for item in steps], 'expected': expected_steps})
+    _resonance_fit_checks(add, te, fdtd, registry, profile)
 
     failures, unestimated = {}, {}
     for entry in template_entries(registry):
@@ -287,6 +298,41 @@ def _check_recipes(results_by_name):
     return checks.result()
 
 
+def _resonance_fit_checks(add, te, fdtd, registry, profile):
+    """A resonance_monitor swept over two values: the output overhead holds one fit item per value whose flops are
+    core.resonance.analysis_flops at the decimated samples of its band over the duration (band 1-2 um, 0.1 ps: 60);
+    a ResonanceFit prices on the 'resonance_fit' curve x its channel ratio, on host_gemm without that curve."""
+    from dataclasses import replace
+
+    from ..core.constants import C0
+    from ..core.resonance import analysis_flops, decimated_samples_bound
+    from .spec import FeatureSpec
+    fit_curve = ((100.0, 1e-3), (1000.0, 1e-1))   # synthetic: seconds ~ n^2
+    with_curve = replace(profile, curves={**profile.curves, 'resonance_fit': fit_curve})
+    op = te.ResonanceFit(316.0, 1.5, 2e9)
+    priced = (te.price(op, with_curve, 'cpu'), te.price(op, profile, 'cpu'))
+    add('resonance_fit_pricing',
+        math.isclose(priced[0], 1.5 * with_curve.seconds('resonance_fit', 316.0), rel_tol=_PRICE_RTOL)
+        and math.isclose(priced[1], 2e9 * _SECONDS_PER_FLOP, rel_tol=_PRICE_RTOL), {'seconds': list(priced)})
+    from .time_estimate import estimate_overheads
+    swept = fdtd.copy()
+    swept.parameters = [ParameterSpec('level', 1.0)]
+    swept.geometry = [GeometrySpec('probe_point', 'point', {'x': 1.025e-6, 'y': 2.025e-6})]
+    swept.physics[0].features = [FeatureSpec('bands', 'resonance_monitor', ['probe_point'],
+                                             {'component': 'ez', 'wavelength_min': 1e-6, 'wavelength_max': 2e-6})]
+    swept.study.sweep = SweepSpec('level', [1.0, 2.0])
+    output = estimate_overheads(swept, {'level': 1.0}, registry, profile=profile).get('output')
+    fits = [item for item in (output.items if output is not None else ()) if item.unit == 'fit']
+    samples = decimated_samples_bound(_DURATION, C0 / 2e-6, C0 / 1e-6)
+    expected = analysis_flops(samples, 1)
+    add('resonance_fits_output', len(fits) == 2 and samples > 0 and expected > 0.0
+        and all(isinstance(item.ops[0], te.ResonanceFit) and item.ops[0].n_samples == samples
+                and math.isclose(item.ops[0].flops, expected, rel_tol=_PRICE_RTOL)
+                and math.isclose(item.ops[0].channel_ratio, 1.0, rel_tol=_PRICE_RTOL) for item in fits)
+        and _priced_well(output),
+        {'fits': [te.item_text(item) for item in fits], 'samples': samples, 'expected_flops': expected})
+
+
 def _time_check_checks(add, te):
     """time_check / time_check_warnings on hand-made summaries: agreement, an exact count off, a slow group, noise."""
     linear = ('solvers', 'p', 'roles', 'linear', 'counters')
@@ -308,6 +354,14 @@ def _time_check_checks(add, te):
     add('time_check_slow_group', len(slow) == 1 and 'CG iterations took' in slow[0] and 'x)' in slow[0], slow)
     noise = te.time_check_warnings(te.time_check(estimate, summary(0.3, 100, 500, 0.01)))
     add('time_check_below_noise', not noise, noise)
+    # a rerun of a kept sweep build: cumulative counters minus the study-start ones (100 iterations, 2 s before)
+    rerun = dict(summary(3.2, 100, 160, 3.2), rerun=True, solvers_at_study_start=summary(0.0, 0, 100, 2.0)['solvers'])
+    rerun_check = te.time_check(estimate, rerun)
+    iterations = next(item['measured_count'] for item in rerun_check['items'] if item['label'] == 'CG iterations')
+    add('time_check_rerun', iterations == 60.0 and rerun_check['seconds_at_build'] == 0.0
+        and not te.time_check_warnings(rerun_check) and math.isclose(rerun_check['unaccounted_seconds'], 1.0),
+        {'iterations': iterations, 'seconds_at_build': rerun_check['seconds_at_build'],
+         'warnings': te.time_check_warnings(rerun_check)})
 
 
 def _triangle_spec(mirror=False, mesher='builtin'):
@@ -445,8 +499,8 @@ TIME_SELFTEST_CASES = (
         name='time_profile_quick_cpu',
         label='Run-time estimate: quick cpu machine profile',
         description='CPU (no model run): core.time_profile.run_profile("cpu", quick=True, save=False), so the stored '
-                    'profile is kept. Checks: the fused / dot / spmv / gemm / host stream / host SuperLU 2D, 2D '
-                    'complex and 3D curves exist with increasing sizes and non-decreasing positive seconds; launch '
+                    'profile is kept. Checks: the fused / dot / spmv / gemm / host stream / resonance fit / host '
+                    'SuperLU 2D, 2D complex and 3D curves exist with increasing sizes and non-decreasing positive seconds; launch '
                     'and python_call > 0, sync 0 on the cpu; seconds() returns the stored points, lies between '
                     'neighbours at a geometric midpoint, grows at least linearly past the last point and is the '
                     'first point below it; the fused bandwidth is 0.1 GB/s - 1 TB/s; the JSON round trip; a '
@@ -469,7 +523,10 @@ TIME_SELFTEST_CASES = (
                     'the host curve when the profile lacks it; stationary heat on a 4 x 4 um, 50 nm mesh fully '
                     'estimated, a 3-value sweep 3x one run with the counters cleared; its build / output overheads '
                     'priced, the sweep building 3x and writing once; em_fdtd_ez over 0.1 ps: one '
-                    'exact step item of round(duration / dt) counted by ticks; every template estimates without an '
+                    'exact step item of round(duration / dt) counted by ticks; with a resonance_monitor (band 1-2 um) '
+                    'swept over 2 values, one output ResonanceFit item per value at its decimated samples (60) and '
+                    'core.resonance.analysis_flops; a ResonanceFit priced on a resonance_fit curve x its channel '
+                    'ratio and on host_gemm without that curve; every template estimates without an '
                     'exception or a failing recipe (unestimated work is recorded only). error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},

@@ -51,6 +51,7 @@ def _selftest_cases():
     from .selftests_gyrotropy import GYROTROPY_FDFD_SELFTEST_CASES
     from .selftests_harmonic_fdtd import HARMONIC_FDTD_SELFTEST_CASES
     from .selftests_hz import HZ_SELFTEST_CASES
+    from .selftests_loss_accounting import LOSS_ACCOUNTING_SELFTEST_CASES
     from .selftests_material_fit import MATERIAL_FIT_SELFTEST_CASES
     from .selftests_mode_ports import MODE_PORT_SELFTEST_CASES
     from .selftests_modes import MODE_SELFTEST_CASES
@@ -69,7 +70,7 @@ def _selftest_cases():
         CONDUCTING_SHEET_SELFTEST_CASES, BEND_SELFTEST_CASES, SYMMETRY_SELFTEST_CASES, ANISOTROPY_SELFTEST_CASES,
         FDTD_BACKEND_SELFTEST_CASES, PRECISION_SELFTEST_CASES, POLAR_SELFTEST_CASES, FDFD_FEM_SELFTESTS,
         RESONANCE_REGION_SELFTEST_CASES, GYROTROPY_FDFD_SELFTEST_CASES, FOCUSED_BEAM_SELFTEST_CASES,
-        QUANTUM_EM_SELFTEST_CASES)
+        QUANTUM_EM_SELFTEST_CASES, LOSS_ACCOUNTING_SELFTEST_CASES)
         for case in cases]
 
 

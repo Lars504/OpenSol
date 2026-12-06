@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, MU0
+from ...core.constants import C0, ETA0, MU0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, vertical_line, worst_item
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
@@ -32,6 +32,9 @@ _FAR_FIELD_FEATURE = 'far_field'
 _FAR_FIELD_BOX = (1.5e-6, 1.5e-6, 2.5e-6, 2.5e-6)   # m (x0, y0, x1, y1)
 _FAR_FIELD_N_ANGLES = 72
 _FAR_FIELD_ISOTROPY_TOLERANCE = 0.05   # max |P(phi) / mean P - 1|
+# Mean power_per_cw vs k eta0 I^2 / (16 pi) [W/(m rad)]: the cw DFT misses the last ~0.6 periods (contour transit) of
+# the ~21 periods after the 3-period ramp (~5% low in power), plus the ~1% (amplitude) discrete Green function.
+_FAR_FIELD_CW_TOLERANCE = 0.12
 
 # em_wall_reflection_phase (shared with selftests_fdfd): y-periodic strip 3 x 0.2 um, uniform 20 nm mesh (50 cells per
 # wavelength), window cell k spanning [20 k, 20 (k + 1)] nm. A line source in column s radiates A to each side: ez E_z
@@ -163,9 +166,9 @@ def _hankel0_modulus(argument):
 
 
 def _check_hankel_and_far_field(results_by_name):
-    """Steady peak |E_z| at r vs omega mu0 I / 4 |H0^(2)(k r)| of a 2D line current and the far-field isotropy of the
-    same run; error = max(hankel error / its tolerance, isotropy error / its tolerance), tolerance 1; measured /
-    expected = the peak |E_z| and the Hankel field."""
+    """Steady peak |E_z| at r vs omega mu0 I / 4 |H0^(2)(k r)| of a 2D line current, the far-field isotropy and cw
+    power of the same run; error = the worst sub-error over its tolerance, tolerance 1; measured / expected = the peak
+    |E_z| and the Hankel field."""
     measured, window_start, window_samples = steady_peak(results_by_name['run'], _HANKEL_WAVELENGTH)
     omega = 2.0 * math.pi * C0 / _HANKEL_WAVELENGTH
     k_r = 2.0 * math.pi * _HANKEL_RADIUS / _HANKEL_WAVELENGTH
@@ -173,14 +176,30 @@ def _check_hankel_and_far_field(results_by_name):
     expected = omega * MU0 * _HANKEL_CURRENT / 4.0 * hankel_modulus
     hankel_error = abs(measured - expected) / expected
     isotropy = _check_far_field_isotropy(results_by_name)
-    errors = (hankel_error / _HANKEL_TOLERANCE, isotropy['error'] / _FAR_FIELD_ISOTROPY_TOLERANCE)
+    cw_power = _check_far_field_cw_power(results_by_name)
+    errors = (hankel_error / _HANKEL_TOLERANCE, isotropy['error'] / _FAR_FIELD_ISOTROPY_TOLERANCE,
+              cw_power['error'] / _FAR_FIELD_CW_TOLERANCE)
     error = max(errors) if all(math.isfinite(value) for value in errors) else math.nan
     return {'measured': measured, 'expected': expected, 'error': error, 'tolerance': 1.0,
             'details': {'unit': 'V/m', 'radius': _HANKEL_RADIUS, 'k_r': k_r, 'hankel_modulus': hankel_modulus,
                         'window_start': window_start, 'window_samples': window_samples,
                         'hankel_error': hankel_error, 'hankel_tolerance': _HANKEL_TOLERANCE,
                         'far_field_relative': isotropy['measured'], 'far_field_error': isotropy['error'],
-                        'far_field_tolerance': _FAR_FIELD_ISOTROPY_TOLERANCE, 'far_field': isotropy['details']}}
+                        'far_field_tolerance': _FAR_FIELD_ISOTROPY_TOLERANCE, 'far_field': isotropy['details'],
+                        'far_field_cw_power': cw_power}}
+
+
+def _check_far_field_cw_power(results_by_name):
+    """Angle-mean far-field power_per_cw [W/(m rad)] vs the line current's k eta0 I^2 / (16 pi) (the em_fdfd far-field
+    'power' convention, rho |E|^2 / (2 eta0)); relative error."""
+    far_field = results_by_name['run'].result(_PHYSICS_NAME, _FAR_FIELD_FEATURE)
+    if 'power_per_cw' not in far_field:
+        raise ValueError("far field: no 'power_per_cw' (the single cw source must give one shared waveform)")
+    measured = float(np.mean(np.asarray(far_field['power_per_cw'], dtype=np.float64)))
+    wavenumber = 2.0 * math.pi / _HANKEL_WAVELENGTH
+    expected = wavenumber * float(ETA0) * _HANKEL_CURRENT ** 2 / (16.0 * math.pi)
+    return {'measured': measured, 'expected': expected, 'error': abs(measured / expected - 1.0),
+            'tolerance': _FAR_FIELD_CW_TOLERANCE, 'unit': 'W/(m rad)'}
 
 
 def _check_far_field_isotropy(results_by_name):
@@ -259,11 +278,15 @@ LINE_CURRENT_HANKEL_CASE = SelfTestCase(
                 'corner reflections and the ramp residual exp(-20/3) ~ 1.3e-3 at the window start after the '
                 'transit). The same run carries a far_field monitor on the box (1.5, 2.5) um around the source '
                 'at the cw wavelength, 72 angles: a line current in vacuum radiates the same power in every '
-                'direction, so the far-field power per angle over its mean must be 1 (the pattern is in a.u., so '
-                'only its shape is checked; worst |P / mean - 1|, tolerance 0.05: E / H face averaging onto the '
-                'contour (cos(k dx/2), 0.2%), the trapezoid contour, lattice anisotropy of the discrete dispersion '
-                'and CPML corner reflections; a wrong sign or a missing equivalent current makes the pattern '
-                'strongly directional). error = max(Hankel error / 0.03, isotropy error / 0.05), tolerance 1; '
+                'direction, so the far-field power per angle over its mean must be 1 (worst |P / mean - 1|, '
+                'tolerance 0.05: E / H face averaging onto the contour (cos(k dx/2), 0.2%), the trapezoid contour, '
+                'lattice anisotropy of the discrete dispersion and CPML corner reflections; a wrong sign or a missing '
+                'equivalent current makes the pattern strongly directional), and the angle mean of power_per_cw '
+                'must match k eta0 I^2 / (16 pi) W/(m rad) (rho |E|^2 / (2 eta0) of the Hankel far field; relative '
+                f'error, tolerance {_FAR_FIELD_CW_TOLERANCE:g}: the cw DFT misses the last ~0.6 periods of contour '
+                'transit out of the ~21 periods after the ramp, ~5% low in power, plus the ~1% amplitude error of '
+                'the discrete Green function). error = max(Hankel error / 0.03, isotropy error / 0.05, cw power '
+                f'error / {_FAR_FIELD_CW_TOLERANCE:g}), tolerance 1; '
                 'measured / expected = the peak |E_z| and the Hankel field. |H0^(2)| comes from scipy.special.',
     specs=_hankel_specs,
     check=_check_hankel_and_far_field)

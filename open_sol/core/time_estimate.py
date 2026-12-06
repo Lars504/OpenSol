@@ -131,6 +131,16 @@ class DenseFlops:
 
 
 @dataclass(frozen=True)
+class ResonanceFit:
+    """One host matrix-pencil pair of core.resonance (harmonic_inversion) at n_samples decimated samples: curve
+    'resonance_fit' over n_samples x channel_ratio (stacked probes' work over one probe's); a profile without that
+    curve prices `flops` at the host gemm rate."""
+    n_samples: float
+    channel_ratio: float = 1.0
+    flops: float = 0.0
+
+
+@dataclass(frozen=True)
 class BlockInverse:
     """Inverses of `batch` dense complex (block, block) matrices on the run backend: one batched call (curves
     'block_inverse[_single]_<b>' over the batch, interpolated in the block size) or, looped, one call per matrix
@@ -242,14 +252,15 @@ def elementwise(elements, arrays_read, arrays_written, item_bytes=4, launches=1,
 
 
 def explicit_step_estimate(context, label, dt_limit, launches, write_fraction=0.5, numba=True,
-                           counter=(), numba_items=None, numba_launches=None) -> 'TimeEstimate':
+                           counter=(), numba_items=None, numba_launches=None, python_calls=0) -> 'TimeEstimate':
     """Recipe of an explicit time-stepping engine: per step every device array of its memory estimate (context.memory:
     fields, coefficients, CPML, poles) read once and write_fraction of those bytes written, in `launches` kernels
-    (+ their Python overhead); in a frequency_domain study the run arrays (harmonic DFT accumulators) are read and
-    written too. numba: the cpu twins of its field kernels are numba ones; numba_items (predicate on a memory item's
-    own label) / numba_launches name the arrays and launches of those kernels (None: all), the rest (poles,
-    monitors, twins without numba) are numpy twins. dt_limit = its time step [s] (None: steps inside a quasi-static
-    solve); counter = its own step counter (default: the runner ticks)."""
+    (+ their Python overhead) and `python_calls` further Python calls of the step's own plumbing (counted by the
+    recipe); in a frequency_domain study the run arrays (harmonic DFT accumulators) are read and written too. numba:
+    the cpu twins of its field kernels are numba ones; numba_items (predicate on a memory item's own label) /
+    numba_launches name the arrays and launches of those kernels (None: all), the rest (poles, monitors, twins without
+    numba) are numpy twins. dt_limit = its time step [s] (None: steps inside a quasi-static solve); counter = its own
+    step counter (default: the runner ticks)."""
     memory = context.memory
     steady = float(memory.gpu_steady) if memory is not None else 0.0
     # 'frequency_domain' = model.schema.FREQUENCY_DOMAIN_STUDY, spelled out: this module imports no package module
@@ -266,7 +277,7 @@ def explicit_step_estimate(context, label, dt_limit, launches, write_fraction=0.
         fast_launches = 0
     elif slow_steady + run <= 0.0:
         fast_launches = launches
-    ops = [PythonCalls(launches)]
+    ops = [PythonCalls(launches + int(python_calls))]
     if fast_steady > 0.0:
         ops.append(Elementwise(fast_steady, write_fraction * fast_steady, max(fast_launches, 1), True))
     if slow_steady + run > 0.0:
@@ -447,6 +458,10 @@ def price(op, profile, backend) -> float:
         else:
             curve = 'host_gemm' if op.host or not on_gpu else 'gemm'
         return profile.seconds(curve, op.flops) if op.flops > 0 else 0.0
+    if isinstance(op, ResonanceFit):
+        if profile.has('resonance_fit'):
+            return profile.seconds('resonance_fit', op.n_samples) * op.channel_ratio if op.n_samples > 0 else 0.0
+        return profile.seconds('host_gemm', op.flops) if op.flops > 0 else 0.0
     if isinstance(op, BlockInverse):
         suffix = '_single' if op.single else ''
         if op.looped:
@@ -686,11 +701,21 @@ def _summary_value(summary, path):
 def time_check(estimate, summary) -> dict:
     """summary.json time_check of a priced estimate against the run summary (study_seconds, ticks, solvers counters):
     per item predicted vs measured count, per seconds group (items sharing a seconds counter; the rest of
-    study_seconds is one group) estimated seconds at the measured counts vs measured seconds."""
+    study_seconds is one group) estimated seconds at the measured counts vs measured seconds. summary 'rerun' (a kept
+    sweep build's later value): solver counters and timers are taken minus solvers_at_study_start."""
     study_seconds = float(summary.get('study_seconds') or 0.0)
+    start = {'solvers': summary.get('solvers_at_study_start') or {}}
+    rerun = bool(summary.get('rerun'))
+
+    def run_value(path):   # a rerun of a kept build: solver counters are cumulative over its runs, take this run's
+        value = _summary_value(summary, path)
+        if value is None or not rerun or path[0] != 'solvers':
+            return value
+        return value - (_summary_value(start, path) or 0.0)
+
     groups, records, record_keys = {}, [], []
     for item in estimate.items:
-        measured = _summary_value(summary, item.counter) if item.counter else None
+        measured = run_value(item.counter) if item.counter else None
         measured_count = None if measured is None else measured * item.counter_scale
         count = measured_count if measured_count is not None else float(item.count)
         key = tuple(item.seconds_counter)
@@ -704,12 +729,12 @@ def time_check(estimate, summary) -> dict:
                                         else None),
                         'predicted_seconds_per_unit': item.seconds_per_unit, 'group': ' / '.join(key) or 'study'})
     counted_seconds, at_build_seconds = 0.0, 0.0
-    start = {'solvers': summary.get('solvers_at_study_start') or {}}
     for key, group in groups.items():
         if key:
-            group['measured_seconds'] = _summary_value(summary, key)
+            group['measured_seconds'] = run_value(key)
             counted_seconds += group['measured_seconds'] or 0.0
-            at_build_seconds += _summary_value(start, key) or 0.0   # cumulative timer before the study
+            if not rerun:   # cumulative timer before the study: build work (a rerun's start is the earlier runs')
+                at_build_seconds += _summary_value(start, key) or 0.0
     study_seconds += at_build_seconds   # the estimate prices that build-time work as study work
     rest = groups.setdefault((), {'estimated_seconds': 0.0, 'labels': []})
     rest['measured_seconds'] = max(study_seconds - counted_seconds, 0.0)

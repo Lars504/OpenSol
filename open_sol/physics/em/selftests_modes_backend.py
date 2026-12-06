@@ -24,7 +24,7 @@ _HEATED_CORE = (0.56e-6, 0.50e-6, 1.06e-6, 0.72e-6)   # m, (x0, y0, x1, y1)
 _HEATED_METAL = (0.10e-6, 0.90e-6, 0.30e-6, 1.10e-6)  # m
 _HEATED_POWER_DENSITY = 1e14            # W/m^3 in the core (~11 W/m)
 _HEATED_MODES = 2
-_TOLERANCE = 1e-5   # relative n_eff, max-normalised e_intensity / T rise: one host eigen code, float32 inputs ~1e-7
+_TOLERANCE = 1e-5   # relative n_eff, max-normalised e_intensity / T rise: SuperLU vs cuDSS at 1e-10, float32 inputs ~1e-7
 
 
 def _on_backend(spec, backend):
@@ -111,13 +111,14 @@ MODES_BACKEND_SELFTEST_CASES = (
         name='em_modes_cpu_gpu',
         label='EM modes: CPU backend vs GPU',
         description=('em_modes on solver_defaults.backend cpu (numpy mode fields and MaterialGrid, host SuperLU + '
-                     'ARPACK as on the gpu): a heated strip (a 500 x 220 nm silicon core in silica, '
+                     'ARPACK) against the gpu (eigen Automatic = cuDSS factor, device Krylov-Schur): a heated strip (a '
+                     '500 x 220 nm silicon core in silica, '
                      f'{_HEATED_DOMAIN[0] * 1e6:g} x {_HEATED_DOMAIN[1] * 1e6:g} um window, uniform '
                      f'{_HEATED_CELL * 1e9:g} nm cells, Q = {_HEATED_POWER_DENSITY:g} W/m^3 in the core, y_lo held, '
                      'exact pcg heat, heat_em_thermo_optic into em_modes, a small pec_domain block) on both backends: '
                      'relative n_eff of every mode, max-normalised e_intensity of mode 1 and the temperature '
-                     f'difference over the rise. Tolerance {_TOLERANCE:g}: the eigen solve is the same host code, only '
-                     'the float32 thermo-optic transform and the device arrays differ (~1e-7). The cpu run must record '
+                     f'difference over the rise. Tolerance {_TOLERANCE:g}: both eigen solves converge to 1e-10, so the '
+                     'float32 thermo-optic transform and the device arrays dominate (~1e-7). The cpu run must record '
                      'the eigen role on the cpu. em_modes_bloch_plate checks the cpu backend against an exact '
                      'reference (the closed-form PEC guide is the example analytic_modes_pec_rectangular_waveguide). '
                      'Without a '

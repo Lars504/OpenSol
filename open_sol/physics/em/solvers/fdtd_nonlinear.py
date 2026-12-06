@@ -71,8 +71,8 @@ def nonlinear_cell_coefficients(dt, n2=0.0, tpa_beta=0.0, carrier_lifetime=0.0, 
 # (SPM: dn = n2 I) and 3/8 c_tpa A^4 = beta I^2, I = n0 c eps0 A^2 / 2.
 # N^{n+1/2} = (N^{n-1/2} + dt pair c_tpa E_n^4) / (1 + dt / tau) (implicit Euler, float64: dt / tau ~ 1e-8 vanishes in
 # float32); generation = the instantaneous TPA power / (2 hbar omega). PEC (cb = 0) and cells with zero coefficients
-# keep x = x_lin exactly. With `loss`: += loss_scale g m^2 (ez q_accum [J/m^3]: dt; hz face pole power totals
-# [W/m^3]: 1), the time-centred TPA + FCA work. n0^2 = eps eps_scale + eps_offset (eps_offset = Re chi of the poles at
+# keep x = x_lin exactly. With `loss`: += loss_scale g m^2 (ez q_accum [J/m^3]: dt; hz face nonlinear power totals
+# [W/m^3]: 1, split by the medium's own cells), the time-centred TPA + FCA work (a conductivity: all dissipation). n0^2 = eps eps_scale + eps_offset (eps_offset = Re chi of the poles at
 # the pump, 0 off the medium's cells): the eps_inf of a dispersive host alone misses its index at the pump.
 def _correction_kernel(carriers, loss):
     """ElementwiseKernel of the correction with / without the carrier ODE and / without the loss output."""

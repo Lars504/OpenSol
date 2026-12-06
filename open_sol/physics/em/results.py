@@ -161,16 +161,21 @@ def dft_result(monitor, domain, freq_index=None, physics=None) -> dict:
     return result
 
 
-def far_field_result(monitor, n_angles: int = 360) -> dict:
+def far_field_result(monitor, n_angles: int = 360, physics=None) -> dict:
     """Far-field 'power' per angle |pattern|^2 / eta0 of a NearToFarField ('unit' a.u.: dt-weighted, no 1/2, so its
     angle integral matches a closed flux box's flux_result), 'angles' [rad from +x] (n_angles,), 'power' (n_f, n_angles)
-    = |amplitude|^2 (amplitude_re / _im: the complex pattern / sqrt(eta0), combine_sector_far_fields)."""
+    = |amplitude|^2 (amplitude_re / _im: the complex pattern / sqrt(eta0), combine_sector_far_fields); with `physics`
+    whose sources share one waveform also 'power_per_cw' [W/(m rad)] = power / (2 |S|^2), as em_fdfd's 'power'."""
     angles = far_field_angles(n_angles)
     frequency, wavelength = _spectral_axes(monitor)
     amplitude = np.asarray(monitor.far_field(angles), dtype=np.complex128) / np.sqrt(float(ETA0))
-    return {'kind': 'far_field', 'frequency': frequency, 'wavelength': wavelength, 'angles': angles,
-            'power': np.abs(amplitude) ** 2, 'amplitude_re': amplitude.real, 'amplitude_im': amplitude.imag,
-            'unit': 'a.u.', 'quantity': FAR_FIELD_QUANTITY[monitor.polarization]}
+    result = {'kind': 'far_field', 'frequency': frequency, 'wavelength': wavelength, 'angles': angles,
+              'power': np.abs(amplitude) ** 2, 'amplitude_re': amplitude.real, 'amplitude_im': amplitude.imag,
+              'unit': 'a.u.', 'quantity': FAR_FIELD_QUANTITY[monitor.polarization]}
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    if shared is not None:   # as flux_result: |pattern|^2 of DFT spectra = 2 |S|^2 x the cw 1/2 |pattern|^2
+        result['power_per_cw'] = _per_cw(result['power'], *shared, factor=2.0)
+    return result
 
 
 def mode_source_result(source) -> dict:

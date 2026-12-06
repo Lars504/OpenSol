@@ -109,8 +109,8 @@ _SYMMETRY_DESCRIPTION = (
     'phi_m = 0 (Dirichlet) on the selected outer faces, which become model mirror planes: no tangential H, field lines '
     'cross at right angles; the mirror plane of a field normal to it (midway between a magnet and its mirror image, '
     'the midplane of a coil normal to its axis). Fields unfold across the face (phi_m and B, H along it odd, B normal '
-    'to it even; Results.field(unfold=True)), integrals of derived values reaching it double, max / min include the '
-    'image, the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
+    'to it even; Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate '
+    'x 2, odd ones to 0; max / min include the image), the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
     'its image in series (flux linkage and inductance x 2 per plane reached, result extra mirror_factor). So no longer '
     'the plain face next to ideal iron (use ideal_iron). Errors: another magnetic face feature on the face, an '
     'external_field, another physics with mirror bc settings not mirroring the face, parity sectors. The reverse of '
@@ -197,13 +197,14 @@ _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per locate
 def _coil_memory(values, n_selected_cells, mesh):
     """The coil's float64 window T per ampere, kept on the HOST (solver3d.CoilRegion3D: uploaded per assembly and
     scalars read, inside the drive and scalar transients), with the winding mask and ramp of add_coil; build extra:
-    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere; build extra the winding lattice at
-    its cap."""
+    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere and the winding lattice at its cap
+    with one point-location chunk (coils3d: numpy / scipy, no device bytes)."""
     if mesh.kind == TETRAHEDRON_MESH:
         from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
-        return MemoryEstimate.from_items(
-            build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
-            host_items=(('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),))
+        return MemoryEstimate.from_items(host_items=(
+            ('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),
+            ('coil winding lattice and point location (host, transient; the lattice at its cap)',
+             LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES)))
     window_cells = math.prod(mesh.window_axis_cells)
     return MemoryEstimate.from_items(
         build_extra=BOOL_BYTES * window_cells,

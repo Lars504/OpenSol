@@ -1,6 +1,6 @@
 """Self-tests of solver_defaults.conformal_boundaries: exact cut geometry and the conformal PEC
-operators of a disk cavity (CPU) and the heat cut cells at a held curved edge (GPU model run); the insulated-ring spec
-is graded in selftests_conformal_cuts (k_switch)."""
+operators of a disk cavity (CPU); the heat cut-cell specs here (held disc, insulated ring) are graded in
+selftests_conformal_cuts (k_switch)."""
 import math
 
 import numpy as np
@@ -44,15 +44,15 @@ _PROBE_OFFSET = (-0.29, 0.47)
 _CAVITY_DURATION = 0.25e-12            # s
 _RESONANCE_FEATURE = 'resonances'
 
-# ---- annulus: steady heat between a held disc and a held outside, both drawn off the cell centres ----
+# ---- heat cut cells: a held disc and circles drawn off the cell centres (the held annulus between a disc and a held
+# outside is the potential example conformal_offgrid_coax_capacitor) ----
 _HEAT = 'heat'
 _HEAT_CELL = 10e-9
 _HEAT_SIZE = 46 * _HEAT_CELL
 _HEAT_CENTRE = ((23.0 + 0.27) * _HEAT_CELL, (23.0 - 0.38) * _HEAT_CELL)
 _INNER_RADIUS, _OUTER_RADIUS = 8.37 * _HEAT_CELL, 20.61 * _HEAT_CELL
 _T_INNER, _T_OUTER = 350.0, 300.0
-_ANNULUS_TOLERANCE = 5e-3              # cut cells: second order (Shortley-Weller); staircase 3.7e-2 (no longer run)
-# ---- insulated ring: the same held disc, uniformly heated conductor up to the outer circle, k = 0 beyond ----
+# ---- insulated ring: the held disc, uniformly heated conductor up to the outer circle, k = 0 beyond ----
 _SOURCE_DENSITY = 1e15                 # W/m^3: rise Q b^2 ln(b / a) / (2 k) - Q (b^2 - a^2) / (4 k) ~ 10 K at k = 1
 _INSULATED_TOLERANCE = 5e-3            # apertures + merged volumes: measured 4.2e-3; staircase 5.7e-2 (no longer run)
 _MERGED_AREA_TOLERANCE = 2e-3          # CPU: free area kept by the merged volume fractions around the disc
@@ -286,49 +286,13 @@ def _check_operator(results_by_name):
     return failed_count_result(checks, details)
 
 
-# ---- annulus ----
-def _annulus_spec():
-    """Steady heat (k = 1) between a disc held at T_inner and everything beyond the outer circle held at T_outer,
-    conformal_boundaries on."""
-    cx, cy = _HEAT_CENTRE
-    return with_exact_cg(ModelSpec(
-        title='Self-test: heat annulus between drawn held edges (conformal)',
-        domain=DomainSpec(size_x=_HEAT_SIZE, size_y=_HEAT_SIZE),
-        geometry=[GeometrySpec('core', 'circle', {'cx': cx, 'cy': cy, 'r': _INNER_RADIUS}),
-                  GeometrySpec('box', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _HEAT_SIZE, 'y1': _HEAT_SIZE}),
-                  GeometrySpec('ring', 'circle', {'cx': cx, 'cy': cy, 'r': _OUTER_RADIUS}),
-                  GeometrySpec('shell', 'difference', {'base': 'box', 'subtract': ['ring']})],
-        materials=[MaterialSpec('conductor', properties={'k': 1.0}, selection=['all'])],
-        physics=[PhysicsSpec(_HEAT, 'heat', features=[
-            FeatureSpec('hot', 'fixed_temperature_domain', ['core'], {'temperature': _T_INNER}),
-            FeatureSpec('cold', 'fixed_temperature_domain', ['shell'], {'temperature': _T_OUTER})])],
-        mesh=MeshSpec(mode='uniform', dx=_HEAT_CELL),
-        solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type=STATIONARY_STUDY)))
-
-
+# ---- heat profiles ----
 def _heat_radial(results):
     """(T [K], distance r [m] from _HEAT_CENTRE) of the heat window cells, float64."""
     field = results.field(f'{_HEAT}.T')
     x = np.asarray(field.x_centers, dtype=np.float64)[:, None] - _HEAT_CENTRE[0]
     y = np.asarray(field.y_centers, dtype=np.float64)[None, :] - _HEAT_CENTRE[1]
     return np.asarray(field.values, dtype=np.float64), np.sqrt(x ** 2 + y ** 2)
-
-
-def _annulus_error(results):
-    """max |T - T_exact| over the free cells (a < r < b) / (T_inner - T_outer), T_exact the logarithmic profile."""
-    temperature, radius = _heat_radial(results)
-    free = (radius > _INNER_RADIUS) & (radius < _OUTER_RADIUS)
-    shape = np.log(np.where(free, radius, _INNER_RADIUS) / _INNER_RADIUS) / math.log(_OUTER_RADIUS / _INNER_RADIUS)
-    exact = _T_INNER + (_T_OUTER - _T_INNER) * shape
-    return float(np.max(np.abs(temperature - exact)[free])) / (_T_INNER - _T_OUTER)
-
-
-def _check_annulus(results_by_name):
-    """Cut-cell annulus within tolerance of T(r) = T_a + (T_b - T_a) ln(r / a) / ln(b / a)."""
-    error = _annulus_error(results_by_name['on'])
-    return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': _ANNULUS_TOLERANCE,
-            'details': {'radii_cells': [_INNER_RADIUS / _HEAT_CELL, _OUTER_RADIUS / _HEAT_CELL]}}
 
 
 # ---- insulated ring ----
@@ -388,14 +352,4 @@ CONFORMAL_SELFTEST_CASES = (
                     'step). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_operator),
-    SelfTestCase(
-        name='conformal_heat_annulus',
-        label='Cut cells: heat annulus between drawn held edges',
-        description='heat (k = 1, steady, exact CG) on 10 nm cells: a disc of radius 8.37 cells held at 350 K and '
-                    'everything beyond a circle of radius 20.61 cells held at 300 K (fixed_temperature_domain, centre '
-                    'off the cell centres), conformal_boundaries on (held edges at their drawn position, '
-                    'core.cut_cells): the free cells against T(r) = T_a + (T_b - T_a) ln(r / a) / ln(b / a), '
-                    f'relative to T_a - T_b; tolerance {_ANNULUS_TOLERANCE:g} (staircase: 3.7e-2).',
-        specs=lambda: {'on': _annulus_spec()},
-        check=_check_annulus),
 )

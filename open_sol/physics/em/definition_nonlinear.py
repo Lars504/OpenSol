@@ -153,8 +153,8 @@ def _validate(vctx, physics_spec, feature_spec, values):
 def _memory_estimate(polarization):
     """FeatureType.memory_estimate: per E component set (ez 1, hz 2) on the selection's box the E^n buffer, the pole
     n0^2 offset and three coefficient arrays (Kerr, TPA, chi2), with carriers four more float32 + the float64 density;
-    build: the full-grid union / coefficient temporaries (hz face averages), with d_eff the poling values. The hz pole
-    cell mask / power totals it joins: fdtd_memory_estimate."""
+    build: the full-grid union / coefficient temporaries (hz face averages), with d_eff the poling values. The hz
+    nonlinear cell mask / face power totals of the loss split: fdtd_memory_estimate."""
     n_sets = 1 if polarization == 'ez' else 2
 
     def estimate(values, n_selected_cells, mesh):

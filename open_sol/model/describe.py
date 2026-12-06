@@ -479,9 +479,10 @@ _SPEC_FIELD_HELP = {
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
-                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point; integral and '
-                                  'mode_volume count each mirror face the selection reaches twice (the unfolded '
-                                  'structure), max / min (and the mode_volume maximum) include the mirror image. '
+                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point; every '
+                                  'operation but at covers the unfolded structure: a selection reaching mirror faces '
+                                  'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
+                                  'field integrates to 0; mean = unfolded integral / unfolded measure). '
                                   'expression: see expression. Over a source (the finite samples inside window): '
                                   'mean, max, min, integral = trapezoid over the abscissa (window edges '
                                   'interpolated), argmax = abscissa of the maximum (parabola through it and its '
@@ -932,7 +933,10 @@ _RESULTS_NOTES = (
         'gpu_build_peak and gpu_steady + run_items + the largest phase of its transient_items plus the factors alive '
         'in it, + gpu_external + external_extra: checked against the GPU budget), host (bytes of CPU factorisations '
         'and analyses: a fill-in heuristic), items / host_items / run_items / external_items [{label, bytes}] and '
-        'transient_items [{phase, label, bytes}] largest first, largest_phase {phase, bytes} or null, budget (the '
+        'transient_items [{phase, label, bytes}] largest first, largest_phase {phase, bytes} or null, room_sized '
+        '[{label, unit_bytes, max_units}] (items a solver sizes to the free memory at run time, line-block chunks and '
+        'wavelength batches: booked at their smallest size, which is what must fit; a run may take up to max_units), '
+        'budget (the '
         'check memory_budget argument in bytes, or null), host_budget (the check host_budget argument: available host '
         'RAM in bytes, or null)}, or null when the mesh or the estimate fails. CPU estimates counted per physics and '
         'feature type (approximate; summary.json compares gpu_steady and gpu_build_peak with the measured build); '
@@ -949,7 +953,8 @@ _RESULTS_NOTES = (
         'stage_seconds [[build stage, wall s]] (validation + estimates first; also the "Build time by stage" log '
         'line), '
         'gpu_peak_bytes (build high-water mark of the pool), gpu_budget, gpu_estimate}, or null when no build '
-        'succeeded. gpu_estimate is null or {gpu_steady, gpu_build_peak, gpu_run, gpu_external, external_extra, '
+        'succeeded. gpu_estimate is null or {gpu_steady, gpu_build_peak, gpu_run, gpu_run_at_budget (gpu_run with the '
+        'room_sized items as large as the run sizes them in this build\'s budget), gpu_external, external_extra, '
         'external_peak, host, items / run_items / external_items [[label, bytes]], transient_items / '
         'external_transient_items [[phase, label, bytes]], '
         'steady_deviation, peak_deviation (measured / estimated - 1), peak_unseen_bytes (free pool blocks stranded '
@@ -958,6 +963,8 @@ _RESULTS_NOTES = (
         'build_seconds_total (s: every build of the study summed: sweep values, refinement levels, parity sectors; '
         'one build: build.build_seconds) or null; study_seconds (s: the study runs on the built sessions, without '
         'build and post-processing; summed over sweep values, refinement levels and parity sectors) or null; '
+        'results_seconds (s: derived values and sweep feature results right after each study run, e.g. resonance '
+        'fits; summed like study_seconds; part of wall_time, not of study_seconds) or null; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
         '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
@@ -1017,7 +1024,7 @@ _RESULTS_NOTES = (
         'iterations, relative_change, tolerance} per solved wavelength with a fixed-point loop]; fixed_point then '
         'holds converged = all of them, the largest iterations and relative_change.',
         'run_memory null or {measured_bytes (pool high-water mark of the run since its build), estimated_bytes '
-        '(gpu_steady + gpu_run of the estimate), unseen_bytes (as peak_unseen_bytes of the build), deviation '
+        '(gpu_steady + gpu_run_at_budget of the estimate), unseen_bytes (as peak_unseen_bytes of the build), deviation '
         '(measured / estimated - 1)}; external_memory null or the '
         'same record of the cuDSS factors outside the pool (measured_bytes: high-water mark of the live factors since '
         'the build started, a plan counting its peak estimate; estimated_bytes: the estimate\'s external_peak; null '
@@ -1175,7 +1182,7 @@ _RESULTS_NOTES = (
         '<case>/variant_<name>/<run>/) and judges the same check against its own tolerance; a failed or erroring '
         'variant fails the case, a gpu variant without a usable GPU is skipped.',
         'timing {build_seconds (summary build_seconds_total), study_seconds, output_seconds (run() after the study: '
-        'summary, host copies, files), '
+        'summary, host copies, files; plus summary results_seconds: derived values and sweep feature results), '
         'n_cells, ticks, cell_ticks_per_second (time_dependent: n_cells * '
         'ticks / study_seconds, else null), solvers} from the run summary, or null when the run raised: a '
         'performance baseline, comparable only between reports of one machine (the first run of an engine in a '
@@ -2083,8 +2090,8 @@ def _mesh_section(physics_types):
             "elements by the discretization setting). Sizes as triangles; see mesher and sweep_axis. The PML is a "
             'shell of pml_cells x dx outside every cpml face meshed like the window. Fields are sampled on a uniform '
             'lattice over the window (cut planes, profiles, volumes); derived values of fields reduce degree-4 '
-            'quadrature points of the window (or selected) elements (not yet: interface selections, max / min over '
-            'mirror images, fields of physics on other meshes).',
+            'quadrature points of the window (or selected) elements and their mirror images (not yet: interface '
+            'selections, fields of physics on other meshes).',
             'No physics boundary configuration -> no PML. EM CPML cells (pml_cells per cpml face; dx wide on a '
             'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size) are '
             'added outside the domain, so the physical domain keeps its size and the grid grows.',

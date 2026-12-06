@@ -1,18 +1,17 @@
 """Model-run self-tests of the gyrotropic (magneto-optic) permittivity: em_fdfd_hz gyration_z (non-reciprocal point-source
 pairs through a lossless block, reciprocity with the magnetisation reversed, the flux balance around the block; the
-non-reciprocal phase shift of a magneto-optic-clad slab guide from Bloch eigenfrequencies) and the em_modes first-order
-gyration_x shift of the same guide, both against the exact slab dispersion; no physics imports."""
+non-reciprocal phase shift of a magneto-optic-clad slab guide from Bloch eigenfrequencies against the exact slab
+dispersion); the em_modes gyration_x shift is the example em/analytic_modes_nrps_ce_yig_slab; no physics imports."""
 import math
 
 from ...core.constants import C0
-from ...model.schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import probe_phasor, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_fdfd import cpu_specs
 
 _HZ = 'em_fdfd_hz'
-_MODES_TYPE = 'em_modes'
 _WAVELENGTH = 1.55e-6   # m
 
 
@@ -124,10 +123,9 @@ def _check_pair(results_by_name):
                                net_outflow=net)
 
 
-# ---- the magneto-optic-clad slab guide (shared): silica substrate, silicon core 400 nm, cladding eps 4.84 (n 2.2,
-# Ce:YIG-like) with an exaggerated gyration so the shift is large against the discretisation error. TM0 (H_z in plane,
-# E along y in em_modes) is guided (n_eff ~ 3.05 > 2.2). The em_modes frame (x, y, z) is the in-plane frame (z, y, -x)
-# turned (a proper rotation): the in-plane gyration_z g is the cross-section gyration_x -g.
+# ---- the magneto-optic-clad slab guide: silica substrate, silicon core 400 nm, cladding eps 4.84 (n 2.2, Ce:YIG-like)
+# with an exaggerated gyration so the shift is large against the discretisation error. TM0 (H_z in plane) is guided
+# (n_eff ~ 3.05 > 2.2).
 _EPS_SUBSTRATE, _EPS_CORE, _EPS_CLADDING = 2.085, 12.11, 4.84
 _CORE_THICKNESS = 0.4e-6
 _GUIDE_GYRATION = 0.2
@@ -213,48 +211,6 @@ def _check_bloch_guide(results_by_name):
                                gyration=_GUIDE_GYRATION, beta0=beta)
 
 
-# ---- em_modes_nrps_first_order: the guide as a cross-section (x periodic over 4 cells, CPML along y, subpixel
-# smoothing), cladding gyration_x = -g (the in-plane gyration_z g turned), g = 0.05: delta_beta of TM0 (row 2) vs the
-# exact beta_f - beta_b of the slab (first order: error ~ g^2 relative, plus second-order discretisation).
-_MODES_GYRATION = 0.05
-_MODES_CELL = 10e-9
-_MODES_TOLERANCE = 5e-3
-
-
-def _modes_guide_spec():
-    size_x = 4 * _MODES_CELL
-    settings = {'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic', 'wavelength': _WAVELENGTH, 'n_modes': 2,
-                'n_eff_guess': 3.3}
-    spec = ModelSpec(
-        title=f'{_MODES_TYPE} first-order non-reciprocal phase shift of a magneto-optic-clad slab',
-        domain=DomainSpec(size_x=size_x, size_y=_GUIDE_HEIGHT),
-        geometry=_guide_geometry(size_x),
-        materials=_guide_materials('gyration_x', -_MODES_GYRATION),
-        physics=[PhysicsSpec('modes', _MODES_TYPE, settings=settings, features=[FeatureSpec('table', 'mode_table')])],
-        mesh=MeshSpec(mode='uniform', dx=_MODES_CELL),
-        solver_defaults=SolverDefaultsSpec(backend='cpu', subpixel_smoothing=True),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY))
-    return {'guide': spec}
-
-
-def _check_modes_guide(results_by_name):
-    """delta_beta of TM0 (te_fraction ~ 0) vs the exact split; TE0 (no E_z . E_y overlap) must give ~0."""
-    table = results_by_name['guide'].result('modes', 'table')
-    columns = table['columns']
-    rows = [dict(zip(columns, row)) for row in table['rows']]
-    k0 = 2.0 * math.pi / _WAVELENGTH
-    expected = (exact_slab_beta(k0, _EPS_SUBSTRATE, _EPS_CORE, _EPS_CLADDING, _MODES_GYRATION, _CORE_THICKNESS, 1)
-                - exact_slab_beta(k0, _EPS_SUBSTRATE, _EPS_CORE, _EPS_CLADDING, _MODES_GYRATION, _CORE_THICKNESS, -1))
-    tm = [row for row in rows if row['te_fraction'] < 0.5]
-    te = [row for row in rows if row['te_fraction'] >= 0.5]
-    measured = tm[0]['delta_beta'] if tm else math.nan
-    errors = {'tm0_delta_beta': abs(measured / expected - 1.0),
-              'te0_delta_beta': abs(te[0]['delta_beta']) / abs(expected) if te else math.inf}
-    return scaled_worst_result(errors, {'tm0_delta_beta': _MODES_TOLERANCE, 'te0_delta_beta': 1e-9},
-                               measured_delta_beta=measured, expected_delta_beta=expected,
-                               n_eff=[row['n_eff'] for row in rows], gyration_x=-_MODES_GYRATION)
-
-
 GYROTROPY_FDFD_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_hz_gyrotropic_reciprocity',
@@ -283,17 +239,4 @@ GYROTROPY_FDFD_SELFTEST_CASES = (
                      'off-diagonal couplings take plain cell means across the interface; tolerance '
                      f'{_NRPS_SPLIT_TOLERANCE:g}). Scaled errors, tolerance 1. cpu backend.'),
         specs=_bloch_guide_specs, check=_check_bloch_guide),
-)
-
-GYROTROPY_MODES_SELFTEST_CASES = (
-    SelfTestCase(
-        name='em_modes_nrps_first_order',
-        label='EM modes: first-order non-reciprocal phase shift (gyration_x) vs the exact slab',
-        description=(f'{_MODES_TYPE}, the magneto-optic slab guide of em_fdfd_hz_gyrotropic_nrps as a cross-section '
-                     '(x periodic over 4 cells of 10 nm, CPML along y, subpixel smoothing) with cladding gyration_x '
-                     f'= -{_MODES_GYRATION:g} (the in-plane gyration_z turned into the cross-section frame): '
-                     'delta_beta of TM0 vs the exact beta_forward - beta_backward of the slab (relative, tolerance '
-                     f'{_MODES_TOLERANCE:g}: first order in g plus second-order discretisation), TE0 (no E_y E_z '
-                     'product) ~0. cpu backend.'),
-        specs=_modes_guide_spec, check=_check_modes_guide),
 )

@@ -391,8 +391,11 @@ def measured_parts(run):
 def estimated_parts(estimate):
     if not estimate or estimate.get('gpu_steady') is None:
         return {}
+    run_bytes = estimate.get('gpu_run_at_budget')   # room-sized batches as the run sizes them (builder)
+    if run_bytes is None:
+        run_bytes = estimate.get('gpu_run')
     return {'kept': estimate['gpu_steady'], 'build_peak': estimate.get('gpu_build_peak'),
-            'run': estimate['gpu_steady'] + (estimate.get('gpu_run') or 0),
+            'run': estimate['gpu_steady'] + (run_bytes or 0),
             'external': estimate.get('external_peak'), 'external_device': estimate.get('external_peak')}
 
 

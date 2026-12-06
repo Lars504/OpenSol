@@ -3,8 +3,8 @@ BoundaryManager (applies them around the Yee kernels) and the CPMLSided convolut
 import math
 
 import numpy as np
-from ...core.backend import array_module_of, array_module_or_default, cp
-from ...core.kernels import real_raw_twin, twin
+from ...core.backend import array_module_or_default
+from ...core.kernels import real_raw_twin
 from dataclasses import dataclass
 from enum import Enum
 
@@ -16,27 +16,13 @@ from .yee_grid import yee_inverse_spacings
 _POLARIZATIONS = ('ez', 'hz')
 
 
-# ---- fused in-place CPML kernel ---------------------------------------------
-# One launch per active PML side and half-step, no temporaries (ElementwiseKernels update their output args in
-# place): the psi recursion and the field correction run together after the Yee kernel, which never writes the curl
-# inputs f_hi / f_lo of its own update (H kernel reads E, E kernel reads H), so psi sees the same samples as before it.
-# The psi term takes the field's own Yee coefficient (cb / db, sigma factor 1 / (1 + k) included), exactly as the
-# kappa-folded curl does; any other factor breaks the coordinate-transform image and the layer reflects. A core.kernels
-# twin: the numpy twin follows the cupy source. T = the field dtype (float32, float64 for the double stepper): psi, a, b
-# and the spacings are stored in it (CPMLSided dtype).
-def _psi_update_apply_host(b, a, f_hi, f_lo, inv, sign, coefficient, psi, field):
-    psi *= b
-    psi += a * (f_hi - f_lo) * inv
-    field += sign * coefficient * psi
-
-
-_psi_update_apply = twin('em2d.cpml_psi_update_apply', cp.ElementwiseKernel(
-    'T b, T a, T f_hi, T f_lo, T inv, T sign, T coefficient',
-    'T psi, T field',
-    'psi = b * psi + a * (f_hi - f_lo) * inv; field += sign * coefficient * psi',
-    'cpml_psi_update_apply'), _psi_update_apply_host)
-
-_SIGNS = (1.0, -1.0)   # psi correction signs (+, -), cast to the CPML dtype per side
+# ---- CPML in the Yee kernels ------------------------------------------------
+# The 2D Yee kernels (solvers/fdtd_ez_2d_kernels, fdtd_hz_2d_kernels) update psi and correct the field in the same
+# thread as the Yee term (as em3d): psi = b psi + a dF inv with the curl's own difference dF and the bulk inverse
+# spacing (kappa sits in the curl rows), then field += sign x (live db or cb) x psi, x axis before y. The psi term takes
+# the field's own Yee coefficient (sigma factor 1 / (1 + k) included), exactly as the kappa-folded curl does; any other
+# factor breaks the coordinate-transform image and the layer reflects. CPMLSided holds per axis and Yee kind a row map,
+# the per-row recursion and the psi of every field set (Bloch k != 0: real and imaginary, one launch for both).
 
 
 class BCType(Enum):
@@ -366,10 +352,10 @@ def solver_boundary_config(domain, boundary_config, solver_label):
 
 
 class BoundaryManager:
-    """Applies the per-side BCs of one polarisation ('ez' or 'hz') to one real field set around the Yee kernels;
-    periodic / Bloch wraps live in the kernels (Bloch k != 0: the engine's imaginary set takes `partner()`). `dx` = PML
-    cell size (CPML grading); dx_arr / dy_arr = graded spacings (None when uniform); xp = the run backend's array module
-    (None = the default backend); dtype = the field dtype (float32 default, float64 for the double stepper)."""
+    """BCs of one polarisation ('ez' or 'hz'): the CPML rows the Yee kernels read (psi of every field set) and the
+    outer-face rows applied to each real field set; periodic / Bloch wraps live in the kernels. `dx` = PML cell size
+    (CPML grading); dx_arr / dy_arr = graded spacings (None when uniform); xp = the run backend's array module (None =
+    the default backend); dtype = the field dtype (float32 default, float64 for the double stepper)."""
 
     def __init__(self, config: BoundaryConfig, nx: int, ny: int,
                  dx: float, dt: float,
@@ -380,12 +366,12 @@ class BoundaryManager:
         self.polarization = polarization
         self.xp = array_module_or_default(xp)
         self.dtype = np.dtype(DTYPE if dtype is None else dtype)
-        self._grid_args = (nx, ny, dx, dt, dx_arr, dy_arr)
 
         self._cpml = None
         if config.needs_cpml:
             self._cpml = CPMLSided(nx, ny, config, dx, dt, dx_arr=dx_arr, dy_arr=dy_arr, polarization=polarization,
                                    xp=self.xp, dtype=self.dtype)
+        self._no_cpml_arguments = None   # dummy kernel arguments without CPML (cpml_arguments)
         self._build_wall_plan(nx, ny)
 
     def _build_wall_plan(self, nx, ny):
@@ -431,30 +417,24 @@ class BoundaryManager:
     def cpml(self):
         return self._cpml
 
-    def partner(self):
-        """BoundaryManager of the same configuration and grid with its own CPML psi slabs: the imaginary field set of a
-        Bloch k != 0 engine (the psi recursion is linear and real, so each set needs its own history)."""
-        nx, ny, dx, dt, dx_arr, dy_arr = self._grid_args
-        return BoundaryManager(self.config, nx, ny, dx, dt, dx_arr=dx_arr, dy_arr=dy_arr,
-                               polarization=self.polarization, xp=self.xp, dtype=self.dtype)
+    def cpml_arguments(self, kind):
+        """Yee kernel CPML arguments of row kind 'e' (cell centres) / 'h' (hi faces): (row map, coefficients, psi,
+        int32 psi rows) of the x then the y axis (CPMLSided.kernel_arguments; n_rows 0 dummies without CPML)."""
+        if self._cpml is not None:
+            return self._cpml.kernel_arguments(kind)
+        if self._no_cpml_arguments is None:
+            self._no_cpml_arguments = 2 * _absent_cpml_axis(self.xp, self.dtype)
+        return self._no_cpml_arguments
 
     # ---- E_z polarisation (E_z at cell centres, H_x on hi-y faces, H_y on hi-x faces) ----------------------------
-    # Engine order per step: H kernel, apply_h_post, E kernel, apply_e_post; each post runs the fused CPML psi update
-    # + correction first (from the other field, untouched by the kernel), then the outer-face rows (apply_h_walls /
-    # apply_ez_walls), which the engine applies again after injecting its sources. The FDTD engines call the two
-    # halves apart (CPML and the fused rows inside their step graphs, the re-pins eager: fdtd_2d_base STEP_GRAPHS).
+    # Engine order per step: H kernel (+ CPML), apply_h_walls, E kernel (+ CPML), apply_ez_walls; the engine applies
+    # the rows again after injecting its sources. The FDTD engines run the rows inside their step graphs (the re-pins
+    # too in a quiet step, else eager: fdtd_2d_base STEP_GRAPHS).
     # Every apply_*_walls is one fused launch (wall_centre_rows / wall_plane_rows) when fused_walls, else row copies.
     # Mirrors (inner face of the outermost cell = the window edge, the outermost cell being the padded ghost; E parity
     # as in the H_z block below): symmetric ez[0] = ez[1] (the pmc copy, so the Yee update of the tangential H on the
     # plane vanishes), antisymmetric ez[0] = -ez[1] (E = 0 on the plane; the H face there keeps its Yee update, which
     # differences 2 ez[1]); hi faces alike with rows -1 / -2.
-
-    def apply_h_post(self, ez, hx, hy, db):
-        """CPML psi update from E_z + correction of H_x / H_y (db = the engine's live H coefficient), then the
-        outer-face rows."""
-        if self._cpml:
-            self._cpml.apply_h(ez, hx, hy, db)
-        self.apply_h_walls(hx, hy)
 
     def apply_h_walls(self, hx, hy):
         """Tangential H = 0 on the pmc planes (H_y on x faces, H_x on y faces): the inner face of the outermost cell
@@ -465,13 +445,6 @@ class BoundaryManager:
         for face in FACES:
             if getattr(self.config, face) == BCType.PMC:
                 (hy if face[0] == 'x' else hx)[_PLANE_FACE_ROWS[face]] = 0
-
-    def apply_e_post(self, hx, hy, ez, cb):
-        """CPML psi update from H_x / H_y + correction of E_z (cb = the engine's live E coefficient), then the
-        outer-face rows (apply_ez_walls)."""
-        if self._cpml:
-            self._cpml.apply_e(hx, hy, ez, cb)
-        self.apply_ez_walls(ez)
 
     def apply_ez_walls(self, ez):
         """Outer-face E_z rows: pec (E_z = 0), pmc and symmetric (E_z even: the neighbour's row copied), antisymmetric
@@ -486,23 +459,14 @@ class BoundaryManager:
         _set_outer_rows(ez, self.config, (BCType.ANTISYMMETRIC,), -1, self.xp)
 
     # ---- H_z polarisation (H_z at cell centres, E_x on hi-y faces, E_y on hi-x faces) ----------------------------
-    # Engine order per step: H_z kernel, apply_hz_post, E kernel, apply_exy_post; each post runs the fused CPML psi
-    # update + correction first, then the outer-face BCs (apply_hz_walls / apply_exy_walls), which the engine applies
-    # again after injecting its sources, so a source sample on a BC-pinned row or face has no effect (the FDTD engine
-    # calls the halves apart, as for E_z).
+    # Engine order per step: H_z kernel (+ CPML), apply_hz_walls, E kernel (+ CPML), apply_exy_walls; the engine
+    # applies the rows again after injecting its sources, so a source sample on a BC-pinned row or face has no effect.
     # Mirror convention (E-field parity, both polarisations): 'symmetric' = E mirror-even = PMC plane (H_z odd),
     # 'antisymmetric' = E mirror-odd = PEC plane (H_z even, tangential E = 0); the plane is the inner face of the
     # outermost (ghost) cell = the window edge, on any face, the same plane as for E_z.
     # Walls: H_z pec = tangential E = 0 on the inner face of the outermost cell (H_z mirrored into that cell); H_z pmc =
     # H_z = 0 at the outermost cell centre. E_z pec sits at the outermost centre and E_z pmc on the inner face, so pec
     # (pmc) walls of the two polarisations are half a cell apart.
-
-    def apply_hz_post(self, ex, ey, hz, db):
-        """CPML psi update from E_x / E_y + correction of H_z (db = the engine's live H coefficient), then the
-        outer-face rows (apply_hz_walls)."""
-        if self._cpml:
-            self._cpml.apply_hz(ex, ey, hz, db)
-        self.apply_hz_walls(hz)
 
     def apply_hz_walls(self, hz):
         """Outer-face H_z rows: pec / antisymmetric (H_z even), pmc (H_z = 0) and symmetric (H_z odd) faces."""
@@ -512,13 +476,6 @@ class BoundaryManager:
         _set_outer_rows(hz, self.config, _HZ_PEC_PLANE_TYPES, 1, self.xp)
         _set_outer_rows(hz, self.config, (BCType.PMC,), 0, self.xp)
         _set_outer_rows(hz, self.config, (BCType.SYMMETRIC,), -1, self.xp)
-
-    def apply_exy_post(self, hz, ex, ey, cb_x, cb_y):
-        """CPML psi update from H_z + correction of E_x / E_y (cb_x / cb_y = the engine's live face coefficients), then
-        the outer faces (apply_exy_walls)."""
-        if self._cpml:
-            self._cpml.apply_exy(hz, ex, ey, cb_x, cb_y)
-        self.apply_exy_walls(ex, ey)
 
     def apply_exy_walls(self, ex, ey):
         """Tangential E = 0 on the pec / antisymmetric faces (E_y on x faces, E_x on y faces)."""
@@ -623,65 +580,55 @@ def cpml_axis_profiles(config, n_cells, axis, pml_dx):
                            sigma_h=sigma_h, kappa_h=kappa_h, alpha_h=alpha_h)
 
 
-def _as_column(values):
-    """Contiguous (n, 1) view of a 1D row set, broadcasting over an x-side slab (npml, ny)."""
-    return array_module_of(values).ascontiguousarray(values).reshape(-1, 1)
-
-
-def _as_row(values):
-    """Contiguous (1, n) view of a 1D row set, broadcasting over a y-side slab (nx, npml)."""
-    return array_module_of(values).ascontiguousarray(values).reshape(1, -1)
-
-
 @dataclass(frozen=True, eq=False)
-class _CPMLRowSet:
-    """One CPML side's rows of one Yee kind (cell-centre 'e' or hi-face 'h'): broadcast-ready psi recursion b / a and
-    curl inverse spacing, the 2D slab index, the 2D source indices of its difference (upper - lower sample: 'e' rows
-    r - (r - 1), 'h' rows (r + 1) - r), the 1D rows, host kappa (curl fold) and the psi slab (run-backend arrays; all in
-    the CPML dtype)."""
-    b: object
-    a: object
-    inv_spacing: object
-    index: tuple
-    upper: tuple
-    lower: tuple
-    rows: slice
-    kappa: np.ndarray
+class CPMLAxisRows:
+    """CPML rows of one axis and Yee kind (cell-centre 'e' / hi-face 'h') as the Yee kernels read them (run-backend, CPML
+    dtype): int32 row map grid row -> psi row (-1 outside the layers; lo layer first), (3, n_rows) recursion b / a and
+    bulk inverse spacing per psi row, psi of every field set ((n_sets, n_rows, ny) on x, (n_sets, nx, n_rows) on y),
+    int32 n_rows; folds = host (rows, kappa) per layer for build_inv_*."""
+    row_map: object
+    coefficients: object
     psi: object
+    n_rows: np.int32
+    folds: tuple
+
+    def kernel_arguments(self) -> tuple:
+        return self.row_map, self.coefficients, self.psi, self.n_rows
 
 
-@dataclass(frozen=True, eq=False)
-class _CPMLSide:
-    """One active CPML side: axis 'x' / 'y', correction sign of this polarisation, cell-centre (e) and hi-face (h)
-    row sets."""
-    axis: str
-    sign: np.floating
-    e: _CPMLRowSet
-    h: _CPMLRowSet
+def _absent_cpml_axis(xp, dtype) -> tuple:
+    """Kernel arguments of an axis without CPML: n_rows 0 (nothing else is read) and dummies of the indexed dimensions
+    (numba twins: every indexed array keeps its dimensionality)."""
+    return (xp.full(1, -1, dtype=np.int32), xp.zeros((3, 1), dtype=dtype), xp.zeros((1, 1, 1), dtype=dtype),
+            np.int32(0))
 
 
-def _cpml_row_set(profile, kind, rows, inverse_spacing, dt, axis, psi_shape, xp, dtype):
-    """_CPMLRowSet of `kind` ('e' / 'h') on `rows` of one side in `dtype`; inverse_spacing = float64 Yee row of that
-    kind."""
-    sigma, kappa, alpha = (getattr(profile, f'{name}_{kind}')[rows] for name in ('sigma', 'kappa', 'alpha'))
-    a, b = _cpml_recursion(sigma, kappa, alpha, dt, xp, dtype)
-    shift = -1 if kind == 'e' else 1   # the other sample of the difference: e rows read r - 1, h rows r + 1
-    other = slice(rows.start + shift, rows.stop + shift)
-    upper, lower = (rows, other) if kind == 'e' else (other, rows)
-
-    def along(row_slice):
-        return (row_slice, slice(None)) if axis == 'x' else (slice(None), row_slice)
-    broadcast = _as_column if axis == 'x' else _as_row
-    return _CPMLRowSet(b=broadcast(b), a=broadcast(a),
-                       inv_spacing=broadcast(xp.asarray(inverse_spacing[rows], dtype=dtype)), index=along(rows),
-                       upper=along(upper), lower=along(lower), rows=rows, kappa=kappa.astype(dtype),
-                       psi=xp.zeros(psi_shape, dtype=dtype))
+def _cpml_axis_rows(profile, kind, axis, n_cells, n_across, sides, npml, inverse_spacing, dt, n_sets, xp, dtype):
+    """CPMLAxisRows of `kind` on the active `sides` ('lo' / 'hi', in that order) of one axis of n_cells (n_across cells
+    along the other axis); inverse_spacing = float64 bulk Yee row of that kind; None without a side."""
+    if not sides:
+        return None
+    row_map = np.full(n_cells, -1, dtype=np.int32)
+    recursion, folds = [], []
+    for side in sides:
+        rows = cpml_side_rows(side, n_cells, npml)[0 if kind == 'e' else 1]
+        sigma, kappa, alpha = (getattr(profile, f'{name}_{kind}')[rows] for name in ('sigma', 'kappa', 'alpha'))
+        a, b = _cpml_recursion(sigma, kappa, alpha, dt, np, dtype)
+        row_map[rows] = len(folds) * npml + np.arange(npml, dtype=np.int32)
+        recursion.append(np.stack([b, a, inverse_spacing[rows].astype(dtype)]))
+        folds.append((rows, kappa.astype(dtype)))
+    n_rows = len(sides) * npml
+    psi_shape = (n_sets, n_rows, n_across) if axis == 'x' else (n_sets, n_across, n_rows)
+    return CPMLAxisRows(row_map=xp.asarray(row_map),
+                        coefficients=xp.asarray(np.ascontiguousarray(np.concatenate(recursion, axis=1))),
+                        psi=xp.zeros(psi_shape, dtype=dtype), n_rows=np.int32(n_rows), folds=tuple(folds))
 
 
 class CPMLSided:
-    """Convolutional PML of one polarisation on the CPML sides: psi slabs and recursions per side; kappa folds into
-    the curl spacings through build_inv_*. `dx` = PML cell size of the sigma grading (both axes); xp = the run
-    backend's array module (None = the default backend); dtype = the field dtype (float32 default, float64)."""
+    """Convolutional PML of one polarisation on the CPML sides: per axis and Yee kind the CPMLAxisRows the Yee kernels
+    read (psi of every field set: 2 under a Bloch phase k != 0); kappa folds into the curl spacings through build_inv_*.
+    `dx` = PML cell size of the sigma grading (both axes); xp = the run backend's array module (None = the default
+    backend); dtype = the field dtype (float32 default, float64)."""
 
     def __init__(self, nx: int, ny: int, config: BoundaryConfig,
                  dx: float, dt: float,
@@ -702,66 +649,30 @@ class CPMLSided:
         profiles = {'x': cpml_axis_profiles(config, nx, 'x', dx), 'y': cpml_axis_profiles(config, ny, 'y', dx)}
         spacings = yee_inverse_spacings(np.full(nx, float(dx)) if dx_arr is None else dx_arr,
                                         np.full(ny, float(dx)) if dy_arr is None else dy_arr)
-        # psi signs: ez H_y += / H_x -= and E_z += dHy/dx - dHx/dy (x +, y -); hz the opposite (x -, y +).
-        plus, minus = (dtype.type(sign) for sign in _SIGNS)
-        x_sign, y_sign = (plus, minus) if polarization == 'ez' else (minus, plus)
-        # Rows: cpml_side_rows (the profiles' layout). psi slabs: x sides (npml, ny), y sides (nx, npml).
-        self._sides = []
-        self._launch_arguments = {}   # (row kind, ids of the field / coefficient arrays) -> per-side kernel arguments
-        for side_name, active in self.active.items():
-            if not active:
-                continue
-            axis = side_name[0]
-            e_rows, h_rows = cpml_side_rows(side_name[2:], nx if axis == 'x' else ny, npml)
-            psi_shape = (npml, ny) if axis == 'x' else (nx, npml)
-            self._sides.append(_CPMLSide(
-                axis=axis, sign=x_sign if axis == 'x' else y_sign,
-                e=_cpml_row_set(profiles[axis], 'e', e_rows, getattr(spacings, f'inv_d{axis}_e'), dt, axis, psi_shape,
-                                xp, dtype),
-                h=_cpml_row_set(profiles[axis], 'h', h_rows, getattr(spacings, f'inv_d{axis}_h'), dt, axis,
-                                psi_shape, xp, dtype)))
+        # psi of both field sets of a Bloch k != 0 engine (the recursion is linear and real: each set its own history;
+        # the Yee kernels step both sets in one launch, set index = the first psi axis)
+        self.n_sets = 2 if config.has_bloch_phase else 1
+        # (axis, kind) -> CPMLAxisRows (None: no layer on that axis); rows from cpml_side_rows (the profiles' layout).
+        # Correction signs (in the kernels): ez H_y += / H_x -= and E_z += cb psi_x - cb psi_y; hz the opposite.
+        self._rows = {}
+        for axis, n_cells, n_across in (('x', nx, ny), ('y', ny, nx)):
+            sides = [side for side in ('lo', 'hi') if self.active[f'{axis}_{side}']]
+            for kind in ('e', 'h'):
+                self._rows[axis, kind] = _cpml_axis_rows(
+                    profiles[axis], kind, axis, n_cells, n_across, sides, npml, getattr(spacings, f'inv_d{axis}_{kind}'),
+                    dt, self.n_sets, xp, dtype)
+        self._arguments = {}   # kind -> Yee kernel arguments (kernel_arguments)
 
-    def _update_apply(self, row_kind, x_arrays, y_arrays):
-        """Fused psi update + field correction on every side's `row_kind` rows; *_arrays = (source, coefficient, field)
-        of the x / y sides. The per-side views are built once per set of arrays (fields and Yee coefficients are only
-        rewritten in place; a replaced array changes the key) instead of 4 slicings per side and call."""
-        key = (row_kind,) + tuple(id(array) for array in x_arrays + y_arrays)
-        cached = self._launch_arguments.get(key)
-        if cached is None:
-            if len(self._launch_arguments) >= 4:   # 2 row kinds x 2 Bloch field sets; else stale (replaced arrays)
-                self._launch_arguments.clear()
-            arguments = []
-            for side in self._sides:
-                source, coefficient, field = x_arrays if side.axis == 'x' else y_arrays
-                row_set = side.e if row_kind == 'e' else side.h
-                arguments.append((row_set.b, row_set.a, source[row_set.upper], source[row_set.lower],
-                                  row_set.inv_spacing, side.sign, coefficient[row_set.index], row_set.psi,
-                                  field[row_set.index]))
-            cached = self._launch_arguments[key] = (x_arrays + y_arrays, arguments)   # the arrays keep the ids valid
-        for arguments in cached[1]:
-            _psi_update_apply(*arguments)
-
-    def apply_h(self, ez, hx, hy, db):
-        """psi of dEz/dx, dEz/dy (H-row coefficients), then H_y += db psi_hxy, H_x -= db psi_hyx on the CPML face rows
-        (db = the H Yee coefficient); one fused launch per side."""
-        self._update_apply('h', (ez, db, hy), (ez, db, hx))
-
-    def apply_e(self, hx, hy, ez, cb):
-        """psi of dHy/dx, dHx/dy (E-row coefficients), then E_z += cb (psi_ezy - psi_ezx) on the CPML cell-centre rows
-        (cb = the E Yee coefficient); one fused launch per side."""
-        self._update_apply('e', (hy, cb, ez), (hx, cb, ez))
-
-    # ---- H_z polarisation: mu dHz/dt = dEx/dy - dEy/dx, eps_x dEx/dt = dHz/dy, eps_y dEy/dt = -dHz/dx ----------
-
-    def apply_hz(self, ex, ey, hz, db):
-        """psi of dEy/dx (x sides) and dEx/dy (y sides) at the H_z cell-centre rows (E-row coefficients), then
-        H_z += db (psi_y - psi_x) (db = the H Yee coefficient); one fused launch per side."""
-        self._update_apply('e', (ey, db, hz), (ex, db, hz))
-
-    def apply_exy(self, hz, ex, ey, cb_x, cb_y):
-        """psi of dHz/dx (E_y, x sides) and dHz/dy (E_x, y sides) at the hi-face rows (H-row coefficients), then
-        E_y -= cb_y psi_ey, E_x += cb_x psi_ex (cb_* = the face Yee coefficients); one fused launch per side."""
-        self._update_apply('h', (hz, cb_y, ey), (hz, cb_x, ex))
+    def kernel_arguments(self, kind) -> tuple:
+        """(row map, coefficients, psi, n_rows) of the x then the y axis for the Yee kernel of row kind 'e' / 'h' (ez: H
+        'h', E 'e'; hz: H 'e', E 'h'); an axis without layers passes n_rows 0 dummies. Fixed arrays (step graphs)."""
+        arguments = self._arguments.get(kind)
+        if arguments is None:
+            arguments = self._arguments[kind] = tuple(
+                value for axis in ('x', 'y')
+                for value in (_absent_cpml_axis(self.xp, self.dtype) if self._rows[axis, kind] is None
+                              else self._rows[axis, kind].kernel_arguments()))
+        return arguments
 
     # ---- kappa coordinate stretch: the PML curl uses 1/(kappa d) instead of 1/d, folded into the full-length 1D
     # inverse spacings the Yee kernels index (kappa = 1 in the bulk); cell-centre rows take kappa_e, hi-face rows
@@ -771,10 +682,9 @@ class CPMLSided:
         """Run-backend copy in the CPML dtype of the 1D bulk inverse spacing of `axis` with kappa of `row_kind` rows
         divided in."""
         inv = np.array(bulk_inverse_spacing, dtype=self.dtype, copy=True)
-        for side in self._sides:
-            if side.axis == axis:
-                row_set = side.e if row_kind == 'e' else side.h
-                inv[row_set.rows] /= row_set.kappa
+        axis_rows = self._rows[axis, row_kind]
+        for rows, kappa in (() if axis_rows is None else axis_rows.folds):
+            inv[rows] /= kappa
         return self.xp.asarray(inv)
 
     def build_inv_dx_e(self, bulk_inv_dx: np.ndarray):

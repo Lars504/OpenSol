@@ -5,6 +5,7 @@ Also the teaching fields (Formulation: equations, symbols, diagrams) of every fr
 from dataclasses import dataclass, replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
+from ...model.definition_helpers import reused_sweep
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY
 from ...solvers.solve_steps import direct_solve_steps
 from .definition_common import FREQUENCY_DOMAIN_STUDY
@@ -331,8 +332,7 @@ def factorised_when(context, n_wavelengths, reduced=False) -> str:
         return 'again whenever the coupled materials change'
     if study.type == OPTIMIZATION_STUDY:
         return 'at every design iteration'
-    sweep = getattr(study, 'sweep', None)
-    if sweep is not None and getattr(sweep, 'reuse_build', False):
+    if reused_sweep(context.spec) is not None:
         return 'at every sweep value'
     return 'once'
 

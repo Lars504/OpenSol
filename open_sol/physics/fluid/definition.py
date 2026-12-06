@@ -756,8 +756,9 @@ _FEATURES = (
                             'normal velocity, zero shear stress) that also becomes a model mirror plane '
                             '(core.mirror): fields unfold across it (the velocity along the plane and the pressure '
                             'even, the velocity normal to it and the vorticity odd; Unfold mirror planes, '
-                            'Results.field(unfold=True)), field derived integrals reaching it count twice (the '
-                            'unfolded structure, e.g. the flow rate of a half channel), max / min include the image. '
+                            'Results.field(unfold=True)), field derived values reaching it add the signed image (the '
+                            'unfolded structure: even fields integrate x 2, e.g. the flow rate of a half channel, odd '
+                            'ones to 0; max / min include the image). '
                             "A parabolic velocity inlet reaching the plane takes the unfolded run's shape (the half "
                             'parabola, as beside a slip_wall). Solid objects may touch the plane (their mirror links '
                             'are halfway bounce-back, also with conformal_boundaries). Warnings: a body force '

@@ -876,8 +876,9 @@ def _driven_memory_estimate(settings_values, mesh, context):
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factor)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
+        # fem3d factorises with symmetric_known=symmetric: its refreshes take the fused route
         kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
-                         role='linear')
+                         role='linear', symmetric_known=symmetric)
         if columns > 1 and not mixed:   # cudss_factor "Batched solves": the block on the device
             transient_items.append((CUDSS_SOLVE_PHASE, solver_item('linear', f'cuDSS batched solve buffers ({columns} '
                                                                              'columns: upload, equilibrated, solution, '

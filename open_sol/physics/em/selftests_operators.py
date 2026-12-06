@@ -612,22 +612,33 @@ def drude_velocity_form_errors(make_steppers, hold_steps=None):
 
 
 def _drude_2d_steppers(xp):
-    """{kernel: (shape, step)} of the E_z (store / summed total) and H_z (plain / fused power) Drude J kernels."""
+    """{kernel: (shape, step)} of the E_z (store / summed total, plain / loss) and H_z (plain / power) Drude J kernels."""
     from .solvers import fdtd_ez_2d_kernels as ez_kernels
     from .solvers import fdtd_hz_2d_kernels as hz_kernels
     shape = (4, 4)
     total, power = xp.zeros(shape, dtype=np.float32), xp.zeros(shape, dtype=np.float32)
+    heat = xp.zeros(shape, dtype=np.float32)
     weight = xp.ones(shape, dtype=np.float32)
 
     def ez_total(damping, drive, e, j):
         total.fill(0)
         ez_kernels.drude_j_update_total(damping, drive, e, j, total)
+
+    def loss_factor(damping):   # ez Drude energy factor -d dt (pole dissipation comment of fdtd_ez_2d_kernels)
+        return np.float32(-float(damping) * _VELOCITY_DT)
+
+    def ez_total_loss(damping, drive, e, j):
+        total.fill(0)
+        ez_kernels.drude_j_update_total_loss(damping, drive, loss_factor(damping), e, j, total, heat)
     return {'ez_store': (shape, lambda damping, drive, e, j: ez_kernels.drude_j_update_store(damping, drive, e, j,
                                                                                              total)),
             'ez_total': (shape, ez_total),
+            'ez_store_loss': (shape, lambda damping, drive, e, j: ez_kernels.drude_j_update_store_loss(
+                damping, drive, loss_factor(damping), e, j, total, heat)),
+            'ez_total_loss': (shape, ez_total_loss),
             'hz': (shape, lambda damping, drive, e, j: hz_kernels.drude_j_update(damping, drive, weight, e, j)),
-            'hz_power': (shape, lambda damping, drive, e, j: hz_kernels.drude_j_update_power(damping, drive, weight,
-                                                                                             e, j, power))}
+            'hz_power': (shape, lambda damping, drive, e, j: hz_kernels.drude_j_update_power(
+                damping, drive, weight, np.float32(-float(damping)), e, j, power))}
 
 
 def _check_drude_velocity_form(results_by_name):
@@ -732,7 +743,8 @@ OPERATOR_SELFTEST_CASES = (
         name='em_drude_velocity_form',
         label='EM Drude velocity form',
         description='Check of the 2D Drude J kernels (no model run; cpu twins, and the CUDA kernels when a GPU is '
-                    'usable): E_z store / summed-total and H_z plain / fused-power updates in float32 at constant E = 1 '
+                    'usable): E_z store / summed-total (plain and with the fused dissipation loss) and H_z plain / '
+                    'fused-power updates in float32 at constant E = 1 '
                     'V/m, omega_p 1.37e16 rad/s, dt 1e-17 s. (hold) gamma 2e11 1/s (gamma dt 2e-6), started at the DC '
                     f'current sigma_dc E = eps0 omega_p^2 / gamma E, {_VELOCITY_2D_HOLD_STEPS} steps: J must stay '
                     'there. (transient) gamma '

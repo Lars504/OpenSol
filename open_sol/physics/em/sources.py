@@ -10,8 +10,9 @@ from ...core.kernels import real_raw_twin, twin
 from ...core.constants import DTYPE, C0, EPS0, FACES, MU0
 from ...core.sources import (
     GaussianPulse, ContinuousWave, RickerWavelet,
-    PointSource, LineSource, _add_scaled_profile,
+    PointSource, LineSource, _add_scaled_profile, _add_scaled_profile_table, source_value_row,
 )
+from ...core.step_tables import half_step_times
 from .dispersion import complex_permittivity
 from .yee_grid import grid_cell_widths, sheet_launch_factor
 
@@ -185,6 +186,38 @@ void tfsf_aux_e_graded(real_t* ez, const real_t* hy, int n, const real_t* __rest
 }
 """, "tfsf_aux_e_graded", _tfsf_aux_e_graded_host)
 
+
+def _tfsf_aux_e_graded_table_host(ez, hy, n, ce, source_index, values, step_index, mur_lo, mur_hi):
+    _tfsf_aux_e_graded_host(ez, hy, n, ce, source_index, values[int(step_index[0])], mur_lo, mur_hi)
+
+
+# tfsf_aux_e_graded with the source value from a core.step_tables.StepTable row (field dtype) at its device step index:
+# fixed arguments, so the 2D engines replay it in their E step graph.
+_tfsf_aux_e_graded_table = real_raw_twin('em2d.tfsf_aux_e_graded_table', r"""
+extern "C" __global__
+void tfsf_aux_e_graded_table(real_t* ez, const real_t* hy, int n, const real_t* __restrict__ ce,
+                             int source_index, const real_t* __restrict__ values,
+                             const int* __restrict__ step_index, real_t mur_lo, real_t mur_hi)
+{
+    __shared__ real_t edge_old[4];
+    if (threadIdx.x == 0) {
+        edge_old[0] = ez[0];
+        edge_old[1] = ez[1];
+        edge_old[2] = ez[n - 2];
+        edge_old[3] = ez[n - 1];
+    }
+    __syncthreads();
+    for (int k = 1 + threadIdx.x; k < n - 1; k += blockDim.x)
+        ez[k] += ce[k] * (hy[k] - hy[k - 1]);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        ez[source_index] += values[step_index[0]];
+        ez[0] = edge_old[1] + mur_lo * (ez[1] - edge_old[0]);
+        ez[n - 1] = edge_old[2] + mur_hi * (ez[n - 2] - edge_old[3]);
+    }
+}
+""", "tfsf_aux_e_graded_table", _tfsf_aux_e_graded_table_host)
+
 _THREADS = 256
 
 
@@ -297,6 +330,19 @@ class _PlaneWaveBox:
         self._grid_shape = field.shape
         self._ny = np.int32(ny)
 
+    def _value_row(self, table):
+        """StepTable row (field dtype) of the aux-line source value at the E-side step centre times, as inject_e /
+        inject_electric compute it."""
+        def values(start_times, steps):
+            times = half_step_times(start_times, table.dt)
+            return (self._source_scale * np.asarray(self.temporal(times), dtype=np.float64)).astype(self.dtype)
+        return table.row(('tfsf_value', id(self)), values, self.dtype)
+
+    def _aux_e_table_arguments(self, aux_e, aux_h, table):
+        """tfsf_aux_e_graded_table arguments of the aux E update reading the value row at the table's step index."""
+        return (aux_e, aux_h, self._aux_size, self._aux_coef_e, self._aux_source_index, self._value_row(table),
+                table.step_index, self._mur_lo, self._mur_hi)
+
 
 class TFSFSource(_PlaneWaveBox):
     """Plane wave along +x in vacuum: total-field Ez cells [x0, x1) x [y0, y1), incident Ez peak = amplitude [V/m];
@@ -333,6 +379,24 @@ class TFSFSource(_PlaneWaveBox):
         _tfsf_aux_e_graded((1,), (_THREADS,),
                            (self.aux_ez, self.aux_hy, self._aux_size, self._aux_coef_e,
                             self._aux_source_index, source_value, self._mur_lo, self._mur_hi))
+
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) zero-argument launches of inject_h / inject_e with fixed arguments
+        (the source value from a StepTable row) on the engine's real field set."""
+        fields = engine.fields
+        hx, hy, ez = fields.hx, fields.hy, fields.ez
+        if ez.shape != self._grid_shape:
+            self._bind_grid(ez)
+        correct_arguments = (ez, self.aux_hy, *self._args, self._ny, *self._coef_e_sides)
+        aux_arguments = self._aux_e_table_arguments(self.aux_ez, self.aux_hy, table)
+
+        def magnetic():
+            self.inject_h(hx, hy)
+
+        def electric():
+            _tfsf_correct_e(self._blocks_x_sides, (_THREADS,), correct_arguments)
+            _tfsf_aux_e_graded_table((1,), (_THREADS,), aux_arguments)
+        return [magnetic], [electric], []
 
 
 class TFSFSourceHz(_PlaneWaveBox):
@@ -376,6 +440,23 @@ class TFSFSourceHz(_PlaneWaveBox):
         _tfsf_aux_e_graded((1,), (_THREADS,),
                            (self.aux_ey, self.aux_hz[1:], self._aux_size, self._aux_coef_e,
                             self._aux_source_index, source_value, self._mur_lo, self._mur_hi))
+
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) zero-argument launches of inject_magnetic / inject_electric with
+        fixed arguments (the source value from a StepTable row) on the engine's real field set."""
+        fields = engine.fields
+        if fields.hz.shape != self._grid_shape:
+            self._bind_grid(fields.hz)
+        correct_arguments = (fields.ex, fields.ey, self.aux_hz, *self._args, self._ny, *self._coef_e_sides)
+        aux_arguments = self._aux_e_table_arguments(self.aux_ey, self.aux_hz[1:], table)
+
+        def magnetic():
+            self.inject_magnetic(fields, 0.0)   # time-independent: the aux line carries the wave
+
+        def electric():
+            _tfsf_hz_correct_e(self._blocks_all_sides, (_THREADS,), correct_arguments)
+            _tfsf_aux_e_graded_table((1,), (_THREADS,), aux_arguments)
+        return [magnetic], [electric], []
 
 
 # ---- Current-calibrated soft sources -------------------------------------------
@@ -445,6 +526,10 @@ class MagneticLineCurrentSource(PointSource):
     def inject_magnetic(self, fields, t: float):
         self.inject(fields.hz, t)
 
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) fixed launches: inject_magnetic from a StepTable row."""
+        return [self.table_launch(table, engine.fields.hz, False)], [], []
+
 
 class ElectricDipoleSource(PointSource):
     """In-plane electric dipole of an H_z engine in cell (ix, iy): `faces` = (('ex' | 'ey', i, j, J [A/m^2]), ...);
@@ -467,6 +552,17 @@ class ElectricDipoleSource(PointSource):
         for (component, i, j, _), weight in zip(self.faces, self._face_weight_views):
             _add_scaled_profile(weight, scale, getattr(fields, component)[i:i + 1, j])
 
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) fixed launches: inject_electric from a StepTable row."""
+        values, step_index = source_value_row(table, self, True), table.step_index
+        faces = [(weight, getattr(engine.fields, component)[i:i + 1, j])
+                 for (component, i, j, _), weight in zip(self.faces, self._face_weight_views)]
+
+        def electric():
+            for weight, face in faces:
+                _add_scaled_profile_table(weight, values, step_index, face)
+        return [], [electric], []
+
 
 class TangentialSheetCurrentSource(LineSource):
     """In-plane sheet current of an H_z engine on the hi faces of its line cells: E_x faces for axis 'x' (horizontal
@@ -481,6 +577,10 @@ class TangentialSheetCurrentSource(LineSource):
     def inject_electric(self, fields, t: float):
         self.inject(getattr(fields, self.component), t)
 
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) fixed launches: inject_electric from a StepTable row."""
+        return [], [self.table_launch(table, getattr(engine.fields, self.component), True)], []
+
 
 # Bloch-phased line injection: target += scale * phase_factor * profile (phase_factor = cos(k.r) or -sin(k.r)).
 def _add_phased_profile_host(profile, phase_factor, scale, target):
@@ -492,6 +592,18 @@ _add_phased_profile = twin('em2d.add_phased_profile', cp.ElementwiseKernel(
     'T target',
     'target += (T)(scale * phase_factor * profile)',
     'em_add_phased_profile'), _add_phased_profile_host)
+
+
+# The same with the scale from a core.step_tables.StepTable row at its device step index (fixed arguments).
+def _add_phased_profile_table_host(profile, phase_factor, values, step_index, target):
+    target += values[step_index[0]] * phase_factor * profile
+
+
+_add_phased_profile_table = twin('em2d.add_phased_profile_table', cp.ElementwiseKernel(
+    'float32 profile, float32 phase_factor, raw float32 values, raw int32 step_index',
+    'T target',
+    'target += (T)(values[step_index[0]] * phase_factor * profile)',
+    'em_add_phased_profile_table'), _add_phased_profile_table_host)
 
 
 def bloch_line_phase(grid, boundary_config, axis, position, span):
@@ -513,6 +625,7 @@ class _BlochPhasedLine:
     spans a bloch axis), so the real field set gets cos(k.r) and the imaginary set -sin(k.r) times the profile."""
 
     component = 'ez'
+    step_launch_version = 0   # bumped by set_bloch_phase (new phase arrays: the engines rebuild the step launches)
 
     def set_bloch_phase(self, phase):
         """float32 cos(phase) / -sin(phase) per line cell on the profile's backend (phase [rad] from
@@ -523,16 +636,39 @@ class _BlochPhasedLine:
         xp = array_module_of(self.profile)
         self._phase_cos = xp.asarray(np.cos(phase), dtype=DTYPE)
         self._phase_minus_sin = xp.asarray(-np.sin(phase), dtype=DTYPE)
+        self.step_launch_version += 1
 
     def inject(self, target, t: float):
         value = DTYPE(self.amplitude * self.temporal(t))
+        if value == 0:   # exact no-op (a pulse past its envelope)
+            return
         _add_phased_profile(self.profile, self._phase_cos, value, self.target_line(target))
 
     def inject_electric_imaginary(self, imaginary_fields, t: float):
         """Imaginary-set injection at the electric source time t (the engine calls it after the real one)."""
         value = DTYPE(self.amplitude * self.temporal(t))
+        if value == 0:
+            return
         _add_phased_profile(self.profile, self._phase_minus_sin, value,
                             self.target_line(getattr(imaginary_fields, self.component)))
+
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) fixed launches from a StepTable row: the cos(k.r) line on the real
+        set, the -sin(k.r) line on the imaginary set (when the engine has one)."""
+        values, step_index = source_value_row(table, self, True), table.step_index
+        profile, phase_cos, phase_minus_sin = self.profile, self._phase_cos, self._phase_minus_sin
+        real_line = self.target_line(getattr(engine.fields, self.component))
+
+        def electric():
+            _add_phased_profile_table(profile, phase_cos, values, step_index, real_line)
+        imaginary_fields = getattr(engine.fields, 'imag', None)
+        if imaginary_fields is None:
+            return [], [electric], []
+        imaginary_line = self.target_line(getattr(imaginary_fields, self.component))
+
+        def electric_imaginary():
+            _add_phased_profile_table(profile, phase_minus_sin, values, step_index, imaginary_line)
+        return [], [electric], [electric_imaginary]
 
 
 class BlochLineSource(_BlochPhasedLine, LineSource):

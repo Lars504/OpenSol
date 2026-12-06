@@ -206,6 +206,7 @@ class Session:
         self.phase_memory = {}              # physics -> run phase -> its measured record (study.measured_phase)
         self.build_memory = None            # builder memory record: MemoryLedger.as_record() + 'estimate' (or None)
         self.time_estimate = None           # core.time_estimate.TimeEstimate of one study run (None: no profile)
+        self.reruns = 0                     # reset_run_records calls: a rerun's solver counters start at the last run's
         self.closed = False
         self._parent = None                 # a mesh view: the Session it acts for (None: this is the Session)
         self._mesh_views = {}               # mesh name -> mesh view (other meshes than the first)
@@ -264,9 +265,11 @@ class Session:
 
     def reset_run_records(self):
         """Before a rerun of this kept build: drop the snapshots, set the runner clock to 0 and call every physics'
-        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first)."""
+        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first). Solver work counters stay cumulative:
+        the rerun's time_check subtracts its start counters (reruns > 0)."""
         self._require_open()
         root = self._parent or self
+        root.reruns += 1
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
         root.runner.t, root.runner.tick = 0.0, 0
@@ -621,9 +624,10 @@ class Session:
         point object `point`); 3D models: over the window volume; a model with an axisymmetric solver: over ring
         volumes ring_angle r_c dx dy (2 pi, pi at an azimuthal order m != 0: the angle of the physics whose fields it
         reads, ValueError for orders that weigh differently, _ring_angle); polar / spherical: over the core.metric
-        sector areas / shell volumes. An integral is doubled per mirror face the selection reaches (the unfolded total
-        of a mirror-even integrand); max / min (and the mode_volume maximum) include the mirror images there (field
-        parities). An 'interface' selection reduces one-sided outline samples instead (no images). Several meshes
+        sector areas / shell volumes. Every operation but 'at' covers the unfolded selection: the drawn part plus its
+        signed images over the mirror faces it reaches (field parities, coordinates reflected), so an odd integrand
+        integrates to 0 (FieldAccess._mirror_images). An 'interface' selection reduces one-sided outline samples
+        instead (with their images, normal / tangent reflected). Several meshes
         (D3): on the mesh of the first physics (model order) whose fields the expression names, the other fields
         interpolated onto it; a triangle mesh reduces degree-4 quadrature samples, a tetrahedron mesh renderer samples
         at quadrature points (FieldAccess.evaluate of the mesh's kind)."""

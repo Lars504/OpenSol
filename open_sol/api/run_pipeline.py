@@ -607,6 +607,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'build': _build_record(build_summary),
         'build_seconds_total': study.get('build_seconds_total'),
         'study_seconds': study.get('study_seconds'),
+        'results_seconds': study.get('results_seconds'),
         'solvers': dict(study.get('solvers', {})),
         'run_memory': study.get('run_memory'),
         'external_memory': study.get('external_memory'),
