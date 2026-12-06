@@ -61,13 +61,16 @@ def units(per_depth) -> dict:
 # ---- fits ----
 def pinned_duffing_fit(linear_point, points):
     """(k, alpha) from (amplitude, force) samples: k = F / a of the linear-load point, alpha of the least-squares fit
-    F / a - k = alpha a^2 + c a^4 over the other points."""
+    F / a - k = alpha a^2 + c a^4 over the other points. The columns are scaled by the largest |a| (unscaled, a ~ 1e-8 m
+    puts a^4 ~ 1e-16 x a^2 below lstsq's rank cutoff: c is dropped and leaks into alpha)."""
     stiffness = linear_point[1] / linear_point[0]
     a = np.array([point[0] for point in points])
     forces = np.array([point[1] for point in points])
-    design = np.stack([a ** 2, a ** 4], axis=1)
+    scale = float(np.max(np.abs(a)))
+    s = a / scale
+    design = np.stack([s ** 2, s ** 4], axis=1)
     coefficients = np.linalg.lstsq(design, forces / a - stiffness, rcond=None)[0]
-    return float(stiffness), float(coefficients[0])
+    return float(stiffness), float(coefficients[0]) / scale ** 2
 
 
 def modal_force_fit(amplitudes, forces, stiffness) -> tuple:

@@ -92,7 +92,8 @@ def _fit_errors(errors, tolerances, details):
     errors['modal_force_fit alpha'] = abs(fitted_alpha / alpha - 1.0)
     errors['modal_force_fit residual'] = residual
     symmetric = stiffness * q + alpha * q ** 3 + c4 * q ** 5
-    linear = (1e-12, stiffness * 1e-12 + alpha * 1e-36)
+    linear = (1e-14, stiffness * 1e-14 + alpha * 1e-42)     # nonlinear share 1e-13: the pinned k's bias enters alpha
+                                                            # as share x k / (alpha a^2) (1e-12 gave 4e-8)
     pinned_k, pinned_alpha = pinned_duffing_fit(linear, list(zip(q[:6], symmetric[:6])))
     errors['pinned_duffing_fit k'] = abs(pinned_k / stiffness - 1.0)
     errors['pinned_duffing_fit alpha'] = abs(pinned_alpha / alpha - 1.0)
