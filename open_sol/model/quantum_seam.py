@@ -8,6 +8,23 @@ Detuning Delta = omega_laser - omega_cavity (negative = red = cooling). Only rea
 works in a(t) ~ exp(-i omega t), open_sol phasors in exp(+j omega t); a complex coupling would be conjugated here.
 Every seam function returns plain float64 numbers / numpy arrays and raises ValueError (never a NaN) for an unstable
 linearisation (naming the detuning and the largest growth rate) or a source above threshold."""
+# Unit table of the cavity optomechanics calls (cooling / readout_spectra / feedback): each conversion happens once,
+# in the line named.
+#   quantity                      record (in)        open_sol.quantum call             seam result (out)
+#   optical omega                 rad/s              optomechanics(f = omega / 2 pi Hz) -
+#   kappa, port rates             rad/s              DecayChannel(linewidth = / 2 pi)  -
+#   detuning Delta                rad/s              Drive(detuning = / 2 pi Hz)       detuning_effective rad/s
+#   mechanical Omega, g0          rad/s              MechanicalMode(Hz = / 2 pi)       -
+#   g, damping, spring, rates     -                  mode_results Hz (x 2 pi here)     rad/s
+#   feedback damping, filter      rad/s              cold_damping (rad/s, unchanged)   rad/s
+#   analysis frequency f          Hz                 spectra (Hz, unchanged)           -
+#   output noise                  -                  SNU (vacuum 1)                    SNU
+#   displacement spectra          -                  m^2/Hz one-sided                  m^2/Hz one-sided
+#   angles (readout, squeezing)   rad                rad (frame shifted here)          rad
+# Frames: the drive's input covariance is given in the frame of the INPUT carrier (angle 0 = its amplitude
+# quadrature) and turned into the intracavity frame by its carrier phase arg(i Delta_eff - kappa / 2); a readout angle
+# is measured from the amplitude quadrature of the OUTPUT carrier of its port (carrier_phases; a port with no carrier
+# keeps the intracavity frame).
 import math
 from dataclasses import dataclass
 
@@ -17,8 +34,17 @@ from .. import quantum
 from ..core.constants import HBAR, K_B
 
 BATH_MODELS = ('brownian', 'rotating_wave')   # MechanicalModeData.bath_model
-READOUT_KINDS = ('homodyne', 'heterodyne')    # ReadoutData.kind
+READOUT_KINDS = ('homodyne',)                  # ReadoutData.kind (heterodyne: not modelled)
+DETUNING_REFERENCES = ('effective', 'bare')    # DriveData.detuning_reference
+INPUT_STATES = ('coherent', 'squeezed', 'thermal')   # drive_input_covariance
+EXTERNAL_PORT = 'external'                     # OpticalModeData.port default (= definition_quantum.DRIVE_EXTERNAL_PORT)
+INTERNAL_CHANNEL = '(internal loss)'           # the undetected rest kappa - sum(ports): absorption and radiation
+FEEDBACK_SCAN_POINTS = 41                      # default feedback damping scan (log-spaced)
 _NOT_WIRED = 'quantum package call not wired yet (model.quantum_seam.{} is filled by work package {})'
+_TWO_PI = 2.0 * math.pi
+_OPTICAL = 'optical'                           # = quantum.optomechanics.OPTICAL_MODE
+_BATHS = {'brownian': 'brownian', 'rotating_wave': 'lindblad'}   # MechanicalModeData -> quantum.MechanicalMode bath
+_ROUNDOFF = 1e-12                              # relative slack of a rate sum (ports within kappa)
 
 
 def _require(condition, message):
@@ -33,8 +59,10 @@ def _finite(value) -> bool:
 @dataclass(frozen=True, eq=False)
 class OpticalModeData:
     """One solved optical resonance (or em_modes ring mode) as the quantum stage uses it, every override applied.
-    kappa_absorption / kappa_radiation are NaN without a loss budget; kappa_ports ((port name, rad/s), ...);
-    sources (('kappa', 'solve' | 'override'), ('kappa_external', 'port' | 'override'), ...)."""
+    kappa_absorption / kappa_radiation are NaN without a loss budget; kappa_ports ((port name, rad/s), ...) the other
+    open ports (an entry named `port` is the drive port and must equal kappa_external); sources (('kappa', 'solve' |
+    'override'), ('kappa_external', 'port' | 'override'), ...). The quantum channels are channel_rates(): the drive
+    port, the other ports and INTERNAL_CHANNEL = the undetected rest of kappa."""
     physics: str
     mode: int                    # 1-based resonance / mode number
     omega: float                 # rad/s, Re omega of the resonance (em_modes ring: 2 pi C0 / wavelength)
@@ -44,6 +72,7 @@ class OpticalModeData:
     kappa_radiation: float = math.nan    # rad/s
     kappa_ports: tuple = ()
     sources: tuple = ()
+    port: str = EXTERNAL_PORT    # name of the drive port
 
     def __post_init__(self):
         label = f"optical mode {self.mode} of '{self.physics}'"
@@ -51,6 +80,37 @@ class OpticalModeData:
         _require(_finite(self.kappa) and self.kappa > 0.0, f'{label}: kappa {self.kappa!r} rad/s must be finite > 0')
         _require(_finite(self.kappa_external) and 0.0 < self.kappa_external <= self.kappa * (1.0 + 1e-12),
                  f'{label}: kappa_external {self.kappa_external!r} rad/s must lie in (0, kappa = {self.kappa!r}]')
+        _require(isinstance(self.port, str) and self.port and self.port != INTERNAL_CHANNEL,
+                 f'{label}: drive port name {self.port!r} must be a non-empty name other than {INTERNAL_CHANNEL!r}')
+        self.channel_rates()   # raises for inconsistent ports
+
+    def channel_rates(self) -> tuple:
+        """((name, rate [rad/s], kind), ...): the drive port (kappa_external, 'port'), every other port of kappa_ports
+        ('port'), then INTERNAL_CHANNEL = kappa - their sum ('absorption': absorption and radiation, undetected; left
+        out when it is 0 within round-off). ValueError for a non-finite / negative port rate, a repeated name, a
+        drive-port entry that is not kappa_external or ports summing above kappa."""
+        label = f"optical mode {self.mode} of '{self.physics}'"
+        names = [str(name) for name, _rate in self.kappa_ports]
+        _require(len(set(names)) == len(names), f'{label}: port names repeat: {names}')
+        channels = [(self.port, float(self.kappa_external), 'port')]
+        for name, rate in self.kappa_ports:
+            rate = float(rate)
+            _require(_finite(rate) and rate >= 0.0, f"{label}: port '{name}' rate {rate!r} rad/s must be finite >= 0")
+            if name == self.port:
+                _require(abs(rate - self.kappa_external) <= _ROUNDOFF * self.kappa,
+                         f"{label}: the drive port '{name}' is listed at {rate!r} rad/s, kappa_external is "
+                         f'{self.kappa_external!r} rad/s')
+                continue
+            _require(name != INTERNAL_CHANNEL, f'{label}: a port may not be named {INTERNAL_CHANNEL!r}')
+            channels.append((str(name), rate, 'port'))
+        internal = self.kappa - sum(rate for _name, rate, _kind in channels)
+        _require(internal >= -_ROUNDOFF * self.kappa,
+                 f'{label}: the port rates sum to {self.kappa - internal!r} rad/s, above kappa = {self.kappa!r} rad/s '
+                 f"({', '.join(f'{name} {rate:.6g}' for name, rate, _kind in channels)}): lower the external linewidth "
+                 'or raise the linewidth override')
+        if internal > _ROUNDOFF * self.kappa:
+            channels.append((INTERNAL_CHANNEL, internal, 'absorption'))
+        return tuple(channels)
 
 
 @dataclass(frozen=True, eq=False)
@@ -85,14 +145,18 @@ class MechanicalModeData:
 @dataclass(frozen=True, eq=False)
 class DriveData:
     """The laser driving one optical mode through its port: power at the port, the detunings scanned (main detuning
-    first) and the symmetrised 2 x 2 covariance of the light entering the port (vacuum I / 2; coherent + excess
-    classical noise / squeezing applied, shot-noise units / 2)."""
+    first) from the 'effective' (radiation-pressure shifted) or 'bare' resonance, and the symmetrised 2 x 2 covariance
+    of the light entering the port in the frame of its own carrier (angle 0 = amplitude quadrature; vacuum I / 2;
+    drive_input_covariance)."""
     power: float                 # W at the input port (2D models: real power, no per-length)
     detunings: np.ndarray        # (n_det,) float64 rad/s, Delta = omega_L - omega_c, main detuning first
     input_covariance: np.ndarray   # (2, 2) float64, symmetric
+    detuning_reference: str = 'effective'
 
     def __post_init__(self):
         _require(_finite(self.power) and self.power > 0.0, f'drive power {self.power!r} W must be finite > 0')
+        _require(self.detuning_reference in DETUNING_REFERENCES,
+                 f"drive detuning_reference {self.detuning_reference!r}; valid: {', '.join(DETUNING_REFERENCES)}")
         detunings = np.asarray(self.detunings)
         _require(detunings.ndim == 1 and detunings.size >= 1 and np.all(np.isfinite(detunings)),
                  f'drive detunings must be a non-empty 1D finite array (rad/s), got shape {detunings.shape}')
@@ -104,16 +168,19 @@ class DriveData:
 
 @dataclass(frozen=True, eq=False)
 class ReadoutData:
-    """Detection of the light leaving the drive port: homodyne at quadrature angle theta (0 = amplitude, pi / 2 = phase)
-    or heterodyne, overall efficiency eta; reference_mode = the coupled mechanical mode (1-based position in the
-    MechanicalModeData list) the displacement spectra refer to."""
+    """Homodyne detection of the light leaving port `port` ('' = the drive port) at quadrature angle theta from the
+    amplitude quadrature of that port's output carrier (0 = amplitude, pi / 2 = phase; a port without carrier: the
+    intracavity frame), overall efficiency eta; reference_mode = the coupled mechanical mode (1-based position in the
+    MechanicalModeData list) the displacement spectra refer to. Heterodyne is not modelled (refused)."""
     kind: str
     angle: float                 # rad
     efficiency: float            # (0, 1]
     reference_mode: int = 1
+    port: str = ''
 
     def __post_init__(self):
         _require(self.kind in READOUT_KINDS, f"readout kind {self.kind!r}; valid: {', '.join(READOUT_KINDS)}")
+        _require(isinstance(self.port, str), f'readout port {self.port!r} must be a name (empty = the drive port)')
         _require(_finite(self.angle), f'readout angle {self.angle!r} rad must be finite')
         _require(_finite(self.efficiency) and 0.0 < self.efficiency <= 1.0,
                  f'readout efficiency {self.efficiency!r} must lie in (0, 1]')
@@ -123,34 +190,327 @@ class ReadoutData:
 
 # ---- seam functions (bodies: WP4 cooling / readout_spectra / feedback / thermal_occupation / fdt_quantum_weight,
 # WP5b parametric_squeezing / kerr_squeezing / squeezing_transfer, WP6 levitated) ----
+def drive_input_covariance(state, squeezing_db=0.0, antisqueezing_db=0.0, angle=0.0, excess_noise=0.0):
+    """2 x 2 symmetrised covariance (vacuum I / 2) of the light entering the drive port, in the frame of its carrier
+    (DriveData.input_covariance): state 'coherent' (I / 2), 'squeezed' (squeezing_db >= 0 below shot noise in the
+    quadrature at `angle` [rad] from the input amplitude quadrature, antisqueezing_db above it in the orthogonal one; 0
+    = squeezing_db, a pure state) or 'thermal' ((1 + excess_noise) I / 2: excess_noise shot-noise units added to both
+    quadratures). ValueError for an unknown state or unphysical numbers."""
+    _require(state in INPUT_STATES, f"drive input state {state!r}; valid: {', '.join(INPUT_STATES)}")
+    if state == 'coherent':
+        return quantum.vacuum_input()
+    if state == 'squeezed':
+        _require(_finite(angle), f'squeezing angle {angle!r} rad must be finite')
+        return quantum.squeezed_input(squeezing_db, float(angle), float(antisqueezing_db) or None)
+    _require(_finite(excess_noise) and excess_noise >= 0.0,
+             f'excess_noise {excess_noise!r} shot-noise units must be finite >= 0')
+    return quantum.thermal_input(0.5 * float(excess_noise))
+
+
+def _mode_name(mode) -> str:
+    """Name of a MechanicalModeData in the quantum system: '<physics>:<mode>' (never 'optical')."""
+    return f'{mode.physics}:{mode.mode}'
+
+
+def _mechanical_modes(mechanical) -> tuple:
+    """quantum.MechanicalMode per MechanicalModeData: Omega, g0 rad/s -> Hz (the one conversion), Q, T, x_zpf (the
+    table's; the effective mass is not passed: one source, no consistency refusal), bath brownian / lindblad.
+    ValueError when gamma != Omega / Q (the record must carry one damping)."""
+    modes = []
+    for mode in mechanical:
+        _require(isinstance(mode, MechanicalModeData), f'mechanical modes must be MechanicalModeData, got {mode!r}')
+        expected = mode.omega / mode.quality_factor
+        _require(abs(mode.gamma - expected) <= 1e-9 * expected,
+                 f"mechanical mode {mode.mode} of '{mode.physics}': gamma {mode.gamma!r} rad/s differs from omega / Q "
+                 f'= {expected!r} rad/s')
+        modes.append(quantum.MechanicalMode(_mode_name(mode), mode.omega / _TWO_PI, mode.quality_factor,
+                                            mode.g0 / _TWO_PI, mode.bath_temperature,
+                                            zero_point_motion=mode.zero_point_motion, bath=_BATHS[mode.bath_model]))
+    names = [mode.name for mode in modes]
+    _require(len(set(names)) == len(names), f'mechanical modes repeat: {names}')
+    return tuple(modes)
+
+
+def _channels(optical) -> tuple:
+    """quantum.DecayChannel per OpticalModeData.channel_rates entry: rad/s -> linewidth Hz (the one conversion)."""
+    _require(isinstance(optical, OpticalModeData), f'optical must be OpticalModeData, got {optical!r}')
+    return tuple(quantum.DecayChannel(name, rate / _TWO_PI, kind) for name, rate, kind in optical.channel_rates())
+
+
+def _carrier_phases(n_cav, delta, kappa, channels, port) -> dict:
+    """{channel: phase [rad]} of each output carrier in the intracavity frame and 'input' (the driven port's input
+    carrier): the formula of quantum.OptomechanicalSystem.carrier_phases for the optical-only system."""
+    alpha, half = math.sqrt(n_cav), 0.5 * kappa
+    phases = {}
+    for channel in channels:
+        carrier = math.sqrt(channel.kappa) * alpha + 0j
+        if channel.name == port and channel.kappa > 0.0:
+            carrier = alpha * (1j * delta - half + channel.kappa) / math.sqrt(channel.kappa)
+        phases[channel.name] = math.atan2(carrier.imag, carrier.real)
+    phases['input'] = math.atan2(delta, -half)
+    return phases
+
+
+def _unstable_text(detuning, reference, error) -> str:
+    return (f'the cavity drive at detuning {detuning / _TWO_PI:.6g} Hz (from the {reference} resonance) has no '
+            f'stable steady state: {error}. Remove this detuning from the detuning scan (blue detunings above the '
+            'parametric instability), move it to the red side or lower the power')
+
+
+def _linearise(optical, modes, channels, drive, detuning) -> dict:
+    """The linearised system at one detuning [rad/s]: {'system' (quantum.OptomechanicalSystem; None without
+    mechanical modes), 'gaussian' (its GaussianSystem), 'model' (LinearModel), 'n_cav', 'detuning_effective' [rad/s],
+    'phases' {port: output carrier phase, 'input': input carrier phase} [rad]}. The input covariance is rotated from
+    the input carrier frame into the intracavity frame here. ValueError naming the detuning when it is unstable."""
+    frequency, hz = optical.omega / _TWO_PI, float(detuning) / _TWO_PI
+    pull = quantum.static_pull(modes) if modes else 0.0
+    state = quantum.classical_steady_state(frequency, optical.kappa, optical.kappa_external, drive.power, hz, pull,
+                                           drive.detuning_reference, 'lowest')
+    covariance = quantum.rotated_input(drive.input_covariance,
+                                       math.atan2(state['detuning_effective'], -0.5 * optical.kappa))
+    try:
+        if modes:
+            system = quantum.optomechanics(frequency, channels, modes,
+                                           quantum.Drive(optical.port, drive.power, hz, drive.detuning_reference,
+                                                         'lowest', covariance))
+            return {'system': system, 'gaussian': system.system, 'model': system.model, 'n_cav': system.n_cav,
+                    'detuning_effective': system.detuning_effective, 'phases': system.carrier_phases()}
+        gaussian = quantum.GaussianSystem((_OPTICAL,))
+        gaussian.add_frequency(_OPTICAL, -state['detuning_effective'])
+        for channel in channels:
+            gaussian.add_port(channel.name, _OPTICAL, channel.kappa,
+                              covariance if channel.name == optical.port else None)
+        model = gaussian.model()
+        model.check_stable()
+    except quantum.UnstableSystemError as error:
+        raise ValueError(_unstable_text(detuning, drive.detuning_reference, error)) from None
+    kappa = sum(channel.kappa for channel in channels)
+    return {'system': None, 'gaussian': gaussian, 'model': model, 'n_cav': state['n_cav'],
+            'detuning_effective': state['detuning_effective'],
+            'phases': _carrier_phases(state['n_cav'], state['detuning_effective'], kappa, channels, optical.port)}
+
+
+def _uncertainty_margin(covariance) -> float:
+    """Least symplectic eigenvalue - 1/2 of a quantum covariance (>= 0 for a physical state)."""
+    return float(quantum.symplectic_eigenvalues(covariance)[0]) - 0.5
+
+
+# cooling(): per detuning and mode, (result key, mode_results key, x 2 pi: a rate in Hz -> rad/s)
+_COOLING_KEYS = (('coupling_rate', 'g', True), ('optical_damping', 'optical_damping_exact', True),
+                 ('optical_damping_rates', 'optical_damping', True), ('optical_spring', 'optical_spring_exact', True),
+                 ('optical_spring_rates', 'optical_spring', True), ('cooperativity', 'cooperativity', False),
+                 ('quantum_cooperativity', 'quantum_cooperativity', False), ('occupation', 'occupation', False),
+                 ('occupation_rates', 'occupation_weak', False),
+                 ('occupation_limit', 'backaction_occupation_weak', False),
+                 ('occupation_thermal', 'occupation_thermal', False),
+                 ('occupation_backaction', 'occupation_backaction', False),
+                 ('anti_stokes_rate', 'anti_stokes_rate', True), ('stokes_rate', 'stokes_rate', True))
+
+
 def cooling(optical, mechanical, drive) -> dict:
     """Linearised cavity optomechanics of one driven optical mode (OpticalModeData) and its coupled vibration modes
-    (list of MechanicalModeData, one multimode linear system) at every drive detuning (DriveData) -> dict of float64
-    arrays: 'photon_number' (n_det,) intracavity photons; per detuning and mode (n_det, n_mech): 'coupling_rate' g =
-    g0 sqrt(n) [rad/s], 'optical_damping', 'optical_spring' [rad/s], 'cooperativity', 'quantum_cooperativity',
-    'occupation' (steady Lyapunov covariance), 'occupation_rates' (rate-equation form), 'occupation_limit' (quantum
-    back-action limit), 'sideband_asymmetry'; 'uncertainty_margin' (float: least symplectic eigenvalue - 1/2 over every
-    detuning). ValueError naming the detuning and the largest growth rate when one detuning is unstable."""
-    raise NotImplementedError(_NOT_WIRED.format('cooling', 'WP4'))
+    (list of MechanicalModeData, one multimode linear system; [] = the optical mode alone) at every drive detuning
+    (DriveData), looping over the detunings only -> dict of float64 arrays: 'photon_number', 'detuning_effective'
+    [rad/s] (n_det,); per detuning and mode (n_det, n_mech): 'coupling_rate' g = g0 sqrt(n) [rad/s],
+    'optical_damping' / 'optical_spring' [rad/s] (exact: the drift eigenvalue of the mode minus the bare one; the weak-
+    coupling closed forms as 'optical_damping_rates' / 'optical_spring_rates'), 'cooperativity' 4 g^2 / (kappa
+    Gamma_m), 'quantum_cooperativity' (/ n_th; inf at n_th = 0), 'occupation' (steady Lyapunov covariance) split into
+    'occupation_thermal' + 'occupation_backaction', 'occupation_rates' (rate equation (Gamma_m n_th + A_+) / (Gamma_m +
+    A_- - A_+); inf without positive total damping), 'occupation_limit' (back-action limit A_+ / (A_- - A_+); inf where
+    the light heats), 'anti_stokes_rate' A_- / 'stokes_rate' A_+ [1/s], 'sideband_asymmetry' n / (n + 1);
+    'thermal_occupation' (n_mech,); floats 'uncertainty_margin' (least symplectic eigenvalue - 1/2 over every detuning)
+    and 'commutator_residual' (largest relative drift / input commutator defect of the Lindblad part); 'mode_names'.
+    ValueError naming the detuning and the largest growth rate when one detuning is unstable."""
+    modes, channels = _mechanical_modes(mechanical), _channels(optical)
+    detunings = np.asarray(drive.detunings, dtype=np.float64)
+    n_det, n_mech = detunings.size, len(modes)
+    per_mode = {key: np.full((n_det, n_mech), math.nan) for key, _name, _rate in _COOLING_KEYS}
+    photons, effective = np.empty(n_det), np.empty(n_det)
+    margin, commutator = math.inf, 0.0
+    for index, detuning in enumerate(detunings):
+        point = _linearise(optical, modes, channels, drive, detuning)
+        photons[index], effective[index] = point['n_cav'], point['detuning_effective']
+        system = point['system']
+        covariance = system.covariance if system is not None else point['model'].steady_covariance()
+        margin = min(margin, _uncertainty_margin(covariance))
+        commutator = max(commutator, point['gaussian'].commutator_residual())
+        for column, mode in enumerate(modes):
+            numbers = system.mode_results(mode.name)
+            for key, name, rate in _COOLING_KEYS:
+                per_mode[key][index, column] = _TWO_PI * numbers[name] if rate else numbers[name]
+    occupation = per_mode['occupation']
+    return {'photon_number': photons, 'detuning_effective': effective, **per_mode,
+            'sideband_asymmetry': occupation / (occupation + 1.0),
+            'thermal_occupation': np.array([mode.n_thermal for mode in modes], dtype=np.float64),
+            'uncertainty_margin': margin, 'commutator_residual': commutator,
+            'mode_names': [mode.name for mode in modes]}
+
+
+def _wrap_half_turn(angle):
+    """Angle(s) [rad] folded into (-pi/2, pi/2] (a quadrature and its negative are one quadrature)."""
+    return angle - math.pi * np.ceil(angle / math.pi - 0.5)
+
+
+def _readout_port(optical, channels, readout) -> str:
+    """The detected port name ('' = the drive port); ValueError for a port that is no channel."""
+    port = readout.port or optical.port
+    names = [channel.name for channel in channels if channel.name != INTERNAL_CHANNEL]
+    _require(port in names, f"readout port '{port}' is not an open port of optical mode {optical.mode} of "
+                            f"'{optical.physics}'; ports: {', '.join(names)}")
+    return port
 
 
 def readout_spectra(optical, mechanical, drive_index, drive, readout, frequencies) -> dict:
-    """Output and displacement noise spectra of the light leaving the drive port at detuning
-    drive.detunings[drive_index] (ReadoutData), at the analysis frequencies f [Hz] ((n_f,) float64, W = 2 pi f) ->
-    dict of (n_f,) float64 arrays:
-    'output_noise' [shot-noise units, vacuum 1] (heterodyne: 'output_noise_x', 'output_noise_p'),
-    'displacement_imprecision', 'displacement_backaction', 'displacement_thermal', 'displacement_zero_point',
-    'displacement_total', 'displacement_sql' [m^2/Hz, one-sided, symmetrised] of readout.reference_mode; floats
-    'commutator_residual' (Lindblad part; None for a Brownian-only system) and 'uncertainty_margin'."""
-    raise NotImplementedError(_NOT_WIRED.format('readout_spectra', 'WP4'))
+    """Homodyne noise of the light leaving readout.port ('' = the drive port) at detuning drive.detunings[drive_index]
+    (ReadoutData: angle from that port's output carrier amplitude quadrature, efficiency eta), at the analysis
+    frequencies f [Hz] ((n_f,) float64 >= 0, W = 2 pi f), one cross-spectrum evaluation over every f -> dict of (n_f,)
+    float64 arrays: 'output_noise' at the readout angle, 'output_noise_min' / 'output_noise_max' over the angle and
+    'optimal_angle' [rad, (-pi/2, pi/2], output carrier frame] of the minimum [shot-noise units, vacuum 1: eta 2 u^T S
+    u + 1 - eta]; with mechanical modes the displacement budget of readout.reference_mode at the readout angle (the
+    other modes left out; ValueError for a quadrature blind to the motion): 'displacement_imprecision',
+    'displacement_backaction', 'displacement_thermal', 'displacement_zero_point', 'displacement_cross',
+    'displacement_total' (= the measured noise referred to motion), 'displacement_sql' (2 hbar |chi_eff|)
+    [m^2/Hz, one-sided, symmetrised], 'susceptibility' [m/N]; floats 'photon_number', 'detuning_effective' [rad/s],
+    'carrier_phase' [rad], 'uncertainty_margin', 'commutator_residual' (drift / input commutator of the Lindblad
+    part) and 'output_commutator_error' (max |T J T^dag - J| over f; None with a Brownian bath, which has no white
+    commutator)."""
+    modes, channels = _mechanical_modes(mechanical), _channels(optical)
+    frequencies = np.asarray(frequencies, dtype=np.float64).reshape(-1)
+    _require(frequencies.size >= 1 and np.all(np.isfinite(frequencies)) and np.all(frequencies >= 0.0),
+             f'readout analysis frequencies must be a non-empty finite array >= 0 Hz, got {frequencies!r}')
+    detunings = np.asarray(drive.detunings, dtype=np.float64)
+    _require(0 <= int(drive_index) < detunings.size, f'drive_index {drive_index!r} outside the {detunings.size} '
+                                                     'drive detunings')
+    port = _readout_port(optical, channels, readout)
+    point = _linearise(optical, modes, channels, drive, detunings[int(drive_index)])
+    model, phase = point['model'], point['phases'][port]
+    angle, efficiency = float(readout.angle) + phase, float(readout.efficiency)
+    spectrum = 2.0 * model.output_spectrum(frequencies, [port])   # (n_f, 2, 2) shot-noise units
+    u = np.array([math.cos(angle), math.sin(angle)])
+    extremes = quantum.extremes_over_angle(spectrum)
+    result = {'output_noise': efficiency * np.einsum('i,fij,j->f', u, spectrum, u).real + 1.0 - efficiency,
+              'output_noise_min': efficiency * extremes['min'] + 1.0 - efficiency,
+              'output_noise_max': efficiency * extremes['max'] + 1.0 - efficiency,
+              'optimal_angle': _wrap_half_turn(np.asarray(extremes['min_angle'], dtype=np.float64) - phase),
+              'photon_number': point['n_cav'], 'detuning_effective': point['detuning_effective'],
+              'carrier_phase': phase}
+    system = point['system']
+    covariance = system.covariance if system is not None else model.steady_covariance()
+    result['uncertainty_margin'] = _uncertainty_margin(covariance)
+    result['commutator_residual'] = point['gaussian'].commutator_residual()
+    lindblad = all(mode.bath == 'lindblad' for mode in modes)
+    result['output_commutator_error'] = model.output_commutator_error(frequencies) if lindblad else None
+    if modes:
+        _require(1 <= int(readout.reference_mode) <= len(modes),
+                 f'readout reference_mode {readout.reference_mode!r} outside the {len(modes)} coupled mode(s)')
+        try:
+            budget = system.noise_budget(modes[int(readout.reference_mode) - 1].name, port, frequencies, angle,
+                                         efficiency)
+        except ValueError as error:
+            raise ValueError(f'displacement budget at the readout quadrature {math.degrees(readout.angle):.6g} deg of '
+                             f"port '{port}': {error}") from None
+        for key, name in (('displacement_imprecision', 'imprecision'), ('displacement_backaction', 'backaction'),
+                          ('displacement_thermal', 'thermal'), ('displacement_zero_point', 'zero_point'),
+                          ('displacement_cross', 'cross'), ('displacement_total', 'measured'),
+                          ('displacement_sql', 'sql'), ('susceptibility', 'susceptibility')):
+            result[key] = np.asarray(budget[name], dtype=np.float64)
+    return result
+
+
+def default_feedback_dampings(mechanical_mode) -> np.ndarray:
+    """FEEDBACK_SCAN_POINTS log-spaced feedback dampings [rad/s] of a MechanicalModeData: 0.01 Gamma_m up to the smaller
+    of 1e6 Gamma_m and 0.1 Omega_m (ValueError when that leaves no range: Q below 0.1)."""
+    low, high = 1e-2 * mechanical_mode.gamma, min(1e6 * mechanical_mode.gamma, 0.1 * mechanical_mode.omega)
+    _require(high > low, f"vibration mode {mechanical_mode.mode} of '{mechanical_mode.physics}': no feedback damping "
+                         f'range (Q = {mechanical_mode.quality_factor!r}): give the dampings')
+    return np.geomspace(low, high, FEEDBACK_SCAN_POINTS)
 
 
 def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_bandwidth) -> dict:
-    """Cold-damping feedback on mechanical mode mechanical[mode_index] (0-based) driven by the readout's photocurrent,
-    feedback dampings Gamma_fb [rad/s] ((n_g,) float64), filter_bandwidth [rad/s] (0 = ideal derivative) -> dict:
-    'occupation' (n_g,), 'conditional_occupation' (float, Riccati bound of the same measurement), 'optimal_damping'
-    [rad/s], 'minimum_occupation'. ValueError for an unstable closed loop (naming the damping)."""
-    raise NotImplementedError(_NOT_WIRED.format('feedback', 'WP4'))
+    """Cold-damping feedback on mechanical mode mechanical[mode_index] (0-based) from the homodyne photocurrent of the
+    readout (ReadoutData: port, angle, efficiency) at the main detuning drive.detunings[0], through a derivative
+    low-pass filter of bandwidth filter_bandwidth [rad/s] (0 = 30 x the mechanical frequency), at the feedback dampings
+    Gamma_fb [rad/s] ((n_g,) float64 > 0; empty = default_feedback_dampings) -> dict: 'dampings' (n_g,) [rad/s] used,
+    'occupation' (closed loop, Lyapunov), 'realised_damping' and 'oscillator_frequency' [rad/s] (closed-loop
+    eigenvalue of the mode), 'occupation_rotating_wave' (the rotating-wave closed form with the optical damping folded
+    into Gamma_m, backaction rate A_+ and efficiency eta kappa_port / kappa: exact at zero detuning), all (n_g,);
+    floats 'conditional_occupation' (Riccati: the best estimate any filter of the same record gives) and its
+    'conditional_occupation_rotating_wave', 'optimal_damping' [rad/s] and 'minimum_occupation' (bounded search in log
+    Gamma_fb between the smallest and largest damping, or the best scan point), 'optimum_at_edge' (bool),
+    'optimal_damping_rotating_wave', 'minimum_occupation_rotating_wave', 'measurement_limit' ((1 / sqrt(eta_eff) - 1) /
+    2), 'efficiency' (eta_eff), 'backaction_rate' A_+ [1/s], 'filter_bandwidth' [rad/s], 'uncertainty_margin' (over
+    every closed loop and the conditional state). ValueError for a readout carrying the motion more than 60 degrees
+    out of phase or an unstable closed loop (naming the damping)."""
+    from scipy.optimize import minimize_scalar
+    modes, channels = _mechanical_modes(mechanical), _channels(optical)
+    _require(0 <= int(mode_index) < len(modes), f'feedback mode_index {mode_index!r} outside the {len(modes)} coupled '
+                                                'mechanical mode(s)')
+    record, mode = mechanical[int(mode_index)], modes[int(mode_index)]
+    dampings = np.asarray(dampings if dampings is not None else (), dtype=np.float64).reshape(-1)
+    if dampings.size == 0:
+        dampings = default_feedback_dampings(record)
+    _require(np.all(np.isfinite(dampings)) and np.all(dampings > 0.0),
+             f'feedback dampings must be finite > 0 rad/s, got {dampings!r}')
+    _require(_finite(filter_bandwidth) and filter_bandwidth >= 0.0,
+             f'feedback filter_bandwidth {filter_bandwidth!r} rad/s must be finite >= 0 (0 = 30 x Omega_m)')
+    port = _readout_port(optical, channels, readout)
+    point = _linearise(optical, modes, channels, drive, float(np.asarray(drive.detunings, dtype=np.float64)[0]))
+    model, system = point['model'], point['system']
+    angle, efficiency = float(readout.angle) + point['phases'][port], float(readout.efficiency)
+    bandwidth = float(filter_bandwidth) or None
+
+    def closed_loop(damping):
+        try:
+            return quantum.cold_damping(model, mode.name, port, float(damping), angle, efficiency, bandwidth)
+        except ValueError as error:   # UnstableSystemError included
+            raise ValueError(f"feedback_cooling of vibration mode {record.mode} of '{record.physics}' at feedback "
+                             f'damping {damping / _TWO_PI:.6g} Hz (readout {math.degrees(readout.angle):.6g} deg of '
+                             f"port '{port}'): {error}") from None
+
+    loops = [closed_loop(damping) for damping in dampings]
+    occupations = np.array([loop['occupation'] for loop in loops], dtype=np.float64)
+    margin = min(_uncertainty_margin(loop['covariance'][:loop['model'].n_quantum, :loop['model'].n_quantum])
+                 for loop in loops)
+    conditional = quantum.conditional_state(model, mode.name, [(port, angle, efficiency)])
+    margin = min(margin, _uncertainty_margin(conditional['covariance']))
+    best = int(np.argmin(occupations))
+    optimal, minimum = float(dampings[best]), float(occupations[best])
+    low, high = math.log(float(dampings.min())), math.log(float(dampings.max()))
+    if high > low:
+        search = minimize_scalar(lambda value: closed_loop(math.exp(value))['occupation'], bounds=(low, high),
+                                 method='bounded', options={'xatol': 1e-4})
+        if float(search.fun) < minimum:
+            optimal, minimum = math.exp(float(search.x)), float(search.fun)
+    at_edge = optimal <= float(dampings.min()) * (1.0 + 1e-3) or optimal >= float(dampings.max()) * (1.0 - 1e-3)
+    numbers = system.mode_results(mode.name)
+    backaction, optical_damping = _TWO_PI * numbers['stokes_rate'], _TWO_PI * numbers['optical_damping']
+    port_rate = next(channel.kappa for channel in channels if channel.name == port)
+    effective = efficiency * port_rate / sum(channel.kappa for channel in channels)
+    damping = mode.gamma + optical_damping
+    nan_scan = np.full(dampings.size, math.nan)
+    result = {'dampings': dampings, 'occupation': occupations,
+              'realised_damping': np.array([loop['damping'] for loop in loops], dtype=np.float64),
+              'oscillator_frequency': np.array([loop['frequency'] for loop in loops], dtype=np.float64),
+              'conditional_occupation': float(conditional['occupation']), 'optimal_damping': optimal,
+              'minimum_occupation': minimum, 'optimum_at_edge': bool(at_edge),
+              'measurement_limit': quantum.minimum_occupation(effective), 'efficiency': effective,
+              'backaction_rate': backaction, 'filter_bandwidth': float(loops[0]['filter_bandwidth']),
+              'uncertainty_margin': margin, 'occupation_rotating_wave': nan_scan,
+              'conditional_occupation_rotating_wave': math.nan, 'optimal_damping_rotating_wave': math.nan,
+              'minimum_occupation_rotating_wave': math.nan}
+    if backaction > 0.0 and damping > 0.0:   # no reference without light on the mode or without net damping
+        thermal = mode.gamma * mode.n_thermal / damping
+        reference = quantum.optimal_feedback_damping_rwa(damping, thermal, backaction, effective)
+        result.update(
+            occupation_rotating_wave=np.array([quantum.cold_damping_occupation_rwa(damping, thermal, backaction, value,
+                                                                                   effective)
+                                               for value in dampings], dtype=np.float64),
+            conditional_occupation_rotating_wave=quantum.conditional_occupation_rwa(damping, thermal, backaction,
+                                                                                    effective),
+            optimal_damping_rotating_wave=reference,
+            minimum_occupation_rotating_wave=quantum.cold_damping_occupation_rwa(damping, thermal, backaction,
+                                                                                 reference, effective))
+    return result
 
 
 def parametric_squeezing(signal, pump, coupling_rate, pump_power, process, readout, frequencies, idler=None) -> dict:
@@ -172,8 +532,31 @@ def squeezing_transfer(transmission, squeezing_db, antisqueezing_db, detector_ef
     """Single-mode broadband squeezing through a lossy structure: transmission ((n,) float64 power fraction into the
     detected mode), input squeezing_db / antisqueezing_db (positive dB below / above shot noise; antisqueezing 0 = pure
     state), detector_efficiency (0, 1] -> dict of (n,) arrays: 'squeezing_db', 'antisqueezing_db' (out; negative =
-    below shot noise), 'efficiency' (transmission x detector_efficiency)."""
-    raise NotImplementedError(_NOT_WIRED.format('squeezing_transfer', 'WP5b'))
+    below shot noise), 'efficiency' (transmission x detector_efficiency). Each quadrature passes the pure loss channel
+    V -> eta V + (1 - eta) (quantum.after_loss, vacuum in the lost port). ValueError for a transmission outside (0, 1]
+    or not 1D, negative or non-finite dB values, antisqueezing below squeezing (uncertainty) or an efficiency outside
+    (0, 1]."""
+    transmission = np.asarray(transmission, dtype=np.float64)
+    _require(transmission.ndim == 1 and transmission.size >= 1 and np.all(np.isfinite(transmission)),
+             f'squeezing_transfer: transmission must be a non-empty finite 1D array, got shape {transmission.shape}')
+    _require(bool(np.all(transmission > 0.0)) and bool(np.all(transmission <= 1.0)),
+             f'squeezing_transfer: transmission must lie in (0, 1] (a passive path that reaches the detector), got '
+             f'{float(np.min(transmission))!r} .. {float(np.max(transmission))!r}')
+    for name, value in (('squeezing_db', squeezing_db), ('antisqueezing_db', antisqueezing_db)):
+        _require(_finite(value) and value >= 0.0, f'squeezing_transfer: {name} {value!r} dB must be finite >= 0')
+    _require(_finite(detector_efficiency) and 0.0 < detector_efficiency <= 1.0,
+             f'squeezing_transfer: detector_efficiency {detector_efficiency!r} must lie in (0, 1]')
+    antisqueezing = float(antisqueezing_db) if antisqueezing_db > 0.0 else float(squeezing_db)   # 0: pure state
+    _require(antisqueezing >= squeezing_db, f'squeezing_transfer: antisqueezing {antisqueezing!r} dB below squeezing '
+                                            f'{squeezing_db!r} dB violates the uncertainty relation')
+    efficiency = np.array([quantum.total_efficiency(float(value), float(detector_efficiency))
+                           for value in transmission], dtype=np.float64)
+    squeezed_in, antisqueezed_in = quantum.from_db(-float(squeezing_db)), quantum.from_db(antisqueezing)
+    squeezed = np.array([quantum.after_loss(squeezed_in, eta) for eta in efficiency], dtype=np.float64)
+    antisqueezed = np.array([quantum.after_loss(antisqueezed_in, eta) for eta in efficiency], dtype=np.float64)
+    return {'squeezing_db': np.atleast_1d(quantum.to_db(squeezed)).astype(np.float64),
+            'antisqueezing_db': np.atleast_1d(quantum.to_db(antisqueezed)).astype(np.float64),
+            'efficiency': efficiency}
 
 
 LEVITATED_AXES = ('x', 'y', 'z')   # levitated(): x along the trap's polarisation, z along its beam

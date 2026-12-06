@@ -60,11 +60,27 @@ LEVITATED_COLUMNS = ('axis', 'trap_frequency', 'stiffness', 'zero_point_motion',
                      'backaction_noise', 'feedback_occupation', 'optimal_feedback_damping', 'conditional_occupation')
 LEVITATED_UNITS = ('1', 'Hz', 'N/m', 'm', '1/s', 'Hz', '1/s', '1/s', '1', '1/s', 'm^2/Hz', 'N^2/Hz', '1', 'Hz', '1')
 # xy series names (GUI combos and sweep plots read them: never rename) and their units
-OUTPUT_NOISE_SERIES = (('output_noise', '1'), ('output_noise_db', 'dB'), ('output_noise_x', '1'),
-                       ('output_noise_p', '1'))
+# cavity_drive (x = detuning [Hz]): DRIVE_SERIES, then DRIVE_MODE_SERIES per coupled vibration mode (mode_series_name)
+DRIVE_SERIES = (('photon_number', '1'), ('detuning_effective', 'Hz'))
+DRIVE_MODE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('optical_spring', 'Hz'),
+                     ('cooperativity', '1'), ('quantum_cooperativity', '1'), ('occupation', '1'),
+                     ('occupation_rates', '1'), ('occupation_limit', '1'))
+# quantum_readout (x = analysis frequency [Hz]): OUTPUT_NOISE_SERIES (output_noise_max / optimal_angle with quadrature
+# 'optimal' only), DISPLACEMENT_SERIES when a vibration mode is coupled
+OUTPUT_NOISE_SERIES = (('output_noise', '1'), ('output_noise_db', 'dB'), ('output_noise_max', '1'),
+                       ('optimal_angle', 'deg'))
 DISPLACEMENT_SERIES = (('displacement_imprecision', 'm^2/Hz'), ('displacement_backaction', 'm^2/Hz'),
                        ('displacement_thermal', 'm^2/Hz'), ('displacement_zero_point', 'm^2/Hz'),
-                       ('displacement_total', 'm^2/Hz'), ('displacement_sql', 'm^2/Hz'))
+                       ('displacement_cross', 'm^2/Hz'), ('displacement_total', 'm^2/Hz'),
+                       ('displacement_sql', 'm^2/Hz'))
+# feedback_cooling (x = feedback damping [Hz])
+FEEDBACK_SERIES = (('occupation', '1'), ('occupation_rotating_wave', '1'), ('realised_damping', 'Hz'),
+                   ('conditional_occupation', '1'))
+
+
+def mode_series_name(name, physics, mode) -> str:
+    """Series name of one coupled vibration mode in a cavity_drive result: '<name>:<physics>:<mode number>'."""
+    return f'{name}:{physics}:{int(mode)}'
 
 
 @dataclass
@@ -400,3 +416,138 @@ def bath_modes(session, records, couplings=None) -> list:
                           'bath_temperature': float(row[4]), 'bath_model': table['bath_model'],
                           'sources': (('quality_factor', quality_source), ('bath_temperature', temperature_source))})
     return modes
+
+
+# ---- cavity_drive / quantum_readout (optical physics) and feedback_cooling (solid): their shared Params ----
+# = physics.em.resonance_budget.EXTERNAL_PORT (not imported: this module stays below physics): the port of an
+# external_linewidth without a solved port (em_modes rings, em_fdfd_bor, an em_fdfd port left empty)
+DRIVE_EXTERNAL_PORT = 'external'
+DRIVE_PORT_PARAM = 'port'
+DETUNING_UNITS = ('linewidth', 'mechanical', 'hz')
+DETUNING_REFERENCES = ('effective', 'bare')   # = open_sol.quantum.optomechanics.DETUNING_REFERENCES
+INPUT_STATES = ('coherent', 'squeezed', 'thermal')
+QUADRATURE_CHOICES = ('fixed', 'optimal')
+READOUT_PARAM = 'readout'                     # feedback_cooling: the quantum_readout feature it feeds back from
+
+DRIVE_PARAMS = (
+    Param(OPTICAL_MODE_PARAM, 'int', 1, label='Optical resonance', min=1,
+          help='Resonance (em_modes: mode) number, 1-based in the order of the optical solve, that the laser drives. '
+               'An optomechanical_coupling naming this physics must name the same optical_mode (validation error '
+               'otherwise): its g0 table is the coupling of this mode.',
+          tip='Which light resonance the laser drives (1 = the first one found).'),
+    Param('linewidth', 'float', 0.0, label='Linewidth override', unit='Hz', min=0.0,
+          help='Total energy decay rate kappa / (2 pi) [Hz] (full width at half maximum) of the driven mode; 0 = '
+               'from the solve (loss budget: the solved rate with the drive port taken at external_linewidth when '
+               'that is given). A value replaces the total; the part not in a port is internal loss (absorption and '
+               'radiation, undetected).',
+          tip='Width of the resonance in hertz. Leave 0 to use the width the simulation computes; enter a measured '
+              'value to replace it.'),
+    Param('external_linewidth', 'float', 0.0, label='Coupling linewidth override', unit='Hz', min=0.0,
+          help='Decay rate into the drive port, kappa_ex / (2 pi) [Hz]; 0 = the solved rate of the port. Required '
+               f"(> 0) without a solved port (em_fdfd_bor, em_modes without a loss_budget external_linewidth, an "
+               f"em_fdfd drive with port empty): the port is then named '{DRIVE_EXTERNAL_PORT}' and added to the "
+               'solved linewidth. Must not exceed the linewidth.',
+          tip='How strongly the resonance is coupled to the waveguide or fibre that brings the laser in, as a '
+              'linewidth in hertz. 0 uses the computed value of the port.'),
+    Param('power', 'float', 1e-6, label='Laser power', unit='W', min=0.0, min_exclusive=True,
+          help='Laser power [W] arriving at the drive port (2D models: real watts of a device of the solved '
+               'cross-section; the decay rates do not depend on the length).',
+          tip='Power of the laser arriving at the resonator, in watts.'),
+    Param('detuning', 'float', -0.5, label='Detuning',
+          help='Main detuning Delta = omega_laser - omega_cavity in detuning_unit (negative = red = cooling): '
+               'linewidth = multiples of kappa / (2 pi), mechanical = multiples of the first coupled vibration frequency (-1 = '
+               'the red sideband), hz = Hz. The bath table columns, the readout and the feedback use it.',
+          tip='How far the laser is tuned from the resonance, in the unit chosen below. Negative values (laser below '
+              'the resonance, red side) cool the vibration; positive values heat it.'),
+    Param('detuning_unit', 'choice', 'linewidth', label='Detuning unit', choices=DETUNING_UNITS,
+          choice_labels=(('linewidth', 'Resonance widths'), ('mechanical', 'Vibration frequencies'),
+                         ('hz', 'Hertz')),
+          help='Unit of detuning and detuning_scan: linewidth (the kappa / (2 pi) used), mechanical (the frequency of '
+               'the first coupled vibration mode; needs one) or hz.',
+          tip='Unit of the detuning values.\n\n- Resonance widths: -0.5 is half a width below the resonance.\n- '
+              'Vibration frequencies: -1 puts the laser one vibration frequency below the resonance.\n- Hertz.'),
+    Param('detuning_reference', 'choice', 'effective', label='Detuning measured from', choices=DETUNING_REFERENCES,
+          choice_labels=(('effective', 'Resonance shifted by the light'), ('bare', 'Resonance without light')),
+          help='effective: from the resonance pulled by the static radiation-pressure shift (one steady state); bare: '
+               'from the unshifted resonance (the lowest-photon branch of a bistable drive).',
+          tip='Whether the detuning counts from the resonance as shifted by the light pushing on the structure, or '
+              'from the resonance without light.'),
+    Param('detuning_scan', 'float_list', (), label='Detuning scan',
+          help='Further detunings (detuning_unit) of the result curve; the main detuning is always included. An '
+               'unstable detuning (blue side above the parametric instability) fails the run naming it.',
+          tip='Extra detunings at which the cooling is computed, to draw it as a curve.'),
+    Param('input_state', 'choice', 'coherent', label='Laser noise', choices=INPUT_STATES,
+          choice_labels=(('coherent', 'Ideal laser (shot noise)'), ('squeezed', 'Squeezed light'),
+                         ('thermal', 'Extra classical noise')),
+          help='Noise of the light entering the drive port: coherent = vacuum fluctuations (shot noise), squeezed '
+               '(squeezing_db, antisqueezing_db, squeezing_angle), thermal = excess_noise added to both quadratures.',
+          tip='Noise of the incoming laser light: ideal, squeezed (quieter than ideal in one quadrature) or with extra '
+              'noise.'),
+    Param('squeezing_db', 'float', 0.0, label='Squeezing', unit='dB', min=0.0,
+          visible_if=(('input_state', ('squeezed',)),),
+          help='Noise reduction below shot noise [dB, >= 0] of the squeezed quadrature of the input light.',
+          tip='How far the noise of the squeezed quadrature lies below the ideal laser, in decibels.'),
+    Param('antisqueezing_db', 'float', 0.0, label='Anti-squeezing', unit='dB', min=0.0,
+          visible_if=(('input_state', ('squeezed',)),),
+          help='Noise above shot noise [dB] of the orthogonal quadrature; 0 = squeezing_db (a pure state); below '
+               'squeezing_db is unphysical (run error).',
+          tip='How far the noise of the other quadrature lies above the ideal laser. 0 means as much as the '
+              'squeezing (the purest state).'),
+    Param('squeezing_angle', 'float', 0.0, label='Squeezed quadrature', unit='deg',
+          visible_if=(('input_state', ('squeezed',)),),
+          help='Quadrature angle [deg] of the squeezed quadrature, from the amplitude quadrature of the input laser '
+               '(0 = amplitude squeezed, 90 = phase squeezed).',
+          tip='Which quadrature is squeezed: 0 degrees is the amplitude (intensity) of the laser, 90 degrees its '
+              'phase.'),
+    Param('excess_noise', 'float', 0.0, label='Extra noise', unit='1', min=0.0,
+          visible_if=(('input_state', ('thermal',)),),
+          help='Classical noise added to both quadratures of the input light, in shot-noise units (0 = coherent).',
+          tip='Extra noise of the laser in both quadratures, in units of the ideal laser noise.'),
+)
+READOUT_PARAMS = (
+    Param('detection_efficiency', 'float', 1.0, label='Detection efficiency', unit='1', min=0.0, min_exclusive=True,
+          max=1.0,
+          help='Overall efficiency eta in (0, 1] after the port (transmission to the detector x photodiode quantum '
+               'efficiency x homodyne visibility^2); loss before the port is in the resonance linewidths.',
+          tip='Fraction of the light leaving the resonator that the detector actually measures (1 = perfect).'),
+    Param('quadrature', 'choice', 'fixed', label='Measured quadrature', choices=QUADRATURE_CHOICES,
+          choice_labels=(('fixed', 'At the angle below'), ('optimal', 'Quietest at each frequency')),
+          help="fixed: homodyne at quadrature_angle; optimal: output_noise is the minimum over the angle at each "
+               "analysis frequency (series output_noise_max and optimal_angle added). The displacement budget and "
+               'feedback_cooling always use quadrature_angle.',
+          tip='Measure one fixed quadrature of the light, or show the quietest quadrature at every frequency.'),
+    Param('quadrature_angle', 'float', 90.0, label='Quadrature angle', unit='deg',
+          help='Homodyne angle [deg] from the amplitude quadrature of the light leaving the port (90 = phase: the '
+               'position readout; with no light leaving the port, from the intracavity amplitude). 0 is blind to the '
+               'motion at zero detuning (the displacement budget then fails naming it).',
+          tip='Which quadrature of the outgoing light is measured: 90 degrees (the phase) carries the motion of the '
+              'structure, 0 degrees (the intensity) does not on resonance.'),
+    Param('mechanical_physics', 'ref', '', label='Vibration of', ref_kind='physics', optional=True,
+          help='Solid whose vibration mode the displacement budget refers to; empty = the first coupled solid.',
+          tip='The solid whose motion the measurement is referred to. Leave empty for the first one.'),
+    Param('mechanical_mode', 'int', 0, label='Vibration mode', min=0,
+          help='Vibration mode number (as in the mechanical_bath table) of the displacement budget; 0 = the first '
+               'coupled mode of that solid.',
+          tip='Which vibration the displacement noise refers to; 0 takes the first one.'),
+)
+FEEDBACK_PARAMS = (
+    Param(READOUT_PARAM, 'str', '', label='Measurement',
+          help='Name of the quantum_readout feature (on the driven optical physics) whose photocurrent drives the '
+               'feedback, at its quadrature_angle and detection_efficiency; empty = the only one.',
+          tip='Name of the measurement feature whose signal is fed back. Leave empty when there is only one.'),
+    Param('mechanical_mode', 'int', 1, label='Vibration mode', min=1,
+          help='Vibration mode number of this solid that is cold-damped (it needs a mechanical_bath row and a g0 '
+               'row of the coupling to the driven resonance).',
+          tip='Which vibration of this solid is cooled by the feedback.'),
+    Param('feedback_damping', 'float_list', (), label='Feedback damping values', unit='Hz', min=0.0,
+          min_exclusive=True,
+          help='Feedback damping rates Gamma_fb / (2 pi) [Hz] of the result curve; empty = 41 log-spaced values from '
+               '0.01 x the mechanical damping to the smaller of 1e6 x it and 0.1 x the mechanical frequency. The '
+               'optimum is searched between the smallest and the largest value.',
+          tip='Strengths of the feedback, as extra damping in hertz. Leave empty for an automatic range.'),
+    Param('filter_bandwidth', 'float', 0.0, label='Filter bandwidth', unit='Hz', min=0.0,
+          help='Low-pass corner f_f [Hz] of the derivative filter that turns the position signal into a velocity; 0 '
+               '= 30 x the mechanical frequency. Lower values shift the frequency and inject less broadband noise.',
+          tip='Bandwidth of the electronic filter of the feedback loop, in hertz. 0 chooses a value well above the '
+              'vibration frequency.'),
+)

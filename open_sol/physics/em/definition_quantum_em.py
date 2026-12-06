@@ -1,20 +1,34 @@
 """Quantum-facing features of the EM types, one block per feature: 'loss_budget' (decay-rate budget of each optical
-resonance: absorption, ports, radiation; em_fdfd_ez / _hz on tensor grids, em_fdfd_bor, em_modes rings) and
-'stored_photons' (stored energy and photons per watt of a driven em_fdfd_ez / _hz solution); the later packages add
-cavity_drive, quantum_readout and parametric_source here."""
+resonance: absorption, ports, radiation; em_fdfd_ez / _hz on tensor grids, em_fdfd_bor, em_modes rings),
+'stored_photons' (stored energy and photons per watt of a driven em_fdfd_ez / _hz solution), 'nonlinear_mode_coupling'
+(chi2 / Kerr vacuum coupling rates between solved em_fdfd_ez / _hz resonances, parametric threshold) and
+'squeezing_transfer' (squeezed light through a driven em_fdfd_ez / _hz structure); the later packages add cavity_drive,
+quantum_readout and parametric_source here."""
 import math
 
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.constants import C0
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import eigen_factorization
 from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATURE, LOSS_BUDGET_UNITS,
-                                         STORED_PHOTONS_FEATURE, QuantumFeatureRecord, attach)
+                                         NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM, PARTNER_MODE_PARAM,
+                                         PARTNER_PHYSICS_PARAM, STORED_PHOTONS_FEATURE, QuantumFeatureRecord, attach,
+                                         record_result)
+from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
+                                         DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
+                                         DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, OPTOMECHANICAL_STUDIES,
-                             STATIONARY_STUDY, FeatureType, Issue, Param, feature_path)
+                             QUANTUM_NOISE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, feature_path,
+                             resolve_values)
 from ...solvers.arpack_shift_invert import MIXED_FACTORIZATIONS
 from .definition_common import eigen_solved
+from .fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor
+from .nonlinear_coupling import (CHI2_DEGENERATE, CHI2_NONDEGENERATE, CHI2_PROCESSES, IDLER_MODE_PARAM, KERR,
+                                 KLEINMAN_TOLERANCE, MODE_FIELD_BYTES, MODE_FIELD_PHASE, PROCESSES,
+                                 NonlinearModeCoupling, kleinman_asymmetry)
+from .nonlinear_overlap import VOIGT_NAMES, voigt_tensor
 from .resonance_budget import (LOSS_BUDGET_PORT_PHASE, LOSS_BUDGET_TOLERANCE, NO_MATERIAL_REGION,
                                PORT_OVERCOUNT_TOLERANCE, PORT_REFLECTION_WARNING, TARGET_OFFSET_WARNING,
                                photons_per_watt)
@@ -425,3 +439,684 @@ def stored_photons_feature():
                                'with one mode source, how many photons it holds per watt sent in.',
                        apply=_apply_stored_photons, result=_stored_photons_result, validate=_validate_stored_photons,
                        memory_estimate=_stored_photons_memory)
+
+
+# ---- cavity_drive / quantum_readout: em_fdfd_ez / _hz (tensor grids), em_fdfd_bor, em_modes (rings) ----
+# Both request the loss budget of the solve (the drive / detected port among its ports) at apply, so the quantum_noise
+# drive stage reads kappa and the port rates without a loss_budget feature; the records are filled by that study.
+DRIVE_KINDS = ('fdfd', 'bor', 'modes')   # cavity_drive_feature / quantum_readout_feature: the physics family
+_DRIVE_LABELS = {'fdfd': 'em_fdfd_ez / em_fdfd_hz', 'bor': 'em_fdfd_bor', 'modes': 'em_modes (ring form)'}
+_FDFD_DRIVE_PORT_PARAM = Param(
+    DRIVE_PORT_PARAM, 'str', '', label='Port',
+    help='Name of the enabled mode_monitor of this physics through which the laser enters (its solved out-coupling '
+         f"rate is kappa_ex); empty = an external port '{DRIVE_EXTERNAL_PORT}' of rate external_linewidth (> 0 "
+         'required) added to the solved linewidth (a coupler outside the window).',
+    tip='The waveguide port (mode monitor) through which the laser reaches the resonator. Leave empty and give the '
+        'coupling linewidth for a coupler that is not part of the simulation.')
+_FDFD_READOUT_PORT_PARAM = Param(
+    DRIVE_PORT_PARAM, 'str', '', label='Port',
+    help='Name of the enabled mode_monitor whose outgoing light is detected (its rate is requested in the loss '
+         'budget); empty = the drive port.',
+    tip='The waveguide port whose light is measured. Leave empty to measure the light going back out of the drive '
+        'port.')
+_DRIVE_DESCRIPTION = (
+    'Laser drive of one optical resonance (optical_mode) for the quantum_noise study (other studies leave the result '
+    'empty). Decay rates from the loss budget the feature requests before the solve ({ports}), overridden by '
+    'linewidth / external_linewidth [Hz]: kappa = the solved total with the drive port taken at external_linewidth; a '
+    'linewidth override replaces the total; the rest of kappa beyond the ports is internal loss (undetected). The '
+    'drive stage linearises the cavity about its classical steady state (static radiation-pressure pull included, '
+    "lowest-photon branch) with every vibration mode coupled to this resonance (the optomechanical_coupling naming "
+    'this physics and optical_mode; each such solid needs a mechanical_bath) and solves the steady state per '
+    "detuning (loop over detunings only). Result 'xy' vs detuning [Hz] (main detuning and detuning_scan, ascending): "
+    f"{', '.join(name for name, _unit in DRIVE_SERIES)} [Hz], then per coupled vibration mode a series "
+    f"'<name>:<solid>:<mode>' of {', '.join(name for name, _unit in DRIVE_MODE_SERIES)} (rates g / 2 pi, optical "
+    'damping (exact: the drift eigenvalue minus the bare one) and spring [Hz]; occupation = steady state, '
+    'occupation_rates = the rate equation (Gamma_m n_th + A_+) / (Gamma_m + A_- - A_+), occupation_limit = the '
+    'back-action limit A_+ / (A_- - A_+), inf where the light heats). Extras: main_detuning, frequency, linewidth, '
+    'external_linewidth [Hz], escape_efficiency, power [W], port, detuning_reference, input_state, sources, '
+    'mechanical_modes, uncertainty_margin (least symplectic eigenvalue - 1/2, checked >= 0 by the conservation check '
+    "'quantum_uncertainty'), commutator_residual ('quantum_commutator'), notes. The mechanical_bath tables get the "
+    f"columns {', '.join(COOLING_COLUMNS)} at the main detuning (sideband_asymmetry = n / (n + 1)). Detuning sign: "
+    'negative = red = cooling. An unstable detuning (blue side above the parametric instability) fails the run naming '
+    'it. One cavity_drive per model.')
+_READOUT_DESCRIPTION = (
+    'Homodyne detection of the light leaving a port of the driven resonance ({ports}) in the quantum_noise study, at '
+    'the main detuning of the cavity_drive (on the same physics). Result \'xy\' vs analysis frequency [Hz] (the '
+    'study frequencies): output_noise (quadrature fixed: at quadrature_angle; optimal: the minimum over the angle) '
+    '[shot-noise units, 1 = vacuum: eta 2 u^T S u + 1 - eta, S the symmetrised two-sided output spectrum], '
+    'output_noise_db; with optimal also output_noise_max (anti-squeezed) and optimal_angle [deg, (-90, 90], from the '
+    'output carrier amplitude quadrature]. With a coupled vibration mode the displacement budget at quadrature_angle '
+    'of mechanical_mode (the other modes left out) [m^2/Hz, one-sided symmetrised]: '
+    f"{', '.join(name for name, _unit in DISPLACEMENT_SERIES)} (total = the measured noise referred to motion = the "
+    'sum of the parts; sql = 2 hbar |chi_eff|, chi_eff with the optical spring and damping; '
+    'imprecision x backaction >= sql^2 / 4, equality for a lossless phase readout at zero detuning). Extras: '
+    'quadrature, quadrature_angle [deg], detection_efficiency, port, detuning [Hz], photon_number, carrier_phase '
+    '[deg], mechanical_mode, uncertainty_margin, commutator_residual, output_commutator_error (None with a Brownian '
+    'bath), notes. Optical only (no solid) it gives the shot noise of a coherent drive and the cavity-filtered '
+    'squeezing of a squeezed one. Heterodyne detection is not modelled.')
+_PORTS_TEXT = {'fdfd': 'port = an enabled mode_monitor, or empty for an external port of rate external_linewidth',
+               'bor': f"no ports on em_fdfd_bor: the external port '{DRIVE_EXTERNAL_PORT}' of rate external_linewidth "
+                      '(> 0 required)',
+               'modes': f"ring form: the bus port '{DRIVE_EXTERNAL_PORT}' of rate external_linewidth (here or in a "
+                        'loss_budget of this physics) added to the ring linewidth; needs group_index'}
+
+
+def _mode_monitors(physics_spec) -> list:
+    """Names of the enabled mode_monitor features of a physics (their order = the solver's monitor order)."""
+    return [feature.name for feature in physics_spec.features
+            if feature.enabled and feature.type == MODE_MONITOR_FEATURE]
+
+
+def _request_drive_budget(kind, solver, physics_spec, feature_spec, port, external_linewidth=0.0):
+    """Request the loss budget with the named port (fdfd: a mode_monitor; '' = none) before the solve."""
+    if kind == 'fdfd':
+        monitors = _mode_monitors(physics_spec)
+        if port and port not in monitors:
+            raise ValueError(f"{feature_spec.type} '{feature_spec.name}': port '{port}' is not an enabled "
+                             f"{MODE_MONITOR_FEATURE} of '{physics_spec.name}' (enabled: "
+                             f"{', '.join(monitors) or 'none'})")
+        solver.request_loss_budget(ports={port: monitors.index(port)} if port else None,
+                                   mode_monitor_count=len(monitors))
+    elif kind == 'bor':
+        solver.request_loss_budget()
+    else:
+        solver.request_loss_budget(external_linewidth=external_linewidth)
+
+
+def _drive_apply(kind):
+    def apply(ctx, solver, feature_spec, values, selection):
+        physics_spec = _owning_physics(ctx.spec, feature_spec)
+        _request_drive_budget(kind, solver, physics_spec, feature_spec, values.get(DRIVE_PORT_PARAM) or '',
+                              values['external_linewidth'])
+        return _record(solver, physics_spec, feature_spec, CAVITY_DRIVE_FEATURE, values)
+    return apply
+
+
+def _readout_apply(kind):
+    def apply(ctx, solver, feature_spec, values, selection):
+        physics_spec = _owning_physics(ctx.spec, feature_spec)
+        _request_drive_budget(kind, solver, physics_spec, feature_spec, values.get(DRIVE_PORT_PARAM) or '')
+        return _record(solver, physics_spec, feature_spec, QUANTUM_READOUT_FEATURE, values)
+    return apply
+
+
+def _drive_result(session, solver, record, feature_spec, options):
+    return record_result(record, f'the cavity drive is solved by the {QUANTUM_NOISE_STUDY} study')
+
+
+def _readout_result(session, solver, record, feature_spec, options):
+    return record_result(record, f'the quantum readout is solved by the {QUANTUM_NOISE_STUDY} study (with a '
+                                 f'{CAVITY_DRIVE_FEATURE})')
+
+
+def _quantum_study_issues(vctx, path, kind):
+    """Warning outside the quantum_noise study (the result stays empty)."""
+    if vctx.study_type == QUANTUM_NOISE_STUDY:
+        return []
+    return [Issue('warning', path, f'{kind} is solved only by the {QUANTUM_NOISE_STUDY} study (this model runs '
+                                   f'{vctx.study_type}): its result will be missing')]
+
+
+def _port_issues(kind, physics_spec, path, port):
+    """fdfd: error for a port that is not an enabled mode_monitor of the physics."""
+    if kind != 'fdfd' or not port:
+        return []
+    monitors = _mode_monitors(physics_spec)
+    if port in monitors:
+        return []
+    return [Issue('error', path, f"port '{port}' is not an enabled {MODE_MONITOR_FEATURE} of '{physics_spec.name}' "
+                                 f"(enabled: {', '.join(monitors) or 'none'})")]
+
+
+def _ring_external_given(vctx, physics_spec) -> bool:
+    """em_modes: an enabled loss_budget of the physics with external_linewidth > 0 (or not a plain number: an
+    expression, checked at the run)."""
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == LOSS_BUDGET_FEATURE and isinstance(feature.params, dict):
+            raw = feature.params.get('external_linewidth', 0.0)
+            if not isinstance(raw, (int, float)) or isinstance(raw, bool) or raw > 0.0:
+                return True
+    return False
+
+
+def _drive_validate(kind):
+    def validate(vctx, physics_spec, feature_spec, values):
+        """Study warning; port rules; an external rate where no port is solved; linewidth order; squeezing order."""
+        path = feature_path(physics_spec, feature_spec)
+        issues = _quantum_study_issues(vctx, path, CAVITY_DRIVE_FEATURE)
+        port = values.get(DRIVE_PORT_PARAM) or ''
+        issues += _port_issues(kind, physics_spec, path, port)
+        linewidth, external = values['linewidth'], values['external_linewidth']
+        if external <= 0.0:
+            if kind == 'bor' or (kind == 'fdfd' and not port):
+                issues.append(Issue('error', path, f"no solved port: set external_linewidth > 0 (the external port "
+                                                   f"'{DRIVE_EXTERNAL_PORT}' the laser enters)"
+                                                   + (' or name a mode_monitor port' if kind == 'fdfd' else '')))
+            elif kind == 'modes' and not _ring_external_given(vctx, physics_spec):
+                issues.append(Issue('error', path, 'the ring has no bus coupling: set external_linewidth > 0 here or '
+                                                   'in a loss_budget of this physics'))
+        if kind == 'modes' and not physics_spec.settings.get('group_index', False):
+            issues.append(Issue('error', path, 'cavity_drive on em_modes needs the group index (the ring decay rate '
+                                               'is -2 Im(beta) c / n_group): set group_index'))
+        if linewidth > 0.0 and external > linewidth:
+            issues.append(Issue('error', path, f'external_linewidth {external:g} Hz exceeds linewidth {linewidth:g} '
+                                               'Hz'))
+        if values['input_state'] == 'squeezed' and 0.0 < values['antisqueezing_db'] < values['squeezing_db']:
+            issues.append(Issue('error', path, f"antisqueezing_db {values['antisqueezing_db']:g} below squeezing_db "
+                                               f"{values['squeezing_db']:g}: the input state would violate the "
+                                               'uncertainty relation'))
+        return issues
+    return validate
+
+
+def _readout_validate(kind):
+    def validate(vctx, physics_spec, feature_spec, values):
+        """Study warning; port rules (the drive / mode relations are checked by the quantum_noise study)."""
+        path = feature_path(physics_spec, feature_spec)
+        return (_quantum_study_issues(vctx, path, QUANTUM_READOUT_FEATURE)
+                + _port_issues(kind, physics_spec, path, values.get(DRIVE_PORT_PARAM) or ''))
+    return validate
+
+
+def _drive_memory(kind):
+    """The loss budget the drive requests (fdfd without the per-material labels); counted again beside a loss_budget
+    feature of the same physics (an over-estimate)."""
+    if kind == 'fdfd':
+        return lambda values, n_selected_cells, mesh: _fdfd_loss_budget_memory({'region_breakdown': False},
+                                                                                n_selected_cells, mesh)
+    return _bor_loss_budget_memory if kind == 'bor' else _modes_loss_budget_memory
+
+
+def cavity_drive_feature(kind):
+    """FeatureType 'cavity_drive' of an EM family (DRIVE_KINDS: 'fdfd' em_fdfd_ez / _hz on tensor grids, 'bor',
+    'modes')."""
+    params = ((_FDFD_DRIVE_PORT_PARAM,) if kind == 'fdfd' else ()) + DRIVE_PARAMS
+    return FeatureType(CAVITY_DRIVE_FEATURE, 'Cavity drive', 'monitor', None, params=params, result_kind='xy',
+                       description=_DRIVE_DESCRIPTION.format(ports=_PORTS_TEXT[kind]),
+                       summary='A laser drives one light resonance: the stored photons, how strongly the light pushes '
+                               'on the vibrations, how much it cools (red detuning) or heats (blue) them and the '
+                               'lowest vibration energy reached, for each laser detuning. For the quantum noise study.',
+                       apply=_drive_apply(kind), result=_drive_result, validate=_drive_validate(kind),
+                       memory_estimate=_drive_memory(kind))
+
+
+def quantum_readout_feature(kind):
+    """FeatureType 'quantum_readout' of an EM family (DRIVE_KINDS)."""
+    params = ((_FDFD_READOUT_PORT_PARAM,) if kind == 'fdfd' else ()) + READOUT_PARAMS
+    return FeatureType(QUANTUM_READOUT_FEATURE, 'Quantum readout', 'monitor', None, params=params, result_kind='xy',
+                       description=_READOUT_DESCRIPTION.format(ports=_PORTS_TEXT[kind]),
+                       summary='Measures the light leaving the driven resonance: its noise compared with an ideal '
+                               'laser (below 1 means squeezed light) and, with a vibrating structure, how precisely '
+                               'its motion is measured against the standard quantum limit. For the quantum noise '
+                               'study.',
+                       apply=_readout_apply(kind), result=_readout_result, validate=_readout_validate(kind))
+
+
+# ---- nonlinear_mode_coupling: em_fdfd_ez / em_fdfd_hz (tensor grids), eigen solves ----
+_FDFD_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')   # the types the feature is registered on (its partner must be one)
+_CHI2_VISIBLE = (('process', CHI2_PROCESSES),)
+_IDLER_VISIBLE = (('process', (CHI2_NONDEGENERATE, KERR)),)
+_KERR_VISIBLE = (('process', (KERR,)),)
+_PARTNER_WAVELENGTH_WARNING = 0.05   # chi2: |partner wavelength / (own / 2) - 1| above this: warning
+_LINEWIDTH_TIP_END = '\n\n0 takes it from the eigen solve.'
+_NONLINEAR_COUPLING_PARAMS = (
+    Param('process', 'choice', CHI2_DEGENERATE, label='Process', choices=PROCESSES,
+          choice_labels=((CHI2_DEGENERATE, 'Second order, degenerate (SHG / squeezing)'),
+                         (CHI2_NONDEGENERATE, 'Second order, signal and idler'),
+                         (KERR, 'Kerr (third order)')),
+          help='chi2_degenerate: H = hbar g (a_p a_s^dag^2 + h.c.), pump p = partner_mode of partner_physics, signal '
+               's = optical_mode of this physics (second-harmonic generation, degenerate parametric oscillator). '
+               'chi2_nondegenerate: H = hbar g (a_p a_s^dag a_i^dag + h.c.) with the idler i = idler_mode of this '
+               'physics. kerr: self-Kerr K of optical_mode (H = (hbar K / 2) a^dag^2 a^2), with partner_mode > 0 also '
+               'its self-Kerr and the cross-Kerr K_12 (H = hbar K_12 n_1 n_2), with idler_mode > 0 also the '
+               'four-wave-mixing g (H = hbar g (a_p^2 a_s^dag a_i^dag + h.c.), pump = optical_mode, signal = '
+               'partner_mode, idler = idler_mode); Kerr reads this physics only.',
+          tip='Which nonlinear process couples the resonances.\n\n'
+              '- Second order, degenerate: a pump resonance at about twice the frequency (in another physics at half '
+              'the wavelength) and one resonance of this physics: frequency doubling and squeezing.\n'
+              '- Second order, signal and idler: the pump splits into two resonances of this physics.\n'
+              '- Kerr: the intensity-dependent index shifts this resonance (and couples it to others of this '
+              'physics).'),
+    Param(OPTICAL_MODE_PARAM, 'int', 1, label='Mode', unit='1', min=1,
+          help='Resonance number (1-based, as resonance_table: nearest the target first) of this physics: the chi2 '
+               'signal (the fundamental), the Kerr mode or the four-wave-mixing pump.',
+          tip='Which resonance of this physics, counted from the one nearest its wavelength setting (1).'),
+    Param(PARTNER_PHYSICS_PARAM, 'ref', None, label='Pump physics', ref_kind='physics', optional=True,
+          visible_if=_CHI2_VISIBLE,
+          help='chi2: another em_fdfd_ez / em_fdfd_hz physics on the same mesh holding the pump resonance (its '
+               'wavelength setting near half of this one: a warning beyond '
+               f'{_PARTNER_WAVELENGTH_WARNING:.0%}); it is eigen-solved too. Required for chi2, empty for kerr.',
+          tip='The second light physics, set to about half this wavelength, that holds the pump resonance.'),
+    Param(PARTNER_MODE_PARAM, 'int', 1, label='Partner mode', unit='1', min=0,
+          help='chi2: the pump resonance number of partner_physics (>= 1). kerr: a second resonance of this physics '
+               'for its self-Kerr and the cross-Kerr (0 = none; not optical_mode).',
+          tip='Second order: which resonance of the pump physics.\n\nKerr: a second resonance of this physics for '
+              'the cross coupling, 0 for none.'),
+    Param(IDLER_MODE_PARAM, 'int', 0, label='Idler mode', unit='1', min=0, visible_if=_IDLER_VISIBLE,
+          help='chi2_nondegenerate: the idler resonance of this physics (>= 1, not optical_mode). kerr: the '
+               'four-wave-mixing idler (0 = none; needs partner_mode as the signal).',
+          tip='The resonance that takes the other half of each split pump photon (0 = none for Kerr).'),
+    Param('length', 'float', 1e-6, label='Out-of-plane length', unit='m', min=0.0, min_exclusive=True,
+          help='Height L of the 2D cavity (the field taken uniform along it): every mode stores U = U\' L, so chi2 '
+               'rates scale as L^-1/2 and Kerr rates as 1 / L.',
+          tip='How thick the device is out of the simulation plane; thinner devices couple more strongly.'),
+    Param('n2', 'float', 0.0, label='Kerr index n2', unit='m^2/W', visible_if=_KERR_VISIBLE,
+          help='Nonlinear index n2 of the selected cells at this physics\' wavelength (silicon ~4.5e-18, silicon '
+               'nitride ~2.5e-19, silica ~2.6e-20 m^2/W): chi3 = (4 / 3) eps0 c n0^2 n2 with n0^2 = Re eps of each '
+               'cell, isotropic tensor. Must be non-zero.',
+          tip='How strongly the refractive index of the selected material grows with light intensity, in square '
+              'metres per watt (silicon about 4.5e-18).'),
+    # one help for all 18 (no name in it), so describe prints them as one entry
+    *(Param(name, 'float', 0.0, label=name, unit='m/V', visible_if=_CHI2_VISIBLE,
+            help='Voigt d_il of the selected cells in model axes (x, y in the plane, z out of it: the E_z field of '
+                 'em_fdfd_ez is z): i = polarisation component, l = field pair (1, 2, 3 = x, y, z; 4 yz, 5 xz, 6 xy); '
+                 '1 pm/V = 1e-12 m/V. Only the Kleinman-symmetric part enters (warning otherwise).',
+            tip=f'Nonlinear coefficient {name} in metres per volt (x, y in the plane, z out of it): 1 pm/V is 1e-12.')
+      for name in VOIGT_NAMES),
+    Param('linewidth', 'float', 0.0, label='Linewidth', unit='Hz', min=0.0, visible_if=_CHI2_VISIBLE,
+          help='kappa / (2 pi) of optical_mode (energy decay rate, full width at half maximum) for the threshold / '
+               'efficiency columns; 0 = 2 Im(omega) of the eigen solve.',
+          tip='Total linewidth of the resonance, for example a measured one.' + _LINEWIDTH_TIP_END),
+    Param('external_linewidth', 'float', 0.0, label='External linewidth', unit='Hz', min=0.0,
+          visible_if=_CHI2_VISIBLE,
+          help='kappa_ex / (2 pi) of optical_mode (its port coupling) for the SHG efficiency; 0 = the port rate of a '
+               'loss_budget on this physics (columns needing it are omitted without one). <= linewidth.',
+          tip='The part of the linewidth due to the coupling to the input / output waveguide.\n\n0 takes it from a '
+              'loss budget of this physics.'),
+    Param('partner_linewidth', 'float', 0.0, label='Pump linewidth', unit='Hz', min=0.0, visible_if=_CHI2_VISIBLE,
+          help='kappa / (2 pi) of the pump resonance; 0 = 2 Im(omega) of its eigen solve.',
+          tip='Total linewidth of the pump resonance.' + _LINEWIDTH_TIP_END),
+    Param('partner_external_linewidth', 'float', 0.0, label='Pump external linewidth', unit='Hz', min=0.0,
+          visible_if=_CHI2_VISIBLE,
+          help='kappa_ex / (2 pi) of the pump resonance (the port the pump enters / the harmonic leaves); 0 = the '
+               'port rate of a loss_budget on partner_physics.',
+          tip='The part of the pump linewidth due to the coupling to its waveguide.\n\n0 takes it from a loss '
+              'budget of the pump physics.'),
+    Param('idler_linewidth', 'float', 0.0, label='Idler linewidth', unit='Hz', min=0.0,
+          visible_if=(('process', (CHI2_NONDEGENERATE,)),),
+          help='kappa / (2 pi) of the idler resonance for the threshold; 0 = 2 Im(omega) of the eigen solve.',
+          tip='Total linewidth of the idler resonance.' + _LINEWIDTH_TIP_END),
+)
+
+_NONLINEAR_COUPLING_DESCRIPTION = (
+    'Vacuum coupling rates between resonances of the eigen solves (eigenfrequency study: every physics; quantum_noise: '
+    'this physics and partner_physics as optical physics), from the kept window fields: the cell-centre E of each '
+    'resonance (hz: face fields of the curl averaged to the cells, at the complex resonance omega) on the loss '
+    "budget's interior window rows, per photon E~ = sqrt(hbar omega / (4 U' L)) conj(E) with U' the stored energy "
+    'per length, summed over the selected cells (both physics: their common window rows). chi2 (d model frame, '
+    'Kleinman part): hbar g = -2 eps0 c_p c_s^2 L sum d_ijk conj(E_p,i) E_s,j E_s,k dA (degenerate; '
+    'non-degenerate -4 eps0 c_p c_s c_i L ...) for H = hbar g (a_p a_s^dag^2 + h.c.) (no 1/2: the DPO gain is eps = '
+    '2 |g| |alpha_p|, pump parameter sigma = eps / (kappa_s / 2) = sqrt(P / P_th)). Kerr: K = -(4 eps0^2 c / hbar) '
+    'c_m^4 L sum n0^2 n2 (2 |E|^4 + |E.E|^2) / 3 dA for H = (hbar K / 2) a^dag^2 a^2 (omega(n) = omega + K n; uniform '
+    'field: -hbar omega^2 c n2 / (n0^2 V_Kerr)), cross-Kerr K_12 (= 2 K for one field), four-wave mixing g (= K for '
+    "equal overlaps). Result 'table', one row, the columns of the process only: mode, partner_mode, idler_mode, "
+    'frequency, partner_frequency [Hz], frequency_mismatch (chi2: f_p - f_s - f_i, FWM: 2 f_p - f_s - f_i) [Hz], '
+    'coupling_rate |g| / (2 pi) [Hz], coupling_phase arg g [deg] (sets the squeezing angle only), self_kerr, '
+    'partner_self_kerr, cross_kerr (K / (2 pi) [Hz per photon], negative for n2 > 0), threshold_power P_th = hbar '
+    'omega_p kappa_p^2 kappa_s^2 / (64 |g|^2 kappa_pe) [W] (non-degenerate: kappa_s kappa_i / 16; pump on resonance '
+    'through its port) and shg_efficiency P_2w / P_w^2 = 64 |g|^2 omega_p kappa_se^2 kappa_pe / (hbar omega_s^2 '
+    'kappa_s^4 kappa_p^2) [1/W] (doubly resonant, matched; eta_SHG P_th = (omega_p kappa_se / (omega_s kappa_s))^2), '
+    'each only when its decay rates are known (linewidth params, else 2 Im omega and the loss_budget port rate; a '
+    "note says what is missing). Extras: rates (the same numbers in rad/s, W, 1/W, with mode numbers, physics names "
+    "and kappa sources: what the parametric source reads), notes, process, length, cells. The eigen solves of both "
+    'physics skip the E2 polish while fields are kept (converged vectors). Tensor grids; refused: polar grids, Bloch '
+    'phases, mirror faces, conformal PEC, Kerr on anisotropic cells (eps_xx != eps_yy, eps_xy, gyration).')
+_NONLINEAR_COUPLING_SUMMARY = (
+    'Computes how strongly the selected nonlinear material couples resonances, per photon: the second-order coupling '
+    'between a resonance and one at twice its frequency (with the pump power at which a parametric oscillator starts '
+    'and the frequency-doubling efficiency), or the Kerr frequency shift per photon and the coupling between Kerr '
+    'resonances.')
+
+
+def _apply_nonlinear_coupling(ctx, solver, feature_spec, values, selection):
+    """Attach the record and the solver-side NonlinearModeCoupling (its own resonances requested); the partner's
+    resonance is requested by the partner's create (request_partner_mode_fields)."""
+    physics_spec = _owning_physics(ctx.spec, feature_spec)
+    if not hasattr(solver, 'add_nonlinear_coupling'):
+        raise TypeError(f"nonlinear_mode_coupling '{feature_spec.name}': the solver {type(solver).__name__} of "
+                        f"'{physics_spec.name}' keeps no mode fields (tensor-grid em_fdfd_ez / _hz only)")
+    cells = np.asarray(to_host(ctx.domain_mask(selection.entities)), dtype=bool)
+    record = _record(solver, physics_spec, feature_spec, NONLINEAR_COUPLING_FEATURE, values)
+    return solver.add_nonlinear_coupling(NonlinearModeCoupling(record, cells, voigt_tensor(values)))
+
+
+def _nonlinear_coupling_result(session, solver, coupling, feature_spec, options):
+    return record_result(coupling.record, 'the nonlinear mode coupling is evaluated after the eigen solves of an '
+                                          f'{EIGENFREQUENCY_STUDY} or {QUANTUM_NOISE_STUDY} study')
+
+
+def request_partner_mode_fields(ctx, physics_spec, solver):
+    """em_fdfd_ez / _hz create: request the partner_mode fields of every enabled chi2 nonlinear_mode_coupling of
+    another physics naming physics_spec as partner_physics (built before or after its owner, so the request cannot
+    wait for the owner's apply); TypeError for a solver without request_mode_fields (a triangles mesh)."""
+    for owner in ctx.spec.physics:
+        if owner.name == physics_spec.name:
+            continue
+        for feature in owner.features:
+            if not (feature.enabled and feature.type == NONLINEAR_COUPLING_FEATURE and isinstance(feature.params, dict)
+                    and feature.params.get(PARTNER_PHYSICS_PARAM) == physics_spec.name):
+                continue
+            values = resolve_values(_NONLINEAR_COUPLING_PARAMS, feature.params, ctx.parameters)
+            if values['process'] not in CHI2_PROCESSES:   # kerr refuses a partner at its apply
+                continue
+            label = f"nonlinear_mode_coupling '{owner.name}.{feature.name}'"
+            if not hasattr(solver, 'request_mode_fields'):
+                raise TypeError(f"{label}: partner_physics '{physics_spec.name}' ({type(solver).__name__}) keeps no "
+                                'mode fields (tensor-grid em_fdfd_ez / _hz only)')
+            solver.request_mode_fields([values[PARTNER_MODE_PARAM]], label)
+
+
+def stores_mode_fields(spec, physics_name) -> bool:
+    """True when an enabled nonlinear_mode_coupling owned by physics_name or naming it as partner_physics makes its
+    eigen solves keep mode fields (estimates)."""
+    for physics in spec.physics:
+        for feature in physics.features:
+            if not (feature.enabled and feature.type == NONLINEAR_COUPLING_FEATURE):
+                continue
+            partner = feature.params.get(PARTNER_PHYSICS_PARAM) if isinstance(feature.params, dict) else None
+            if physics_name in (physics.name, partner):
+                return True
+    return False
+
+
+def _resonance_count(vctx):
+    """Resonances the study solves per FDFD physics (eigenfrequency n_resonances, quantum_noise n_optical_resonances),
+    None in other studies or when the study settings do not resolve."""
+    key = {EIGENFREQUENCY_STUDY: 'n_resonances', QUANTUM_NOISE_STUDY: 'n_optical_resonances'}.get(vctx.study_type)
+    if key is None:
+        return None
+    study_values = vctx.values(vctx.registry.study_type(vctx.study_type).params, vctx.spec.study.settings)
+    return None if study_values is None or study_values.get(key) is None else int(study_values[key])
+
+
+def _setting_number(vctx, physics_spec, name):
+    """float of a physics setting given as a number or a parameter name, None otherwise."""
+    raw = physics_spec.settings.get(name)
+    if isinstance(raw, str):
+        raw = vctx.parameters.get(raw)
+    return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+
+
+def _grid_issues(vctx, physics_spec, path):
+    """Errors for what the coupling sums refuse at run time, where the spec shows it: polar grid, mirror faces, a
+    numeric Bloch phase (an expression is checked by the solver)."""
+    issues = []
+    if vctx.spec.domain.coordinates != 'cartesian':
+        issues.append(Issue('error', path, f'{vctx.spec.domain.coordinates} coordinates: the nonlinear coupling sums '
+                                           'need a Cartesian grid'))
+    mirrors = [face for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')
+               if physics_spec.settings.get(f'bc_{face}') in ('symmetric', 'antisymmetric')]
+    if mirrors:
+        issues.append(Issue('error', path, f"'{physics_spec.name}' has mirror faces {', '.join(mirrors)}: the "
+                                           'coupling sums need the whole cavity (unfold the mirror)'))
+    for name in ('bloch_kx', 'bloch_ky'):
+        value = _setting_number(vctx, physics_spec, name)
+        if value:
+            issues.append(Issue('error', path, f"'{physics_spec.name}' has {name} = {value:g} rad/m: the coupling "
+                                               'sums do not handle Bloch phases (set it to 0)'))
+    return issues
+
+
+def _validate_nonlinear_coupling(vctx, physics_spec, feature_spec, values):
+    """Process / mode / partner rules, d and n2 present, Kleinman symmetry (warning), the partner wavelength near
+    half of this one (warning), linewidth order, mode numbers within the study's count, grid refusals, study issues."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+
+    def error(message):
+        issues.append(Issue('error', path, message))
+
+    process = values['process']
+    mode, partner_mode, idler = values[OPTICAL_MODE_PARAM], values[PARTNER_MODE_PARAM], values[IDLER_MODE_PARAM]
+    partner_name = values.get(PARTNER_PHYSICS_PARAM) or None
+    partner = next((physics for physics in vctx.spec.physics if physics.name == partner_name), None)
+    issues += _grid_issues(vctx, physics_spec, path)
+    numbers = [mode]
+    if process in CHI2_PROCESSES:
+        if partner_name is None:
+            error(f'{process} needs partner_physics: the em_fdfd_ez / em_fdfd_hz physics holding the pump resonance')
+        elif partner_name == physics_spec.name:
+            error('partner_physics must be another physics (its eigen solve targets the pump near half this '
+                  'wavelength)')
+        elif partner is None or partner.type not in _FDFD_TYPES:
+            error(f"partner_physics '{partner_name}' is not an {' / '.join(_FDFD_TYPES)} physics of the model")
+        else:
+            issues += _grid_issues(vctx, partner, path)
+            own_wavelength = _setting_number(vctx, physics_spec, 'wavelength')
+            pump_wavelength = _setting_number(vctx, partner, 'wavelength')
+            if own_wavelength and pump_wavelength and \
+                    abs(pump_wavelength / (0.5 * own_wavelength) - 1.0) > _PARTNER_WAVELENGTH_WARNING:
+                issues.append(Issue('warning', path, f"partner '{partner_name}' targets {pump_wavelength:.6g} m, "
+                                                     f'not near half of {own_wavelength:.6g} m: its resonance '
+                                                     'nearest the target may not be the pump (check '
+                                                     'frequency_mismatch)'))
+            if not eigen_solved(vctx.spec, partner_name):
+                issues.append(Issue('warning', path, f"this study does not eigen-solve partner '{partner_name}': the "
+                                                     'coupling will be missing'))
+        if partner_mode < 1:
+            error('partner_mode (the pump resonance) must be >= 1 for chi2')
+        if process == CHI2_NONDEGENERATE:
+            if idler < 1 or idler == mode:
+                error(f'chi2_nondegenerate needs an idler_mode >= 1 other than optical_mode {mode}, got {idler}')
+            numbers.append(idler)
+        d_tensor = voigt_tensor(values)
+        if not np.any(d_tensor):
+            error('every d_il is 0: set the chi2 coefficients of the selected material')
+        elif kleinman_asymmetry(d_tensor) > KLEINMAN_TOLERANCE:
+            issues.append(Issue('warning', path, 'd is not Kleinman-symmetric (d_ijk changes under index '
+                                                 'permutation): the Hamiltonian rates use its symmetric part'))
+        for prefix in ('', 'partner_'):
+            total, external = values[f'{prefix}linewidth'], values[f'{prefix}external_linewidth']
+            if total > 0.0 and external > total:
+                error(f'{prefix}external_linewidth {external:g} Hz exceeds {prefix}linewidth {total:g} Hz')
+    else:
+        if partner_name is not None:
+            error('kerr reads resonances of this physics only: clear partner_physics')
+        if values['n2'] == 0.0:
+            error('kerr needs a non-zero n2 of the selected material')
+        if partner_mode == mode:
+            error(f'partner_mode {partner_mode} is optical_mode itself: set 0 (self-Kerr only) or another resonance')
+        if idler and not partner_mode:
+            error('four-wave mixing (idler_mode > 0) needs partner_mode as its signal')
+        if idler and idler in (mode, partner_mode):
+            error(f'idler_mode {idler} repeats optical_mode / partner_mode')
+        numbers += [number for number in (partner_mode, idler) if number]
+    count = _resonance_count(vctx)
+    if count is not None:
+        too_large = sorted({number for number in numbers if number > count})
+        if process in CHI2_PROCESSES and partner_mode > count:
+            too_large.append(partner_mode)
+        if too_large:
+            error(f"resonance number(s) {', '.join(map(str, too_large))} exceed the {count} resonances the study "
+                  'solves per physics (n_resonances / n_optical_resonances)')
+    if not eigen_solved(vctx.spec, physics_spec.name):
+        issues.append(Issue('warning', path, f'nonlinear_mode_coupling is filled by an {EIGENFREQUENCY_STUDY} or '
+                                             f'{QUANTUM_NOISE_STUDY} study (this model runs {vctx.study_type}): its '
+                                             'result will be missing'))
+    if eigen_factorization(vctx.solvers(physics_spec)) in MIXED_FACTORIZATIONS:
+        issues.append(Issue('info', path, 'a mixed eigen factorization stops the eigenvectors at ~1e-6: the coupling '
+                                          'rates carry that relative error'))
+    return issues
+
+
+def _nonlinear_coupling_memory(values, n_selected_cells, mesh):
+    """Host: the kept mode fields (MODE_FIELD_BYTES per cell and mode, the partner's counted here), the window rows
+    of each solve, the selection mask and the sum temporaries; run backend transient: the hz face fields of one
+    resonance (phase MODE_FIELD_PHASE)."""
+    cells = int(mesh.n_cells)
+    chi2 = values.get('process', CHI2_DEGENERATE) in CHI2_PROCESSES
+    modes = 1 + bool(values.get(IDLER_MODE_PARAM)) + (1 if chi2 else bool(values.get(PARTNER_MODE_PARAM)))
+    window_bytes = (2 * BOOL_BYTES + 2 * FLOAT64_BYTES + INT64_BYTES) * cells   # rows, isotropy, areas, n0^2, index
+    return MemoryEstimate.from_items(
+        host_items=(('nonlinear coupling mode fields', MODE_FIELD_BYTES * cells * modes),
+                    ('nonlinear coupling windows', window_bytes * (2 if chi2 else 1)),
+                    ('nonlinear coupling selection', BOOL_BYTES * cells),
+                    ('nonlinear coupling sums', 4 * MODE_FIELD_BYTES * cells)),
+        transient_items=((MODE_FIELD_PHASE, 'nonlinear coupling face fields', 4 * COMPLEX128_BYTES * cells),),
+        build_extra=BOOL_BYTES * cells)
+
+
+def nonlinear_coupling_feature():
+    """FeatureType 'nonlinear_mode_coupling' of em_fdfd_ez / em_fdfd_hz (tensor grids)."""
+    return FeatureType(NONLINEAR_COUPLING_FEATURE, 'Nonlinear mode coupling', 'monitor', 'domain',
+                       params=_NONLINEAR_COUPLING_PARAMS, result_kind='table',
+                       description=_NONLINEAR_COUPLING_DESCRIPTION, summary=_NONLINEAR_COUPLING_SUMMARY,
+                       apply=_apply_nonlinear_coupling, result=_nonlinear_coupling_result,
+                       validate=_validate_nonlinear_coupling, memory_estimate=_nonlinear_coupling_memory)
+
+
+# ---- squeezing_transfer: em_fdfd_ez / em_fdfd_hz (tensor grids), driven solves ----
+SQUEEZING_TRANSFER_FEATURE = 'squeezing_transfer'
+MODE_SOURCE_FEATURE = 'mode_source'
+_TRANSFER_DIRECTIONS = ('positive', 'negative')
+TRANSMISSION_ROUNDING = 1e-6   # transmission up to 1 + this: power-balance round-off, used as 1 (note); above: error
+_SQUEEZING_TRANSFER_PARAMS = (
+    Param('source', 'str', '', label='Squeezed input',
+          help="Name of the enabled mode_source of this physics that carries the squeezed light ('' = the only "
+               'enabled one); it must be the only enabled source of the physics (other light would reach the '
+               'detector unaccounted).',
+          tip='The mode source that launches the squeezed light; empty uses the only one.'),
+    Param('monitor', 'str', '', label='Detector port',
+          help="Name of the enabled mode_monitor of this physics whose mode is detected ('' = the only enabled one).",
+          tip='The mode monitor whose waveguide mode goes to the detector; empty uses the only one.'),
+    Param('direction', 'choice', 'positive', label='Direction', choices=_TRANSFER_DIRECTIONS,
+          choice_labels=(('positive', 'Toward +x / +y'), ('negative', 'Toward -x / -y')),
+          help='Direction of the detected light at the monitor line (its normal axis).',
+          tip='Which way the detected light travels through the monitor line.'),
+    Param('squeezing_db', 'float', 10.0, label='Input squeezing', unit='dB', min=0.0,
+          help='Squeezing of the input light, in dB below shot noise (positive): V_sq = 10^(-dB / 10).',
+          tip='How far the noise of the squeezed quadrature lies below shot noise at the input, in decibels.'),
+    Param('antisqueezing_db', 'float', 0.0, label='Input antisqueezing', unit='dB', min=0.0,
+          help='Antisqueezing of the input, dB above shot noise; 0 = a pure state (= squeezing_db). Not below '
+               'squeezing_db (uncertainty).',
+          tip='How far the noise of the other quadrature lies above shot noise at the input.\n\n0 assumes an ideal '
+              '(pure) squeezed state.'),
+    Param('detector_efficiency', 'float', 1.0, label='Detector efficiency', unit='1', min=0.0, min_exclusive=True,
+          max=1.0,
+          help='Efficiency of the detection after the monitored mode (photodiode quantum efficiency, mode matching).',
+          tip='Share of the arriving light the detector registers (1 = perfect).'),
+)
+_SQUEEZING_TRANSFER_DESCRIPTION = (
+    'Squeezed light carried through the structure of a driven solve, single mode and broadband (no cavity '
+    "dynamics: each wavelength's linear transfer is a beam splitter). Per solved wavelength the transmission T = "
+    '|a / (sqrt(P) e^{j phase})|^2 of the source mode into the monitored mode in the chosen direction (the mode '
+    "monitor's fraction rule; T in (0, 1], values up to 1 + "
+    f'{TRANSMISSION_ROUNDING:g} are power-balance round-off and used as 1 with a note, larger ones stop the run), '
+    'efficiency eta = T x detector_efficiency, and each quadrature variance V -> eta V + (1 - eta) (shot-noise '
+    "units, vacuum entering every loss: model.quantum_seam.squeezing_transfer). Result 'xy' vs ascending wavelength "
+    '[m]: series transmission, efficiency [1], squeezing_db and antisqueezing_db [dB] of the output (negative = '
+    'below shot noise, the sign of output_noise_db); extras frequency [Hz], wavelength [m], notes. Needs exactly one '
+    'enabled source in the physics, the named mode_source. Tensor grids.')
+
+
+class SqueezingTransfer:
+    """The squeezing_transfer feature object: physics, the resolved source / monitor feature names and the values."""
+
+    def __init__(self, physics, source, monitor, values):
+        self.physics, self.source, self.monitor, self.values = physics, source, monitor, dict(values)
+
+
+def _only_feature(physics_spec, feature_type, name, feature_name):
+    """The named enabled feature of `feature_type` of physics_spec ('' = the only enabled one) -> (name, problem)."""
+    names = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
+    if name:
+        if name not in names:
+            return None, (f"{feature_name} '{name}' is not an enabled {feature_type} of '{physics_spec.name}' "
+                          f"(enabled: {', '.join(names) or 'none'})")
+        return name, None
+    if len(names) != 1:
+        return None, (f"{feature_name} is empty and '{physics_spec.name}' has {len(names)} enabled {feature_type} "
+                      f"features ({', '.join(names) or 'none'}): name one")
+    return names[0], None
+
+
+def _apply_squeezing_transfer(ctx, solver, feature_spec, values, selection):
+    physics_spec = _owning_physics(ctx.spec, feature_spec)
+    names = []
+    for feature_type, param in ((MODE_SOURCE_FEATURE, 'source'), (MODE_MONITOR_FEATURE, 'monitor')):
+        name, problem = _only_feature(physics_spec, feature_type, values[param], param)
+        if problem is not None:
+            raise ValueError(f"squeezing_transfer '{feature_spec.name}': {problem}")
+        names.append(name)
+    return SqueezingTransfer(physics_spec.name, *names, values)
+
+
+def _squeezing_transfer_result(session, solver, transfer, feature_spec, options):
+    """The seam's squeezing_transfer of the monitored transmission per recorded wavelength (description)."""
+    from ...model.quantum_seam import squeezing_transfer   # physics reaches the seam inside functions only
+    label = f"squeezing_transfer '{transfer.physics}.{feature_spec.name}'"
+    source = session.features.get((transfer.physics, transfer.source))
+    monitor = session.features.get((transfer.physics, transfer.monitor))
+    if not isinstance(source, ModeSourcePhasor) or not isinstance(monitor, HarmonicModeMonitor):
+        raise ValueError(f"{label}: '{transfer.source}' / '{transfer.monitor}' are not a built FDFD mode source / "
+                         'mode monitor of the physics')
+    if len(solver.sources) != 1 or solver.sources[0] is not source:
+        raise ValueError(f"{label}: the physics has {len(solver.sources)} sources; the transmission needs the mode "
+                         f"source '{transfer.source}' alone")
+    omegas, a_positive, a_negative, _ = monitor.recorded()
+    amplitude = a_positive if transfer.values['direction'] == 'positive' else a_negative
+    transmission = np.abs(amplitude / source.incident_amplitude) ** 2
+    largest = float(np.max(transmission))
+    if not np.all(np.isfinite(transmission)) or largest > 1.0 + TRANSMISSION_ROUNDING:
+        raise ValueError(f'{label}: transmission up to {largest:.9g} exceeds 1 (monitor upstream of the source, '
+                         'another light path, or a gain material): no passive loss channel')
+    notes = []
+    used = transmission
+    if largest > 1.0:
+        used = np.minimum(transmission, 1.0)
+        notes.append(f'transmission up to {largest:.9g} (power-balance round-off within {TRANSMISSION_ROUNDING:g}) '
+                     'used as 1')
+    values = transfer.values
+    output = squeezing_transfer(used, values['squeezing_db'], values['antisqueezing_db'],
+                                values['detector_efficiency'])
+    frequency = omegas / (2.0 * math.pi)
+    wavelength = C0 / frequency
+    series = {'transmission': transmission, 'efficiency': np.asarray(output['efficiency'], dtype=np.float64),
+              'squeezing_db': np.asarray(output['squeezing_db'], dtype=np.float64),
+              'antisqueezing_db': np.asarray(output['antisqueezing_db'], dtype=np.float64)}
+    units = {'transmission': '1', 'efficiency': '1', 'squeezing_db': 'dB', 'antisqueezing_db': 'dB'}
+    return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'Output noise',
+            'series': series, 'series_units': units, 'frequency': frequency, 'wavelength': wavelength.copy(),
+            'notes': notes}
+
+
+def _validate_squeezing_transfer(vctx, physics_spec, feature_spec, values):
+    """Errors for a source / monitor that is not one enabled mode_source / mode_monitor of this physics, other enabled
+    sources, antisqueezing below squeezing; warning outside driven studies."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    source = None
+    for feature_type, param in ((MODE_SOURCE_FEATURE, 'source'), (MODE_MONITOR_FEATURE, 'monitor')):
+        name, problem = _only_feature(physics_spec, feature_type, values[param], param)
+        if problem is not None:
+            issues.append(Issue('error', path, problem))
+        elif feature_type == MODE_SOURCE_FEATURE:
+            source = name
+    categories = {feature_type.name: feature_type.category
+                  for feature_type in vctx.registry.physics_type(physics_spec.type).features}
+    others = [feature.name for feature in physics_spec.features
+              if feature.enabled and feature.name != source and categories.get(feature.type) == 'source']
+    if others:
+        issues.append(Issue('error', path, f"other enabled sources {', '.join(others)}: their light would reach the "
+                                           'detector as part of the squeezed beam; disable them'))
+    squeezing, antisqueezing = values['squeezing_db'], values['antisqueezing_db']
+    if 0.0 < antisqueezing < squeezing:
+        issues.append(Issue('error', path, f'antisqueezing_db {antisqueezing:g} below squeezing_db {squeezing:g}: '
+                                           'the input state would violate the uncertainty relation'))
+    if vctx.study_type not in (FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY):
+        issues.append(Issue('warning', path, f'squeezing_transfer reads driven solves ({FREQUENCY_DOMAIN_STUDY} or '
+                                             f'{STATIONARY_STUDY}; this model runs {vctx.study_type}): its result '
+                                             'may be missing'))
+    return issues
+
+
+def squeezing_transfer_feature():
+    """FeatureType 'squeezing_transfer' of em_fdfd_ez / em_fdfd_hz (tensor grids)."""
+    return FeatureType(SQUEEZING_TRANSFER_FEATURE, 'Squeezing transfer', 'monitor', None,
+                       params=_SQUEEZING_TRANSFER_PARAMS, result_kind='xy',
+                       description=_SQUEEZING_TRANSFER_DESCRIPTION,
+                       summary='Follows squeezed light through the structure: how much of the input squeezing is '
+                               'left at the detector for each wavelength, from the transmission into the detected '
+                               'waveguide mode.',
+                       apply=_apply_squeezing_transfer, result=_squeezing_transfer_result,
+                       validate=_validate_squeezing_transfer)

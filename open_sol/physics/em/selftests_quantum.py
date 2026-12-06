@@ -1,7 +1,8 @@
 """Model-run self-tests of the quantum-facing EM features against closed forms: loss_budget on em_fdfd_ez / _hz
 (uniformly lossy closed cavity: all absorption; leaky Fabry-Perot slab: radiation, two plane-wave ports, uniform loss
-tangent), em_fdfd_bor (microdisk: budget identity) and em_modes (ring form of a lossy strip), and stored_photons (a
-plane wave: photons per watt); no physics imports."""
+tangent), em_fdfd_bor (microdisk: budget identity) and em_modes (ring form of a lossy strip), stored_photons (a
+plane wave: photons per watt), nonlinear_mode_coupling (Kerr and chi2 rates of PEC box modes, the threshold / SHG
+identity) and squeezing_transfer (a lossy section: eta V + 1 - eta); no physics imports."""
 import cmath
 import math
 
@@ -344,6 +345,257 @@ def _check_modes(results_by_name):
     return tolerance_units_result(errors, dict(_MODES_TOLERANCES), details)
 
 
+# ---- nonlinear_mode_coupling in a PEC box (ez, no PML): sampled sine modes ----
+# E_z = 0 in the outermost cells (the walls are their centres), so with uniform cells and a uniform fill every
+# resonance is exactly the sampled sine E(i, j) = sin(pi m i / N) sin(pi n j / M) (N = nx - 1, M = ny - 1) at omega = C0
+# K / sqrt(eps_r), K^2 = ((2 / h) sin(m pi / (2 N)))^2 + ((2 / h) sin(n pi / (2 M)))^2 (the eigenfrequency PEC cavity
+# case). Over the interior rows sum sin^2 = N / 2 and sum sin^4 = 3 N / 8 exactly (m != N / 2), so V_Kerr = L (sum E^2
+# dA)^2 / sum E^4 dA = (4 / 9) a b L with a = N h, b = M h, and the self-Kerr rate is K = -hbar omega^2 C0 n2 / (eps_r
+# V_Kerr) for every mode (closed form, any mesh). The cross-Kerr and chi2 sums are checked against the same sampled
+# sines built here (numpy, independent of the solver): K_12 = -(8 eps0^2 C0 / hbar) c_1^2 c_2^2 L eps_r n2 sum E_1^2
+# E_2^2 dA, hbar g = -2 eps0 c_p c_s^2 L d33 sum E_p E_s^2 dA, c_m^2 = hbar omega_m / (4 U'_m L), U'_m = eps0 / 2 eps_r
+# sum E_m^2 dA (the field scale cancels).
+_BOX_CELL = 40e-9                              # m
+_BOX_LENGTH = 1e-6                             # m, out-of-plane length L
+_KERR_BOX_CELLS = (51, 31)                     # N = 50, M = 30: 2.0 x 1.2 um
+_KERR_BOX_EPS_R = 2.0
+_KERR_BOX_N2 = 1e-18                           # m^2/W
+_KERR_BOX_TARGET = (2, 1)                      # (m, n) of the target wavelength
+# N = 40, M = 28: 1.6 x 1.12 um, b / a = 0.7: (3, 1) is 5 % off 2 x (1, 1); its neighbours (1, 2) and (2, 2) (2 x (1, 1)
+# in the continuum, but its overlap with (1, 1)^2 is 0 by parity) lie 9 % / 5 % away
+_CHI2_BOX_CELLS = (41, 29)
+_CHI2_BOX_D33 = 20e-12                         # m/V
+_CHI2_SIGNAL, _CHI2_PUMP = (1, 1), (3, 1)
+_NONLINEAR_BOX_RESONANCES = 3
+_NONLINEAR_FEATURE = 'coupling'
+_FUND, _PUMP = 'fund', 'pump'
+_NONLINEAR_TOLERANCES = {
+    # the eigenfrequency PEC cavity case's omega tolerance (ARPACK floor of the mode identification)
+    'frequency closed form': 1e-8,
+    # products of 3-4 eigenvectors converged to machine precision (kept mode fields skip the E2 polish) and O(1e3)-row
+    # sums: round-off ~1e-13; a factor 2, a missing conjugate or a wrong energy is O(1)
+    'self_kerr closed form': 1e-8,
+    'cross_kerr sampled sines': 1e-8,
+    'coupling_rate sampled sines': 1e-8,
+    'coupling_phase real overlap': 1e-6,       # deg: both fields real up to round-off (0 or 180)
+    'frequency_mismatch wiring': 1e-12,        # relative to the pump frequency: f_p - 2 f_s of the same table
+}
+# threshold identity: linewidth overrides (the lossless box has no decay of its own), in Hz
+_THRESHOLD_LINEWIDTHS = {'linewidth': 1.0e9, 'external_linewidth': 0.6e9, 'partner_linewidth': 2.0e9,
+                         'partner_external_linewidth': 1.5e9}
+_THRESHOLD_TOLERANCE = 1e-12                   # arithmetic on the table's own numbers
+
+
+def _box_omega(mode, cells, eps_r):
+    """Discrete closed-form omega [rad/s] of sine mode (m, n) in an ez PEC box of `cells` cells of _BOX_CELL."""
+    (m, n), (count_x, count_y) = mode, (cells[0] - 1, cells[1] - 1)
+    k_x = 2.0 / _BOX_CELL * math.sin(m * math.pi / (2.0 * count_x))
+    k_y = 2.0 / _BOX_CELL * math.sin(n * math.pi / (2.0 * count_y))
+    return C0 * math.hypot(k_x, k_y) / math.sqrt(eps_r)
+
+
+def _box_identify(omega, cells, eps_r):
+    """((m, n), relative distance) of the sine mode whose closed-form omega is nearest omega."""
+    modes = [(m, n) for m in range(1, cells[0] - 1) for n in range(1, cells[1] - 1)]
+    mode = min(modes, key=lambda candidate: abs(_box_omega(candidate, cells, eps_r) - omega))
+    return mode, abs(_box_omega(mode, cells, eps_r) / omega - 1.0)
+
+
+def _box_field(mode, cells):
+    """float64 (nx, ny) sampled sine of mode (m, n) on the cell centres (0 in the outermost cells)."""
+    (m, n), (count_x, count_y) = mode, (cells[0] - 1, cells[1] - 1)
+    return np.outer(np.sin(np.pi * m * np.arange(cells[0]) / count_x),
+                    np.sin(np.pi * n * np.arange(cells[1]) / count_y))
+
+
+def _box_scale(field, omega, eps_r):
+    """c = sqrt(hbar omega / (4 U' L)) of a sampled field, U' = eps0 / 2 eps_r sum E^2 h^2."""
+    energy = 0.5 * EPS0 * eps_r * float(np.sum(field ** 2)) * _BOX_CELL ** 2
+    return math.sqrt(HBAR * omega / (4.0 * energy * _BOX_LENGTH))
+
+
+def _box_spec(title, cells, eps_r, physics):
+    """ez PEC box (no PML) of `cells` uniform cells, eps_r on 'all', with `physics` [(name, wavelength, features)]."""
+    settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
+    materials = ([MaterialSpec('fill', properties={'eps_r': eps_r}, selection=['all'])] if eps_r != 1.0 else [])
+    return ModelSpec(
+        title=title,
+        domain=DomainSpec(size_x=cells[0] * _BOX_CELL, size_y=cells[1] * _BOX_CELL),
+        materials=materials,
+        physics=[PhysicsSpec(name, 'em_fdfd_ez', settings=dict(settings, wavelength=wavelength), features=features)
+                 for name, wavelength, features in physics],
+        mesh=MeshSpec(mode='uniform', dx=_BOX_CELL),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _NONLINEAR_BOX_RESONANCES}))
+
+
+def _box_wavelength(mode, cells, eps_r):
+    return 2.0 * math.pi * C0 / _box_omega(mode, cells, eps_r)
+
+
+def _kerr_box_specs():
+    feature = FeatureSpec(_NONLINEAR_FEATURE, 'nonlinear_mode_coupling', selection=['all'], params={
+        'process': 'kerr', 'optical_mode': 1, 'partner_mode': 2, 'n2': _KERR_BOX_N2, 'length': _BOX_LENGTH})
+    wavelength = _box_wavelength(_KERR_BOX_TARGET, _KERR_BOX_CELLS, _KERR_BOX_EPS_R)
+    return cpu_specs({'kerr': _box_spec('em_fdfd_ez nonlinear coupling: Kerr rates of a PEC box', _KERR_BOX_CELLS,
+                                        _KERR_BOX_EPS_R, [(_FUND, wavelength, [feature])])})
+
+
+def _check_kerr_box(results_by_name):
+    row = _rows(results_by_name['kerr'], _FUND, _NONLINEAR_FEATURE)[0]
+    cells, eps_r = _KERR_BOX_CELLS, _KERR_BOX_EPS_R
+    volume = 4.0 / 9.0 * (cells[0] - 1) * (cells[1] - 1) * _BOX_CELL ** 2 * _BOX_LENGTH
+    errors, modes, omegas = {'frequency closed form': 0.0}, [], []
+    for column in ('frequency', 'partner_frequency'):
+        omega = 2.0 * math.pi * float(row[column])
+        mode, distance = _box_identify(omega, cells, eps_r)
+        errors['frequency closed form'] = max(errors['frequency closed form'], distance)
+        modes.append(mode)
+        omegas.append(omega)
+    errors['self_kerr closed form'] = max(
+        abs(float(row[column]) / (-HBAR * omega ** 2 * C0 * _KERR_BOX_N2 / (eps_r * volume) / (2.0 * math.pi)) - 1.0)
+        for column, omega in zip(('self_kerr', 'partner_self_kerr'), omegas))
+    first, second = (_box_field(mode, cells) for mode in modes)
+    scales = [_box_scale(field, omega, eps_r) for field, omega in zip((first, second), omegas)]
+    cross = (-8.0 * EPS0 ** 2 * C0 / HBAR * scales[0] ** 2 * scales[1] ** 2 * _BOX_LENGTH * eps_r * _KERR_BOX_N2
+             * float(np.sum(first ** 2 * second ** 2)) * _BOX_CELL ** 2)
+    errors['cross_kerr sampled sines'] = abs(float(row['cross_kerr']) / (cross / (2.0 * math.pi)) - 1.0)
+    details = {'modes': [list(mode) for mode in modes], 'self_kerr': float(row['self_kerr']),
+               'partner_self_kerr': float(row['partner_self_kerr']), 'cross_kerr': float(row['cross_kerr']),
+               'cross_kerr_expected': cross / (2.0 * math.pi), 'kerr_volume': volume}
+    return tolerance_units_result(errors, {item: _NONLINEAR_TOLERANCES[item] for item in errors}, details)
+
+
+def _chi2_box_spec(extra_params=None):
+    params = {'process': 'chi2_degenerate', 'optical_mode': 1, 'partner_physics': _PUMP, 'partner_mode': 1,
+              'd33': _CHI2_BOX_D33, 'length': _BOX_LENGTH, **(extra_params or {})}
+    feature = FeatureSpec(_NONLINEAR_FEATURE, 'nonlinear_mode_coupling', selection=['all'], params=params)
+    cells = _CHI2_BOX_CELLS
+    return _box_spec('em_fdfd_ez nonlinear coupling: chi2 rate of two PEC box modes', cells, 1.0,
+                     [(_FUND, _box_wavelength(_CHI2_SIGNAL, cells, 1.0), [feature]),
+                      (_PUMP, _box_wavelength(_CHI2_PUMP, cells, 1.0), [])])
+
+
+def _check_chi2_box(results_by_name):
+    row = _rows(results_by_name['chi2'], _FUND, _NONLINEAR_FEATURE)[0]
+    cells = _CHI2_BOX_CELLS
+    omega_s, omega_p = (2.0 * math.pi * float(row[column]) for column in ('frequency', 'partner_frequency'))
+    errors = {'frequency closed form': max(abs(omega / _box_omega(mode, cells, 1.0) - 1.0) for omega, mode in
+                                           ((omega_s, _CHI2_SIGNAL), (omega_p, _CHI2_PUMP)))}
+    signal, pump = _box_field(_CHI2_SIGNAL, cells), _box_field(_CHI2_PUMP, cells)
+    overlap = float(np.sum(pump * signal ** 2)) * _BOX_CELL ** 2
+    coupling = (2.0 * EPS0 * _box_scale(pump, omega_p, 1.0) * _box_scale(signal, omega_s, 1.0) ** 2 * _BOX_LENGTH
+                * _CHI2_BOX_D33 * abs(overlap) / HBAR)
+    errors['coupling_rate sampled sines'] = abs(float(row['coupling_rate']) / (coupling / (2.0 * math.pi)) - 1.0)
+    phase = abs(float(row['coupling_phase']))
+    errors['coupling_phase real overlap'] = min(phase, abs(180.0 - phase))
+    errors['frequency_mismatch wiring'] = (abs(float(row['frequency_mismatch']) - (float(row['partner_frequency'])
+                                                                                   - 2.0 * float(row['frequency'])))
+                                           / float(row['partner_frequency']))
+    details = {'coupling_rate': float(row['coupling_rate']), 'expected': coupling / (2.0 * math.pi),
+               'coupling_phase': float(row['coupling_phase']), 'frequency_mismatch': float(row['frequency_mismatch']),
+               'columns': list(row)}
+    return tolerance_units_result(errors, {item: _NONLINEAR_TOLERANCES[item] for item in errors}, details)
+
+
+def _check_threshold(results_by_name):
+    row = _rows(results_by_name['threshold'], _FUND, _NONLINEAR_FEATURE)[0]
+    for column in ('threshold_power', 'shg_efficiency'):
+        if column not in row:
+            raise ValueError(f"threshold: column '{column}' missing from the table (columns {list(row)})")
+    kappa = {name: 2.0 * math.pi * value for name, value in _THRESHOLD_LINEWIDTHS.items()}
+    coupling = 2.0 * math.pi * float(row['coupling_rate'])
+    omega_s, omega_p = (2.0 * math.pi * float(row[column]) for column in ('frequency', 'partner_frequency'))
+    threshold = (HBAR * omega_p * kappa['partner_linewidth'] ** 2 * kappa['linewidth'] ** 2
+                 / (64.0 * coupling ** 2 * kappa['partner_external_linewidth']))
+    identity = (omega_p * kappa['external_linewidth'] / (omega_s * kappa['linewidth'])) ** 2
+    product = float(row['shg_efficiency']) * float(row['threshold_power'])
+    errors = {'threshold formula': abs(float(row['threshold_power']) / threshold - 1.0),
+              'eta_SHG x P_th identity': abs(product / identity - 1.0)}
+    details = {'threshold_power': float(row['threshold_power']), 'shg_efficiency': float(row['shg_efficiency']),
+               'product': product, 'identity': identity}
+    return tolerance_units_result(errors, dict.fromkeys(errors, _THRESHOLD_TOLERANCE), details)
+
+
+# ---- squeezing_transfer through a lossy section of a y-periodic strip (plane wave, ez) ----
+# A one-sided plane-wave mode_source (cell 20) launches through a lossy section (cells 60-160: eps_r 1, sigma_e) to a
+# mode_monitor (cell 180); the section's continuum transmission is the Airy slab T = |(1 - r^2) e^{-j delta} / (1 - r^2
+# e^{-2 j delta})|^2, r = (1 - n) / (1 + n), delta = k0 n d, n = sqrt(1 - j sigma_e / (omega eps0)) (T ~ 0.5 at 1.55
+# um). The output variances must be eta V + (1 - eta) (eta = the reported transmission x detector_efficiency) for both
+# quadratures, a pure state's antisqueezing taken = its squeezing.
+_TRANSFER_SIGMA_E = 900.0                      # S/m
+_TRANSFER_SECTION = (60, 160)                  # x cells [start, stop)
+_TRANSFER_MONITOR_X = 180.5 * _WAVE_CELL       # m, monitor line in cell 180
+_TRANSFER_INPUTS = {'mixed': {'squeezing_db': 10.0, 'antisqueezing_db': 13.0, 'detector_efficiency': 0.9},
+                    'pure': {'source': 'source', 'monitor': 'detector', 'squeezing_db': 6.0,
+                             'detector_efficiency': 1.0}}
+_TRANSFER_TOLERANCES = {
+    'transmission closed form': 3e-3,          # the stored_photons plane-wave grid: (k h)^2 / 24 and the CPML
+    'efficiency wiring': 1e-12,
+    'output dB': 1e-9,                         # dB, the loss channel on the reported transmission (round-off)
+}
+
+
+def _transfer_specs():
+    size_x, size_y = (count * _WAVE_CELL for count in _WAVE_CELLS)
+    start, stop = (count * _WAVE_CELL for count in _TRANSFER_SECTION)
+    settings = dict(PERIODIC_Y)
+    settings['wavelength'] = _WAVE_WAVELENGTHS[1]
+    features = [FeatureSpec('source', 'mode_source', params={'power': _WAVE_POWER, 'mode_number': 1,
+                                                             'direction': 'positive'}, selection=['source_line']),
+                FeatureSpec('detector', 'mode_monitor', params={'mode_number': 1}, selection=['monitor_line'])]
+    features += [FeatureSpec(name, 'squeezing_transfer', params=dict(params))
+                 for name, params in _TRANSFER_INPUTS.items()]
+    spec = ModelSpec(
+        title='em_fdfd_ez squeezing transfer: lossy section',
+        domain=DomainSpec(size_x=size_x, size_y=size_y),
+        geometry=[vertical_line('source_line', _WAVE_SOURCE_X, 0.0, size_y),
+                  vertical_line('monitor_line', _TRANSFER_MONITOR_X, 0.0, size_y),
+                  GeometrySpec('section', 'rectangle', {'x0': start, 'y0': 0.0, 'x1': stop, 'y1': size_y})],
+        materials=[MaterialSpec('absorber', properties={'eps_r': 1.0, 'sigma_e': _TRANSFER_SIGMA_E},
+                                selection=['section'])],
+        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_ez', settings=settings, features=features)],
+        mesh=MeshSpec(mode='uniform', dx=_WAVE_CELL),
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': list(_WAVE_WAVELENGTHS)}))
+    return cpu_specs({'section': spec})
+
+
+def _section_transmission(wavelength):
+    """Airy power transmission of the lossy section at a vacuum wavelength [m] (header)."""
+    omega = 2.0 * math.pi * C0 / wavelength
+    index = cmath.sqrt(1.0 - 1j * _TRANSFER_SIGMA_E / (omega * EPS0))
+    reflection = (1.0 - index) / (1.0 + index)
+    delta = omega / C0 * index * (_TRANSFER_SECTION[1] - _TRANSFER_SECTION[0]) * _WAVE_CELL
+    return abs((1.0 - reflection ** 2) * cmath.exp(-1j * delta) / (1.0 - reflection ** 2 * cmath.exp(-2j * delta))) ** 2
+
+
+def _check_transfer(results_by_name):
+    results = results_by_name['section']
+    errors = dict.fromkeys(_TRANSFER_TOLERANCES, 0.0)
+    details = {}
+    for name, inputs in _TRANSFER_INPUTS.items():
+        result = results.result(_PHYSICS, name)
+        series = result['series']
+        wavelengths = np.asarray(result['x'], dtype=np.float64)
+        transmission = np.asarray(series['transmission'], dtype=np.float64)
+        expected = np.array([_section_transmission(wavelength) for wavelength in wavelengths])
+        errors['transmission closed form'] = max(errors['transmission closed form'],
+                                                 float(np.max(np.abs(transmission / expected - 1.0))))
+        eta = transmission * inputs['detector_efficiency']
+        errors['efficiency wiring'] = max(errors['efficiency wiring'],
+                                          float(np.max(np.abs(np.asarray(series['efficiency']) / eta - 1.0))))
+        squeezing = inputs['squeezing_db']
+        antisqueezing = inputs.get('antisqueezing_db') or squeezing
+        for column, input_db in (('squeezing_db', -squeezing), ('antisqueezing_db', antisqueezing)):
+            output = 10.0 * np.log10(eta * 10.0 ** (input_db / 10.0) + 1.0 - eta)
+            errors['output dB'] = max(errors['output dB'],
+                                      float(np.max(np.abs(np.asarray(series[column], dtype=np.float64) - output))))
+        details[name] = {'wavelength': float_list(wavelengths), 'transmission': float_list(transmission),
+                         'expected_transmission': float_list(expected),
+                         'squeezing_db': float_list(series['squeezing_db']),
+                         'antisqueezing_db': float_list(series['antisqueezing_db'])}
+    return tolerance_units_result(errors, dict(_TRANSFER_TOLERANCES), details)
+
+
 QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_loss_budget_closed_cavity',
@@ -420,4 +672,68 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'measured = error = the worst item in tolerance units, tolerance 1. Written, not run.',
         specs=_modes_specs,
         check=_check_modes),
+    SelfTestCase(
+        name='em_fdfd_nonlinear_kerr_box',
+        label='EM FDFD: Kerr rates of PEC box modes',
+        description='eigenfrequency study (3 resonances near the (2, 1) mode) of an em_fdfd_ez PEC box (no PML), '
+                    f'{_KERR_BOX_CELLS[0]} x {_KERR_BOX_CELLS[1]} cells of {_BOX_CELL * 1e9:g} nm filled with eps_r '
+                    f"{_KERR_BOX_EPS_R:g}, with a nonlinear_mode_coupling (process kerr on 'all', optical_mode 1, "
+                    f'partner_mode 2, n2 {_KERR_BOX_N2:g} m^2/W, length {_BOX_LENGTH:g} m). Every mode is exactly '
+                    'a sampled sine, so V_Kerr = (4 / 9) a b L (a = (nx - 1) h, b = (ny - 1) h) and self_kerr = '
+                    '-hbar omega^2 C0 n2 / (eps_r V_Kerr) / (2 pi) in closed form for both modes (pins the photon '
+                    'normalisation hbar omega / (4 U\' L) with U\' the eps-weighted energy, n0^2 = Re eps, the '
+                    '(2 |E|^4 + |E.E|^2) / 3 tensor factor and the 1 / L scaling); cross_kerr against -(8 eps0^2 C0 '
+                    '/ hbar) c_1^2 c_2^2 L eps_r n2 sum E_1^2 E_2^2 dA of the sampled sines identified by frequency '
+                    '(their closed-form omega within 1e-8, the eigenfrequency case tolerance). Relative tolerance '
+                    '1e-8 for the rates: kept mode fields are machine-precision eigenvectors (no E2 polish), '
+                    'round-off of ~1e3-row sums is ~1e-13, while a factor-2 or normalisation error is O(1). '
+                    'measured = error = the worst item in tolerance units, tolerance 1.',
+        specs=_kerr_box_specs,
+        check=_check_kerr_box),
+    SelfTestCase(
+        name='em_fdfd_nonlinear_chi2_box',
+        label='EM FDFD: chi2 coupling of two PEC box modes',
+        description='eigenfrequency study of two em_fdfd_ez physics on one vacuum PEC box (no PML), '
+                    f'{_CHI2_BOX_CELLS[0]} x {_CHI2_BOX_CELLS[1]} cells of {_BOX_CELL * 1e9:g} nm (b / a = 0.7): '
+                    "'fund' targets the (1, 1) sine mode, 'pump' the (3, 1) mode (5 % from 2 x (1, 1)); a "
+                    "nonlinear_mode_coupling on 'fund' (chi2_degenerate on 'all', partner_physics 'pump', d33 "
+                    f'{_CHI2_BOX_D33 * 1e12:g} pm/V, length {_BOX_LENGTH:g} m). Known overlap: both modes are sampled '
+                    'sines, so |g| = 2 eps0 c_p c_s^2 L d33 |sum E_p E_s^2 dA| / hbar from the sines built in the '
+                    'check (continuum: the x factor int sin(3 t) sin^2(t) dt = -4/15, the y factor int sin^3(t) dt = '
+                    '4/3 over (0, pi), up to the discrete-sum corrections ~(pi / 2N)^4) to 1e-8 relative; '
+                    'coupling_phase 0 or 180 deg (real overlap) to 1e-6 deg; both frequencies vs the closed form to '
+                    '1e-8; frequency_mismatch = partner_frequency - 2 frequency to 1e-12 of the pump frequency. '
+                    'measured = error = the worst item in tolerance units, tolerance 1.',
+        specs=lambda: cpu_specs({'chi2': _chi2_box_spec()}),
+        check=_check_chi2_box),
+    SelfTestCase(
+        name='em_fdfd_nonlinear_threshold_identity',
+        label='EM FDFD: parametric threshold and SHG efficiency of the chi2 box',
+        description='The em_fdfd_nonlinear_chi2_box model with linewidth overrides (linewidth 1 GHz, '
+                    'external_linewidth 0.6 GHz, partner_linewidth 2 GHz, partner_external_linewidth 1.5 GHz: the '
+                    'lossless box has no decay of its own). threshold_power must equal hbar omega_p kappa_p^2 '
+                    'kappa_s^2 / (64 |g|^2 kappa_pe) from the table\'s own coupling_rate and frequencies, and '
+                    'shg_efficiency x threshold_power = (omega_p kappa_se / (omega_s kappa_s))^2 (doubly resonant SHG '
+                    'with the same g, the quantum convention H = hbar g (a_p a_s^dag^2 + h.c.) seen from the classical side), both to '
+                    f'{_THRESHOLD_TOLERANCE:g} relative (arithmetic on the table: any factor-2, Hz / rad/s or '
+                    'external / total mix-up is O(1)). measured = error = the worst item in tolerance units, '
+                    'tolerance 1.',
+        specs=lambda: cpu_specs({'threshold': _chi2_box_spec(_THRESHOLD_LINEWIDTHS)}),
+        check=_check_threshold),
+    SelfTestCase(
+        name='em_fdfd_squeezing_transfer_lossy_section',
+        label='EM FDFD: squeezing transfer through a lossy section',
+        description='frequency_domain study (1.5, 1.55, 1.6 um) of a y-periodic em_fdfd_ez strip (200 x 6 cells of '
+                    f'{_WAVE_CELL * 1e9:g} nm, x CPMLs): a plane-wave mode_source (cell 20, +x) through a lossy '
+                    f'section (cells {_TRANSFER_SECTION[0]}-{_TRANSFER_SECTION[1]}, eps_r 1, sigma_e '
+                    f'{_TRANSFER_SIGMA_E:g} S/m, T ~ 0.5) to a mode_monitor (cell 180); two squeezing_transfer '
+                    "features: 'mixed' (source / monitor '' = the only ones, 10 dB squeezing, 13 dB antisqueezing, "
+                    "detector_efficiency 0.9) and 'pure' (named source / monitor, 6 dB, antisqueezing 0 = pure, "
+                    'detector 1). transmission vs the continuum Airy slab |(1 - r^2) e^{-j delta} / (1 - r^2 '
+                    'e^{-2 j delta})|^2 within 3e-3 ((k h)^2 / 24 and the CPML, as the stored_photons case); '
+                    'efficiency = transmission x detector_efficiency to 1e-12; squeezing_db / antisqueezing_db = 10 '
+                    'log10(eta V + 1 - eta) of V = 10^(-sq / 10) / 10^(anti / 10) on the reported transmission to '
+                    '1e-9 dB. measured = error = the worst item in tolerance units, tolerance 1.',
+        specs=_transfer_specs,
+        check=_check_transfer),
 )

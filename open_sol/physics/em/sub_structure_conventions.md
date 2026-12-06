@@ -816,6 +816,29 @@ type's vocabulary and refusals are in its help texts and validation.
   request_loss_budget). em_modes: ring form, needs group_index; radiation = kappa_0 - power-theorem absorption.
 - stored_photons photons_per_watt exists only when every solve had exactly one mode_source (one input power).
 
+## Nonlinear mode coupling and squeezing transfer (nonlinear_coupling, definition_quantum_em)
+- Formulas, every factor 2, the g convention (H = hbar g (a_p a_s^dag^2 + h.c.), no 1/2: DPO gain 2 |g| |alpha_p|),
+  P_th and the SHG identity eta_SHG P_th = (omega_p kappa_se / (omega_s kappa_s))^2: the `nonlinear_coupling` header.
+  Per-photon scale c = sqrt(hbar omega / (4 U' L)) with U' the loss budget's energy on the same rows W: change one,
+  change both.
+- Kept fields live on W only ((3, n_W) complex128, peak-1 scale of Resonance.field); never index them with full-grid
+  indices: map through `np.cumsum(window.rows) - 1`. Two physics on one mesh share the grid but not W (pinned rows
+  differ by polarisation): sums run on W_own & W_partner & selection.
+- hz E at cell centres = the mean of the two faces of each cell of `_weighted_face_fields` of the curl at
+  system.omega, times omega_t / omega_res (complex): needs the current system, so `_keep_mode_fields` runs after
+  the parked system is refreshed; W and n0^2 (`_mode_window`) are taken before parking, from the host operator.
+- Requests: the owner's apply asks for its own numbers; the partner's number is asked by the partner's create
+  (`request_partner_mode_fields`, a spec scan), because the partner may be built after the owner. Kept fields make
+  the eigen solve skip the E2 polish, as a budget does.
+- Refused at run time (validation where the spec shows it): polar grid, Bloch phase, mirror faces, conformal PEC
+  (fields / areas of cut cells), triangles (feature grids), Kerr on anisotropic hz cells, Kerr with a partner.
+- Evaluation: eigenfrequency after `_solve_resonance_snapshots` (all physics solved), quantum_noise after the
+  optical stage; `record.result` holds the table, `result['rates']` the rad/s numbers the parametric source reads.
+- squeezing_transfer finds its source / monitor objects through `session.features` at result time (they may be built
+  after it); T = |a / incident_amplitude|^2 (the mode monitor's fraction rule), the physics must have that source
+  alone; T in (1, 1 + 1e-6] is used as 1 with a note, larger stops. Physics reaches `model.quantum_seam` only inside
+  the result function.
+
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:
   `subpixel_smoothing` / `core.interface_geometry` / `model.subpixel_geometry` headers. The solvers own their

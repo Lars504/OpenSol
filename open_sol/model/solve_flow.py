@@ -1656,9 +1656,11 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'resonances and the optomechanical coupling strength g0 of each pair (as in an optomechanics study).', [],
              _SOLVED_JOBS),
             ('Quantum noise', f'{points} analysis frequencies' if points else '',
-             'Quantum noise of the linearised optical and mechanical modes (cooling, readout spectra, feedback, '
-             'squeezing) from the quantum features present: small linear algebra per analysis frequency, no further '
-             'field solve and no time-estimate item.', [], ())]
+             'Quantum noise of the linearised optical and mechanical modes from the quantum features present, in '
+             'this order: the heat bath of each vibration mode, the laser drive (photons, cooling and occupation for '
+             'each detuning), the measured light (noise spectra and the motion it resolves) and the feedback cooling '
+             '(occupation for each feedback strength), then squeezing. Small linear algebra per detuning and per '
+             'analysis frequency, no further field solve and no time-estimate item.', [], ())]
     if name == THERMAL_NOISE_STUDY:
         return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
                                                    'thermal fluctuations into the noise spectra.', [], _SOLVED_JOBS)]

@@ -60,7 +60,9 @@ from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_resul
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
-from .definition_quantum_em import fdfd_loss_budget_feature, stored_photons_feature
+from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling_feature, request_partner_mode_fields,
+                                    squeezing_transfer_feature, stored_photons_feature, stores_mode_fields)
+from .definition_quantum_em import cavity_drive_feature, quantum_readout_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
                                fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
@@ -582,6 +584,7 @@ def _make_create(polarization, background_targets):
                                  wavelength=first_solved_wavelength(ctx, settings_values),
                                  linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
         write_dispersive_materials(ctx, physics_spec, solver, background_targets)
+        request_partner_mode_fields(ctx, physics_spec, solver)   # nonlinear_mode_coupling of another physics
         return solver
     return create
 
@@ -947,6 +950,10 @@ def _fdfd_physics_type(polarization):
                     grids=BOTH_GRIDS),
         fdfd_loss_budget_feature(),
         stored_photons_feature(),
+        nonlinear_coupling_feature(),
+        squeezing_transfer_feature(),
+        cavity_drive_feature('fdfd'),
+        quantum_readout_feature('fdfd'),
     )
     state_fields = tuple(_Q_ABS_INFO if name == 'q_abs' else renderer_class.field_infos[name]
                          for name in state_field_names)
@@ -1049,9 +1056,14 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                                            not fdfd_general_lu(settings_values, context, polarization),
                                            not bloch and cpml_cross_section(settings_values),
                                            spectral_map='shift_invert')
+        # nonlinear_mode_coupling: kept mode fields skip the E2 polish (ARPACK to the eigen tolerance) and add O(cells)
+        # host sums per kept mode; neither is priced
+        unpriced = (('nonlinear mode coupling: the extra ARPACK restarts without the E2 polish and the mode-field '
+                     'sums are not priced',) if stores_mode_fields(context.spec, context.name) else ())
         return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
+                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs)),
+                                           not_estimated=unpriced),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
     per_step, rhs = context.time_dependent, float(max(sources, 1))

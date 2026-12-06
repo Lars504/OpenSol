@@ -41,6 +41,13 @@ CHECKS = {
     # over-counting the out-flow by more than the table's port_overcount_tolerance add their excess
     'resonance_loss_budget': (1e-3, None, 'decay rate = absorption + out-flow per resonance (max budget_residual), '
                                           'ports <= out-flow (excess of -radiation / out-flow over the tolerance)'),
+    # quantum_noise results (cavity_drive / quantum_readout / feedback_cooling 'xy' with uncertainty_margin): a steady
+    # covariance below the uncertainty bound (least symplectic eigenvalue < 1/2: residual 2 x the shortfall) is a
+    # broken model or an inaccurate Lyapunov solve (~1e-8 relative); the commutator identities hold to round-off
+    'quantum_uncertainty': (1e-6, 1e-3, 'steady quantum state obeys the uncertainty relation: 2 x max(0, 1/2 - least '
+                                        'symplectic eigenvalue)'),
+    'quantum_commutator': (1e-8, 1e-4, 'drift and noise inputs keep the commutators (Lindblad part, relative), and the '
+                                       'output field commutators per analysis frequency where every input is white'),
 }
 
 _GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
@@ -172,6 +179,8 @@ def _result_records(spec, results, label):
                 produced += _eme_port_records(result)
             if result.get('kind') == 'xy' and result.get('normalized'):
                 produced += _mode_fraction_records(result)
+            if result.get('kind') == 'xy' and 'uncertainty_margin' in result:
+                produced += _quantum_records(result)
             if result.get('kind') == 'table' and 'budget_residual' in (result.get('columns') or ()):
                 produced += _loss_budget_records(result)   # its q_factor rows repeat the resonance table's
             elif result.get('kind') == 'table' and 'q_factor' in (result.get('columns') or ()):
@@ -310,6 +319,25 @@ def _loss_budget_records(result):
     if worst_row is not None:
         terms['worst_resonance_row'] = worst_row + 1
     return [{'check': 'resonance_loss_budget', 'residual': max(worst_budget, worst_overcount), 'terms': terms}]
+
+
+def _quantum_records(result):
+    """quantum_uncertainty (2 x max(0, -uncertainty_margin)) and quantum_commutator (the larger of commutator_residual
+    and output_commutator_error; skipped without either) of a quantum_noise 'xy' result; a non-numeric margin is a
+    NaN residual (failed loudly)."""
+    margin = _float_cell(result.get('uncertainty_margin'))
+    records = [{'check': 'quantum_uncertainty', 'residual': math.nan if margin is None else max(0.0, -2.0 * margin),
+                'terms': {'uncertainty_margin': margin if margin is not None else math.nan}}]
+    terms = {key: _float_cell(result.get(key)) for key in ('commutator_residual', 'output_commutator_error')
+             if result.get(key) is not None}
+    if not terms:
+        records.append({'check': 'quantum_commutator', 'skipped': 'the result carries no commutator residual'})
+    elif any(value is None for value in terms.values()):
+        records.append({'check': 'quantum_commutator', 'residual': math.nan, 'terms': {key: str(result.get(key))
+                                                                                       for key in terms}})
+    else:
+        records.append({'check': 'quantum_commutator', 'residual': max(terms.values()), 'terms': terms})
+    return records
 
 
 def _float_cell(value):
