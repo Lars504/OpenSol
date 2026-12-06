@@ -101,7 +101,8 @@ def _validate_mechanical_bath(vctx, physics_spec, feature_spec, values):
                                                '(StudySpec.solved_physics leaves it out): its modes get no bath'))
     elif study not in MODAL_STUDIES:
         issues.append(Issue('warning', path, f'mechanical_bath is evaluated only after an {_MODAL_STUDIES_TEXT} '
-                                             f'eigen-solve of this solid (it runs {study}): its result will be missing'))
+                                             f'eigen-solve of this solid (it runs {study}): its result will be '
+                                             'missing'))
     temperature_physics = values.get(TEMPERATURE_PHYSICS_PARAM)
     if temperature_physics:
         issues.extend(_temperature_physics_issues(vctx, path, physics_spec, temperature_physics))

@@ -34,7 +34,7 @@ _SOURCE = float32_value(200.0 * _CONDUCTIVITY / _LENGTH ** 2)   # W/m^3
 _BAR_CELLS = 128               # tensor cells along L
 _UNIFORM_TOLERANCE = 1e-9      # relative: T = T0 exactly (zero rise), the weights only normalise
 _LOSS_TOLERANCE = 1e-6         # Q = 1 / eta: exact perturbatively (tensor), to O(eta^2) for the damped pencil
-_PROFILE_TOLERANCE = 2e-3      # relative on the mean rise: Q1 modes / FV offset (h / L)^2 ~ 1e-4, bilinear clamp at x_lo
+_PROFILE_TOLERANCE = 2e-3      # relative on the mean rise: Q1 modes, FV offset (h / L)^2 ~ 1e-4, clamped read at x_lo
 _IDENTITY_TOLERANCE = 1e-12    # table identities (rates, n_th closed form, priority stubs)
 
 

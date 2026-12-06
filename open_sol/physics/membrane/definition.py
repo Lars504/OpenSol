@@ -1822,8 +1822,8 @@ _BEAM_SPOT_PARAMS = (
                'at 1064 nm).',
           tip='Refractive index of the membrane material (silicon nitride: about 2).'),
     Param('membrane_thickness', 'float', None, label='Film thickness', unit='m', min=0.0, min_exclusive=True,
-          help='Thickness d of the film for its reflectivity |r| = |(n^2 - 1) sin(n k d)| / |(n^2 + 1) sin(n k d) + 2 j '
-               'n cos(n k d)| (required: the membrane physics has no thickness; areal_density = density x d).',
+          help='Thickness d of the film for its reflectivity |r| = |(n^2 - 1) sin(n k d)| / |(n^2 + 1) sin(n k d) + 2 '
+               'j n cos(n k d)| (required: the membrane physics has no thickness; areal_density = density x d).',
           tip='Thickness of the membrane (for example 50 nm), used for how much light it reflects.'),
     Param('frequency_pull', 'float', 0.0, label='Frequency pull', unit='Hz/m', min=0.0,
           help='dw_c / dx / (2 pi) of the cavity per metre of film displacement; 0 = 2 |r| omega_c / L / (2 pi) from '

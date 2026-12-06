@@ -304,9 +304,9 @@ def mode_quality(solver, physics, number, values) -> tuple:
         if quality is not None and math.isfinite(float(quality)) and float(quality) > 0.0:
             return float(quality), QUALITY_SOURCES[3]
     raise ValueError(f'{label}: no quality factor: the mode is undamped. Set the quality_factor of the bath, a '
-                     'mechanical_loss_factor of the solid material (or an elastic PML), a thermoelastic_damping feature '
-                     'named by an optomechanical_coupling (quality_from), or the mechanical_quality_factor of an '
-                     'optomechanical_coupling')
+                     'mechanical_loss_factor of the solid material (or an elastic PML), a thermoelastic_damping '
+                     'feature named by an optomechanical_coupling (quality_from), or the mechanical_quality_factor of '
+                     'an optomechanical_coupling')
 
 
 def bath_table(session, solver, record) -> dict:

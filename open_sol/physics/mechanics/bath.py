@@ -272,8 +272,8 @@ def triangle_resonance_quality(solver, number):
 # ---- tetrahedron meshes (solid_mechanics_3d) ----
 def _tetrahedra_refusals(solver, label):
     if solver.piezoelectric:
-        raise ValueError(f'{label}: the mechanical bath is not available for a piezoelectric solid (its modes carry the '
-                         'potential as a fourth dof per node)')
+        raise ValueError(f'{label}: the mechanical bath is not available for a piezoelectric solid (its modes carry '
+                         'the potential as a fourth dof per node)')
 
 
 def tetrahedra_mode_weights(solver, number, weighting):
