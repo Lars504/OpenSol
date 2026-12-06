@@ -484,7 +484,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   from `thermoelastic_dampings[...].rows(solver)`), damped pencil, coupling mechanical_quality_factor, else ValueError.
   It applies in eigenfrequency / optomechanics too (result evaluated at the first read, cached per eigen_solve).
 - quantum_noise eigen-solves only solids with an enabled optomechanical_coupling: a bath on another solid is a
-  validation error there; the bath stage fills `record.result` (a stale result survives a failed rerun before it).
+  validation error there; the bath stage fills `record.result` (staged records are cleared at run start).
+- With a cavity_drive the bath tables gain `COOLING_COLUMNS` (filled by the drive stage, not the bath stage).
+  feedback_cooling (`definition_quantum_mech`) is a quantum record on the solid; it reads an em quantum_readout by name
+  (empty = the only one) and sweeps the feedback damping (empty list = `quantum_seam.default_feedback_dampings`).
 
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and

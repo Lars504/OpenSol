@@ -422,6 +422,18 @@ templates, describe. Current state, no changelog.
   Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
   The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
   dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
+  Then cavity_drive (sets `run.drive`, appends `COOLING_COLUMNS` to the bath tables), quantum_readout (fills
+  `run.readouts`: feature name -> `ReadoutData`), feedback_cooling (reads a readout by name); a later stage that
+  reuses a readout runs after these. Staged records are cleared (result, notes) at run start: no stale result survives.
+- Quantum seam units / frames: the unit table in the `quantum_seam` header (records rad/s, `open_sol.quantum` Hz,
+  one conversion each way). Detuning Delta = omega_L - omega_c (negative = red = cooling) everywhere; drive input
+  covariances are in the input-carrier frame, readout angles from the port's output carrier. `readout_spectra` works
+  without mechanics (shot noise / filtered squeezing). `OpticalModeData.channel_rates` is the one port split (drive
+  port at kappa_external, other ports, internal loss = rest); a negative rest raises.
+- Drive / readout / feedback relations (one drive per study, readout and feedback need it, couplings on its optical
+  mode, coupled solids need a bath) are validated in `_drive_relation_issues` on resolved values; the per-feature
+  rules stay in the feature validates. Conservation reads any 'xy' result with `uncertainty_margin`
+  (`quantum_uncertainty`, `quantum_commutator` checks): a new quantum result that carries them is checked for free.
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
   material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new

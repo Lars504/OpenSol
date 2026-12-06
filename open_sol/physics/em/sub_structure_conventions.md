@@ -839,6 +839,15 @@ type's vocabulary and refusals are in its help texts and validation.
   alone; T in (1, 1 + 1e-6] is used as 1 with a note, larger stops. Physics reaches `model.quantum_seam` only inside
   the result function.
 
+## Cavity drive and quantum readout (definition_quantum_em; run side model/study_quantum_noise)
+- One factory per kind (`cavity_drive_feature(kind)`, `quantum_readout_feature(kind)`, kinds `DRIVE_KINDS`),
+  category 'monitor'. The drive's apply requests the loss budget of its port (fdfd: the mode_monitor of that index,
+  'external' = no solved port; bor / modes: no ports, external_linewidth required); the study, not the feature,
+  computes the numbers. Beside a loss_budget feature the budget memory is counted twice (estimate only).
+- kappa (study `_drive_optical_mode`) = the solved total with the drive port's solved rate (0 for an unsolved
+  'external' port: then added on top) replaced by kappa_ex (external_linewidth, else the solved port rate); the
+  linewidth Param overrides the total. Never add a rate the budget already carries (em_modes rings list 'external').
+
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:
   `subpixel_smoothing` / `core.interface_geometry` / `model.subpixel_geometry` headers. The solvers own their

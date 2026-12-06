@@ -455,8 +455,8 @@ DRIVE_PARAMS = (
           tip='Power of the laser arriving at the resonator, in watts.'),
     Param('detuning', 'float', -0.5, label='Detuning',
           help='Main detuning Delta = omega_laser - omega_cavity in detuning_unit (negative = red = cooling): '
-               'linewidth = multiples of kappa / (2 pi), mechanical = multiples of the first coupled vibration frequency (-1 = '
-               'the red sideband), hz = Hz. The bath table columns, the readout and the feedback use it.',
+               'linewidth = multiples of kappa / (2 pi), mechanical = multiples of the first coupled vibration '
+               'frequency (-1 = the red sideband), hz = Hz. The bath table columns, the readout and the feedback use it.',
           tip='How far the laser is tuned from the resonance, in the unit chosen below. Negative values (laser below '
               'the resonance, red side) cool the vibration; positive values heat it.'),
     Param('detuning_unit', 'choice', 'linewidth', label='Detuning unit', choices=DETUNING_UNITS,
