@@ -831,10 +831,12 @@ def _selftest_cases():
 
 def register(registry):
     """laminar_flow, the 'heated_microchannel' template, then the selftest loader (fluid_heat_convection is registered
-    by coupling/definitions_fluid.py); fluid_flow_3d (definition3d.register)."""
-    from . import definition3d   # it imports this module (shared material Params, fluid_materials)
+    by coupling/definitions_fluid.py); fluid_flow_3d (definition3d.register), compressible_flow
+    (definition_compressible.register)."""
+    from . import definition3d, definition_compressible   # they import this module (shared material Params)
     registry.register_physics(LAMINAR_FLOW)
     definition3d.register(registry)
+    definition_compressible.register(registry)
     registry.register_template('heated_microchannel', HEATED_MICROCHANNEL_LABEL, HEATED_MICROCHANNEL_DESCRIPTION,
                                heated_microchannel_spec,
                                summary='Water flowing through a channel in a silica chip carries away the heat of a '

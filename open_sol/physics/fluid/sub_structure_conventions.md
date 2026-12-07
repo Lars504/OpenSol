@@ -76,6 +76,23 @@ and docstrings; settings: their help texts.
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).
 
+## compressible_flow (`definition_compressible.py`, `compressible.py`)
+- A separate finite-volume solver (not lattice Boltzmann): one gas (uniform heat_capacity_ratio, gas_constant,
+  viscosity: material properties; `viscosity` is the shared fluid Param), 2D or 3D, uniform square / cubic cells,
+  time-dependent studies only. Mach range: shock-capturing at any Mach; below ~0.3 use laminar_flow / fluid_flow_3d
+  (acoustic CFL + HLLC dissipation, no low-Mach preconditioning; validation info when the plain-number initial /
+  inflow states stay below LOW_MACH_INFO). The LBM types are valid only below lattice Mach ~0.2 (MACH_WARNING).
+- The runner's dt is the CFL step of the initial state (`dt_limit`, fixed by the runner at prepare); every `step`
+  sub-cycles to the current CFL step and ends with `_stable_dt` (the health check: NaN / rho or p <= 0 raises).
+- Only the HLLC flux is a kernel twin (`hllc_flux`, one call per axis sweep and stage); reconstruction, ghosts,
+  viscous fluxes and divergence are vectorised array code (many launches and temporaries: the memory estimate books
+  ~10 n_vars + 20 floats per cell as a transient). A fused per-axis RawKernel is the open speed-up.
+- Ghost layers: two per side, nearest layer on both sides first (a one-cell axis, e.g. a 1D tube, mirrors through the
+  other side's ghost), axis by axis over the full extent (corners). Interior solids: first-order states (mirror of the
+  gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,
+  solid cells hold a quiet reference state (rho 1, u 0, p 1) masked out of the update.
+- 2D models keep a u_z field of zeros (the output field list is static for both dimensions).
+
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,
   whose axial-mode gain is ~20 in parallel_plate_uniform_flux_nusselt) and the time_dependent alternative: the
