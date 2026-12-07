@@ -317,7 +317,11 @@ templates, describe. Current state, no changelog.
   fluxes (heat_flux, convection, radiation, current_density, ...) take
   `definition_helpers.perimeter_flux_weights(ctx, solver, objects)` (adds the (r, z) / polar face scales), never
   `ctx.perimeter_weights` alone; `geometry.perimeter_weights` weights each exposed face by |normal| (curved edges
-  within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
+  within ~2 %, rectangles exact; the raw staircase is +27 % on circles). 3D Cartesian tensor meshes (`BoxMasks`): the
+  perimeter is the union's voxel faces on its bounding box + 1 cell, `perimeter_weights` a `BoxValues` (area / cell
+  volume, |normal| from a [1, 2, 1]-smoothed gradient, staircase kept on thin cells and right-angle edges so boxes on
+  cell faces are exact); a consumer reads it on its box (`DiffusionPhysicsBase.add_boundary_flux`,
+  `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the

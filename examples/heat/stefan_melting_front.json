@@ -1,0 +1,71 @@
+{
+  "title": "One-phase Stefan problem: melting front from a hot wall (analytic)",
+  "description": "Transient heat with latent heat (phase_change): a solid at its melting point melts from a wall held hot, checked against Neumann's similarity solution of the one-phase Stefan problem.\n\n### Model\n- Wax strip `L_strip` long and `H_strip` high (top and bottom insulated, so 1D), initially at `T_init` = `T_m` - `dT_pc`/2 (solid, liquid fraction 0).\n- `hot_wall`: the end x = 0 held at `T_w` from t = 0.\n- `melting`: phase_change over the whole strip (`T_m`, transition width `dT_pc`, latent heat `L_f`).\n- Implicit Euler with `dt_step`; cells of `dx_mesh`.\n- `T_w` - `T_m` is chosen so that the Stefan number cp (T_w - T_m) / L = 0.5922965 gives the similarity constant lambda = 0.5 exactly (lambda e^(lambda^2) erf(lambda) = St / sqrt(pi)).\n\n### Analytic\n- front position s(t) = 2 lambda sqrt(a t) = sqrt(a t)\n- liquid 0 < x < s: T = T_w - (T_w - T_m) erf(x / (2 sqrt(a t))) / erf(lambda)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `melt_area` | integral of `phase_indicator` (liquid fraction) | - |\n| `melt_depth` | `melt_area` / `H_strip` vs sqrt(a t_end) | ~1-2 % (the smoothed interval: the solid starts dT/2 below T_m; mesh and step) |\n| `theta_probe` | (T - T_m) / (T_w - T_m) in the liquid at x = `x_probe` at `t_end` | ~1 % |\n\n### Line profile tab\n`T_profile` at `t_end`: the erf profile in the liquid, `T_m` beyond the front (the simulated solid stays at `T_init`, 0.5 K lower).",
+  "version": 1,
+  "parameters": [
+    {"name": "T_m", "expression": 300.0, "description": "melting temperature (phase_change T_pc) [K]"},
+    {"name": "dT_pc", "expression": 1.0, "description": "width of the smoothed melting interval [K]"},
+    {"name": "L_f", "expression": 1e5, "description": "latent heat of fusion [J/kg]"},
+    {"name": "k_wax", "expression": 1.0, "description": "thermal conductivity, solid and liquid [W/(m K)]"},
+    {"name": "rho_wax", "expression": 1000.0, "description": "density [kg/m^3]"},
+    {"name": "cp_wax", "expression": 1000.0, "description": "specific heat [J/(kg K)]"},
+    {"name": "a_diff", "expression": "k_wax/(rho_wax*cp_wax)", "description": "thermal diffusivity [m^2/s]; 1e-6"},
+    {"name": "lam", "expression": 0.5, "description": "similarity constant of the front s = 2 lam sqrt(a t)"},
+    {"name": "Ste", "expression": "sqrt(pi)*lam*exp(lam**2)*erf(lam)",
+     "description": "Stefan number giving lam: 0.5922965"},
+    {"name": "T_w", "expression": "T_m + Ste*L_f/cp_wax", "description": "wall temperature held at x = 0 [K]; 359.23"},
+    {"name": "T_init", "expression": "T_m - dT_pc/2", "description": "initial temperature [K]: the solid edge of the interval; also T0"},
+    {"name": "dx_mesh", "expression": "0.1*mm", "description": "cell size [m]"},
+    {"name": "L_strip", "expression": "20*mm", "description": "strip length [m]; twice the final melt depth"},
+    {"name": "H_strip", "expression": "2*dx_mesh", "description": "strip height [m]; top and bottom insulated, so 1D"},
+    {"name": "x_probe", "expression": "25.5*dx_mesh", "description": "liquid probe position [m]; a cell centre"},
+    {"name": "dt_step", "expression": 0.5, "description": "implicit-Euler time step [s]"},
+    {"name": "t_end", "expression": 100.0, "description": "study duration [s]: the front at sqrt(a t) = 10 mm"}
+  ],
+  "domain": {"size_x": "L_strip", "size_y": "H_strip"},
+  "geometry": [
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_probe", "y": "H_strip/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "wax", "library": null, "properties": {"k": "k_wax", "rho": "rho_wax", "cp": "cp_wax"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T_init"},
+      "features": [
+        {"name": "hot_wall", "type": "temperature", "selection": ["x_lo"], "params": {"temperature": "T_w"},
+         "enabled": true},
+        {"name": "melting", "type": "phase_change", "selection": ["all"],
+         "params": {"T_pc": "T_m", "dT": "dT_pc", "L": "L_f"}, "enabled": true},
+        {"name": "probe", "type": "temperature_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {"linear": "cg"}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "solvers": [
+    {"name": "cg", "type": "pcg", "settings": {"tolerance": 1e-10}}
+  ],
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/10"},
+            "stored_fields": ["heat.T", "heat.phase_indicator"], "sweep": null},
+  "derived_values": [
+    {"name": "melt_area", "expression": "phase_indicator", "selection": [], "operation": "integral"},
+    {"name": "melt_depth", "expression": "melt_area/H_strip", "selection": [], "operation": "expression",
+     "reference": "2*lam*sqrt(a_diff*t_end)", "tolerance": 0.03},
+    {"name": "theta_probe", "expression": "(values - T_m)/(T_w - T_m)", "selection": [], "operation": "last",
+     "source": "heat.probe", "reference": "1 - erf(x_probe/(2*sqrt(a_diff*t_end)))/erf(lam)", "tolerance": 0.02}
+  ],
+  "analytic_curves": [
+    {"name": "T_profile", "target": "line",
+     "expression": "T_m + (T_w - T_m)*(1 - erf(min(x, 2*lam*sqrt(a_diff*t_end))/(2*sqrt(a_diff*t_end)))/erf(lam))",
+     "tolerance": 0.02,
+     "line": [0.0, "H_strip/2", "L_strip", "H_strip/2"], "field": "heat.T"}
+  ]
+}

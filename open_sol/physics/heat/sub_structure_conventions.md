@@ -23,9 +23,35 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+- 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,
+  an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
+  `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces
+  wherever the neighbour is outside the selected objects (self-test heat_object_surfaces_3d).
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
+- Surface-to-surface radiation (`surface_radiation.py`; one enclosure per solver, built at finalize from every feature):
+  patches are host faces (tensor: owner = the solid window cell, `tensor_patches`; FEM: interface edges / faces as a
+  Robin condition, `mesh_patches`, which needs a non-conducting medium since entity conditions act on both conducting
+  sides). `Enclosure` reduces the radiosity to q = K sigma T^4 - b (dense, `MAX_PATCHES`); only K_ii 4 sigma T^3 goes
+  in the operator (the exchange is lagged), so a steady solve iterates in the radiation loop (Anderson on the patch
+  T, `SurfaceRadiation.linearise`) and a transient step linearises once at its start. A closed enclosure exchanges
+  only: it anchors nothing (`definition._has_anchor`). Mirror planes are refused (no image patches).
+- Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
+  temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
+  the interval at large steps). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
+  `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
+  (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
+  next step's start), so heat_balance books the latent storage of the phase cells under losses. FEM renderers drop
+  `phase_indicator` (`renderer.FEM_FIELD_INFOS`).
+- heat_fluid (`definition_fluid.py`, `solver_fluid.HeatFluidPhysics`): heat's features (noise and design excluded),
+  validators and renderer on a HeatPhysics subclass; its settings reach the shared feature validators through
+  `definition.settings_params` (resolving with heat's `_SETTINGS` would fail on 'stabilization'). The convection rows
+  are not in the DiffusionSystem: its linear solver (`ConvectionDirectSolver`) adds them to A_solve and corrects the
+  rhs, factorising lazily at the first solve because the system binds the free mask / held values of an assembly only
+  after factorize. So it is host SuperLU only (nonsymmetric: no PCG, cuDSS / MUMPS / PARDISO ask for symmetric
+  factors), every velocity change is a full re-assembly, and `balance_terms` (symmetric rows) would mis-book it:
+  heat_balance is skipped. Advective form, as fluid_heat_convection: exact for uniform T, energy only to div u.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).

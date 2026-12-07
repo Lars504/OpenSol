@@ -529,8 +529,8 @@ first bring the background physics (those without the study's hook) to a station
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
   (impedance walls, resistive sheets, lumped ports, Touchstone), beam envelope and undepleted harmonic generation on
   tetrahedra, em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
-- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading), thermal noise (and
-  its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
+- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
+  thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
   (+ the DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,

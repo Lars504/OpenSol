@@ -15,6 +15,8 @@ class HeatRenderer(PhysicsRenderer):
         'heat_flux_abs': FieldInfo('heat_flux_abs', 'Conductive heat flux magnitude', unit='W/m^2', cmap='viridis'),
         'design_density': FieldInfo('design_density', 'Design density', unit='1', cmap='Greys',
                                     requires_study=OPTIMIZATION_STUDY),
+        'phase_indicator': FieldInfo('phase_indicator', 'Phase indicator (liquid fraction)', unit='1',
+                                     cmap='cividis'),
     }
 
     def __init__(self, heat_physics):
@@ -34,6 +36,8 @@ class HeatRenderer(PhysicsRenderer):
             return heat.fields.Q_ext[window]
         if component == 'design_density':
             return heat.design_density()
+        if component == 'phase_indicator':
+            return heat.phase_indicator()
         return heat.heat_flux_magnitude()
 
     def time_label(self):
@@ -41,3 +45,7 @@ class HeatRenderer(PhysicsRenderer):
         if heat.time_mode == 'transient':
             return f"t = {heat.time:.6g} s"
         return f"solve {heat.n_solves}"
+
+
+# the triangle / tetrahedron heat renderers: no phase_indicator (phase_change runs on tensor meshes only)
+FEM_FIELD_INFOS = {name: info for name, info in HeatRenderer.field_infos.items() if name != 'phase_indicator'}

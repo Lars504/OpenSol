@@ -95,12 +95,12 @@ class MeshMasks:
         raise ValueError(f'point_node works on triangle meshes only (this mesh is {self.domain.grid_kind})')
 
     def perimeter_mask(self, objects):
-        raise ValueError('perimeter_mask works on 2D tensor meshes only; on a triangle mesh use boundary_edges / '
-                         'point_node')
+        raise ValueError('perimeter_mask works on tensor meshes only; on a triangle mesh use boundary_edges / '
+                         'point_node, on tetrahedra boundary_faces')
 
     def perimeter_weights(self, objects):
-        raise ValueError('perimeter_weights works on 2D tensor meshes only; on a triangle mesh use boundary_edges / '
-                         'point_node')
+        raise ValueError('perimeter_weights works on tensor meshes only; on a triangle mesh use boundary_edges / '
+                         'point_node, on tetrahedra boundary_faces')
 
 
 class CartesianMasks(MeshMasks):
@@ -239,8 +239,91 @@ class MappedMasks(_MappedGrids, CartesianMasks):
 
 class BoxMasks(MeshMasks):
     """3D Cartesian tensor grids: box masks per object (geometry.rasterize_box, one 2D raster per cross-section),
-    material_index painted per z-slab, x / y expressions as one (nx, ny, 1) layer."""
+    material_index painted per z-slab, x / y expressions as one (nx, ny, 1) layer; perimeter masks / weights of object
+    unions on their bounding box (voxel faces, normal-weighted areas)."""
     paints_by_slabs = True
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._perimeter_unions = {}   # objects -> (full-grid box slices, bool union on it) or None
+        self._perimeter_masks = {}
+        self._perimeter_weights = {}
+
+    def release(self):
+        super().release()
+        self._perimeter_unions.clear()
+        self._perimeter_masks.clear()
+        self._perimeter_weights.clear()
+
+    def perimeter_mask(self, objects):
+        """Cached cupy bool full-grid mask of the union's perimeter cells (a face neighbour outside the union; the
+        window edge counts as inside, as in 2D), window cells only, computed on the union's box (bool build mask)."""
+        key = tuple(objects)
+        mask = self._perimeter_masks.get(key)
+        if mask is None:
+            mask = self.xp.zeros(tuple(self.domain.materials.shape), dtype=np.bool_)
+            part = self._perimeter_union(objects)
+            if part is not None:
+                box, union = part
+                exposed = self.xp.zeros_like(union)
+                for low, high in _exposed_sides_3d(union, self.xp):
+                    exposed |= low | high
+                mask[box] = exposed
+            self._perimeter_masks[key] = mask
+        return mask
+
+    def perimeter_weights(self, objects):
+        """Cached core.box_values.BoxValues of the union's perimeter area / cell volume [1/m] on its box (window cells
+        only): each exposed voxel face weighted by |normal component| (_perimeter_weights_3d: curved surfaces within a
+        few %, boxes on cell faces exact); an empty union gives an empty box."""
+        from ..core.box_values import BoxValues
+        key = tuple(objects)
+        weights = self._perimeter_weights.get(key)
+        if weights is None:
+            part = self._perimeter_union(objects)
+            if part is None:
+                window = self.domain.physical_window()
+                empty = tuple(slice(axis.start, axis.start) for axis in window)
+                weights = BoxValues(empty, self.xp.zeros((0, 0, 0), dtype=DTYPE))
+            else:
+                box, union = part
+                widths = [np.asarray(axis_widths[axis_box], dtype=np.float64)
+                          for axis_widths, axis_box in zip(self.domain.cell_widths(), box)]
+                weights = BoxValues(box, _perimeter_weights_3d(union, widths, self.xp))
+            self._perimeter_weights[key] = weights
+        return weights
+
+    def _perimeter_union(self, objects):
+        """Cached (full-grid box slices, cupy bool union of the objects on it) over the window cells: the box is the
+        union of the objects' bounding boxes widened by one cell (clipped to the window), so a union cell touches the
+        box border only at the window edge; None for an empty union (one host sync)."""
+        key = tuple(objects)
+        if key in self._perimeter_unions:
+            return self._perimeter_unions[key]
+        window = self.domain.physical_window()
+        parts = []
+        for name in objects:
+            box, cropped = self.object_box_mask(name)
+            clipped = tuple(slice(max(part.start, axis.start), min(part.stop, axis.stop))
+                            for part, axis in zip(box, window))
+            if all(part.start < part.stop for part in clipped):
+                parts.append((box, cropped, clipped))
+        result = None
+        if parts:
+            outer = tuple(slice(max(min(clipped[axis].start for _, _, clipped in parts) - 1, window[axis].start),
+                                min(max(clipped[axis].stop for _, _, clipped in parts) + 1, window[axis].stop))
+                          for axis in range(3))
+            union = self.xp.zeros(tuple(part.stop - part.start for part in outer), dtype=np.bool_)
+            for box, cropped, clipped in parts:
+                target = tuple(slice(part.start - start.start, part.stop - start.start)
+                               for part, start in zip(clipped, outer))
+                source = tuple(slice(part.start - start.start, part.stop - start.start)
+                               for part, start in zip(clipped, box))
+                union[target] |= cropped[source]
+            if bool(union.any()):
+                result = (outer, union)
+        self._perimeter_unions[key] = result
+        return result
 
     def object_mask(self, name):
         return self.object_box_mask(name)
@@ -290,6 +373,10 @@ class SectorMasks(_MappedGrids, BoxMasks):
     def _box_mask(self, name):
         return rasterize_mapped_box(name, self.ctx.resolved_geometry, *self.coordinate_grids(),
                                     self.domain.host_centres()[2], self.xp)
+
+    def perimeter_weights(self, objects):
+        raise ValueError('perimeter_weights needs a Cartesian 3D grid: the voxel face areas of a cylindrical (r, phi, '
+                         'z) sector follow its metric (object-perimeter fluxes are refused there)')
 
     def region_window(self, objects, is_all):
         return tuple(slice(0, count) for count in self.domain.materials.shape)
@@ -363,3 +450,86 @@ class TetrahedraMasks(MeshMasks):
 
 
 ELEMENT_MASKS = {TRIANGLE_MESH: TriangleMasks, TETRAHEDRON_MESH: TetrahedraMasks}   # grid kind -> MeshMasks class
+
+
+# ---- 3D perimeters (BoxMasks): the voxel analogue of geometry.perimeter_mask / perimeter_weights ----
+def _axis_slice(array, axis, start, stop):
+    """array[..., start:stop, ...] along `axis` (a view)."""
+    index = [slice(None)] * array.ndim
+    index[axis] = slice(start, stop)
+    return array[tuple(index)]
+
+
+def _exposed_sides_3d(union, xp):
+    """[(exposed lo, exposed hi) per axis] bool arrays of union cells whose face neighbour on that side lies outside
+    the union (the array edge counts as inside)."""
+    sides = []
+    for axis in range(3):
+        padding = [(1, 1) if other == axis else (0, 0) for other in range(3)]
+        padded = xp.pad(union, padding, mode='constant', constant_values=True)
+        lower = _axis_slice(padded, axis, 0, -2)
+        upper = _axis_slice(padded, axis, 2, None)
+        sides.append((union & ~lower, union & ~upper))
+    return sides
+
+
+def _keeps_staircase_3d(union, sides, xp):
+    """Cells whose exposed faces are exact as voxel faces: thin cells (both sides of an axis exposed) and the
+    right-angle edges of axis-aligned faces (two exposed faces each continuing straight past the edge), where the
+    smoothed gradient would tilt the normal (geometry._boundary_normal_components' 2D rule per axis pair)."""
+    keep = xp.zeros_like(union)
+    for low, high in sides:
+        keep |= low & high
+    padded = xp.pad(union, 1, mode='edge')
+    shape = union.shape
+
+    def neighbour(offset):
+        return padded[tuple(slice(1 + step, 1 + step + count) for step, count in zip(offset, shape))]
+
+    for axis_a in range(3):
+        for axis_b in range(axis_a + 1, 3):
+            for side_a, exposed_a in zip((-1, 1), sides[axis_a]):
+                for side_b, exposed_b in zip((-1, 1), sides[axis_b]):
+                    back_b = [0, 0, 0]
+                    back_b[axis_b] = -side_b
+                    beyond_a = list(back_b)
+                    beyond_a[axis_a] = side_a
+                    back_a = [0, 0, 0]
+                    back_a[axis_a] = -side_a
+                    beyond_b = list(back_a)
+                    beyond_b[axis_b] = side_b
+                    a_continues = neighbour(back_b) & ~neighbour(beyond_a)
+                    b_continues = neighbour(back_a) & ~neighbour(beyond_b)
+                    keep |= exposed_a & exposed_b & a_continues & b_continues
+    return keep
+
+
+def _perimeter_weights_3d(union, widths, xp):
+    """float32 perimeter area / cell volume [1/m] of union cells: each exposed voxel face (area / volume = 1 / width
+    along its axis) times |n_axis|, n from a [1, 2, 1]-smoothed central-difference gradient of the union (face areas
+    of curved surfaces within a few %), the plain voxel face on _keeps_staircase_3d cells (boxes on cell faces exact);
+    widths: three float64 (n,) cell widths [m] matching union's axes."""
+    sides = _exposed_sides_3d(union, xp)
+    padded = xp.pad(union.astype(xp.float64), 1, mode='edge')
+    gradients = []
+    for axis in range(3):
+        value = _axis_slice(padded, axis, 2, None) - _axis_slice(padded, axis, 0, -2)
+        for other in range(3):
+            if other != axis:
+                value = (_axis_slice(value, other, 0, -2) + 2.0 * _axis_slice(value, other, 1, -1)
+                         + _axis_slice(value, other, 2, None))
+        axis_widths = np.pad(widths[axis], 1, mode='edge')
+        span = 0.5 * axis_widths[:-2] + axis_widths[1:-1] + 0.5 * axis_widths[2:]
+        shape = [1, 1, 1]
+        shape[axis] = span.size
+        gradients.append(value / xp.asarray(span.reshape(shape)))
+    norm = xp.sqrt(gradients[0] ** 2 + gradients[1] ** 2 + gradients[2] ** 2)
+    keep = _keeps_staircase_3d(union, sides, xp)
+    weights = xp.zeros(union.shape, dtype=DTYPE)
+    for axis, (low, high) in enumerate(sides):
+        component = xp.where(keep | ~(norm > 0.0), 1.0, xp.abs(gradients[axis]) / xp.where(norm > 0.0, norm, 1.0))
+        shape = [1, 1, 1]
+        shape[axis] = widths[axis].size
+        inverse_width = xp.asarray((1.0 / widths[axis]).reshape(shape))
+        weights += (component * (low.astype(xp.float64) + high) * inverse_width).astype(DTYPE)
+    return weights
