@@ -53,6 +53,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
                                               np.transpose(tangents, (0, 2, 1)))   # (m, 2, 3)
         self.element_doping = np.zeros((2, mesh.n_elements))    # N_D, N_A [1/m^3] of the doping features (summed)
         self.element_auger = np.zeros((2, mesh.n_elements))     # Auger C_n, C_p [m^6/s] per mesh element
+        self.saturation_inputs = np.zeros((4, mesh.n_elements))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
         self._held = []          # ('contact' | 'gate', index, host bool per mesh element), later entries win shared nodes
         self.negative_faces = 0  # faces with a negative Poisson or carrier coefficient at the last set_inputs
 
@@ -144,10 +145,20 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.poisson_conductance = self._face_sum_of(self.ring_factor * p1_edge_weights(
             self.mesh, elements, permittivity, axisymmetric=self.axisymmetric))
         # SG face coefficients d = V_T sum over the edge's elements of mu_K w_K [m^2/s] (edge-averaged FE)
-        self.mobility_n = np.where(semiconductor_elements, values['mobility_n'], 0.0)
-        self.mobility_p = np.where(semiconductor_elements, values['mobility_p'], 0.0)
+        element_doping = self.element_doping[:, elements].sum(axis=0)   # N_D + N_A of doping_dependent_mobility
+        self.mobility_n, self.mobility_p = self._mobility_overrides(
+            np.where(semiconductor_elements, values['mobility_n'], 0.0),
+            np.where(semiconductor_elements, values['mobility_p'], 0.0), element_doping, semiconductor_elements,
+            index=elements)
         self.carrier_n = self.vt * self._face_sum_of(self.mobility_n[:, None] * self.unit_weights)
         self.carrier_p = self.vt * self._face_sum_of(self.mobility_p[:, None] * self.unit_weights)
+        # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
+        # their means); mu0 = c / (V_T sum of the edge weights), E = V_T |du| / edge length
+        inputs = self.saturation_inputs[:, elements]
+        covered = node_mean((inputs[0] > 0.0).astype(np.float64)) > 1.0 - 1e-12
+        self.site_saturation = np.where(covered, np.stack([node_mean(row) for row in inputs]), 0.0)
+        self.face_mobility_weight = self._face_sum_of(self.unit_weights)
+        self.face_field_length = self.face_length
         self.negative_faces = int(sum(np.count_nonzero(face < -_NEGATIVE_WEIGHT_RTOL * max(float(np.max(face)), 0.0))
                                       for face in (self.poisson_conductance, self.carrier_n, self.carrier_p)))
         # generation of the free semiconductor elements, lumped to the nodes, per control volume
@@ -205,9 +216,12 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[self.element_faces], d_p[self.element_faces])
         lo, hi = self.face_lo[self.element_faces], self.face_hi[self.element_faces]
         length = self.face_length[self.element_faces]
-        # particle flux densities along t (lo -> hi) of the element's own SG currents; J_n = -q F_n, J_p = q F_p
-        flux_n = self.vt * self.mobility_n[:, None] * (electrons[lo] * bn_minus - electrons[hi] * bn_plus) / length
-        flux_p = self.vt * self.mobility_p[:, None] * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
+        # particle flux densities along t (lo -> hi) of the element's own SG currents (x the edge's field_dependent_mobility
+        # factor); J_n = -q F_n, J_p = q F_p
+        factor_n, factor_p = (factor[self.element_faces] for factor in self.face_mobility_factors())
+        flux_n = (self.vt * self.mobility_n[:, None] * factor_n * (electrons[lo] * bn_minus - electrons[hi] * bn_plus)
+                  / length)
+        flux_p = self.vt * self.mobility_p[:, None] * factor_p * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
         current_n = -ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_n)
         current_p = ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_p)
         rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64),

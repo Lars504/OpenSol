@@ -18,6 +18,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   `DriftDiffusionPhysics._material_names`, and `band_parameters` raises for a required one that is missing or invalid;
   validation (`_carrier_model_issues`) requires every semiconductor material to set them. On triangles the band data
   are node means like n_i (a heterojunction node mixes both materials).
+- Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
+  and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
+  outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before
+  carrier_n is formed, so it needs no Newton term.
 - Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
 - Newton carrier error is |dn| / (n + min(n_i, neutral density)) (`carrier_error_floor`): the minority carriers

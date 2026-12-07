@@ -26,8 +26,9 @@ from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end
-from .carrier_models import (BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, DEFAULT_REFERENCE_WORK_FUNCTION, FERMI_DIRAC,
-                             INTRINSIC_DENSITY, STATISTICS_CHOICES, CarrierModels)
+from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
+                             DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
+                             MASETTI, STATISTICS_CHOICES, CarrierModels)
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
@@ -151,7 +152,8 @@ _MATERIAL_PROPERTIES = (
                        tip='Density of free electrons in the pure material; a value above zero makes the material a '
                            'semiconductor.\n\nSilicon about 1e16 per cubic metre.'),
     _material_property('mobility_n', 'Electron mobility', 'm^2/(V s)', 0.0,
-                       'No built-in doping or field dependence (give an expression). Lightly doped silicon 0.135 '
+                       'Low-field value; the features doping_dependent_mobility (replaces it) and field_dependent_mobility '
+                       '(saturates it), or an expression. Lightly doped silicon 0.135 '
                        '(1350 cm^2/Vs), at 1e24 1/m^3 ~0.03.',
                        tip='How easily electrons drift in an electric field; silicon about 0.135.'),
     _material_property('mobility_p', 'Hole mobility', 'm^2/(V s)', 0.0,
@@ -227,6 +229,22 @@ def _apply_doping(ctx, solver, feature_spec, values, selection):
 def _apply_auger(ctx, solver, feature_spec, values, selection):
     solver.set_auger_recombination(ctx.domain_mask(selection.entities), values['electron_coefficient'],
                                    values['hole_coefficient'])
+    return None
+
+
+def _apply_doping_mobility(ctx, solver, feature_spec, values, selection):
+    """doping_dependent_mobility: the model (caughey_thomas with its parameters) on the selected cells."""
+    electron = hole = None
+    if values['model'] == CAUGHEY_THOMAS:
+        electron = tuple(float(values[f'{name}_n']) for name in _CAUGHEY_THOMAS_PARAMS)
+        hole = tuple(float(values[f'{name}_p']) for name in _CAUGHEY_THOMAS_PARAMS)
+    solver.set_doping_mobility(ctx.domain_mask(selection.entities), values['model'], electron, hole)
+    return None
+
+
+def _apply_field_mobility(ctx, solver, feature_spec, values, selection):
+    solver.set_field_mobility(ctx.domain_mask(selection.entities), values['saturation_velocity_n'],
+                              values['saturation_velocity_p'], values['beta_n'], values['beta_p'])
     return None
 
 
@@ -843,8 +861,9 @@ _DESCRIPTION = (
     'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
     '(absorption -> G), iterated by a stationary study. LIMITS: heterojunctions only as graded bands (no '
-    'thermionic-emission or tunnelling interface condition), constant mobilities (an expression may make them field- or '
-    'state-dependent), no impurity-band transition, no transient (time_dependent re-solves the steady state when an '
+    'thermionic-emission or tunnelling interface condition), mobility models: doping (Arora / Masetti / Caughey-Thomas) '
+    'and high-field saturation along faces only (no surface-roughness / Lombardi term), no impurity-band transition, '
+    'no transient (time_dependent re-solves the steady state when an '
     'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
     '(edge-averaged elements, curved outlines faceted); a node takes the volume-weighted mean of its semiconductor '
@@ -866,8 +885,81 @@ _CONTACT_RESULT = (
     "structure's, x 2 per plane its held cells (nodes) reach.")
 
 
+_CAUGHEY_THOMAS_PARAMS = ('mu_min', 'mu_max', 'reference_doping', 'alpha')
+_CAUGHEY_THOMAS_UNITS = {'mu_min': 'm^2/(V s)', 'mu_max': 'm^2/(V s)', 'reference_doping': '1/m^3', 'alpha': '1'}
+_CAUGHEY_THOMAS_LABELS = {'mu_min': 'minimum mobility', 'mu_max': 'maximum mobility',
+                          'reference_doping': 'reference doping', 'alpha': 'exponent'}
+
+
+def _caughey_thomas_params():
+    """mu_min / mu_max / reference_doping / alpha per carrier (_n, _p; silicon defaults), visible for caughey_thomas."""
+    params = []
+    for suffix, carrier, word in (('n', 'electron', 'Electron'), ('p', 'hole', 'Hole')):
+        for name, default in zip(_CAUGHEY_THOMAS_PARAMS, CAUGHEY_THOMAS_SILICON[carrier]):
+            params.append(Param(f'{name}_{suffix}', 'float', default,
+                                label=f'{word} {_CAUGHEY_THOMAS_LABELS[name]}', unit=_CAUGHEY_THOMAS_UNITS[name],
+                                min=0.0, min_exclusive=name != 'mu_min',
+                                visible_if=(('model', (CAUGHEY_THOMAS,)),),
+                                help=f'{_CAUGHEY_THOMAS_LABELS[name].capitalize()} of mu = mu_min + (mu_max - mu_min) / '
+                                     f'(1 + (N / N_ref)^alpha), {carrier}s; default silicon (Caughey and Thomas '
+                                     '1967, 300 K, no temperature scaling).',
+                                tip=f'{word} {_CAUGHEY_THOMAS_LABELS[name]} of the Caughey-Thomas doping model.'))
+    return tuple(params)
+
+
 def _features():
     return (
+        FeatureType('doping_dependent_mobility', 'Doping-dependent mobility', 'domain_condition', 'domain',
+                    params=(Param('model', 'choice', ARORA, label='Model', choices=DOPING_MOBILITY_MODELS,
+                                  choice_labels=((CAUGHEY_THOMAS, 'Caughey-Thomas (own parameters)'),
+                                                 (ARORA, 'Arora (silicon, temperature-scaled)'),
+                                                 (MASETTI, 'Masetti (silicon, As / B)')),
+                                  help="Low-field mobility of the total doping N = N_D + N_A (doping features). "
+                                       "'arora': Arora, Hauser and Roulston 1982 silicon, mu = mu_min tn^-0.57 + mu_d "
+                                       'tn^-2.33 / (1 + (N / (N_ref tn^2.4))^(0.88 tn^-0.146)), tn = T / 300 K '
+                                       '(electrons mu_min 88, mu_d 1252 cm^2/Vs, N_ref 1.26e17 cm^-3; holes 54.3, 407, '
+                                       "2.35e17). 'masetti': Masetti, Severi and Solmi 1983 silicon (As electrons, B "
+                                       "holes; lattice term (T / 300 K)^-2.5 / -2.2). 'caughey_thomas': mu_min + "
+                                       '(mu_max - mu_min) / (1 + (N / N_ref)^alpha) with the parameters below (silicon '
+                                       'defaults, no temperature scaling).',
+                                  tip='Formula for how the mobility falls with the doping density; Arora and Masetti '
+                                      'are silicon fits, Caughey-Thomas takes your own parameters.'),
+                            *_caughey_thomas_params()),
+                    summary='Replaces the material mobilities of the selected semiconductor domains by a function of '
+                            'the local doping (Arora, Masetti or Caughey-Thomas).',
+                    description='Sets mobility_n and mobility_p of the selected semiconductor cells (triangles: '
+                                'elements) from the total doping N_D + N_A of the doping features there, at the '
+                                'temperature setting, replacing the material values (a later feature takes shared '
+                                'cells). The doping, not the carriers, is read: no Newton coupling. Combines with '
+                                'field_dependent_mobility (the low-field mu0 of the face).',
+                    apply=_apply_doping_mobility, grids=_BOTH_GRIDS),
+        FeatureType('field_dependent_mobility', 'Field-dependent mobility', 'domain_condition', 'domain',
+                    params=(Param('saturation_velocity_n', 'float', 1.07e5, label='Electron saturation velocity',
+                                  unit='m/s', min=0.0, min_exclusive=True,
+                                  help='v_sat,n; silicon 1.07e5 (Canali 1975, 300 K), GaAs ~7.7e4 (no negative '
+                                       'differential mobility).',
+                                  tip='Largest drift speed of electrons in a strong field; silicon about 1e5 m/s.'),
+                            Param('saturation_velocity_p', 'float', 8.37e4, label='Hole saturation velocity',
+                                  unit='m/s', min=0.0, min_exclusive=True,
+                                  help='v_sat,p; silicon 8.37e4.',
+                                  tip='Largest drift speed of holes in a strong field.'),
+                            Param('beta_n', 'float', 1.109, label='Electron exponent', unit='1', min=1.0,
+                                  help='beta of mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta); silicon electrons '
+                                       '1.109 (Canali et al. 1975 at 300 K; 2 is a common simplification).',
+                                  tip='Sharpness of the transition to the saturated speed for electrons.'),
+                            Param('beta_p', 'float', 1.213, label='Hole exponent', unit='1', min=1.0,
+                                  help='beta for holes; silicon 1.213 (Canali et al. 1975 at 300 K).',
+                                  tip='Sharpness of the transition to the saturated speed for holes.')),
+                    summary='Lets the electron and hole drift speeds saturate in strong electric fields '
+                            '(Caughey-Thomas high-field mobility).',
+                    description='mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta) on every face (triangles: edge) '
+                                'between two cells (nodes) of the selection, mu0 the face low-field mobility '
+                                '(material or doping_dependent_mobility) and E = |psi_hi - psi_lo| / the face distance '
+                                '(edge length): the electric field along the face, so the drift current of a uniform '
+                                'bar saturates exactly; in Newton (exact Jacobian). The diffusion part scales with the '
+                                'same factor (D = mu V_T). A face with one site outside keeps mu0; triangles: a node '
+                                'saturates when all its semiconductor elements are selected (their mean v_sat, beta).',
+                    apply=_apply_field_mobility, grids=_BOTH_GRIDS),
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,

@@ -116,13 +116,16 @@ def _check_neutrality(results_by_name):
     return _scaled(errors, tolerances)
 
 
-def _test_system(models):
+def _test_system(models, mobility=False):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve)."""
     cells = 8
     system = DriftDiffusionSystem(np.full(cells, 2e-9), np.full(1, 1e-6), label=_label,
                                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     system.set_carrier_models(models)
+    if mobility:   # Arora doping mobility (no Jacobian term) and Caughey-Thomas saturation on every face
+        system.set_doping_mobility(np.ones(cells, dtype=bool), "arora")
+        system.set_field_mobility(np.ones(cells, dtype=bool), 1.07e5, 8.37e4, 1.109, 1.213)
     left = np.arange(cells) < cells // 2
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
     system.set_auger(np.ones(cells, dtype=bool), 2.8e-43, 9.9e-44)
@@ -179,15 +182,21 @@ def _difference_error(analytic, residual, state, pinned_rows, relative_columns):
     return float(np.max(np.max(np.abs(analytic[free] - numeric[free]), axis=1) / np.where(scale > 0.0, scale, 1.0)))
 
 
+# (name, carrier models, _test_system options) of the Jacobian check
+_JACOBIAN_CASES = (
+    ('fermi_dirac_ionization_band_edges', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {}),
+    ('boltzmann_intrinsic_density', CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY), {}),
+    ('fermi_dirac_field_mobility', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'mobility': True}),
+    ('boltzmann_field_mobility', CarrierModels(), {'mobility': True}),
+)
+
+
 def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
-    8-cell heterojunction (_test_system) under Fermi-Dirac statistics with incomplete ionisation and band edges, and
-    under Boltzmann homojunction statistics."""
+    8-cell heterojunction (_test_system) per _JACOBIAN_CASES entry."""
     errors = {}
-    cases = {'fermi_dirac_ionization_band_edges': CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-             'boltzmann_intrinsic_density': CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY)}
-    for name, models in cases.items():
-        system = _test_system(models)
+    for name, models, options in _JACOBIAN_CASES:
+        system = _test_system(models, **options)
         state = _test_state(system)
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
@@ -240,7 +249,8 @@ STATISTICS_SELFTEST_CASES = (
                      '(relative steps 1e-6), on an 8-cell 1D heterojunction (chi 4.05 | 3.90 eV, E_g 1.124 | 1.30 eV, '
                      'N_c 2.86e25 | 1.5e25, n+ 3e25 | p 2e24, an ohmic contact, Auger, generation) in a state far from '
                      'equilibrium (degenerate electrons): Fermi-Dirac statistics with incomplete ionisation and band '
-                     'edges, and Boltzmann homojunction statistics. Error: max over free rows of the row max |J - J_fd| '
+                     'edges, and Boltzmann homojunction statistics, each also with Arora doping and Caughey-Thomas '
+                     'field-dependent mobility on every face. Error: max over free rows of the row max |J - J_fd| '
                      '/ row max |J_fd|, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
 )

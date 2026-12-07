@@ -13,7 +13,8 @@ from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .carrier_models import CarrierModels, CarrierStatistics, band_parameters
+from .carrier_models import (DOPING_MOBILITY_MODELS, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
+                             saturation_factor)
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -129,6 +130,8 @@ class DriftDiffusionCore:
         self._converged = None   # physical state + the applied voltages / generation it was converged for
         self._state = None       # scaled (N, 3) state of the last solve
         self.models = CarrierModels()   # statistics / ionisation / band model (set_carrier_models)
+        self.doping_mobility = []   # (mask, model, electron, hole coefficients) per doping_dependent_mobility feature
+        self._saturation = None     # per-carrier face data of field_dependent_mobility (_prepare_saturation)
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -171,6 +174,7 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
+        self._prepare_saturation()
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -471,8 +475,11 @@ class DriftDiffusionCore:
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
-        flux_n = self.carrier_n * (n_lo * bn_minus - n_hi * bn_plus)
-        flux_p = self.carrier_p * (p_lo * bp_plus - p_hi * bp_minus)
+        c_n, c_p, dc_n, dc_p = self._face_coefficients(u)
+        shape_n = n_lo * bn_minus - n_hi * bn_plus   # flux / c
+        shape_p = p_lo * bp_plus - p_hi * bp_minus
+        flux_n = c_n * shape_n
+        flux_p = c_p * shape_p
         recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
@@ -484,11 +491,15 @@ class DriftDiffusionCore:
             return residual, None
 
         # S_n = c_n (n_lo B(-d_n) - n_hi B(d_n)), d_n = du + offset_n + g_n,hi - g_n,lo (lam = dg / dn): dS_n / dd_n =
-        # -K_n; S_p = c_p (p_lo B(d_p) - p_hi B(-d_p)), d_p = du - offset_p - (g_p,hi - g_p,lo): dS_p / dd_p = K_p
-        k_n = self.carrier_n * (n_lo * bernoulli_derivative(-d_n, bn_minus) + n_hi * bernoulli_derivative(d_n, bn_plus))
-        k_p = self.carrier_p * (p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus))
-        dn_dnlo, dn_dnhi, dn_duhi = self.carrier_n * bn_minus, -self.carrier_n * bn_plus, -k_n
-        dp_dplo, dp_dphi, dp_duhi = self.carrier_p * bp_plus, -self.carrier_p * bp_minus, k_p
+        # -K_n; S_p = c_p (p_lo B(d_p) - p_hi B(-d_p)), d_p = du - offset_p - (g_p,hi - g_p,lo): dS_p / dd_p = K_p; a
+        # field-dependent c (a function of du alone) adds shape dc / du_hi
+        k_n = c_n * (n_lo * bernoulli_derivative(-d_n, bn_minus) + n_hi * bernoulli_derivative(d_n, bn_plus))
+        k_p = c_p * (p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus))
+        dn_dnlo, dn_dnhi, dn_duhi = c_n * bn_minus, -c_n * bn_plus, -k_n
+        dp_dplo, dp_dphi, dp_duhi = c_p * bp_plus, -c_p * bp_minus, k_p
+        if dc_n is not None:
+            dn_duhi = dn_duhi + shape_n * dc_n
+            dp_duhi = dp_duhi + shape_p * dc_p
         if terms is not None and terms.lam_n is not None:
             dn_dnlo = dn_dnlo + k_n * terms.lam_n[lo]
             dn_dnhi = dn_dnhi - k_n * terms.lam_n[hi]
@@ -508,6 +519,87 @@ class DriftDiffusionCore:
             volume_dr_dn, volume_dr_dp, volume_dr_dn, volume_dr_dp, 0.0,
         )
         return residual, self._layout_values(_COUPLED_LAYOUT, blocks)
+
+    def _face_coefficients(self, u):
+        """(c_n, c_p, dc_n / du_hi, dc_p / du_hi) per face: the SG coefficients carrier_n / _p, times the Caughey-Thomas
+        high-field factor phi(mu0 E / v_sat) on the faces of field_dependent_mobility (E = V_T |du| / face length;
+        the derivatives None without any)."""
+        saturation = self._saturation
+        if saturation is None:
+            return self.carrier_n, self.carrier_p, None, None
+        delta = u[self.face_hi] - u[self.face_lo]
+        coefficients = []
+        for base, (faces, slope, beta) in zip((self.carrier_n, self.carrier_p), saturation):
+            selected = delta[faces]
+            factor, factor_slope = saturation_factor(slope * np.abs(selected), beta)
+            coefficient, derivative = base.copy(), np.zeros(base.size)
+            coefficient[faces] = base[faces] * factor
+            derivative[faces] = base[faces] * factor_slope * slope * np.sign(selected)
+            coefficients.append((coefficient, derivative))
+        (c_n, dc_n), (c_p, dc_p) = coefficients
+        return c_n, c_p, dc_n, dc_p
+
+    def _prepare_saturation(self):
+        """Per-carrier (faces, x / |du| slope, beta) of field_dependent_mobility from the per-site site_saturation
+        (4, N) [v_sat,n, v_sat,p, beta_n, beta_p] (0 = none): a face saturates where both sites have the feature, with
+        the mean v_sat and beta of its sites and mu0 = c / (V_T face_mobility_weight), so x = mu0 E / v_sat = c |du| /
+        (weight length v_sat); None without the feature."""
+        site = getattr(self, 'site_saturation', None)
+        self._saturation = None
+        if site is None or not np.any(site[:2] > 0.0):
+            return
+        lo, hi = self.face_lo, self.face_hi
+        weight = self.face_mobility_weight
+        parts = []
+        for carrier, base in enumerate((self.carrier_n, self.carrier_p)):
+            velocity, beta = site[carrier], site[2 + carrier]
+            faces = np.flatnonzero((velocity[lo] > 0.0) & (velocity[hi] > 0.0) & (weight > 0.0) & (base > 0.0))
+            face_velocity = 0.5 * (velocity[lo[faces]] + velocity[hi[faces]])
+            face_beta = 0.5 * (beta[lo[faces]] + beta[hi[faces]])
+            if np.any(face_beta < 1.0):
+                raise ValueError(f'{self.label()}: field_dependent_mobility beta must be >= 1')
+            slope = base[faces] / (weight[faces] * self.face_field_length[faces] * face_velocity)
+            parts.append((faces, slope, face_beta))
+        self._saturation = tuple(parts)
+
+    def face_mobility_factors(self):
+        """(phi_n, phi_p) per face of the last state: the field_dependent_mobility factors (1 without)."""
+        state = self._require_state()
+        c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
+        base_n, base_p = self.carrier_n, self.carrier_p
+        return (np.where(base_n > 0.0, c_n / np.where(base_n > 0.0, base_n, 1.0), 1.0),
+                np.where(base_p > 0.0, c_p / np.where(base_p > 0.0, base_p, 1.0), 1.0))
+
+    def _mobility_overrides(self, mobility_n, mobility_p, total_doping, selected, index=None):
+        """Mobilities [m^2/(V s)] with the doping_dependent_mobility features applied in order (a later one wins) on
+        their masks (taken at `index`: window elements of a mesh mask) & selected (the semiconductor cells / elements), of
+        the total doping N_D + N_A there."""
+        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        for mask, model, electron, hole in self.doping_mobility:
+            where = (mask if index is None else mask[index]) & selected
+            if not np.any(where):
+                continue
+            mobility_n = np.where(where, doping_mobility(model, total_doping, temperature, 'electron', electron),
+                                  mobility_n)
+            mobility_p = np.where(where, doping_mobility(model, total_doping, temperature, 'hole', hole), mobility_p)
+        return mobility_n, mobility_p
+
+    def set_doping_mobility(self, mask, model, electron_coefficients=None, hole_coefficients=None):
+        """A doping_dependent_mobility feature on the mask (per cell / per mesh element): carrier_models.doping_mobility
+        model (caughey_thomas coefficients (mu_min, mu_max, N_ref, alpha) per carrier, None = silicon)."""
+        if model not in DOPING_MOBILITY_MODELS:
+            raise ValueError(f'{self.label()}: doping mobility model must be one of {DOPING_MOBILITY_MODELS}, got '
+                             f'{model!r}')
+        self.doping_mobility.append((np.asarray(mask, dtype=bool).copy(), model, electron_coefficients,
+                                     hole_coefficients))
+
+    def set_field_mobility(self, mask, saturation_velocity_n, saturation_velocity_p, beta_n, beta_p):
+        """A field_dependent_mobility feature on the mask (per cell / per mesh element; a later feature takes shared
+        ones): v_sat [m/s] > 0 and beta >= 1 per carrier."""
+        values = np.array([saturation_velocity_n, saturation_velocity_p, beta_n, beta_p], dtype=np.float64)
+        if not (np.all(values[:2] > 0.0) and np.all(values[2:] >= 1.0) and np.all(np.isfinite(values))):
+            raise ValueError(f'{self.label()}: field_dependent_mobility needs v_sat > 0 and beta >= 1, got {values}')
+        self.saturation_inputs[:, np.asarray(mask, dtype=bool)] = values[:, None]
 
     def _carrier_terms(self, n, p):
         """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
@@ -665,8 +757,9 @@ class DriftDiffusionCore:
         d_n, d_p = self._sg_arguments(u, self._carrier_terms(state[:, 1], state[:, 2]))
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         lo, hi = self.face_lo, self.face_hi
-        return (self.carrier_n * (n[lo] * bn_minus - n[hi] * bn_plus),
-                self.carrier_p * (p[lo] * bp_plus - p[hi] * bp_minus))
+        c_n, c_p, _, _ = self._face_coefficients(u)
+        return (c_n * (n[lo] * bn_minus - n[hi] * bn_plus),
+                c_p * (p[lo] * bp_plus - p[hi] * bp_minus))
 
     def face_arguments(self):
         """(d_n, d_p) per face of the last state (the SG arguments of _sg_arguments)."""
@@ -724,8 +817,9 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo[boundary], self.face_hi[boundary]
         d_n, d_p = self._sg_arguments(state[:, 0], terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[boundary], d_p[boundary])
-        gross_n = np.abs(self.carrier_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
-        gross_p = np.abs(self.carrier_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
+        c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
+        gross_n = np.abs(c_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
+        gross_p = np.abs(c_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=terms)
         volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
                                                   + np.abs(self.generation[member])))
@@ -768,6 +862,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self._build_faces()
         self.doping_parts = np.zeros((2, self.n_cells))   # N_D, N_A [1/m^3] of the doping features (summed)
         self.auger = np.zeros((2, self.n_cells))   # Auger C_n, C_p [m^6/s] of the auger_recombination features
+        self.saturation_inputs = np.zeros((4, self.n_cells))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
         self.contact_index = np.full(self.n_cells, -1, dtype=np.int64)   # ohmic contact holding a cell, -1 none
         self.gate_index = np.full(self.n_cells, -1, dtype=np.int64)
 
@@ -870,9 +965,15 @@ class DriftDiffusionSystem(DriftDiffusionCore):
                      _series_conductance(eps_lo, eps_hi, width_lo, width_hi, length)))   # F/m (F per ring in (r, z))
         mobility_n = np.where(semiconductor, materials['mobility_n'], 0.0)
         mobility_p = np.where(semiconductor, materials['mobility_p'], 0.0)
+        mobility_n, mobility_p = self._mobility_overrides(mobility_n, mobility_p, self.donors + self.acceptors,
+                                                          semiconductor)
         # SG face coefficients d = D_face L / h [m^2/s] (D = mu V_T, half-cell harmonic mean of the two mobilities)
         self.carrier_n = self.vt * _series_conductance(mobility_n[lo], mobility_n[hi], width_lo, width_hi, length)
         self.carrier_p = self.vt * _series_conductance(mobility_p[lo], mobility_p[hi], width_lo, width_hi, length)
+        # field_dependent_mobility: mu0 = c / (V_T L / d) on a face of uniform mobility, E = V_T |du| / d
+        self.site_saturation = np.where(semiconductor, self.saturation_inputs, 0.0)
+        self.face_mobility_weight = self.face_length / self.face_distance
+        self.face_field_length = self.face_distance
         self.lifetime_n = np.where(semiconductor, materials['lifetime_n'], 1.0)
         self.lifetime_p = np.where(semiconductor, materials['lifetime_p'], 1.0)
         self.radiative = np.where(semiconductor, materials['radiative_recombination'], 0.0)

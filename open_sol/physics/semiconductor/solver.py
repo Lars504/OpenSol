@@ -220,6 +220,22 @@ class DriftDiffusionPhysics(PhysicsSolver):
                               float(hole_coefficient))
         self._dirty = True
 
+    def set_doping_mobility(self, mask, model, electron_coefficients=None, hole_coefficients=None) -> None:
+        """Doping-dependent low-field mobilities (carrier_models.doping_mobility model of N_D + N_A) replacing the
+        material mobility_n / _p under mask (a later feature takes shared cells); caughey_thomas coefficients
+        (mu_min, mu_max, N_ref, alpha) per carrier, None = silicon."""
+        self.system.set_doping_mobility(self._host_window_mask(mask, 'doping_dependent_mobility').ravel(), model,
+                                        electron_coefficients, hole_coefficients)
+        self._dirty = True
+
+    def set_field_mobility(self, mask, saturation_velocity_n, saturation_velocity_p, beta_n, beta_p) -> None:
+        """Caughey-Thomas high-field saturation mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta) on the faces between
+        cells (nodes) under mask (a later feature takes shared cells)."""
+        self.system.set_field_mobility(self._host_window_mask(mask, 'field_dependent_mobility').ravel(),
+                                       float(saturation_velocity_n), float(saturation_velocity_p), float(beta_n),
+                                       float(beta_p))
+        self._dirty = True
+
     def add_generation(self, mask, rate) -> None:
         """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array) to generation_ext under mask."""
         mask_window = self._device_window_mask(mask)
