@@ -116,6 +116,14 @@ _SETTINGS = (
 )
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
 _FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMHeatPhysics3D)
+# settings of the physics types sharing heat's features and validators (definition_fluid adds heat_fluid's): feature
+# validators resolve a physics' settings with its own type's params (unknown names would not resolve)
+SETTINGS_BY_TYPE = {PHYSICS_TYPE_NAME: _SETTINGS}
+
+
+def settings_params(physics_spec):
+    """Settings params of a heat-family physics spec (heat's for an unknown type)."""
+    return SETTINGS_BY_TYPE.get(physics_spec.type, _SETTINGS)
 
 
 def _material_property(name, label, unit, minimum=None, help_text='', tip=''):
@@ -516,7 +524,8 @@ def _thermorefractive_noise_result(session, solver, monitor, feature_spec, optio
 # ---- validation helpers (CPU only) ----
 def _time_mode(vctx, physics_spec, settings_values=None):
     """Resolved time_mode; the raw setting when the settings do not resolve (reported by the param checks)."""
-    values = settings_values if settings_values is not None else vctx.values(_SETTINGS, physics_spec.settings)
+    values = settings_values if settings_values is not None else vctx.values(settings_params(physics_spec),
+                                                                             physics_spec.settings)
     if values:
         return values.get('time_mode')
     raw_settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
@@ -552,7 +561,7 @@ def _validate_surface_to_surface(vctx, physics_spec, feature_spec, values):
     view factors do not see the image), side / enclosure / shadowing differing from an earlier enabled feature."""
     issues = []
     path = feature_path(physics_spec, feature_spec)
-    settings_values = vctx.values(_SETTINGS, physics_spec.settings) or {}
+    settings_values = vctx.values(settings_params(physics_spec), physics_spec.settings) or {}
     if (is_axisymmetric(settings_values) or vctx.spec.dimensions == 1
             or vctx.spec.domain.coordinates != 'cartesian'):
         issues.append(Issue('error', path, 'surface-to-surface radiation needs a planar Cartesian 2D or a Cartesian '
@@ -914,7 +923,7 @@ def _triangle_issues(vctx, settings_values, path):
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared mirror-feature rules (definition_helpers.mirror_feature_issues)."""
-    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, settings_params(physics_spec))
 
 
 def _validate_heat(vctx, physics_spec, settings_values):
@@ -1856,6 +1865,7 @@ def _selftest_cases():
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_axisymmetric import AXISYMMETRIC_SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
+    from .selftests_fluid import FLUID_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
     from .selftests_cylindrical_3d import CYLINDRICAL_3D_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
@@ -1872,13 +1882,15 @@ def _selftest_cases():
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
-            + PHASE_CHANGE_SELFTEST_CASES + S2S_SELFTEST_CASES)
+            + PHASE_CHANGE_SELFTEST_CASES + S2S_SELFTEST_CASES + FLUID_SELFTEST_CASES)
 
 
 def register(registry):
     """Heat physics type, then its 'heated_slab', 'heated_chip_3d' and 'waveguide_thermal_noise' templates, then its
     selftest loader."""
+    from .definition_fluid import HEAT_FLUID_PHYSICS   # imports this module's features and validators
     registry.register_physics(HEAT_PHYSICS)
+    registry.register_physics(HEAT_FLUID_PHYSICS)
     registry.register_template('heated_slab', 'Heated slab', HEATED_SLAB_TEMPLATE_DESCRIPTION, heated_slab_spec,
                                summary=HEATED_SLAB_TEMPLATE_SUMMARY)
     registry.register_template('heated_chip_3d', 'Heated chip (3D)', HEATED_CHIP_TEMPLATE_DESCRIPTION,

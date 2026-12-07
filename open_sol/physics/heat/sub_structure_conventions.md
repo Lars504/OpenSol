@@ -44,6 +44,14 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
   next step's start), so heat_balance books the latent storage of the phase cells under losses. FEM renderers drop
   `phase_indicator` (`renderer.FEM_FIELD_INFOS`).
+- heat_fluid (`definition_fluid.py`, `solver_fluid.HeatFluidPhysics`): heat's features (noise and design excluded),
+  validators and renderer on a HeatPhysics subclass; its settings reach the shared feature validators through
+  `definition.settings_params` (resolving with heat's `_SETTINGS` would fail on 'stabilization'). The convection rows
+  are not in the DiffusionSystem: its linear solver (`ConvectionDirectSolver`) adds them to A_solve and corrects the
+  rhs, factorising lazily at the first solve because the system binds the free mask / held values of an assembly only
+  after factorize. So it is host SuperLU only (nonsymmetric: no PCG, cuDSS / MUMPS / PARDISO ask for symmetric
+  factors), every velocity change is a full re-assembly, and `balance_terms` (symmetric rows) would mis-book it:
+  heat_balance is skipped. Advective form, as fluid_heat_convection: exact for uniform T, energy only to div u.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).
