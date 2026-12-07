@@ -542,8 +542,10 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), couplings, not built / open (incl. pressure_acoustics).
-- `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
-  triangles / cuDSS (decision).
+- `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), fluid_flow_3d (D3Q19, face
+  ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
+  density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range),
+  convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac,
   self-tests.

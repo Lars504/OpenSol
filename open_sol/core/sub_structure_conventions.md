@@ -74,7 +74,9 @@ A new accepted sync joins this list.
 - Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
 - nedelec_krylov (em_fdfd_3d driven solves): one per GMRES iteration (Hessenberg column + norm) and one per restart
   (the true residual norm); a host-direct coarse factor adds its V-cycle round trip (cuDSS solves on the device).
-- laminar_flow: the velocity check once per lattice check interval (>= 100 steps).
+- laminar_flow, fluid_flow_3d: the velocity check once per lattice check interval (>= 100 steps); fluid_flow_3d also
+  one per lattice refresh / new dt (fluid counts, viscosity range, face density layers) and per force refresh of a
+  steady march (uniform force test).
 - em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
   samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a
   whole block of samples ahead: it throttles the host, the device keeps its queue); per result read one event wait

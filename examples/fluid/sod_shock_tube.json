@@ -1,0 +1,52 @@
+{
+  "title": "Sod shock tube (compressible finite-volume flow, exact Riemann solution)",
+  "description": "The Sod shock tube with compressible_flow: a diaphragm at x = 0.5 m separates gas at rest at (rho, p) = (1, 1) on the left and (0.125, 0.1) on the right; at t = 0.2 s a rarefaction runs left, a contact and a shock run right.\n\n### Model\n- compressible_flow (MUSCL-minmod reconstruction, HLLC fluxes, SSP-RK2, cfl 0.4) on 200 x 1 cells; slip faces on y, walls on x (the waves do not reach them by t = 0.2 s).\n- Ideal gas gamma = 1.4 (`gamma_g`), Euler (no viscosity).\n- Initial state by expressions: density `where(x < 0.5, 1, 0.125)`, pressure `where(x < 0.5, 1, 0.1)`.\n- Two probes: pressure at x = 0.6 m (left star region) and density at x = 0.75 m (between the contact and the shock).\n\n### Analytic (exact Riemann solution, Toro chapter 4)\n- Star pressure p* = 0.30313 Pa and velocity u* = 0.92745 m/s (Newton on f_L(p) + f_R(p) = 0)\n- Left star density 0.42632 (isentropic rarefaction), right star density 0.26557 (Rankine-Hugoniot)\n- Waves at t = 0.2 s: rarefaction from x = 0.263 to 0.486, contact at 0.685, shock at 0.850\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `p_star` | pressure at x = 0.6 m at the end | ~1e-3 (a plateau) |\n| `rho_star_right` | density at x = 0.75 m at the end | ~1e-2: the contact and shock smear over a few cells |\n\nThe self-test `compressible_sod_shock_tube` compares the whole profiles with the exact solution.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_t", "expression": 1.0, "description": "tube length [m]"},
+    {"name": "dx_cell", "expression": "L_t/200", "description": "uniform cell size [m]"},
+    {"name": "gamma_g", "expression": 1.4, "description": "heat capacity ratio of the gas"},
+    {"name": "p_star_ref", "expression": 0.30313, "description": "exact star pressure [Pa]"},
+    {"name": "rho_star_right_ref", "expression": 0.26557, "description": "exact density between contact and shock [kg/m^3]"}
+  ],
+  "domain": {"size_x": "L_t", "size_y": "dx_cell"},
+  "geometry": [
+    {"name": "left_star_point", "kind": "point", "params": {"x": 0.6, "y": "dx_cell/2"}},
+    {"name": "right_star_point", "kind": "point", "params": {"x": 0.75, "y": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "ideal_gas", "library": null, "properties": {"heat_capacity_ratio": "gamma_g", "gas_constant": 287.05},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "gas",
+      "type": "compressible_flow",
+      "settings": {"cfl": 0.4},
+      "features": [
+        {"name": "start", "type": "initial_state", "selection": ["all"],
+         "params": {"density": "where(x < L_t/2, 1.0, 0.125)", "velocity_x": 0.0, "velocity_y": 0.0,
+                    "velocity_z": 0.0, "pressure": "where(x < L_t/2, 1.0, 0.1)"}, "enabled": true},
+        {"name": "sides", "type": "slip_wall", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "probe_p", "type": "gas_probe", "selection": ["left_star_point"], "params": {"component": "pressure"},
+         "enabled": true},
+        {"name": "probe_rho", "type": "gas_probe", "selection": ["right_star_point"],
+         "params": {"component": "density"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "time_dependent", "settings": {"duration": 0.2},
+            "stored_fields": ["gas.density", "gas.pressure", "gas.u_x"], "sweep": null},
+  "derived_values": [
+    {"name": "p_star", "expression": "values", "operation": "last", "source": "gas.probe_p",
+     "reference": "p_star_ref", "tolerance": 1e-2},
+    {"name": "rho_star_right", "expression": "values", "operation": "last", "source": "gas.probe_rho",
+     "reference": "rho_star_right_ref", "tolerance": 3e-2}
+  ],
+  "analytic_curves": []
+}
