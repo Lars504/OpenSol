@@ -886,14 +886,15 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
 
 def _phase_change_memory(values, n_selected_cells, mesh):
     """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
-    build; per transient step the unknown copy (window, float64) and ~12 float64 work vectors per phase cell."""
+    build; per transient step the unknown copy, the Newton iterate, direction and line-search trial / residual (window,
+    float64) and ~12 float64 work vectors per phase cell."""
     if mesh.kind != TENSOR_MESH:   # refused on element meshes (FeatureType.grids): nothing allocated
         return MemoryEstimate()
     cells = window_cell_count(mesh)
     selected = int(n_selected_cells)
     return MemoryEstimate.from_items(
         items=(('phase change cell arrays', 5 * selected * FLOAT64_BYTES + cells),),
-        run_items=(('phase change step work', cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
+        run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
 
 
 def _surface_to_surface_memory(values, n_selected_cells, mesh):
@@ -1768,7 +1769,8 @@ _FEATURES = (
                             's^3, s = (T - T_pc) / dT + 1/2 clipped to [0, 1] (output field phase_indicator = alpha, '
                             '0 outside phase_change domains). Each implicit-Euler step iterates Newton on H (the '
                             'apparent capacity rho (cp + L d alpha / dT) at the iterate, its temperature recovered '
-                            'per cell from the linearised enthalpy) until no cell moves by more than 1e-6 dT (at most '
+                            'per cell from the linearised enthalpy, the step halved until the residual decreases) '
+                            'until no cell moves by more than 1e-6 dT (at most '
                             '40 solves, then a run warning): energy-conserving for any dT and step. Needs rho and cp; '
                             'a steady solve ignores it (validation info). Tensor meshes only; one phase_change per '
                             'cell (overlaps are an error).',

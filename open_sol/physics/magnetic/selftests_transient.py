@@ -9,16 +9,22 @@ Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
-from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, float32_value, last_value
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
 TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
+_EDDY_LOSS_VALUE, _HYSTERESIS_ENERGY_VALUE = 'P_eddy', 'E_hysteresis'   # derived values of the scalar outputs
 
 
-def _spec(title, size, features, element, materials, geometry, settings, duration, backend='cpu'):
+def _scalar_value(name, scalar):
+    """Derived value of the physics' scalar output (operation 'expression': no field reduction)."""
+    return DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+
+
+def _spec(title, size, features, element, materials, geometry, settings, duration, backend='cpu', derived_values=()):
     """Time-dependent one-physics model on uniform triangles (Automatic 'linear': host SuperLU on cpu, cuDSS on gpu)."""
     return ModelSpec(
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
@@ -26,7 +32,8 @@ def _spec(title, size, features, element, materials, geometry, settings, duratio
         physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=dict(settings), features=list(features))],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
+        derived_values=list(derived_values))
 
 
 # ---- magnetic_transient_rl_circuit ----
@@ -117,7 +124,8 @@ def _ja_spec(properties):
                  [MaterialSpec('steel', properties=dict(properties), selection=['all'])], geometry,
                  {'time_step': period / _JA_STEPS_PER_PERIOD, 'thickness': _JA_THICKNESS,
                   'nonlinear_tolerance': _JA_NEWTON, 'nonlinear_max_iterations': 200},
-                 _JA_PERIODS * period)
+                 _JA_PERIODS * period,
+                 derived_values=[_scalar_value(_HYSTERESIS_ENERGY_VALUE, 'hysteresis_energy')])
 
 
 def _applied(time) -> float:
@@ -195,7 +203,7 @@ def _check_ja(results_by_name):
             checks.add('hysteretic_loss_positive', area > 0.0, area)
             checks.add_error('hysteretic_loop_area', abs(area - reference_area) / abs(reference_area),
                              _JA_LOOP_TOLERANCE)
-            energy = float(results.summary()['derived'][f'{_PHYSICS}_hysteresis_energy'])
+            energy = float(results.summary()['derived'][_HYSTERESIS_ENERGY_VALUE])   # float() also reads 'nan'
             expected = float(loop['loop_energy_density']) * _JA_SIZE[0] * _JA_SIZE[1] * _JA_THICKNESS
             checks.add_error('hysteresis_energy', abs(energy - expected) / abs(expected), _JA_ENERGY_TOLERANCE)
             details['loss_per_cycle_J_m3'] = area
@@ -344,7 +352,8 @@ def _sc_spec(drive):
     return _spec(f'Transient magnetics: solid conductor, {drive} drive', _SC_SIZE,
                  [FeatureSpec('bar', 'solid_conductor', ['bar'], params)], 0.5e-3,
                  [MaterialSpec('copper', properties={'sigma_dc': _SC_SIGMA}, selection=['bar'])], geometry,
-                 {'time_step': _SC_STEP, 'thickness': _SC_THICKNESS}, _SC_STEPS * _SC_STEP)
+                 {'time_step': _SC_STEP, 'thickness': _SC_THICKNESS}, _SC_STEPS * _SC_STEP,
+                 derived_values=[_scalar_value(_EDDY_LOSS_VALUE, 'eddy_loss')])
 
 
 def _check_sc(results_by_name):
@@ -356,7 +365,7 @@ def _check_sc(results_by_name):
     for run, results in results_by_name.items():
         result = results.result(_PHYSICS, 'bar')
         current, voltage = float(result['current']), float(result['voltage'])
-        loss = float(results.summary()['derived'][f'{_PHYSICS}_eddy_loss'])
+        loss = float(results.summary()['derived'][_EDDY_LOSS_VALUE])   # float() also reads 'nan'
         checks.add_relative(f'{run}_resistance', float(result['resistance']), resistance, _SC_TOLERANCE)
         if run == 'current':
             checks.add_relative('current_held', current, _SC_CURRENT, _SC_ROW_TOLERANCE)

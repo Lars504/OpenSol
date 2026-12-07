@@ -647,8 +647,11 @@ type's vocabulary and refusals are in its help texts and validation.
   complex64 Krylov basis (`eigs(single_basis=polish)`): either change of the pencil or the polish rule changes
   `memory_estimates.fem_modes_polished` (memory items and the triangle time recipe) too.
 - The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
-  evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
-  an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
+  evanescent mode: in the full space it takes every Arnoldi slot before the first evanescent mode (wave ports with
+  more modes than propagate). `solve_fem_modes` therefore runs the Arnoldi on the free e_t unknowns alone (the map
+  e -> [OP [e; 0]]_t has exactly the true modes' spectrum) and lifts each Ritz pair with one more solve (module header
+  "Null space"): any new eigen path on this pencil (group index, tracking, a device variant) keeps that reduction, and
+  the Arnoldi basis is booked on `estimated_transverse_unknowns` rows.
 - The size and time figures (`estimated_unknowns`, FEM_LU_FILL_FACTOR, FEM_MODE_ASSEMBLY_*) are uncalibrated; the
   triangle em_fdfd_bor / em_fdfd_conical estimates reuse them.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and

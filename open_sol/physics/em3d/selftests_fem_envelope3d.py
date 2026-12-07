@@ -56,7 +56,10 @@ def _check_long_guide(_):
     add('power_balance', _power_errors(s), _POWER_TOLERANCE)
     add('reflection', float(abs(s[0, 0])), _LONG_MATCH_TOLERANCE)
     add('transmission_phase', _phase_error(s[1, 0], cmath.exp(-1j * beta * length)), _LONG_PHASE_TOLERANCE)
-    add('reciprocity', float(abs(s[0, 1] - s[1, 0])), 1e-8)
+    # reciprocity of the envelope operator (L_k^T = L_-k, fem.envelope3d header): S(k)^T = S(-k), not S(k) = S(k)^T
+    # (the port2 column of S(k) is a backward wave, its envelope e^{2 j beta x} unresolved on one cell per wavelength)
+    reversed_s = np.asarray(_ported(mesh, BeamEnvelope3D('port', port='port2')).solve_driven(_omega(k0)).scattering.s)
+    add('reciprocity', float(np.max(np.abs(s.T - reversed_s))), 1e-8)
     wave_vector = solve.info['wave_vector']
     add('wave_vector_along_x', abs(wave_vector[0] / fem.boundary_terms[0].modes[0].beta.real - 1.0)
         + abs(wave_vector[1]) + abs(wave_vector[2]), 1e-12)
@@ -158,7 +161,8 @@ FEM_ENVELOPE_3D_CASES = (
         description='CPU: the 20 x 10 mm PEC guide, ten TE10 guide wavelengths long at k0 = 1.5 pi / a, on 10 x 4 x 2 '
                     'Kuhn cells (one cell per guide wavelength along x: hopeless for the full field), quadratic '
                     'Nedelec, wave ports on x_lo / x_hi, beam envelope k = Re(beta) of port1: sum |S_ij|^2 = 1 '
-                    '(1e-8), |S11| < 3e-2, phase(S21) = -beta L (1e-1 rad of ~63), S12 = S21 (1e-8), k = beta_port x, '
+                    '(1e-8), |S11| < 3e-2, phase(S21) = -beta L (1e-1 rad of ~63), reciprocity S(k)^T = S(-k) against '
+                    'the envelope from port2 (1e-8), k = beta_port x, '
                     'the physical E_z at the broad-side centre advancing by e^{-j beta dx} (8e-2). error = number '
                     'of failed sub-checks, tolerance 0.',
         specs=lambda: {},

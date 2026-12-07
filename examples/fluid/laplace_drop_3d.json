@@ -42,7 +42,7 @@
         {"name": "p_corner", "type": "flow_probe", "selection": ["corner_point"], "params": {"component": "pressure"},
          "enabled": true}
       ],
-      "every": 100
+      "every": 1
     }
   ],
   "couplings": [],

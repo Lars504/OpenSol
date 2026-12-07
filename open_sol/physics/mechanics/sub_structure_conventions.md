@@ -488,10 +488,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   solid map on the assembler's pattern as extra groups; augmented-Lagrangian multipliers are restored when an
   increment fails. A body held only by contact fails the rigid-motion check at assembly (validation asks for a
   support): hold the tangential direction (roller) and drive the normal one by displacement or contact motion.
+  Contact points are the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per
+  edge stalls the augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
 
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
+- Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
+  write `held`), before finalize.
 - Straight in-plane beam on the cells of a 1D model (tensor domain, size_y null): dofs (u_x, u_y, theta) per node,
   node-major, so every operator is banded and solved by `fem.line_fem` (band_solve / line_eigenpairs, equilibrated);
   no solver roles. Element formulas, internal-force signs (M = E I dtheta/dx, V = dM/dx, N tension > 0) and the

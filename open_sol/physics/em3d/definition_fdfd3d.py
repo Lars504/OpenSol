@@ -901,7 +901,11 @@ def _driven_memory_estimate(settings_values, mesh, context):
     ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
     columns_item = (f'column loads and solutions ({columns} column(s), complex128: loads, free rhs, free and full '
                     'solutions)', 4 * columns * vector_bytes)
-    host_items = factor_items + assembled_items + (columns_item,)
+    equilibrated_items = ()
+    if krylov is None and not on_device and back_end == 'superlu':   # FEMPhysics3D._factorize scale_superlu: R A R
+        equilibrated_items = (('equilibrated copy of the driven operator values (host SuperLU factors R A R)',
+                               row_entries * COMPLEX128_BYTES * unknowns),)
+    host_items = factor_items + assembled_items + equilibrated_items + (columns_item,)
     reduced = _reduced_sweep_bytes(context, unknowns)
     reduced_items = ()
     if reduced is not None:   # solvers.reduced_basis on the host: kept columns, per wavelength A V, Q, R, vectors

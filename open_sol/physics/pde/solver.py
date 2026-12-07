@@ -148,7 +148,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         self._dirty = True
         self._coupled_revision = 0
         self._factor = None
-        self._jacobian_key = None
+        self._jacobian_key_value = None  # _jacobian_key() of the held factor
         self.eigen_solve = None
         self.selected_resonance = None
         self.prepare(domain)
@@ -694,8 +694,6 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         raise RuntimeError(f'{self.label}: {self.nonlinear_method} did not converge in {self.max_iterations} '
                            f'iterations at t = {t:.6g} s (raise max_iterations, lower damping, give initial values '
                            'near the solution, or check that the problem has a solution)')
-
-    _jacobian_key_value = None
 
     def _stationary_solve(self, t) -> None:
         self.time = float(t)

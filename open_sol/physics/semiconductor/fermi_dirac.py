@@ -23,8 +23,11 @@ _SERIES_TERMS = 24
 _QUADRATURE_STEP = 1.0 / 32.0
 _QUADRATURE_TAIL = 45.0          # t_max^2 - eta_max: f(t^2 - eta) < e^-45 beyond it
 _ASYMPTOTIC_TERMS = 12
-_INVERSE_TOLERANCE = 1e-13       # Newton on ln F: |d eta| below it (eta is O(1..100))
+_INVERSE_TOLERANCE = 1e-13       # Newton on ln F: |d eta| below it (eta is O(1..100)) or below the round-off floor
 _INVERSE_ITERATIONS = 60
+# round-off floor of a Newton update: h = eta + g - ln F rounds at ~eps (|eta| + |g| + |ln F|) and the update divides it
+# by h' = 1 + g' ~ 1.5 / eta, so for degenerate eta the floor exceeds _INVERSE_TOLERANCE (eta 80: ~2e-12)
+_INVERSE_ROUNDOFF_ULPS = 4.0
 # Joyce-Dixon start of the inverse for x = F <= _JOYCE_DIXON_LIMIT: eta ~ ln x + sum_k A_k x^k (Joyce and Dixon 1977)
 _JOYCE_DIXON = (3.53553e-1, -4.95009e-3, 1.48386e-4, -4.42563e-6)
 _JOYCE_DIXON_LIMIT = 4.0
@@ -156,7 +159,7 @@ def fermi_minus_half(eta):
 def inverse_fermi_half(log_value):
     """eta with ln F_1/2(eta) = log_value (float64 array, any finite value): Newton on h(eta) = eta + g(eta) -
     log_value (increasing and concave, so it converges from any start) from the Joyce-Dixon / degenerate estimate;
-    RuntimeError when it does not reach _INVERSE_TOLERANCE in _INVERSE_ITERATIONS."""
+    RuntimeError when it does not reach _INVERSE_TOLERANCE (or the update's round-off floor) in _INVERSE_ITERATIONS."""
     log_value = np.asarray(log_value, dtype=np.float64)
     if not np.all(np.isfinite(log_value)):
         raise ValueError('inverse_fermi_half: non-finite ln F (a zero, infinite or NaN carrier density)')
@@ -169,11 +172,14 @@ def inverse_fermi_half(log_value):
         correction += coefficient * power
     degenerate = (0.75 * _SQRT_PI * np.where(small, 1.0, value)) ** (2.0 / 3.0)
     eta = np.where(small, log_value + correction, degenerate)
+    roundoff = _INVERSE_ROUNDOFF_ULPS * np.finfo(np.float64).eps
     for _ in range(_INVERSE_ITERATIONS):
         g, slope = degeneracy_log(eta)
         update = (eta + g - log_value) / (1.0 + slope)
+        limit = np.maximum(_INVERSE_TOLERANCE,
+                           roundoff * (np.abs(eta) + np.abs(g) + np.abs(log_value)) / (1.0 + slope))
         eta = eta - update
-        if float(np.max(np.abs(update), initial=0.0)) <= _INVERSE_TOLERANCE:
+        if bool(np.all(np.abs(update) <= limit)):
             return eta
     raise RuntimeError(f'inverse_fermi_half: Newton did not converge in {_INVERSE_ITERATIONS} iterations (largest '
                        f'update {float(np.max(np.abs(update))):.3g})')

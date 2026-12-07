@@ -242,19 +242,27 @@ def _dense(system, values, layout, components, pinned_rows):
 
 
 def _difference_error(analytic, residual, state, pinned_rows, relative_columns):
-    """max over free rows of |J - J_fd| / max |J_fd row| (central differences: relative steps 1e-6 on the carrier
-    columns, absolute 1e-6 on the potential columns)."""
+    """max over free rows of |(J - J_fd) s| / max |J_fd s| of the row (central differences: relative steps 1e-6 on the
+    carrier columns, absolute 1e-6 on the potential columns). s is the column scale: the carrier value on carrier
+    columns (Newton updates carriers relatively), 1 on potential columns. Unscaled, a minority carrier column (p ~1e-7)
+    in an O(1) row is resolved only to eps / (1e-6 p) ~ 1e-3 by round-off; scaled, every column to ~eps / 1e-6.
+    Returns (error, (row, column) of the worst entry in unknown numbering)."""
     flat = state.ravel()
+    column_scale = np.where(relative_columns, np.abs(flat), 1.0)
     numeric = np.zeros_like(analytic)
     for column in range(flat.size):
-        step = 1e-6 * abs(flat[column]) if relative_columns[column] else 1e-6
+        step = 1e-6 * column_scale[column]
         plus, minus = flat.copy(), flat.copy()
         plus[column] += step
         minus[column] -= step
         numeric[:, column] = (residual(plus) - residual(minus)) / (2.0 * step)
     free = ~pinned_rows
-    scale = np.max(np.abs(numeric[free]), axis=1)
-    return float(np.max(np.max(np.abs(analytic[free] - numeric[free]), axis=1) / np.where(scale > 0.0, scale, 1.0)))
+    scaled_numeric = numeric[free] * column_scale
+    scaled_error = np.abs(analytic[free] - numeric[free]) * column_scale
+    scale = np.max(np.abs(scaled_numeric), axis=1)
+    relative = scaled_error / np.where(scale > 0.0, scale, 1.0)[:, None]
+    row, column = np.unravel_index(int(np.argmax(relative)), relative.shape)
+    return float(relative[row, column]), (int(np.flatnonzero(free)[row]), int(column))
 
 
 def _jacobian_cases():
@@ -283,7 +291,7 @@ def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
     8-cell heterojunction (_test_system) per _jacobian_cases entry."""
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
-    errors = {}
+    errors, worst = {}, {}
     for name, models, options in _jacobian_cases():
         options = dict(options)
         if options.pop('triangles', False):
@@ -300,7 +308,9 @@ def _check_jacobian(results_by_name):
             return system._coupled_system(flat.reshape(-1, COMPONENTS), generation, jacobian=False)[0].ravel()
 
         carriers = np.tile([False, True, True], system.n_cells)
-        errors[f'coupled_{name}'] = _difference_error(analytic, coupled, state, pinned, carriers)
+        errors[f'coupled_{name}'], (row, column) = _difference_error(analytic, coupled, state, pinned, carriers)
+        worst[f'coupled_{name}'] = (f'row site {row // COMPONENTS} {"unp"[row % COMPONENTS]}, column site '
+                                    f'{column // COMPONENTS} {"unp"[column % COMPONENTS]}')
         u = state[:, 0]
         pinned_u = system.pinned[:, 0]
         _, values = system._poisson_system(u)
@@ -309,8 +319,12 @@ def _check_jacobian(results_by_name):
         def poisson(flat):
             return system._poisson_system(flat, jacobian=False)[0]
 
-        errors[f'poisson_{name}'] = _difference_error(analytic, poisson, u, pinned_u, np.zeros(u.size, dtype=bool))
-    return _scaled(errors, {name: 1e-5 for name in errors})
+        errors[f'poisson_{name}'], (row, column) = _difference_error(analytic, poisson, u, pinned_u,
+                                                                     np.zeros(u.size, dtype=bool))
+        worst[f'poisson_{name}'] = f'row site {row}, column site {column}'
+    outcome = _scaled(errors, {name: 1e-5 for name in errors})
+    outcome['details']['worst_entry'] = worst
+    return outcome
 
 
 STATISTICS_SELFTEST_CASES = (
@@ -349,7 +363,9 @@ STATISTICS_SELFTEST_CASES = (
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
                      'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
-                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann). Error: max over free rows of the row max |J - J_fd| '
-                     '/ row max |J_fd|, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
+                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann). Error: max over free rows of the row '
+                     'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
+                     'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
+                     'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
 )

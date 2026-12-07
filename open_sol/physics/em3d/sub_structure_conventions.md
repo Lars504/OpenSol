@@ -131,6 +131,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time (eigen and driven).
 
 ## Driven solve on tetrahedra (fem_driven_terms3d, fem_driven3d, fem3d, fem_solver3d)
+- Host SuperLU factors the equilibrated driven operator (`scale_superlu`, booked in `_driven_memory_estimate`): the
+  port border rows carry other units, and unscaled its 0.1 pivot threshold silently returned garbage (SHG guide on a
+  mirror-symmetric mesh: residual 3e12, scipy spsolve 1e-12). Every direct solve's column residual is checked
+  (`DIRECT_RESIDUAL_RTOL`, RuntimeError), so an unstable pivot sequence fails loudly.
 - Contract for ports / impedances: `fem_driven_terms3d.DrivenBoundaryTerm3D` (system, call order, power waves, S
   convention: its module header). A term works on the FULL Nedelec numbering of `fem.dofs`; the core alone restricts
   (pinned rows dropped, Bloch P^H B P / P^H f), so a term never pins dofs nor sees the free numbering. Its prepare reads
@@ -312,7 +316,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (`FEMPhysics3D.set_envelope`); k per frequency from a direction or a wave port's mode (the port is prepared before
   the assembly: `solve_driven_3d` now prepares every term first). `driven_system` is keyed by (omega, k).
 - The operator is Hermitian-like, not complex symmetric: `FEMSystem3D.symmetric` False, general LU (memory estimate
-  `symmetric` False too). Ports keep their (U, D) unchanged: the e^{-j k.x0} phase of their face is applied to loads
+  `symmetric` False too). L_k^T = L_-k, so discrete reciprocity is S(k)^T = S(-k) (as Bloch), never S(k) = S(k)^T:
+  a column driving against k is an unresolved backward wave. Ports keep their (U, D) unchanged: the e^{-j k.x0} phase of their face is applied to loads
   and amplitudes only (`term_support_phase`), so any term whose support sees a varying k.x is refused at the solve:
   ports must lie across k.
 - Coefficients of a driven solve are the envelope; anything reading `solve.solutions` directly gets A, not E: only
@@ -343,6 +348,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   columns), pump depletion, cascades (chi2 THG), sum / difference frequencies of two pumps, Miller scaling.
 - Self-tests `selftests_fem_nonlinear3d` (SHG / THG in a PEC guide vs coupled modes, power identity generated = sum
   of port powers, quadrature).
+- A symmetry check (no TE20 from a TE10 pump) needs a mesh with that symmetry: the plain Kuhn split
+  (`structured_box_mesh`) is not mirror-symmetric, and an x-varying full field leaks ~1e-5 of the power into TE20
+  through its skewed tetrahedra (the x-constant envelope only ~5e-8). The selftests mirror half a Kuhn mesh about
+  y = a / 2.
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.

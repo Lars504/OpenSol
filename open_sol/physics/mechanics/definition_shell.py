@@ -98,8 +98,8 @@ def _apply_surface_load(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_edge_load(ctx, solver, feature_spec, values, selection):
-    solver.add_edge_load(ctx.boundary_edges(selection), [ctx.eval_scalar(values[name])
-                                                         for name in ('f_x', 'f_y', 'f_z')])
+    solver.add_edge_load(ctx.boundary_edges(selection.entities), [ctx.eval_scalar(values[name])
+                                                                  for name in ('f_x', 'f_y', 'f_z')])
 
 
 def _apply_point_force(ctx, solver, feature_spec, values, selection):

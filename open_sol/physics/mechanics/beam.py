@@ -142,7 +142,7 @@ class BeamPhysics(PhysicsSolver):
         self.target_frequency = float(target_frequency)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
-        self.domain = domain
+        self.prepare(domain)   # features add supports / loads right after create, before finalize
 
     def _label(self):
         return f"beam '{self.name}'"

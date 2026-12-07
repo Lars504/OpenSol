@@ -215,7 +215,9 @@ PARDISO: section "host_direct". Rules across files:
   1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
 - SuperLU and row_scale: the runtime's SuperLU routes (`factorize_host`, the host branch of `factorize_pencil` after a
   fall_back) ignore row_scale unless the caller passes `scale_superlu=True`, which only operators whose rows carry
-  different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`): SuperLU's symmetric mode
+  different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`; the em3d driven operator with
+  its port border rows, `FEMPhysics3D._factorize`: unscaled, an SHG guide on a mirror-symmetric mesh got residual
+  3e12): SuperLU's symmetric mode
   keeps a diagonal pivot only while |a_jj| >= `_SPLU_PIVOT_THRESHOLD` x its column max, meaningless across units
   (bead_drag_water_frequency_response unscaled: 8915 row swaps, fill 105x, 53 s, backward error 1.7e-7; scaled with the
   same threshold and MMD_AT_PLUS_A: fill 5.2x, 0.37 s, 3.6e-16). Every other caller stays unscaled, bit-identical. R

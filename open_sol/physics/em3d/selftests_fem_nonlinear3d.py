@@ -1,6 +1,6 @@
 """Self-tests of undepleted harmonic generation on tetrahedra (fem_nonlinear3d through
-FEMResonancePhysics3D._solve_generation; CPU, specs() empty, check({}) on structured Kuhn meshes of a PEC rectangular
-waveguide along x, a x b = 20 x 5 mm, TE10 pump through wave port 1): SHG of a chi2_zzz medium and THG of an
+FEMResonancePhysics3D._solve_generation; CPU, specs() empty, check({}) on Kuhn meshes mirrored about y = a / 2 of a PEC
+rectangular waveguide along x, a x b = 20 x 5 mm, TE10 pump through wave port 1): SHG of a chi2_zzz medium and THG of an
 isotropic chi3 medium against the coupled-mode closed form, the discrete power identity (generated = sum of the
 port powers), beam envelope against full field, the polarisation quadrature and the refusals."""
 import math
@@ -73,9 +73,19 @@ def thg_powers(length):
 
 
 def _mesh(cells, length):
-    from ...fem.mesh3d import structured_box_mesh
-    return structured_box_mesh(np.linspace(0.0, length, cells[0] + 1), np.linspace(0.0, _A, cells[1] + 1),
+    """Kuhn mesh of the guide mirrored about y = a / 2 (the plain Kuhn split is not: its skewed tetrahedra couple an
+    x-varying field into TE20 at O((k h)^2), which would mask the symmetry check); cells[1] even."""
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    if cells[1] % 2:
+        raise ValueError(f'_mesh needs an even number of y cells, got {cells[1]}')
+    half = structured_box_mesh(np.linspace(0.0, length, cells[0] + 1), np.linspace(0.0, 0.5 * _A, cells[1] // 2 + 1),
                                np.linspace(0.0, _B, cells[2] + 1))
+    on_mid_plane = half.points[:, 1] == half.points[:, 1].max()
+    mirror_index = np.arange(half.n_points)
+    mirror_index[~on_mid_plane] = half.n_points + np.arange(int(np.count_nonzero(~on_mid_plane)))
+    mirrored_points = half.points[~on_mid_plane] * np.array([1.0, -1.0, 1.0]) + np.array([0.0, _A, 0.0])
+    return build_tetrahedron_mesh(np.vstack([half.points, mirrored_points]),
+                                  np.vstack([half.tets, mirror_index[half.tets]]), window=(0.0, 0.0, 0.0, length, _A, _B))
 
 
 def _physics(mesh, envelope):
@@ -217,8 +227,9 @@ FEM_NONLINEAR_3D_CASES = (
                     "TE10 pump at k0 = 1.25 pi / a through 'port1:1' (three-mode ports): the forward TE10 power at 2 "
                     'omega in port2 vs the coupled-mode closed form (1/16) |int E_2 . J|^2 with the phase mismatch 2 '
                     'beta_1 - beta_2 (5e-2), beam envelope on 12 x-cells (k_2 = 2 k_1, 1e-12) and full field on 36; '
-                    'generated power = sum of the port powers (1e-8) for both; no TE20 (symmetry, 1e-6); envelope vs '
-                    'full field (5e-2). error = number of failed sub-checks, tolerance 0.',
+                    'generated power = sum of the port powers (1e-8) for both; no TE20 (symmetry, 1e-6; the mesh is '
+                    'mirrored about y = a / 2, a plain Kuhn split gave 1.1e-5 in the full field); envelope vs full '
+                    'field (5e-2). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_shg,
         max_wall_time=180.0),

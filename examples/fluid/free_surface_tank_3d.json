@@ -47,7 +47,7 @@
         {"name": "p_top_probe", "type": "flow_probe", "selection": ["top_point"], "params": {"component": "pressure"},
          "enabled": true}
       ],
-      "every": 50
+      "every": 1
     }
   ],
   "couplings": [],

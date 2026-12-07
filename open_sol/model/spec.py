@@ -803,11 +803,11 @@ class ModelSpec:
         for estimated in self._estimation_items('parameters'):
             if estimated.name == old:
                 estimated.name = new
+            for name in ('initial', 'lower', 'upper'):
+                setattr(estimated, name, _rename_value(getattr(estimated, name), rename))
         for app_input in (self.app.inputs if self.app is not None else []):
             if isinstance(app_input, AppInputSpec) and app_input.parameter == old:
                 app_input.parameter = new
-            for name in ('initial', 'lower', 'upper'):
-                setattr(estimated, name, _rename_value(getattr(estimated, name), rename))
         for item in self._estimation_items('targets') + self._estimation_items('curves'):
             if hasattr(item, 'value'):
                 item.value = _rename_value(item.value, rename)

@@ -206,8 +206,9 @@ class TransientStructureCoupling(StructureCoupling):
         self.time = t0
         self._write_fluid(x, v, a)
 
-    def _factor(self, dt):
-        """(dt, LU of A_FF, A_FH) of the Newmark matrix A = c0 M + c3 C + K, refreshed per step size."""
+    def _newmark_factor(self, dt):
+        """(dt, LU of A_FF, A_FH) of the Newmark matrix A = c0 M + c3 C + K, refreshed per step size (not named
+        _factor: the base class keeps its harmonic factor in that attribute)."""
         kept = self._newmark
         if kept is not None and abs(dt - kept[0]) <= STEP_RTOL * kept[0]:
             return kept
@@ -232,7 +233,7 @@ class TransientStructureCoupling(StructureCoupling):
         """One monolithic Newmark step of dt from the coupled time (module header)."""
         started = time.perf_counter()
         ops = self._operators
-        _, factor, coupling = self._factor(dt)
+        _, factor, coupling = self._newmark_factor(dt)
         beta, gamma = NEWMARK_BETA, NEWMARK_GAMMA
         c0, c1, c2 = 1.0 / (beta * dt * dt), 1.0 / (beta * dt), 0.5 / beta - 1.0
         c3, c4, c5 = gamma / (beta * dt), gamma / beta - 1.0, dt * (0.5 * gamma / beta - 1.0)

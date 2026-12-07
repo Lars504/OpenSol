@@ -319,8 +319,10 @@ templates, describe. Current state, no changelog.
   `ctx.perimeter_weights` alone; `geometry.perimeter_weights` weights each exposed face by |normal| (curved edges
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles). 3D Cartesian tensor meshes (`BoxMasks`): the
   perimeter is the union's voxel faces on its bounding box + 1 cell, `perimeter_weights` a `BoxValues` (area / cell
-  volume, |normal| from a [1, 2, 1]-smoothed gradient, staircase kept on thin cells and right-angle edges so boxes on
-  cell faces are exact); a consumer reads it on its box (`DiffusionPhysicsBase.add_boundary_flux`,
+  volume, |normal| from a [1, 2, 1]-smoothed gradient summed over the neighbouring surface cells as in 2D and read
+  at the face, half a cell out: at the cell centre a curved surface's normal tilts away from the face axis, a voxel
+  sphere of r = 6 cells then ~5 % short; the 2D rule reads at the centre, ~0.2 / R short with R in cells), staircase kept on thin
+  cells and right-angle edges so boxes on cell faces are exact); a consumer reads it on its box (`DiffusionPhysicsBase.add_boundary_flux`,
   `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).

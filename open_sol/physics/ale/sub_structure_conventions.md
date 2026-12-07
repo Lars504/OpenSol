@@ -18,7 +18,9 @@ features and settings in `definition.py`, numerics in the `solver.py` header, th
   refused. Stiffening weights are element area ratios: on a non-uniform mesh even a linear stretch is no longer
   reproduced exactly (the self-tests switch stiffening off).
 - Constraint owners per unknown, later wins: default outer boundary (window outline, ring nodes, unused nodes) <
-  features in spec order. mesh_slip holds only the normal component and only on outer faces.
+  features in spec order. mesh_slip holds only the normal component and only on outer faces; its edges also drop
+  out of the default hold for the tangential component (built in finalize, before the owners), else a slip face
+  stays clamped. A corner node on another default-fixed face stays held.
 - Every solve checks the signed area ratio of the window elements and raises on <= 0: past MEMS pull-in the
   stationary fixed point therefore ends in an error, not a warning.
 - No mesh-velocity (ALE convection) term reaches the PDE: transient PDEs on a moving mesh take u_t at fixed nodes.

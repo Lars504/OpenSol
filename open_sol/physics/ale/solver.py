@@ -7,7 +7,7 @@ of the window elements smooths prescribed motion into the rest of the mesh:
 with w = (mean element area / element area) when stiffening (small elements deform less), else 1. Constraints, later
 features winning per unknown: the window's outer boundary (and every node of a PML-ring element) fixed at 0 by default,
 prescribed_deformation domains (every node of the selected elements), prescribed_mesh_displacement boundaries, and
-mesh_slip outer faces (only the normal component fixed at 0). Prescribed values are expressions of parameters, x, y
+mesh_slip outer faces (the normal component fixed at 0, the tangential one released from the default hold). Prescribed values are expressions of parameters, x, y
 (reference node position), t and coupled_x / coupled_y (the coupled displacement at the node, written by a coupling
 such as solid_moving_mesh). The operator is linear and built on the reference mesh, so one factor serves every solve
 (only the fixed values change). Consumers (moving_mesh_deformation) read nodal_displacement(); every solve checks the
@@ -107,15 +107,24 @@ class MovingMeshPhysics(PhysicsSolver):
             raise ValueError(f'{self.label}: no window element')
         self.window = window
         owner = np.full(COMPONENTS * n_points, -1, dtype=np.int64)
-        # default: the window outline, every node of a ring element and nodes of no window element held at 0
+        # default: the window outline, every node of a ring element and nodes of no window element held at 0; a
+        # mesh_slip face's edges do not hold its tangential component (a node on another fixed face still does)
         outline = np.flatnonzero(one_sided(mesh.edge_elements, window))
-        held = np.zeros(n_points, dtype=bool)
-        held[mesh.edges[outline].ravel()] = True
-        held[mesh.triangles[~window].ravel()] = True
         used = np.zeros(n_points, dtype=bool)
         used[mesh.triangles[window].ravel()] = True
-        held |= ~used
-        owner[self._unknowns(np.flatnonzero(held))] = _BOUNDARY_OWNER
+        ring_or_unused = ~used
+        ring_or_unused[mesh.triangles[~window].ravel()] = True
+        slip_edges = [[], []]   # per tangential (freed) component
+        for _, kind, where, _, _ in self._constraint_inputs:
+            if kind == 'slip':
+                edges, normal_component = where
+                slip_edges[1 - normal_component].append(edges)
+        for component in range(COMPONENTS):
+            holding = (np.setdiff1d(outline, np.concatenate(slip_edges[component])) if slip_edges[component]
+                       else outline)
+            held = ring_or_unused.copy()
+            held[mesh.edges[holding].ravel()] = True
+            owner[COMPONENTS * np.flatnonzero(held) + component] = _BOUNDARY_OWNER
         self.constraints = [('outer boundary', None, None, None)]   # (name, unknowns, dx, dy expressions)
         for name, kind, where, dx_text, dy_text in self._constraint_inputs:
             index = len(self.constraints)

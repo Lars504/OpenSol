@@ -39,7 +39,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   only: it anchors nothing (`definition._has_anchor`). Mirror planes are refused (no image patches).
 - Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
   temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
-  the interval at large steps). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
+  the interval at large steps). The full Newton step cycles too once a step diffuses over several cells (cell Fourier
+  number > 1): each step is halved until |F| decreases, F from `_linear_residual` (an A_solve product, so a solver
+  whose linear solver adds rows beside A_solve overrides it: heat_fluid's convection). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
   `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
   (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
   next step's start), so heat_balance books the latent storage of the phase cells under losses. FEM renderers drop

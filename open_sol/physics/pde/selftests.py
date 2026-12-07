@@ -245,7 +245,7 @@ SELFTEST_CASES = (
                      f"P2 h = 1/8 reproduces it exactly (tolerance {POISSON_TOLERANCES['quadratic_p2']:g}, float32 "
                      'probes); sin_p1 / sin_p2: u = sin(pi x) sin(pi y) (f = 2 pi^2 u), P1 h = 1/24 and P2 h = 1/8 '
                      f"(tolerances {POISSON_TOLERANCES['sin_p1']:g} / {POISSON_TOLERANCES['sin_p2']:g}: nodal errors "
-                     'O(h^2) / O(h^3) estimated, not measured). Probes at (0.5, 0.5) and (0.3, 0.6).'),
+                     'O(h^2) / O(h^3)). Probes at (0.5, 0.5) and (0.3, 0.6).'),
         specs=_poisson_runs, check=_check_poisson),
     SelfTestCase(
         name='pde_heat_wave_mode', label='Coefficient form PDE: heat (BDF2) and wave (Newmark) of a mode',
@@ -253,7 +253,7 @@ SELFTEST_CASES = (
                      f'u = exp(-2 pi^2 t) u0 at t = {HEAT_DURATION:g} s (BDF2, dt = {HEAT_DT:g}); wave: e_a = 1, c = 1: '
                      f'u = cos(sqrt(2) pi t) u0 at t = {WAVE_DURATION:g} s (Newmark, dt = {WAVE_DT:g}). Absolute '
                      f"errors at two probes, tolerances {TIME_TOLERANCES['heat']:g} / {TIME_TOLERANCES['wave']:g} "
-                     '(time error estimates (lambda dt)^2 lambda t / 12 ~ 1e-4, not measured).'),
+                     '(time error (lambda dt)^2 lambda t / 12 ~ 1e-4).'),
         specs=_time_runs, check=_check_time),
     SelfTestCase(
         name='pde_square_eigenvalues', label='Coefficient form PDE: eigenvalues of the unit square',

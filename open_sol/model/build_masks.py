@@ -505,10 +505,14 @@ def _keeps_staircase_3d(union, sides, xp):
 
 
 def _perimeter_weights_3d(union, widths, xp):
-    """float32 perimeter area / cell volume [1/m] of union cells: each exposed voxel face (area / volume = 1 / width
-    along its axis) times |n_axis|, n from a [1, 2, 1]-smoothed central-difference gradient of the union (face areas
-    of curved surfaces within a few %), the plain voxel face on _keeps_staircase_3d cells (boxes on cell faces exact);
-    widths: three float64 (n,) cell widths [m] matching union's axes."""
+    """float32 perimeter area / cell volume [1/m] of union cells: each exposed voxel face (1 / width along its axis)
+    times |n_axis| of the face normal (see the comment below); plain voxel faces on _keeps_staircase_3d cells (boxes on
+    cell faces exact). widths: three float64 (n,) cell widths [m] matching union's axes."""
+    # n of a face = the [1, 2, 1]-smoothed central-difference gradient summed over the 3x3x3 surface cells sharing an
+    # exposed side with the cell (geometry._boundary_normal_components' 2D rule), each read half a cell outward across
+    # the face (mean of the cell and its outside neighbour). The surface crosses the face's axis line on average at
+    # the face, half a cell out of the cell centre; at the centre a curved surface's normal tilts away from the face
+    # axis by ~d / R, which shortens a voxel sphere's area by ~0.75 d / R (r = 6 cells: ~6 %).
     sides = _exposed_sides_3d(union, xp)
     padded = xp.pad(union.astype(xp.float64), 1, mode='edge')
     gradients = []
@@ -523,13 +527,50 @@ def _perimeter_weights_3d(union, widths, xp):
         shape = [1, 1, 1]
         shape[axis] = span.size
         gradients.append(value / xp.asarray(span.reshape(shape)))
-    norm = xp.sqrt(gradients[0] ** 2 + gradients[1] ** 2 + gradients[2] ** 2)
+    del padded, value
     keep = _keeps_staircase_3d(union, sides, xp)
-    weights = xp.zeros(union.shape, dtype=DTYPE)
-    for axis, (low, high) in enumerate(sides):
-        component = xp.where(keep | ~(norm > 0.0), 1.0, xp.abs(gradients[axis]) / xp.where(norm > 0.0, norm, 1.0))
+    exposed = [side for pair in sides for side in pair]   # x lo, x hi, y lo, y hi, z lo, z hi
+    inverse_widths = [xp.asarray(1.0 / np.asarray(axis_widths, dtype=np.float64)) for axis_widths in widths]
+    weights = xp.zeros(union.shape, dtype=xp.float64)
+    for axis, (low, high) in enumerate(sides):   # plain voxel faces; the smoothed-normal cells are overwritten below
         shape = [1, 1, 1]
-        shape[axis] = widths[axis].size
-        inverse_width = xp.asarray((1.0 / widths[axis]).reshape(shape))
-        weights += (component * (low.astype(xp.float64) + high) * inverse_width).astype(DTYPE)
-    return weights
+        shape[axis] = inverse_widths[axis].size
+        weights += (low.astype(xp.float64) + high) * inverse_widths[axis].reshape(shape)
+    # the smoothed-normal cells as a flat list in the box padded by 2 (an offset neighbour's outside neighbour)
+    margin = 2
+    any_exposed = exposed[0] | exposed[1] | exposed[2] | exposed[3] | exposed[4] | exposed[5]
+    surface = xp.flatnonzero(any_exposed & ~keep)
+    del any_exposed
+    coordinates = xp.unravel_index(surface, union.shape)
+    padded_shape = [count + 2 * margin for count in union.shape]
+    strides = (padded_shape[1] * padded_shape[2], padded_shape[2], 1)
+    centres = sum((coordinate + margin) * stride for coordinate, stride in zip(coordinates, strides))
+    cell_sides = [side.reshape(-1)[surface] for side in exposed]
+    padded_sources = [xp.pad(side & ~keep, margin).reshape(-1) for side in exposed]   # staircase cells lend no gradient
+    padded_gradients = [xp.pad(gradient, margin).reshape(-1) for gradient in gradients]
+    del gradients
+    outward_steps = [(-1 if side_index % 2 == 0 else 1) * strides[side_index // 2] for side_index in range(6)]
+    summed = [xp.zeros(surface.size, dtype=xp.float64) for _ in range(3)]          # at the sharing cells
+    summed_across = [[xp.zeros(surface.size, dtype=xp.float64) for _ in range(3)]   # one cell out across each side
+                     for _ in range(6)]
+    for offset in ((a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)):
+        neighbours = centres + (offset[0] * strides[0] + offset[1] * strides[1] + offset[2] * strides[2])
+        shares_side = xp.zeros(surface.size, dtype=bool)
+        for cell_side, padded_source in zip(cell_sides, padded_sources):
+            shares_side |= cell_side & padded_source[neighbours]
+        for component, padded_gradient in enumerate(padded_gradients):
+            summed[component] += xp.where(shares_side, padded_gradient[neighbours], 0.0)
+            for side_index, outward_step in enumerate(outward_steps):
+                summed_across[side_index][component] += xp.where(shares_side,
+                                                                 padded_gradient[neighbours + outward_step], 0.0)
+    del padded_gradients, padded_sources
+    surface_weights = xp.zeros(surface.size, dtype=xp.float64)
+    for side_index, cell_side in enumerate(cell_sides):
+        axis = side_index // 2
+        face_gradient = [summed[component] + summed_across[side_index][component] for component in range(3)]
+        norm = xp.sqrt(face_gradient[0] ** 2 + face_gradient[1] ** 2 + face_gradient[2] ** 2)
+        component = xp.where(norm > 0.0, xp.abs(face_gradient[axis]) / xp.where(norm > 0.0, norm, 1.0), 1.0)
+        surface_weights += xp.where(cell_side, component, 0.0) * inverse_widths[axis][coordinates[axis]]
+    flat_weights = weights.reshape(-1)
+    flat_weights[surface] = surface_weights
+    return flat_weights.reshape(union.shape).astype(DTYPE)

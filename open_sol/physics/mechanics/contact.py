@@ -1,12 +1,17 @@
 """Frictionless contact of the nonlinear solid (nonlinear_solid.py) with a rigid plane: the selected boundary edges of
 the solid against the half-space behind a line through a point with an outward normal n (the plane's side the solid
-lies on), the plane translated rigidly by a time-dependent motion. Gap g = (x - x_plane(t)) . n at the Gauss points of
-the deformed edges (x = X + u, isoparametric P1 / P2 edges); contact pressure p = <-eps g> (penalty) or p = <lambda -
+lies on), the plane translated rigidly by a time-dependent motion. Gap g = (x - x_plane(t)) . n at the nodes of the
+deformed edges (x = X + u, isoparametric P1 / P2 edges); contact pressure p = <-eps g> (penalty) or p = <lambda -
 eps g> with Uzawa updates lambda <- p between Newton solves (augmented Lagrangian, the owner's loop); traction p n on
-the solid. eps = penalty_factor x E_max / h (h the mean contact-edge length). Host numpy."""
-# Residual R = f_int - f_ext - f_c, f_c = int p N n ds (x 2 pi r axisymmetric, reference ring weights: small sliding),
-# tangent d(-f_c) / du = int eps N_a N_b n (x) n ds over the active points (p > 0). The edge blocks (k, 2 r, 2 r) are an
-# extra group of the owner's FixedPatternCsr (fem.finite_strain extra_groups). Friction is not modelled.
+the solid. eps = penalty_factor x E_max / h (h the mean length of the contact edges at the node). Host numpy."""
+# Residual R = f_int - f_ext - f_c, f_c = m_a p_a n per edge node, m_a = int N_a ds the lumped weight (x 2 pi r
+# axisymmetric, reference ring weights: small sliding); tangent d(-f_c) / du = eps m_a n (x) n at the active nodes.
+# One point per node, not Gauss points: an edge has only r gap values, so 3 / 5 Gauss points over-constrain it. At the
+# contact front the pressed neighbour pins the shared node, the front edge has 2 free gap values for 3 active points,
+# and the extra pressure pattern only loads the pinned node: Uzawa stalled (Hertz case: 0.005 after 60 rounds, about
+# the same at factor 10 and 100). eps per node from the local edge length: on a graded contact mesh the mean length
+# made eps ~10x too soft where the contact is. A node of zero weight (P2 vertex on the axis) is inert. The edge blocks
+# (k, 2 r, 2 r) are an extra group of the owner's FixedPatternCsr (fem.finite_strain extra_groups). No friction.
 import numpy as np
 
 from ...fem.elasticity import COMPONENTS, RING, vector_dofs
@@ -14,7 +19,7 @@ from ...fem.fixed_pattern import scatter_add
 
 CONTACT_METHODS = ('penalty', 'augmented_lagrangian')
 CONTACT_TABLE_COLUMNS = ('feature', 'F_x', 'F_y', 'F_n', 'gap_min', 'pressure_max', 'contact_length')
-_EDGE_POINTS = {1: 3, 2: 5}   # Gauss-Legendre points per contact edge by element order
+_WEIGHT_POINTS = 5   # Gauss-Legendre points integrating the lumped node weights int N_a (r) ds of an edge
 
 
 def _edge_basis(order, points) -> tuple:
@@ -60,9 +65,8 @@ class RigidPlaneContact:
         return self.method == 'augmented_lagrangian'
 
     def bind(self, dofs, full_dofs, n_global, axisymmetric, youngs_max) -> None:
-        """Gauss points of the edges whose dofs all lie on the solid map `dofs` (reference positions from the full map's
-        dof points: curved P2 edges stay curved); resets multipliers and state. ValueError when no edge is on the
-        solid."""
+        """Contact points at the nodes of the edges whose dofs all lie on the solid map `dofs`, lumped weights from the
+        full map's (curved P2) edges; resets multipliers and state. ValueError when no edge is on the solid."""
         mesh = dofs.mesh
         local_of_global = np.full(n_global, -1, dtype=np.int64)
         local_of_global[dofs.global_ids] = np.arange(dofs.n_dofs)
@@ -74,19 +78,32 @@ class RigidPlaneContact:
         if not keep.any():
             raise ValueError(f"contact '{self.name}': none of its edges lies on the solid (youngs_modulus > 0)")
         local, global_ids = local[keep], global_ids[keep]
-        reference_nodes = full_dofs.dof_points()[global_ids]   # (k, r, 2)
-        points, weights = np.polynomial.legendre.leggauss(_EDGE_POINTS[dofs.order])
-        self.basis, slopes = _edge_basis(dofs.order, 0.5 * (points + 1.0))
-        self.local = local
-        self.reference = np.einsum('qr,krd->kqd', self.basis, reference_nodes)
+        reference_nodes = np.asarray(full_dofs.dof_points()[global_ids], dtype=np.float64)   # (k, r, 2)
+        points, gauss_weights = np.polynomial.legendre.leggauss(_WEIGHT_POINTS)
+        values, slopes = _edge_basis(dofs.order, 0.5 * (points + 1.0))
         tangents = np.einsum('qr,krd->kqd', slopes, reference_nodes)
-        self.lengths = 0.5 * weights[None, :] * np.hypot(tangents[..., 0], tangents[..., 1])   # ds per point (k, q)
-        self.weights = self.lengths * (RING * self.reference[..., 0] if axisymmetric else 1.0)
-        if np.any(self.weights < 0.0):
+        ds = 0.5 * gauss_weights[None, :] * np.hypot(tangents[..., 0], tangents[..., 1])   # (k, q)
+        ring = RING * np.einsum('qr,kr->kq', values, reference_nodes[..., 0]) if axisymmetric else 1.0
+        if axisymmetric and np.any(ring < 0.0):
             raise ValueError(f"contact '{self.name}': an axisymmetric contact edge reaches r < 0")
+        self.lengths = ds @ values                  # lumped int N_a ds per node (k, r): contact_length
+        weights = (ds * ring) @ values              # lumped force weight per node (k, r)
+        tiny = 1e-9 * float(np.abs(weights).max())
+        if np.any(weights < -tiny):
+            raise ValueError(f"contact '{self.name}': a contact edge has a negative lumped node weight (a strongly "
+                             'curved or distorted P2 edge); refine the mesh along the contact')
+        contributing = weights > tiny               # False: P2 vertex on the axis (int N_a r ds = 0), inert
+        self.weights = np.where(contributing, weights, 0.0)
+        self.basis = np.eye(local.shape[1])         # points = nodes
+        self.local = local
+        self.reference = reference_nodes
         self.group_dofs = vector_dofs(local)
         chords = np.linalg.norm(reference_nodes[:, 1] - reference_nodes[:, 0], axis=1)
-        self.penalty = self.penalty_factor * float(youngs_max) / float(np.mean(chords))
+        chord_sum, edge_count = np.zeros(dofs.n_dofs), np.zeros(dofs.n_dofs)
+        np.add.at(chord_sum, local, np.broadcast_to(chords[:, None], local.shape))
+        np.add.at(edge_count, local, 1.0)
+        node_length = chord_sum[local] / edge_count[local]   # mean length of the contact edges at the node (k, r)
+        self.penalty = np.where(contributing, self.penalty_factor * float(youngs_max) / node_length, 0.0)
         self.multipliers = np.zeros(self.weights.shape)
         self.state = None
 

@@ -150,7 +150,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   checks (`validate_coupling` with the study type), plus solid_drive / signal. One monolithic Newmark system of [u; p]
   (unsymmetric: M has the -S^T block); equations and the stability argument: structure_coupling_transient header.
   `TransientStructureCoupling` subclasses `StructureCoupling` for the interface matrix and the obstacle bookkeeping;
-  the hook attribute name is the class attribute `hook` (`harmonic_coupling` / `transient_coupling`).
+  the hook attribute name is the class attribute `hook` (`harmonic_coupling` / `transient_coupling`). A subclass
+  method never reuses a base attribute name (the base's instance `_factor` shadowed a `_factor()` method: hence
+  `_newmark_factor`).
 - Binding happens in the acoustics' finalize (before any step). Stepping is time-based (`advance_to(t)`): whichever
   physics the study steps first advances the coupled state to t in sub-steps of the acoustics' dt_limit, the other's
   step only publishes (the solid at its step: `show_dynamic_state`, residual M_s a + K_s u + w S p - f for the

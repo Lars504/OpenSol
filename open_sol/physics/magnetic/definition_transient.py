@@ -350,6 +350,11 @@ def _time_estimate(settings_values, mesh, context):
                                        dt_limit=float(settings_values['time_step'])), linear))
 
 
+def _steps_in_time(settings_values):
+    """Always: backward Euler with dt_limit = time_step (finite), so the type steps a time_dependent study."""
+    return True
+
+
 def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, then <coil>_current / _voltage / _flux_linkage per enabled coil,
     <conductor>_current / _voltage per enabled solid_conductor and <band>_torque / _angle of an enabled moving band."""
@@ -561,6 +566,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 0.04}},
     uses_dispersion=False,
     create=_create,
+    steps_in_time=_steps_in_time,
     validate=_validate_transient,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

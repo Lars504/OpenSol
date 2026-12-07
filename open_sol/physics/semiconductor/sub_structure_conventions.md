@@ -56,7 +56,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   `_scaled_fluxes` / `_face_fluxes`. A new consumer of the face currents must go through `_carrier_fluxes`, never the
   bare SG expression, or it disagrees with the Newton residual on interface faces.
 - Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
-  tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
+  tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks. Its error is on
+  the column-scaled Jacobian (carrier columns times the carrier value): unscaled, round-off of the O(1) Poisson /
+  majority terms resolves a minority-carrier column (scaled p ~1e-7) only to ~1e-3, which reads as a Jacobian bug.
 - Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
   `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
   the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal

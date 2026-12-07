@@ -109,7 +109,7 @@ def one_minus_field_function(shape, wavenumber):
     k2 = k[..., None] ** 2
     q2 = k2 - (m * math.pi / shape.size) ** 2
     q = np.sqrt(q2)
-    terms = (8.0 / (math.pi ** 2 * m * m)) * (k2 / q2) * (1.0 - _slit_one_minus(q * shape.side_b))
+    terms = (8.0 / (math.pi ** 2 * m * m)) * (k2 / q2) * _slit_one_minus(q * shape.side_b)
     return np.sum(terms, axis=-1)
 
 

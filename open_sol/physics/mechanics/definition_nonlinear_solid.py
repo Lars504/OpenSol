@@ -311,14 +311,14 @@ _FEATURES = (
                               tip='How the no-penetration condition is enforced.'),
                         Param('penalty_factor', 'float', 100.0, label='Penalty factor', unit='1', min=0.0,
                               min_exclusive=True,
-                              help='eps = penalty_factor x the largest youngs_modulus / the mean contact edge length '
-                                   '[Pa/m]. Larger: less penetration, harder Newton.',
+                              help='eps = penalty_factor x the largest youngs_modulus / the mean length of the '
+                                   'contact edges at the node [Pa/m]. Larger: less penetration, harder Newton.',
                               tip='Stiffness of the contact penalty relative to the material.')),
                 summary='Keeps the selected edges from passing through a rigid plane that may move (frictionless).',
                 description='Frictionless contact of the selected outer faces / object outlines with the half-space '
                             'behind a rigid line through (point_x, point_y) + motion(t) with normal (normal_x, '
-                            'normal_y) towards the solid: gap g = (x - x_plane) . n at 3 (P1) / 5 (P2) Gauss points '
-                            'per edge of the deformed boundary, pressure p = eps <-g> (penalty) or <lambda - eps g> '
+                            'normal_y) towards the solid: gap g = (x - x_plane) . n at the nodes of the deformed '
+                            'boundary (lumped weights), pressure p = eps <-g> (penalty) or <lambda - eps g> '
                             '(augmented Lagrangian), traction p n on the solid. A solid held only by contact is '
                             "refused at assembly: hold or prescribe it elsewhere. Result 'table' [feature, F_x, F_y, "
                             'F_n, gap_min, pressure_max, contact_length] of the last solve (the force of the plane on '

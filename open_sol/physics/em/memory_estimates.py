@@ -1297,14 +1297,16 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     (or a per-solve cuDSS LDL^T: external), blocks, Arnoldi basis, sample bases, mode candidates, display fields."""
     from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
     from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, SAMPLE_POINTS, cudss_operator_bytes,
-                            estimated_unknowns, fem_lu_bytes, operator_bytes, sample_basis_bytes)
+                            estimated_transverse_unknowns, estimated_unknowns, fem_lu_bytes, operator_bytes,
+                            sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
     unknowns = estimated_unknowns(n_elements, int(mesh.n_edges), int(mesh.n_nodes), order)
+    transverse = estimated_transverse_unknowns(n_elements, int(mesh.n_edges), order)   # the Arnoldi rows
     n_modes = int(settings_values.get('n_modes', 4))
     from .cross_section_modes import GROUP_RELATIVE_STEP, mode_eigen_count
-    n_eigen = max(mode_eigen_count(n_modes, unknowns), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
-    arnoldi_vectors = arnoldi_basis_size(n_eigen, unknowns, eigen_subspace_size(context.solvers))
+    n_eigen = max(mode_eigen_count(n_modes, transverse), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
+    arnoldi_vectors = arnoldi_basis_size(n_eigen, transverse, eigen_subspace_size(context.solvers))
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
     mode_bytes = COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * n_elements)
     factorization = eigen_factorization(context.solvers)
@@ -1335,7 +1337,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     host_items = factor_items + [blocks_item, bases_item, candidates_item, display_item]
     n_transient = len(transient_items)
     polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
-    _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device, single_basis=polish)
+    _arnoldi_item(host_items, transient_items, transverse, arnoldi_vectors, context, on_device, single_basis=polish)
     basis_on_device = len(transient_items) > n_transient
     eigen = (context.solvers or {}).get(EIGEN_ROLE)
     method = cross_section_mode_method(

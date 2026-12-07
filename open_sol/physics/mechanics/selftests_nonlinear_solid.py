@@ -321,13 +321,13 @@ def _check_wave(results_by_name):
 # x_lo, the centre plane y = R pushed down by 0.15 mm) on a rigid plane y = 0, linear elastic, P2 h 0.125 mm, 4 load
 # steps. Hertz with the measured load P = 2 F_n (whole cylinder per m): half-width a = sqrt(4 P R / (pi E*)), peak
 # pressure p0 = 2 P / (pi a), E* = E / (1 - nu^2); the contact table's contact_length (a of the half model) within 5 %,
-# pressure_max within 3 %, and the centre-plane reaction balancing F_n (1e-6). Runs: penalty (factor 100) and
-# augmented_lagrangian (factor 10).
+# pressure_max within 3 %, and the centre-plane reaction balancing F_n (1e-6). Runs: penalty and augmented_lagrangian,
+# both at the feature's default factor 100.
 _HERTZ_RADIUS = 10e-3
 _HERTZ_CELL = 0.125e-3
 _HERTZ_PUSH = 0.15e-3
 _HERTZ_RUNS = {'penalty': {'method': 'penalty', 'penalty_factor': 100.0},
-               'augmented': {'method': 'augmented_lagrangian', 'penalty_factor': 10.0}}
+               'augmented': {'method': 'augmented_lagrangian', 'penalty_factor': 100.0}}
 _HERTZ_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 
 

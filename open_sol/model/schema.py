@@ -291,7 +291,9 @@ class PhysicsType:
     # the edges of those geometry objects on a gmsh tetrahedra mesh (field singularities at electrode edges); CPU, never
     # raises
     mesh_edge_sizes: Callable | None = None
-    steps_in_time: Callable | None = None        # steps_in_time(settings_values) -> bool (finite dt_limit)
+    # steps_in_time(settings_values) -> bool (finite dt_limit); a type with a finite dt_limit must set it: None counts
+    # as not stepping, and a time_dependent study refuses a model none of whose physics steps
+    steps_in_time: Callable | None = None
     # shortest_wavelength(spec, physics_spec, settings_values, parameters, registry) -> vacuum m | None (inputs that
     # do not resolve are skipped): the auto mesh's default wavelength_min; never raises for model errors
     shortest_wavelength: Callable | None = None

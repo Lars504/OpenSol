@@ -8,7 +8,6 @@ refreshing and anchoring the symmetric conduction part as for heat, so every hea
 import math
 
 import numpy as np
-import scipy.sparse
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE
@@ -73,6 +72,7 @@ def convection_rows(velocity, capacity, conductivity, widths, flowing, held, dir
     adds (a(F_out, D) - D)(theta_P - theta_N) (advective form: zero for uniform T whatever div u). Outer faces of a
     flowing cell with a held temperature: the same with D = 2 k A / w x factor toward theta_b; other outer faces and
     faces to non-flowing cells carry no convection (zero-gradient outflow, inflow at the cell's own T)."""
+    import scipy.sparse
     dimensions = len(widths)
     shape = tuple(width.size for width in widths)
     index = np.arange(int(np.prod(shape))).reshape(shape)
@@ -134,7 +134,8 @@ class ConvectionDirectSolver(DiffusionDirectSolver):
         self.physics = None            # the HeatFluidPhysics, set right after its HeatPhysics construction
         self.positive_definite = False
         self._pending = None           # host A_solve awaiting its convection rows
-        self._correction = None        # backend flat rhs correction of the current factor
+        self.convection = None         # host CSR D_free C D_free of the current factor
+        self.correction = None         # backend flat rhs correction of the current factor
         self.n_convection_builds = 0   # convection operators built (work counter)
 
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
@@ -146,9 +147,10 @@ class ConvectionDirectSolver(DiffusionDirectSolver):
             convection, correction = self.physics.eliminated_convection()
             self._factorize_superlu((self._pending + convection).tocsr())
             self._pending = None
-            self._correction = correction
+            self.convection = convection
+            self.correction = correction
             self.n_convection_builds += 1
-        super().solve(rhs + self._correction, solution, reference)
+        super().solve(rhs + self.correction, solution, reference)
 
     def work_counters(self) -> dict:
         return dict(super().work_counters(), convection_builds=self.n_convection_builds)
@@ -224,6 +226,7 @@ class HeatFluidPhysics(HeatPhysics):
     def eliminated_convection(self) -> tuple:
         """(D_free C D_free host CSR, backend flat rhs correction D_free (drive - C u_fix)) of the current assembly
         (ConvectionDirectSolver)."""
+        import scipy.sparse
         system = self.system
         window = system.window
         materials = self.domain.materials
@@ -249,6 +252,16 @@ class HeatFluidPhysics(HeatPhysics):
         scale = scipy.sparse.diags(free)
         correction = free * (drive - operator @ fixed_values)
         return (scale @ operator @ scale).tocsr(), self.xp.asarray(correction, dtype=system.dtype)
+
+    def _linear_residual(self, values):
+        """HeatPhysics._linear_residual with the convection rows and rhs correction of the current factor (the
+        phase-change line search runs after a solve, so the factor is built)."""
+        residual = super()._linear_residual(values)
+        solver = self.system.linear_solver
+        if solver.convection is None:
+            raise RuntimeError(f"heat_fluid '{self.name}': the convection rows are built at the first solve")
+        convection_product = solver.convection @ np.asarray(to_host(values), dtype=np.float64)
+        return residual + self.xp.asarray(convection_product, dtype=residual.dtype) - solver.correction
 
     def cell_peclet(self) -> float:
         """Largest cell Peclet number rho cp |u| w / k over the flowing cells (host float64; 0 without flow)."""

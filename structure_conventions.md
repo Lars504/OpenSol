@@ -327,6 +327,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   not a copied case. Set `SelfTestCase.heavy` on a case that took >= 5 s (record wall_time). Case and template notes
   live in the sub files. Case descriptions, example descriptions and docs state tolerances and settings as they are:
   no 'not yet run', 'to be confirmed by a first run' or 'first estimate' notes (a failing run shows it).
+- `summary()['derived']` holds only the spec's `derived_values`: a check reading a physics scalar output declares it
+  (`DerivedValueSpec(name, '<physics>_<scalar>', operation='expression')`), else the key is missing.
 - Self-test modules never rebind a module-level constant later in the file (later cases silently read the new value).
 - Self-test runs store only the final state (`StudyType.final_state_settings`): a case whose check reads
   intermediate snapshots sets output_interval / n_snapshots itself, an example names the snapshot in an analytic

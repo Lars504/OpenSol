@@ -13,7 +13,8 @@ calls it)."""
 # Columns: one 'sources' column (the sum of every volume source, when there are any) then one per excitation of every
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
-# factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms).
+# factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms), host SuperLU included
+# (scale_superlu). Every direct solve is checked: a column residual above DIRECT_RESIDUAL_RTOL raises.
 # Beam envelope (fem_envelope3d header): with a wave vector k the unknowns are the envelope A of E = A e^{-j k.x}; the
 # curl blocks gain the envelope terms (fem.envelope3d), loads of terms are scaled by e^{+j k.x0} of their face and
 # their wave_amplitudes read e e^{-j k.x0}, volume sources load by envelope_moments; info['wave_vector'] keeps k.
@@ -41,6 +42,7 @@ from .fem_envelope3d import term_support_phase
 
 SOURCES_COLUMN = 'sources'   # label of the summed volume-source column
 CURRENT_CHUNK_ELEMENTS = 65_536   # elements per vectorised quadrature chunk of VolumeCurrent3D (bounds (m, q, n, 3))
+DIRECT_RESIDUAL_RTOL = 1e-4       # worst column ||A x - b|| / ||b|| of a direct factor's solve (garbage was 3e12)
 
 
 class DrivenSource3D(ABC):
@@ -340,6 +342,24 @@ def _joined_border(borders) -> _Border:
     return _Border(columns, rows, scipy.linalg.block_diag(*[border[2] for border in borders]))
 
 
+def _check_direct_residual(factor, matrix, solutions, block, omega) -> None:
+    """RuntimeError when a direct factor's worst column residual ||A x - b|| / ||b|| exceeds DIRECT_RESIDUAL_RTOL (an
+    unstable pivot sequence returns garbage silently); an iterative KrylovSolve checks its own tolerance."""
+    from ...solvers.nedelec_krylov import KrylovSolve
+    if isinstance(factor, KrylovSolve):
+        return
+    residuals = []
+    for column in range(block.shape[1]):   # one column at a time: no block-sized temporaries
+        norm = float(np.linalg.norm(block[:, column]))
+        residual = float(np.linalg.norm(matrix @ solutions[:, column] - block[:, column]))
+        residuals.append(residual / norm if norm > 0.0 else residual)
+    worst = float(np.max(residuals))   # NaN propagates and fails the check below
+    if not worst <= DIRECT_RESIDUAL_RTOL:
+        raise RuntimeError(f'driven solve at omega {omega:.6g} rad/s: the direct factor left a relative residual '
+                           f'{worst:.3g} (> {DIRECT_RESIDUAL_RTOL:g}): an unstable pivot sequence; try another '
+                           'linear solver back end')
+
+
 def _term_load(term, omega, excitation, n_dofs):
     load = np.asarray(term.load(omega, excitation), dtype=np.complex128)
     if load.shape != (n_dofs,) or not np.all(np.isfinite(load)):
@@ -459,16 +479,20 @@ def solve_driven_3d(fem, omega, factorize, reduced=None, terms=None, sources=Non
     factor, free_solutions = None, None
     if reduced is not None:
         free_solutions = reduced.try_reduced_block(operator if border is None else border.operator(operator), rhs)
+    factored_matrix = None
     if free_solutions is None:
         if border is None:
+            factored_matrix = operator
             factor = factorize(operator, symmetric, row_scale)
         else:
-            factor = factorize(border.bordered(operator), symmetric, np.concatenate([row_scale, border.row_scale]))
+            factored_matrix = border.bordered(operator)
+            factor = factorize(factored_matrix, symmetric, np.concatenate([row_scale, border.row_scale]))
     factored = time.perf_counter()
     if factor is not None:
         block = rhs if border is None else np.concatenate(
             [rhs, np.zeros((border.rank, rhs.shape[1]), dtype=np.complex128)])
         free_solutions = np.asarray(factor.solve_host_block(block), dtype=np.complex128)   # every column in one call
+        _check_direct_residual(factor, factored_matrix, free_solutions, block, omega)
         free_solutions = free_solutions[:len(free)]   # drop the border unknowns y = D U_r x
         if reduced is not None:
             reduced.add_block(free_solutions)

@@ -8,22 +8,25 @@ import math
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, float32_value
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'   # = definition_ac.CURRENTS_AC_TYPE_NAME (not imported)
 _PHYSICS = 'currents_ac'
 _EXACT = 1e-9          # piecewise linear V lies in the P1 / P2 space: float64 solve and quadrature only
+_TOTALS = ('joule_loss', 'electric_energy')   # scalar outputs read back as derived values of the same name
 
 
 def _spec(title, size, features, mesh, materials, geometry=(), settings=None):
-    """Stationary one-physics model (cpu backend, Automatic host SuperLU); size (x, y) or (x, y, z)."""
+    """Stationary one-physics model (cpu backend, Automatic host SuperLU); size (x, y) or (x, y, z). The summary only
+    carries declared derived values, so each _TOTALS scalar is one (operation 'expression')."""
     domain = DomainSpec(size_x=size[0], size_y=size[1]) if len(size) == 2 else DomainSpec(
         size_x=size[0], size_y=size[1], size_z=size[2])
     return ModelSpec(
         title=title, domain=domain, geometry=list(geometry), materials=list(materials),
         physics=[PhysicsSpec(_PHYSICS, CURRENTS_AC_TYPE_NAME, settings=dict(settings or {}), features=list(features))],
-        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
+        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec(name, f'{_PHYSICS}_{name}', operation='expression') for name in _TOTALS])
 
 
 def _on_gpu(spec):
@@ -49,7 +52,8 @@ def _ground_current(results, name):
 
 
 def _derived(results, name):
-    return float(results.summary()['derived'][f'{_PHYSICS}_{name}'])
+    """Declared derived value `name` (a _TOTALS scalar of the physics); float() also reads 'nan'."""
+    return float(results.summary()['derived'][name])
 
 
 def _add_circuit_checks(checks, run, results, expected_admittance, tolerance, joule_expected=None,

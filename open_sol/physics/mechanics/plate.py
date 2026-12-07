@@ -143,7 +143,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.shear_correction = float(shear_correction)
         self.target_frequency = float(target_frequency)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
-        self.domain = domain
+        self.prepare(domain)   # features add supports / loads right after create, before finalize
 
     def _label(self):
         return f"plate '{self.name}'"

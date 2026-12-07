@@ -571,9 +571,9 @@ class FEMPhysics3D:
         return solve
 
     def _factorize(self, operator, symmetric, row_scale, omega, warnings):
-        """Factor of a driven operator by the linear solver (solve_driven_3d's factorize): the 3D size rule (ValueError
-        past it, else its warning appended to `warnings`); a cuDSS / MUMPS / PARDISO factor is kept and refactorised
-        in place by the next call (same pattern: the pump and its generated harmonics share it)."""
+        """Factor of a driven operator by the linear solver (solve_driven_3d's factorize; host SuperLU equilibrated by
+        row_scale): the 3D size rule (ValueError past it, else its warning appended to `warnings`); a cuDSS / MUMPS /
+        PARDISO factor is kept and refactorised in place by the next call (same pattern: pump and harmonics share it)."""
         if isinstance(self.linear_solver, NedelecKrylovSolver):   # iterative: a preconditioner, no full factor
             return self._krylov_preconditioner(operator, symmetric, row_scale, omega)
         issue = self.driven_size_issue(operator.shape[0])
@@ -587,9 +587,11 @@ class FEMPhysics3D:
             previous.release()   # an 'auto' runtime fell back to SuperLU (B1b)
             previous = None
         # symmetric_known: the canonical operator is complex symmetric by construction (no Bloch phase, symmetric
-        # terms, no envelope): no canonicalising copy or asymmetry check; SuperLU ignores these options
+        # terms, no envelope): no canonicalising copy or asymmetry check; SuperLU ignores it. scale_superlu: SuperLU
+        # factors R A R (solvers sub file): the port border rows carry other units than the field rows, and unscaled
+        # its 0.1 diagonal-pivot threshold took a near-zero pivot (SHG guide on a mirror-symmetric mesh: residual 3e12)
         factor = self.linear_solver.factorize_host(operator, symmetric=symmetric, row_scale=row_scale,
-                                                   previous=previous, symmetric_known=symmetric)
+                                                   previous=previous, symmetric_known=symmetric, scale_superlu=True)
         if is_cudss_factor(factor) or is_host_direct_factor(factor):
             self._kept_factor.keep(factor)
         return factor

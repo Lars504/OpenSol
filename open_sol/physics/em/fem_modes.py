@@ -9,10 +9,14 @@ omega t - j beta z), lossy Im n_eff < 0. Host numpy (scipy inside functions)."""
 #   G = int (nu_t grad phi_j) . N_i, K_nu = int (nu_t grad phi_j) . grad phi_i, M_zz = int eps_zz phi_i phi_j,
 #   nu_t = diag(1 / mu_yy, 1 / mu_xx) (the transverse curl turned by 90 deg), nu_zz = 1 / mu_zz. Spurious-free: grad P_p
 #   lies in N_p. Uniform eps, mu: beta^2 = k0^2 eps mu - (a discrete cutoff independent of eps) for TE and TM alike.
-# Null space: A's zero E_z block makes every [0; psi] an eigenvector at beta^2 = 0 (one per free Lagrange dof; rounding
-# leaves beta^2 ~ 1e-12 shift). That cluster lies nearer a real shift than any evanescent mode, so it fills Arnoldi
-# slots and would rank right after the propagating modes: solve_fem_modes drops |beta^2| <= NULL_SPACE_RTOL |shift|
-# (E_t of those vectors is rounding noise: wave-port tracking read it as a mode mixing with TE10).
+# Null space: A's zero E_z block makes every [0; psi] an eigenvector at beta^2 = 0 (one per free Lagrange dof). That
+# cluster lies nearer a real shift than any evanescent mode: in the full space it fills every Arnoldi slot before the
+# first evanescent mode (wave ports with more modes than propagate found none). So the Arnoldi runs on e_t alone:
+# with OP = (A + sigma B)^-1 B, OP [0; psi] = [0; psi] / sigma and A [e; z] does not depend on z, so the e_t part of
+# OP [e; 0] is a map T of e alone whose eigenvalues are exactly the theta of the true modes (the null space is gone,
+# no projection needed: one solve per application as before). A Ritz pair (theta, e) is lifted to the full vector by
+# one more solve, x ~ OP [e; 0] - [e; 0] / sigma = (theta - 1 / sigma) [e; z]. |beta^2| <= NULL_SPACE_RTOL |shift|
+# (a mode at cutoff) is still dropped.
 # PML ring (mesh.pml_faces): s = kappa + sigma / (alpha + j omega eps0) of the tensor CPML grading
 # (boundaries._grading_values at depth = distance beyond the window / ring width, sigma_max at pml_dx = width /
 # cpml_npml), folded into eps and mu as Lambda = diag(s_y / s_x, s_x / s_y, s_x s_y) at the quadrature points.
@@ -89,6 +93,12 @@ def estimated_unknowns(n_elements, n_edges, n_nodes, order) -> int:
     if order == 1:
         return int(n_edges + n_nodes)
     return int(3 * n_edges + 2 * n_elements + n_nodes)
+
+
+def estimated_transverse_unknowns(n_elements, n_edges, order) -> int:
+    """e_t unknowns of a mesh of these counts (the rows of solve_fem_modes' Arnoldi basis): degree 1 one per edge,
+    degree 2 two per edge + two per element."""
+    return int(n_edges) if order == 1 else int(2 * n_edges + 2 * n_elements)
 
 
 def fem_lu_bytes(n_unknowns) -> int:
@@ -517,8 +527,8 @@ def _eigenvector(layout, mode):
 
 
 def _start_vector(start_vector, layout):
-    """ARPACK v0 on the free unknowns: None, a flat array of their count, or the summed raw [e_t; e_z] of a FEMMode /
-    sequence of them (None when that sum vanishes)."""
+    """Start vector on the free unknowns (solve_fem_modes keeps its e_t part): None, a flat array of their count, or the
+    summed raw [e_t; e_z] of a FEMMode / sequence of them (None when that sum vanishes)."""
     if start_vector is None:
         return None
     modes = [start_vector] if isinstance(start_vector, FEMMode) else start_vector
@@ -536,11 +546,25 @@ def _start_vector(start_vector, layout):
     return vector
 
 
+def _transverse_device_matvec(full_matvec, n_unknowns, n_transverse):
+    """cupy matvec e -> e_t part of full_matvec([e; 0]) (device T of the module header): one padded complex128 buffer
+    reused per application."""
+    from ...core.backend import cp
+    padded = []
+
+    def apply(vector):
+        if not padded:
+            padded.append(cp.zeros(n_unknowns, dtype=cp.complex128))
+        padded[0][:n_transverse] = vector
+        return full_matvec(padded[0])[:n_transverse]
+    return apply
+
+
 def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_vector=None, eigen_solver=None,
                     drop_pml_modes=True) -> CrossSectionSolve:
     """CrossSectionSolve of up to n_modes FEMModes found by shift-invert near (k0 n_eff_guess)^2 (default max Re sqrt(eps
-    mu)), ranked by descending Re beta^2 (ties by Im), the beta^2 = 0 null space and modes with > 1/2 of int |H_t|^2
-    in the PML ring dropped;
+    mu)), Arnoldi on e_t alone (no beta^2 = 0 null space), ranked by descending Re beta^2 (ties by Im), modes at cutoff
+    and modes with > 1/2 of int |H_t|^2 in the PML ring dropped;
     eigen_solver: solvers.arpack_shift_invert runtime (None = default settings; cudss_mixed / mumps_mixed /
     pardiso_mixed: Rayleigh-polished)."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
@@ -549,8 +573,10 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     n_unknowns = layout.n_unknowns
-    if n_unknowns < 4:
-        raise ValueError(f'solve_fem_modes: only {n_unknowns} unknowns remain inside the walls')
+    # Arnoldi on the free e_t unknowns (module header "Null space"): free is sorted, so they lead
+    n_transverse = int(np.searchsorted(layout.free, layout.nedelec.n_dofs))
+    if n_transverse < 4:
+        raise ValueError(f'solve_fem_modes: only {n_transverse} transverse unknowns remain inside the walls')
     warnings = []
     # complex symmetric pencil: a cudss / mumps / pardiso node factors an LDL^T (SuperLU ignores symmetric / row_scale)
     factorization = eigen_solver.factorize_host(problem.operator, symmetric=True, row_scale=problem.row_scale)
@@ -560,22 +586,28 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     polish = getattr(factorization, 'factor_precision', 'double') == 'mixed' and getattr(factorization, 'symmetric',
                                                                                           False)
     steps = MIXED_EIGS_REFINEMENTS if polish else None
-    n_wanted = min(2 * int(n_modes) + 10, n_unknowns - 2)
+    n_wanted = min(2 * int(n_modes) + 10, n_transverse - 2)
     initial = _start_vector(start_vector, layout)
+    initial = None if initial is None or not np.any(initial[:n_transverse] != 0) else initial[:n_transverse]
     if initial is None:   # deterministic (reproducible solves and run times), not ARPACK's process-wide random state
         random = np.random.default_rng(_START_VECTOR_SEED)
-        initial = random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns)
+        initial = random.standard_normal(n_transverse) + 1j * random.standard_normal(n_transverse)
+    transverse_mass = problem.b_free[:, :n_transverse].tocsr()   # B [e; 0]
     if steps is None:
-        def apply(vector):
-            return factorization.solve_host(problem.b_free @ vector)
+        def lifted(vector):   # OP [e; 0] on the free unknowns
+            return factorization.solve_host(transverse_mass @ vector)
     else:
-        def apply(vector):
-            return factorization.solve_host(problem.b_free @ vector, refinement_steps=steps)
+        def lifted(vector):
+            return factorization.solve_host(transverse_mass @ vector, refinement_steps=steps)
+
+    def apply(vector):   # T e: the e_t part of OP [e; 0]
+        return lifted(vector)[:n_transverse]
     # cuDSS / a gpu runtime: device Krylov-Schur, polished: a complex64 basis (module header; eigs_device refuses it
     # below SINGLE_BASIS_MIN_TOLERANCE, MIXED_ARPACK_TOLERANCE sits on that bound); B complex symmetric: lower triangle
+    full_device = device_factor_matvec(factorization, problem.b_free, symmetric=True, refinement_steps=steps)
     theta, vectors, applications, converged = eigen_solver.eigs(
-        apply, n_unknowns, n_wanted, initial, tolerance_floor=MIXED_ARPACK_TOLERANCE if polish else 0.0,
-        device_matvec=device_factor_matvec(factorization, problem.b_free, symmetric=True, refinement_steps=steps),
+        apply, n_transverse, n_wanted, initial, tolerance_floor=MIXED_ARPACK_TOLERANCE if polish else 0.0,
+        device_matvec=None if full_device is None else _transverse_device_matvec(full_device, n_unknowns, n_transverse),
         single_basis=polish)
     if not converged:
         warnings.append(f'ARPACK converged {np.size(theta)} of {n_wanted} eigenvalues near n_eff = {problem.guess:.6g}; '
@@ -584,12 +616,17 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     theta = np.asarray(theta, dtype=np.complex128)
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
     beta_squared = problem.shift - 1.0 / theta[usable]
-    vectors = np.asarray(vectors, dtype=np.complex128)[:, usable]   # complex64 Ritz vectors of a single basis: once
+    transverse = np.asarray(vectors, dtype=np.complex128)[:, usable]   # complex64 Ritz vectors of a single basis: once
+    # full [e_t; e_z] per Ritz pair: OP [e; 0] - [e; 0] / shift (module header "Null space"; one solve each)
+    vectors = np.zeros((n_unknowns, transverse.shape[1]), dtype=np.complex128)
+    for column in range(transverse.shape[1]):
+        vectors[:, column] = lifted(transverse[:, column])
+    vectors[:n_transverse] -= transverse / problem.shift
     rayleigh_change = None
     if polish:
         beta_squared, rayleigh_change = _rayleigh_beta_squared(problem, vectors, beta_squared)
     beta = _transverse_wavenumber(beta_squared)
-    null_space = np.abs(beta_squared) <= NULL_SPACE_RTOL * abs(problem.shift)   # spurious [0; psi] (module header)
+    null_space = np.abs(beta_squared) <= NULL_SPACE_RTOL * abs(problem.shift)   # a mode at cutoff (module header)
     n_null_dropped = int(np.count_nonzero(null_space))
     candidates, n_pml_dropped = [], 0
     for column in np.flatnonzero(~null_space):
@@ -601,18 +638,18 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             continue
         candidates.append((beta_squared[column], mode))
     if n_null_dropped and len(candidates) < n_modes:
-        warnings.append(f'{n_null_dropped} spurious beta^2 = 0 vectors took Arnoldi slots and {len(candidates)} of '
-                        f'{n_modes} modes remain: that cluster lies nearer a real shift than any evanescent mode, so '
-                        'target evanescent modes with an imaginary n_eff guess (e.g. -0.5j)')
+        warnings.append(f'{n_null_dropped} vectors at beta^2 ~ 0 (a mode at cutoff) dropped and {len(candidates)} of '
+                        f'{n_modes} modes remain: move the frequency off the cutoff or lower the number of modes')
     values = np.array([candidate[0] for candidate in candidates], dtype=np.complex128)
     order = np.lexsort((-values.imag, -np.round(values.real / problem.k0 ** 2, _RANK_DECIMALS)))[:int(n_modes)]
     finished = time.perf_counter()
-    info = {'n_unknowns': n_unknowns, 'n_elements': int(layout.mesh.n_elements), 'order': layout.order,
+    info = {'n_unknowns': n_unknowns, 'arnoldi_unknowns': n_transverse, 'n_elements': int(layout.mesh.n_elements),
+            'order': layout.order,
             'factor_host_bytes': factorization.host_bytes or 0, 'assembly_seconds': problem.assembly_seconds,
             'factor_seconds': factorized - started, 'eigen_seconds': eigen_done - factorized,
             'seconds': problem.assembly_seconds + finished - started, 'operator_applications': applications,
             'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(theta.size),
-            'pml_modes_dropped': n_pml_dropped, 'null_space_dropped': n_null_dropped, 'shift_index': problem.guess,
+            'pml_modes_dropped': n_pml_dropped, 'cutoff_modes_dropped': n_null_dropped, 'shift_index': problem.guess,
             'factor_kind': getattr(factorization, 'description', 'SuperLU'),
             'factor_device_bytes': int(getattr(factorization, 'device_bytes', 0)),
             'arnoldi': eigen_solver.last_arnoldi, 'warnings': warnings}

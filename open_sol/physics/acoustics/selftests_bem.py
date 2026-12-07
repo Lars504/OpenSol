@@ -74,7 +74,8 @@ def _expected(run, frequency):
         ratio = (jvp(n, k * _RADIUS) / h2vp(n, k * _RADIUS) if run == 'hard'
                  else jv(n, k * _RADIUS) / hankel2(n, k * _RADIUS))
         total += weight * (jv(n, k * radii) - ratio * hankel2(n, k * radii)) * np.cos(n * angles)
-    return total
+    # the incident phase is referenced to the model origin (exp(-j k x), x absolute), the series to the cylinder centre
+    return total * np.exp(-1j * k * _CENTRE[0])
 
 
 def _probe_values(results, frequency_index):
@@ -104,7 +105,7 @@ _DESCRIPTION = (
     f'frequency_response of pressure_acoustics_bem in air (rho {_RHO:g}, c {_C:g}) around a cylinder of radius '
     f'{_RADIUS:g} m (mesh {_ELEMENT:g} m, {_PANELS_PER_EDGE} panels per outline edge, Burton-Miller): pulsating '
     f'(vibrating_body v_n = {_VELOCITY:g} m/s) against p = j rho c v H0^(2)(k r) / H1^(2)(k a); a unit plane wave '
-    "e^(-j k x) scattered by a sound-hard and a sound-soft cylinder against the Bessel series sum eps_n (-j)^n [J_n(k "
+    f"e^(-j k x) (phase from the model origin, the cylinder centred at x = {_CENTRE[0]:g} m) scattered by a sound-hard and a sound-soft cylinder against the Bessel series sum eps_n (-j)^n [J_n(k "
     "r) - J_n'(k a) / H_n'(k a) H_n(k r)] cos(n theta) (soft: J_n(k a) / H_n(k a)), the second frequency at k a = "
     f'j_0,1 (an interior Dirichlet eigenvalue: the plain equation fails there); probes at r = 0.2, 0.3 m, theta = 0, '
     f'90, 180, 225 deg within {_TOLERANCE:g} of max |p|. measured = error = the worst item in tolerance units, '

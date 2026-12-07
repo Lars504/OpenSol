@@ -202,8 +202,8 @@ def _selected_ends(vctx, feature_spec) -> list:
         return []
 
 
-def _time_param(name, label, unit, help_text, tip):
-    return Param(name, 'float', 0.0, label=label, unit=unit, time_dependent=True, help=help_text, tip=tip)
+def _time_param(name, label, unit, help_text, tip, default=0.0):
+    return Param(name, 'float', default, label=label, unit=unit, time_dependent=True, help=help_text, tip=tip)
 
 
 _LOAD_PARAMS = (
@@ -248,8 +248,8 @@ _FEATURES = (
                               help='Transverse load per length along +y (may use x; uniform per cell); gravity is '
                                    '-rho A g.',
                               tip='Force per length across the beam.'),
-                        _time_param('time_factor', 'Time factor', '1', 'Multiplies q_x and q_y (may use t; default '
-                                    '1).', 'Scales the load in time.')),
+                        _time_param('time_factor', 'Time factor', '1', 'Multiplies q_x and q_y (may use t).',
+                                    'Scales the load in time.', default=1.0)),
                 summary='Applies a force per length on the selected cells, such as self-weight.',
                 description='(q_x, q_y) x time_factor(t) [N/m] on the selected cells; q uses the cell centre value '
                             '(uniform per cell: the outputs include its exact in-cell bending). Several add.',

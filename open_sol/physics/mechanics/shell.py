@@ -150,7 +150,7 @@ class ShellPhysics(PhysicsSolver):
         self.drilling_factor = float(drilling_factor)
         self.target_frequency = float(target_frequency)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
-        self.domain = domain
+        self.prepare(domain)   # features add supports / loads right after create, before finalize
 
     def _label(self):
         return f"shell '{self.name}'"

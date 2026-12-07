@@ -6,10 +6,10 @@ import cmath
 import math
 
 from ...core.constants import MU0, TETRAHEDRON_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, last_value, relative_error
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
 
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'
@@ -32,8 +32,11 @@ def _ac_spec(title, size, features, cell, materials=(), geometry=(), settings=No
         study=StudySpec(type=STATIONARY_STUDY))
 
 
+_EDDY_LOSS_VALUE = 'P_eddy'   # derived value of the eddy_loss scalar output
+
+
 def _derived(results, name):
-    return float(results.summary()['derived'][f'{_MAGNETIC}_{name}'])
+    return float(results.summary()['derived'][name])   # float() also reads 'nan'
 
 
 # ---- magnetic_ac_3d_slab_skin_effect ----
@@ -50,7 +53,7 @@ def _slab_spec(order):
     """Copper slab between two air layers, H_x applied on z_lo / z_hi, PMC on the x faces, insulation on the y faces:
     the 1D field A_y(z) of an infinite slab in a uniform tangential field."""
     centre = (0.5 * _SLAB_SIZE[0], 0.5 * _SLAB_SIZE[1], 0.5 * sum(_SLAB_RANGE))
-    return _ac_spec(
+    spec = _ac_spec(
         f'3D eddy currents: copper slab in a tangential field ({order})', _SLAB_SIZE,
         [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
          FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
@@ -60,6 +63,8 @@ def _slab_spec(order):
         geometry=[_box('slab', (0.0, 0.0, _SLAB_RANGE[0]), (_SLAB_SIZE[0], _SLAB_SIZE[1], _SLAB_RANGE[1])),
                   GeometrySpec('centre_point', 'point', dict(zip('xyz', centre)))],
         settings={'frequency': _SLAB_FREQUENCY, 'discretization': order})
+    spec.derived_values = [DerivedValueSpec(_EDDY_LOSS_VALUE, f'{_MAGNETIC}_eddy_loss', [], GLOBAL_DERIVED_OPERATION)]
+    return spec
 
 
 def _slab_expected():
@@ -78,7 +83,7 @@ def _check_slab(results_by_name):
     checks = SubChecks()
     for order, results in results_by_name.items():
         tolerance = _SLAB_TOLERANCES[order]
-        checks.add_relative(f'{order}_eddy_loss', _derived(results, 'eddy_loss'), loss, tolerance)
+        checks.add_relative(f'{order}_eddy_loss', _derived(results, _EDDY_LOSS_VALUE), loss, tolerance)
         checks.add_relative(f'{order}_centre_B', last_value(results, _MAGNETIC, 'centre_B'), centre, tolerance)
     return checks.result(skin_depth=depth)
 
