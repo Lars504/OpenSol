@@ -303,6 +303,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                                prefactor, field, power)
         self._dirty = True
 
+    def set_surface_mobility(self, mask, electron, hole) -> None:
+        """Lombardi surface mobility (electron / hole (B, C, lambda, delta), SI) on the faces of the selection, normal
+        field lagged by a re-solve loop."""
+        self.system.set_surface_mobility(self._host_window_mask(mask, 'surface_mobility').ravel(), electron, hole)
+        self._dirty = True
+
     def set_trap_assisted_tunneling(self, mask, electron_mass, hole_mass) -> None:
         """Hurkx trap-assisted tunnelling (SRH lifetimes / (1 + Gamma(E)), tunnelling masses m* / m_0) on the free
         cells under mask; tensor meshes."""

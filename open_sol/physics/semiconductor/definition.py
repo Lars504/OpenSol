@@ -31,6 +31,7 @@ from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, C
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
+from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .drift_diffusion import COMPONENTS
@@ -957,7 +958,8 @@ _DESCRIPTION = (
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
-    'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation and local '
+    'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
+    'in the Jacobian or the AC analysis), impact ionisation and local '
     'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles, '
     'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, no non-local tunnelling, no '
     'impurity-band transition, '
@@ -1066,6 +1068,7 @@ def _features():
                                 'same factor (D = mu V_T). A face with one site outside keeps mu0; triangles: a node '
                                 'saturates when all its semiconductor elements are selected (their mean v_sat, beta).',
                     apply=_apply_field_mobility, grids=_BOTH_GRIDS),
+        SURFACE_MOBILITY_FEATURE,
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
@@ -1232,9 +1235,10 @@ def _selftest_cases():
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
+    from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
-            + INTERFACE_SELFTEST_CASES)
+            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES)
 
 
 def register(registry):

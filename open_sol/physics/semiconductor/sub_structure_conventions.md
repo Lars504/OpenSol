@@ -39,6 +39,12 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.
+- surface_mobility (Lombardi) is lagged, not in Newton: `solve` wraps `_solve_state` in a re-solve loop that applies
+  the normal field of each converged state (`_update_surface_mobility`) until the factors settle; carrier_n / _p then
+  hold bulk x factor and `bulk_carrier_n / _p` the material values. Anything that needs a mobility relative to the
+  bulk (per-element currents, `_unit_fluxes`, `face_mobility_factors`) multiplies `surface_factor_n / _p` in. The
+  normal field needs diagonal neighbours (not in the site graph), which is why it is not a Newton term; the AC
+  analysis therefore misses d mu / d E_perp.
 - trap_assisted_tunneling is a site term, not edge-based: the site field is the per-axis mean of its face fields
   (`face_axis`, counts of faces per axis per site from `_prepare_trap_tunneling`), so its u derivatives reach the
   neighbours through face blocks (`_TRAP_TUNNELING_BLOCKS`, existing pattern entries) and its n / p derivatives are

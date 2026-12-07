@@ -28,6 +28,10 @@ _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one
 _CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
 _UNIFORM_LOG_RATIO = 1e-12        # |band offset| below which a face counts as one material (round-off of node means)
 _THERMIONIC_MIN_STEP = 1e-6       # |theta step| [V_T] above which a thermionic_emission face is a heterointerface
+# surface_mobility (Lombardi) takes the normal field of the last converged state (lagged): solve re-solves until the
+# largest change of a face's mobility factor stays below the tolerance, at most this many times (then it raises)
+_SURFACE_MOBILITY_TOLERANCE = 1e-7
+_SURFACE_MOBILITY_RESOLVES = 40
 # secant predictor of a continuation step: carriers extrapolate in ln n (clipped: no overflow / underflow); Newton from
 # the prediction gets this share of the iteration limit before the step restarts from the last converged state
 _PREDICTOR_MAX_LOG_CHANGE = 200.0
@@ -170,6 +174,12 @@ class DriftDiffusionCore:
         # element-based impact ionisation / band-to-band tunnelling data of meshes without edge-based field generation
         # (drift_diffusion_fem._prepare_field_generation; its _element_field_terms evaluates them)
         self._element_field = None
+        # surface_mobility (Lombardi) features (mask, electron (B, C, lambda, delta), hole (...)), their face data
+        # (_prepare_surface_mobility) and the lagged normal field (faces, E_perp [V/m]) kept across set_inputs
+        self.surface_mobility_features = []
+        self._surface = None
+        self._surface_field = None
+        self.surface_factor_n = self.surface_factor_p = None   # per-face Lombardi factors (None without the feature)
         # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
         self.thermionic_features = []
         self._thermionic = None
@@ -215,6 +225,9 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
+        # the doping / material SG coefficients before the surface mobility factor (outputs and per-unit fluxes)
+        self.bulk_carrier_n, self.bulk_carrier_p = self.carrier_n, self.carrier_p
+        self._prepare_surface_mobility()
         self._prepare_saturation()
         self._prepare_field_generation()
         self._prepare_trap_tunneling()
@@ -237,6 +250,21 @@ class DriftDiffusionCore:
     # --- solve ------------------------------------------------------------------
 
     def solve(self):
+        """Converge the state for the current inputs (_solve_state); with surface_mobility re-solve with the normal
+        field of each converged state until the mobility factors settle (RuntimeError after _SURFACE_MOBILITY_RESOLVES
+        re-solves)."""
+        self._solve_state()
+        if self._surface is None:
+            return
+        for _ in range(_SURFACE_MOBILITY_RESOLVES):
+            if self._update_surface_mobility(self._state[:, 0]) < _SURFACE_MOBILITY_TOLERANCE:
+                return
+            self._solve_state()
+        raise RuntimeError(f'{self.label()}: surface_mobility (Lombardi, normal field of the previous state) did not '
+                           f'settle within {_SURFACE_MOBILITY_RESOLVES} re-solves (factor change >= '
+                           f'{_SURFACE_MOBILITY_TOLERANCE:g})')
+
+    def _solve_state(self):
         """Converge the state for the current inputs: continuation from the last converged state (applied voltages and
         generation ramped from their previous values), else (or when that fails) from equilibrium."""
         if not self._inputs_ready:
@@ -692,12 +720,120 @@ class DriftDiffusionCore:
         self._saturation = tuple(parts)
 
     def face_mobility_factors(self):
-        """(phi_n, phi_p) per face of the last state: the field_dependent_mobility factors (1 without)."""
+        """(phi_n, phi_p) per face of the last state: the surface_mobility times the field_dependent_mobility factors
+        (relative to the bulk mobility; 1 without)."""
         state = self._require_state()
         c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
-        base_n, base_p = self.carrier_n, self.carrier_p
-        return (np.where(base_n > 0.0, c_n / np.where(base_n > 0.0, base_n, 1.0), 1.0),
-                np.where(base_p > 0.0, c_p / np.where(base_p > 0.0, base_p, 1.0), 1.0))
+        factors = []
+        for coefficient, base, surface in ((c_n, self.carrier_n, self.surface_factor_n),
+                                           (c_p, self.carrier_p, self.surface_factor_p)):
+            positive = base > 0.0
+            factor = np.where(positive, coefficient / np.where(positive, base, 1.0), 1.0)
+            factors.append(factor if surface is None else factor * surface)
+        return tuple(factors)
+
+    # --- surface (Lombardi) mobility ------------------------------------------------------------
+
+    def set_surface_mobility(self, mask, electron, hole):
+        """A surface_mobility feature (Lombardi: 1 / mu = 1 / mu_bulk + 1 / mu_ac + 1 / mu_sr, mu_ac = B / E + C (N /
+        1e6 m^-3)^lambda / ((T / 300 K) E^(1/3)), mu_sr = delta / E^2, E the field normal to the face) on the mask
+        (flat window cells; triangles: mesh elements; a later feature takes shared faces): electron / hole (B [m/s],
+        C [m^(5/3) V^(-2/3) s^-1], lambda, delta [V/s])."""
+        parts = []
+        for carrier, values in (('electron', electron), ('hole', hole)):
+            values = tuple(float(value) for value in values)
+            if not (len(values) == 4 and all(math.isfinite(value) for value in values) and values[0] > 0.0
+                    and values[1] >= 0.0 and values[2] >= 0.0 and values[3] > 0.0):
+                raise ValueError(f'{self.label()}: surface_mobility {carrier} parameters (B > 0, C >= 0, lambda >= 0, '
+                                 f'delta > 0) are invalid: {values}')
+            parts.append(values)
+        self.surface_mobility_features.append((np.asarray(mask, dtype=bool).copy(), *parts))
+
+    def _feature_faces(self, mask):
+        """bool per face of a feature mask (per site): both sites selected and semiconductor."""
+        selected = np.asarray(mask, dtype=bool) & self.semiconductor
+        return selected[self.face_lo] & selected[self.face_hi]
+
+    def _prepare_surface_mobility(self):
+        """Face data of surface_mobility (None without): the faces of the features, per carrier the bulk mobility
+        mu_b = bulk coefficient / (V_T face_mobility_weight) (0 where either is not positive: factor 1), B, C (N /
+        N0)^lambda / (T / 300 K) and delta; applies the factors of the kept normal field (0 on a first build or when the
+        faces changed). ValueError when no face is selected."""
+        self._surface = None
+        self.surface_factor_n = self.surface_factor_p = None
+        if not self.surface_mobility_features:
+            self._surface_field = None
+            return
+        n_faces = self.face_lo.size
+        values = np.zeros((8, n_faces))
+        selected = np.zeros(n_faces, dtype=bool)
+        for mask, electron, hole in self.surface_mobility_features:
+            where = self._feature_faces(mask)
+            values[:, where] = np.array([*electron, *hole])[:, None]
+            selected |= where
+        faces = np.flatnonzero(selected)
+        if not faces.size:
+            raise ValueError(f'{self.label()}: surface_mobility selects no face between two semiconductor cells')
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        doping = 0.5 * (self.donors[lo] + self.acceptors[lo] + self.donors[hi] + self.acceptors[hi])
+        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        weight = self.face_mobility_weight[faces]
+        parts = []
+        for offset, bulk in ((0, self.bulk_carrier_n), (4, self.bulk_carrier_p)):
+            b, c, power, delta = values[offset:offset + 4, faces]
+            usable = (bulk[faces] > 0.0) & (weight > 0.0)
+            mobility = np.where(usable, bulk[faces] / (self.vt * np.where(usable, weight, 1.0)), 0.0)
+            parts.append((mobility, b, c * (doping / 1e6) ** power / (temperature / 300.0), delta))
+        self._surface = (faces, *parts)
+        kept = self._surface_field
+        field = (kept[1] if kept is not None and np.array_equal(kept[0], faces) else np.zeros(faces.size))
+        self._apply_surface_mobility(field)
+
+    def _apply_surface_mobility(self, field):
+        """Set carrier_n / _p = bulk x the Lombardi factor 1 / (1 + mu_b / mu_ac + mu_b / mu_sr) of the normal field
+        [V/m] per surface face (kept as the lagged field); returns the largest factor change."""
+        faces = self._surface[0]
+        field = np.asarray(field, dtype=np.float64)
+        change = 0.0
+        results = []
+        for bulk, previous, (mobility, b, c, delta) in zip((self.bulk_carrier_n, self.bulk_carrier_p),
+                                                           (self.surface_factor_n, self.surface_factor_p),
+                                                           self._surface[1:]):
+            # mu_b / mu_ac = mu_b E / (B + C' E^(2/3)) (mu_ac = B / E + C' / E^(1/3)): no singularity at E = 0
+            ratio = mobility * field / (b + c * np.cbrt(field) ** 2) + mobility * field * field / delta
+            factor = np.ones(bulk.size)
+            factor[faces] = 1.0 / (1.0 + ratio)
+            if previous is not None:
+                change = max(change, float(np.max(np.abs(factor[faces] - previous[faces]))))
+            else:
+                change = math.inf
+            results.append((bulk * factor, factor))
+        (self.carrier_n, self.surface_factor_n), (self.carrier_p, self.surface_factor_p) = results
+        self._surface_field = (faces, field.copy())
+        return change
+
+    def _update_surface_mobility(self, u):
+        """Apply the Lombardi factors of the normal field of scaled potential u (re-preparing field_dependent_mobility
+        on the new low-field mobility); returns the largest factor change."""
+        change = self._apply_surface_mobility(self._surface_normal_field(u)[self._surface[0]])
+        self._prepare_saturation()
+        return change
+
+    def _surface_normal_field(self, u):
+        """|E| perpendicular to each face's axis at the face [V/m] (tensor meshes): per site the cell-centred gradient
+        over its faces to semiconductor neighbours only (one-sided at an insulator: the field inside the
+        semiconductor), the two sites' components along the other axes averaged."""
+        lo, hi, axis = self.face_lo, self.face_hi, self.face_axis
+        cells, axes = self.n_cells, len(self.shape)
+        inner = (self.semiconductor[lo] & self.semiconductor[hi]).astype(np.float64)
+        component = inner * self.vt * (u[hi] - u[lo]) / self.face_field_length
+        keys_lo, keys_hi = axis * cells + lo, axis * cells + hi
+        counts = (np.bincount(keys_lo, inner, axes * cells) + np.bincount(keys_hi, inner, axes * cells))
+        sums = np.bincount(keys_lo, component, axes * cells) + np.bincount(keys_hi, component, axes * cells)
+        gradient = (sums / np.maximum(counts, 1.0)).reshape(axes, cells)
+        mean = 0.5 * (gradient[:, lo] + gradient[:, hi])   # (axes, faces)
+        mean[axis, np.arange(lo.size)] = 0.0
+        return np.sqrt(np.sum(mean * mean, axis=0))
 
     def _mobility_overrides(self, mobility_n, mobility_p, total_doping, selected, index=None):
         """Mobilities [m^2/(V s)] with the doping_dependent_mobility features applied in order (a later one wins) on
@@ -1002,8 +1138,9 @@ class DriftDiffusionCore:
         return ratio, dratio_dn, dratio_dp
 
     def _unit_fluxes(self, u, n, p, terms):
-        """Per face the Scharfetter-Gummel terms per unit base coefficient, q = phi x shape (S = carrier_n / _p x q;
-        phi the field_dependent_mobility factor, 1 without), of scaled u, n, p, with their derivatives: ((q_n, dq_n /
+        """Per face the Scharfetter-Gummel terms per unit bulk coefficient, q = phi x shape (S = bulk_carrier_n / _p x
+        q; phi the surface_mobility times the field_dependent_mobility factor, 1 without), of scaled u, n, p, with their
+        derivatives: ((q_n, dq_n /
         dn_lo, dq_n / dn_hi, dq_n / du_hi), (q_p, dq_p / dp_lo, dq_p / dp_hi, dq_p / du_hi)) (d / du_lo = -d / du_hi;
         Fermi-Dirac degeneracy included). For per-element currents: the base coefficient of a face sums the elements'
         weights, which can vanish (right angles), so per-element terms cannot divide S by it."""
@@ -1025,15 +1162,17 @@ class DriftDiffusionCore:
             dp_hi = dp_hi - k_p * terms.lam_p[hi]
         c_n, c_p, dc_n, dc_p = self._face_coefficients(u)
         parts = []
-        for base, coefficient, slope, (shape, d_lo, d_hi, d_du) in (
-                (self.carrier_n, c_n, dc_n, (shape_n, dn_lo, dn_hi, dn_du)),
-                (self.carrier_p, c_p, dc_p, (shape_p, dp_lo, dp_hi, dp_du))):
+        for base, coefficient, slope, surface, (shape, d_lo, d_hi, d_du) in (
+                (self.carrier_n, c_n, dc_n, self.surface_factor_n, (shape_n, dn_lo, dn_hi, dn_du)),
+                (self.carrier_p, c_p, dc_p, self.surface_factor_p, (shape_p, dp_lo, dp_hi, dp_du))):
             if slope is not None:   # saturation faces have base > 0 (_prepare_saturation); phi = 1 elsewhere
                 positive = base > 0.0
                 safe = np.where(positive, base, 1.0)
                 factor = np.where(positive, coefficient / safe, 1.0)
                 d_du = factor * d_du + shape * np.where(positive, slope / safe, 0.0)
                 shape, d_lo, d_hi = factor * shape, factor * d_lo, factor * d_hi
+            if surface is not None:   # the (lagged, constant) Lombardi factor relative to the bulk coefficient
+                shape, d_lo, d_hi, d_du = surface * shape, surface * d_lo, surface * d_hi, surface * d_du
             parts.append((shape, d_lo, d_hi, d_du))
         return tuple(parts)
 

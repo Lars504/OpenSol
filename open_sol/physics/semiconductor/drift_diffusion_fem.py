@@ -167,6 +167,25 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
 
+    # --- surface (Lombardi) mobility -----------------------------------------------------------
+
+    def _feature_faces(self, mask):
+        """bool per face of a feature mask (per mesh element): the edges of its semiconductor window elements."""
+        selected = np.asarray(mask, dtype=bool)[self.elements] & self.semiconductor_elements
+        faces = np.zeros(self.face_lo.size, dtype=bool)
+        faces[self.element_faces[selected].ravel()] = True
+        return faces
+
+    def _surface_normal_field(self, u):
+        """|E| perpendicular to each edge [V/m]: the mean over its semiconductor window elements of |E_K x t| (the
+        exact P1 field of the element; 0 on edges of no semiconductor element)."""
+        vector = -self.vt * np.einsum('mk,mkc->mc', u[self.element_sites], self.gradients)
+        tangent = self.face_tangent[self.element_faces]   # (m, 3, 2)
+        normal = np.abs(vector[:, None, 0] * tangent[..., 1] - vector[:, None, 1] * tangent[..., 0])
+        weight = np.broadcast_to(self.semiconductor_elements[:, None], normal.shape).astype(np.float64)
+        counts = self._face_sum_of(weight)
+        return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)
+
     # --- element-based field generation ---------------------------------------------------
 
     def _prepare_field_generation(self):
