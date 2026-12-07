@@ -19,6 +19,7 @@ from .quadrature import CURVED_DEGREE, TRIANGLE_DEGREES, gauss_line, triangle_ru
 
 CHUNK_ELEMENTS = 16384   # elements per element-block chunk (bounds the (m, q, n, n) temporaries)
 EDGE_QUADRATURE_ENTRIES = 32   # edge rules kept per DofMap (edge set x degree), then the cache is cleared
+EDGE_DERIVATIVE_STEP = 0.25    # half-width of the exact central difference of assemble_edge_stiffness (edge parameter)
 COO_BATCH_ENTRIES = 20_000_000   # CsrAccumulator: COO entries per conversion to CSR
 # Square assemblies over one dof map's element rows (2D Lagrange stiffness / mass, assembly3d's Lagrange terms):
 # PATTERN_REUSE_CALLS calls on one row list keep its slot map (fixed_pattern.FixedPatternCsr), later ones sum blocks
@@ -534,6 +535,34 @@ def assemble_edge_mass(dofs, edges, coefficient=1.0, *, degree=None, axisymmetri
     element_dofs, values, weights = _edge_terms(dofs, edges, coefficient, degree, axisymmetric)
     rows, cols, blocks = [], [], []
     append_blocks(rows, cols, blocks, element_dofs, np.einsum('kqi,kqj,kq->kij', values, values, weights))
+    return _to_csr(rows, cols, blocks, (dofs.n_dofs, dofs.n_dofs))
+
+
+def assemble_edge_stiffness(dofs, edges, coefficient=1.0, *, degree=None, axisymmetric=False):
+    """CSR of int_edges c (d phi_i / ds) (d phi_j / ds) ds, the tangential (surface) stiffness along mesh edges (x r
+    when axisymmetric: the m = 0 ring surface; coefficient as assemble_edge_mass's). d / ds = (d / dt) / |dx/dt| with
+    the basis restricted to the edge a polynomial of degree <= 2 in the edge parameter t, so the central difference of
+    half-width EDGE_DERIVATIVE_STEP is exact (curved edges too)."""
+    degree = max(2 * dofs.order - 2, 0) + int(axisymmetric) if degree is None else degree
+    edges, positions, local, signs = _edge_sides(dofs, np.ascontiguousarray(edges, dtype=np.int64))
+    t, weights = gauss_line(max(degree, 1) + (2 if dofs.geometry_order == 2 else 0))
+    points, lengths, _ = edge_geometry(dofs.mesh, edges, t, dofs.geometry_order)
+    step = EDGE_DERIVATIVE_STEP
+    derivative = (lagrange_values(dofs.order, edge_reference_points(signs, local, t + step))
+                  - lagrange_values(dofs.order, edge_reference_points(signs, local, t - step))) / (2.0 * step)
+    derivative = derivative / lengths[..., None]   # (k, q, n) d phi / ds
+    if callable(coefficient):
+        scale = np.asarray(coefficient(points, edges))
+    elif np.ndim(coefficient) == 0:
+        scale = np.asarray(coefficient)
+    else:   # per mesh edge
+        scale = np.asarray(coefficient)[edges][:, None]
+    line_weights = np.broadcast_to(scale, lengths.shape) * weights[None, :] * lengths
+    if axisymmetric:
+        line_weights = line_weights * points[..., 0]
+    rows, cols, blocks = [], [], []
+    append_blocks(rows, cols, blocks, dofs.element_dofs[positions],
+                  np.einsum('kqi,kqj,kq->kij', derivative, derivative, line_weights))
     return _to_csr(rows, cols, blocks, (dofs.n_dofs, dofs.n_dofs))
 
 

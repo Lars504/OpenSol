@@ -543,7 +543,10 @@ first bring the background physics (those without the study's hook) to a station
   self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
-  pairs), couplings, not built / open (incl. pressure_acoustics).
+  pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
+  acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one
+  monolithic Newmark system), pressure_acoustics_bem (2D exterior
+  boundary elements), ray_acoustics (2D energy ray tracing), couplings, not built / open.
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), fluid_flow_3d (D3Q19, face
   ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
   density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range),

@@ -1,0 +1,69 @@
+{
+  "title": "Transient pulse and its echo from a rigid wall: pressure doubling (pressure_acoustics_transient, analytic)",
+  "description": "An initial Gaussian pressure pulse in a 1 m air duct (pressure_acoustics_transient, implicit Newmark): it splits into two halves, one leaves through an absorbing end, the other is reflected by a rigid wall, where incident and reflected waves add up to twice the half. Compared with d'Alembert's solution and its image.\n\n### Model\n- A 1 m x 2 cm air duct (rho 1.2 kg/m^3, c 343 m/s), sound-hard sides.\n- `absorbing`: rho c impedance on x_lo (exact at normal incidence); x_hi is a rigid (sound-hard) wall, the default of an outer face.\n- `pulse`: initial pressure exp(-((x - x0) / sigma)^2), x0 = 0.4 m, sigma = 3 cm, the air at rest.\n- Pressure probes at x = 0.2 m (`probe_left`), 0.7 m (`probe_right`) and 5 mm in front of the wall (`probe_wall`).\n- Quadratic triangles, h = 5 mm; Newmark (average acceleration), dt = 1 us, 5 ms.\n\n### Analytic\nd'Alembert with the rigid wall as a mirror (an image pulse at 2 L - x0, the same sign: dp/dx = 0 at x = L):\n\n- p(x, t) = [g(x - x0 - c t) + g(x - x0 + c t) + g(2 L - x - x0 - c t)] / 2, g(s) = exp(-(s / sigma)^2)\n- The left half leaves through x_lo by 1.17 ms; the echo passes x = 0.2 m at 4.08 ms and leaves by 4.95 ms.\n- At the wall the incident and reflected halves overlap: 5 mm in front of it the peak is exp(-(5 mm / sigma)^2) = 0.973 (1 on the wall itself: pressure doubling).\n\n### Curves & tables tab\nThe three probes with the formula (`*_dalembert`, dotted), expected within ~2e-3 of the range (Newmark phase lag ~(w dt)^2 / 12 per radian and the P2 dispersion of the pulse).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `wall_peak` | max p at `probe_wall`: the doubled pulse, exp(-(d / sigma)^2) | ~1e-3 |\n| `echo_peak` | max p at `probe_left` after 3 ms: the echo, 1/2 | ~2e-3 |\n\n### Field tab\n`p` at the stored snapshots.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "rho_a", "expression": 1.2, "description": "air density [kg/m^3]"},
+    {"name": "c_a", "expression": 343.0, "description": "sound speed of air [m/s]"},
+    {"name": "L_d", "expression": 1.0, "description": "duct length [m]; x_hi is the rigid wall"},
+    {"name": "W_d", "expression": 0.02, "description": "duct width [m]"},
+    {"name": "x0", "expression": 0.4, "description": "initial pulse centre [m]"},
+    {"name": "sigma", "expression": 0.03, "description": "pulse width (1/e half width) [m]"},
+    {"name": "dx_el", "expression": "5*mm", "description": "triangle size [m]"},
+    {"name": "dt_n", "expression": 1e-6, "description": "Newmark time step [s]"},
+    {"name": "t_end", "expression": 5e-3, "description": "study duration [s]: the echo has left through x_lo"},
+    {"name": "x_left", "expression": 0.2, "description": "x of probe_left [m]"},
+    {"name": "x_right", "expression": 0.7, "description": "x of probe_right [m]"},
+    {"name": "d_wall", "expression": "5*mm", "description": "distance of probe_wall from the wall [m]"},
+    {"name": "t_echo", "expression": 3e-3, "description": "start of the echo window at probe_left [s]"}
+  ],
+  "domain": {"size_x": "L_d", "size_y": "W_d"},
+  "geometry": [
+    {"name": "left_point", "kind": "point", "params": {"x": "x_left", "y": "W_d/2"}},
+    {"name": "right_point", "kind": "point", "params": {"x": "x_right", "y": "W_d/2"}},
+    {"name": "wall_point", "kind": "point", "params": {"x": "L_d - d_wall", "y": "W_d/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"rho": "rho_a", "sound_speed": "c_a"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "pressure_acoustics_transient",
+      "settings": {"discretization": "quadratic", "scheme": "newmark", "time_step": "dt_n"},
+      "features": [
+        {"name": "pulse", "type": "initial_pressure", "selection": ["all"],
+         "params": {"pressure": "exp(-((x - x0)/sigma)**2)"}, "enabled": true},
+        {"name": "absorbing", "type": "impedance", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "probe_left", "type": "pressure_probe", "selection": ["left_point"], "params": {}, "enabled": true},
+        {"name": "probe_right", "type": "pressure_probe", "selection": ["right_point"], "params": {}, "enabled": true},
+        {"name": "probe_wall", "type": "pressure_probe", "selection": ["wall_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_el"}],
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": 2.5e-4},
+            "stored_fields": ["acoustics.p"], "sweep": null},
+  "derived_values": [
+    {"name": "wall_peak", "expression": "values", "selection": [], "operation": "max", "source": "acoustics.probe_wall",
+     "reference": "exp(-(d_wall/sigma)**2)", "tolerance": 5e-3},
+    {"name": "echo_peak", "expression": "values", "selection": [], "operation": "max", "source": "acoustics.probe_left",
+     "window": ["t_echo", "t_end"], "reference": 0.5, "tolerance": 1e-2}
+  ],
+  "analytic_curves": [
+    {"name": "left_dalembert", "target": "acoustics.probe_left",
+     "expression": "(exp(-((x_left - x0 - c_a*t)/sigma)**2) + exp(-((x_left - x0 + c_a*t)/sigma)**2) + exp(-((2*L_d - x_left - x0 - c_a*t)/sigma)**2))/2",
+     "tolerance": 1e-2},
+    {"name": "right_dalembert", "target": "acoustics.probe_right",
+     "expression": "(exp(-((x_right - x0 - c_a*t)/sigma)**2) + exp(-((x_right - x0 + c_a*t)/sigma)**2) + exp(-((2*L_d - x_right - x0 - c_a*t)/sigma)**2))/2",
+     "tolerance": 1e-2},
+    {"name": "wall_dalembert", "target": "acoustics.probe_wall",
+     "expression": "(exp(-((L_d - d_wall - x0 - c_a*t)/sigma)**2) + exp(-((L_d - d_wall - x0 + c_a*t)/sigma)**2) + exp(-((L_d + d_wall - x0 - c_a*t)/sigma)**2))/2",
+     "tolerance": 1e-2}
+  ]
+}
