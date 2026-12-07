@@ -13,9 +13,12 @@ from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh
 from ..app_state.results_text import (evaluation_mesh, field_mesh_name,  # noqa: F401 (re-exported)
                                       format_duration, study_summary_text)
 from ..app_state.defaults import USER_ERRORS  # noqa: F401 (re-exported)
+from ..app_state.examples import is_example_file
 from ..model.expressions import error_message
 
-_LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
+_RECENT_FILES_KEY = 'recent_files'   # the only QSettings key (app.main sets the organisation / application names)
+MAX_RECENT_FILES = 10
+_last_directory = ''                 # folder last used for files in this process (not saved)
 
 
 def run_user_operation(operation, report, label=''):
@@ -27,15 +30,37 @@ def run_user_operation(operation, report, label=''):
         report(f'{label}: {error_message(exc)}' if label else error_message(exc))
 
 
+def recent_files() -> list:
+    """Recently opened model paths, newest first (QSettings: kept between starts)."""
+    value = QtCore.QSettings().value(_RECENT_FILES_KEY, [])
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(path) for path in value]
+
+
+def set_recent_files(paths):
+    QtCore.QSettings().setValue(_RECENT_FILES_KEY, list(paths[:MAX_RECENT_FILES]))
+
+
 def start_directory(document) -> str:
-    """Folder of the model file, else the last folder used for files (QSettings)."""
+    """Folder of the model file, else the folder last used for files in this process, else the newest recent model's
+    existing folder (examples skipped; '' when none)."""
     if document.path:
         return os.path.dirname(os.path.abspath(document.path))
-    return str(QtCore.QSettings().value(_LAST_DIRECTORY_KEY, '') or '')
+    if _last_directory:
+        return _last_directory
+    for path in recent_files():
+        if not is_example_file(path) and os.path.isdir(os.path.dirname(path)):
+            return os.path.dirname(path)
+    return ''
 
 
 def remember_directory(path):
-    QtCore.QSettings().setValue(_LAST_DIRECTORY_KEY, os.path.dirname(os.path.abspath(path)))
+    """Remember the folder holding `path` for this process's file dialogs (not saved)."""
+    global _last_directory
+    _last_directory = os.path.dirname(os.path.abspath(path))
 
 
 def ask_save_path(parent, document, title, default_name, file_types):

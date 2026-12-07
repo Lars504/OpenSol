@@ -1,14 +1,18 @@
 /* open_sol web GUI: Results panel (the browser's gui/results*.py). Every rule, text and number comes from the server's
    /api/results routes (open_sol/web/results_api.py, results_views.py: app_state rules); big arrays arrive as binary
-   through /array/<id>. This file only lays out the controls, draws (field map, OSPlot curves, the far-field polar
-   plot) and keeps the choices. Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
+   through /array/<id>. This file only lays out the controls, draws (OSPlot curves, the far-field polar plot) and
+   keeps the choices. The Field tab has no map of its own: the chosen field is drawn by the model canvas (the
+   'os:field-shown' / 'os:field-style' events below). This file also registers the Viewer panel (View column, left of
+   the Model tab): its 'Result page' is the chosen field's self-contained page (POST export_html, viz field_viewer /
+   mode_player) in an iframe of /page/<id>, its '3D model' the 3D preview (canvas.js OS.preview3d). Show in viewer
+   (Field tab, and the canvas button through the OS event 'viewer_requested') writes the page, a finished study too
+   (and brings the panel to the front); the app theme reaches it by postMessage; OS.showViewer(mode) raises it.
+   Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
    Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
    Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
    plot / unit / series choice, Export curve data, Compare data, Export plot, the settings box OSPlot.createControls over
    the shared 'curve_plot_style'; All units (stacked): one plot per unit group; Link x axes: zoom / pan / hover tied
    across plots of one x quantity).
-   The Field tab's map carries field_tools.js (OSFieldTools): the cut line (the shared drawn profile line, plotted
-   under the map) and pinned points (POST /api/results/pins).
    OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view, gui
    ResultsPanel._on_canvas_cut_requested) and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
    metres in the shown field's axes: a drawn-line profile of the shown field); emits 'profile_line_set' {p0: null,
@@ -147,30 +151,23 @@
     .res-plot { flex: 1; min-height: 200px; position: relative; }
     .res-polar { min-height: 260px; height: 300px; position: relative; }
     .res-list { min-height: 3.2em; max-height: 90px; }
-    .res-map { display: flex; gap: 6px; flex: 1; min-height: 240px; }
-    .res-map canvas.img { flex: 1; min-width: 0; width: 100%; height: 100%; }
-    .res-map canvas.bar { width: 74px; height: 100%; }
-    /* Field tab tools (field_tools.js): the overlay canvas over the map, the cut line's plot, the pinned points */
-    .res-mapbox { flex: 1; min-width: 0; position: relative; }
-    .res-mapbox canvas.img { display: block; }
-    .res-cut { min-height: 220px; }
-    .res-pins { flex: 0 0 auto; max-height: 160px; overflow: auto; }
-    .res-pin-table td:first-child { font-weight: 600; text-align: center; }
-    .res-pin-table td:nth-child(2), .res-pin-table td:nth-child(3) { text-align: left; }
-    .res-pin-table td:last-child { border: none; padding: 0 2px; }
-    .res-pin-remove { padding: 0 6px; line-height: 1.2; }
     /* All units (stacked): one plot per unit group, one above the other */
     .res-stack { display: flex; flex-direction: column; gap: 4px; flex: 1; }
     .res-stack > .res-plot { flex: 0 0 auto; height: 230px; min-height: 0; }
     .res-table { border-collapse: collapse; font-size: 12px; user-select: text; }
     .res-table th, .res-table td { border: 1px solid var(--rule); padding: 2px 6px; text-align: right; }
     .res-table th { position: sticky; top: 0; background: var(--panel); }
-    .res-readout { font-size: 12px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
     .res-form { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; align-items: center; }
     /* a long choice (physics and mesh names) elides inside the pane instead of pushing the page wider */
     .res-form > * { min-width: 0; }
     .res-form select { max-width: 100%; }
     .res-dialog { max-width: 560px; }
+    /* the Viewer panel: the mode switch, then the result page (its bar over the iframe) or the 3D model */
+    .res-viewer-modes { padding: 4px 6px 2px; }
+    .res-viewer-page, .res-viewer-model { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    .res-viewer-bar { padding: 2px 6px 4px; }
+    .res-viewer { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; border-top: 1px solid var(--rule);
+                  background: var(--panel); }
     .res-dialog label { display: block; margin: 3px 0; }
     .res-buttons { justify-content: flex-end; margin-top: 8px; }
   ` }));
@@ -634,6 +631,7 @@
     R.views = v;
     R.texts = v.texts;
     buildTabs();
+    applyViewerTexts();
     R.banner.textContent = v.banner;
     R.banner.hidden = !v.banner;
     R.progress.textContent = v.progress;
@@ -648,6 +646,8 @@
     // an edit reload keeps the last export / error message; failed results replace the report, in red
     if (first || newResults) setMessage(v.message, v.message_error);
     fillField(newResults);
+    fillViewerFields();
+    if (newResults) viewerResultsChanged(v);
     fillLists();
     fillStudyTabs(v);
     fillProfileChoices(v);
@@ -668,19 +668,18 @@
     F.cutCentres = null;
     ++cutToken;          // a cut_centres reply of the old model is dropped
     F.sliderKey = null;  // the slider is set up again
-    F.viewRange = null;
-    F.readout.textContent = '';
-    F.tools.forget();
-    F.cutView.root.hidden = true;
-    drawField();
     PR.line = null;
     PR.field = null;
+    clearViewer();
     setMessage('');
   }
 
   /* ================================================================================================= Field */
   const F = { shown: null, symmetric: null, frames: null, playing: null, follow: true, pausedByView: false,
               cutCentres: null, dft: null, liveSent: null };   // liveSent: 'physics.component' of set_live_field
+  // the model canvas draws the chosen field: a user's field choice brings it to the front and selects the tree's Results
+  // node, which is what switches the canvas to the field view (canvas.js 'canvas_show'; automatic reads never do)
+  const showCanvas = () => OS.emit('canvas_show', { mode: 'field' });
   function buildField(page) {
     const T = R.texts;
     F.physics = el('select', { title: 'Physics whose fields the Field list shows', onchange: () => onPhysics() });
@@ -694,17 +693,16 @@
     F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; styleChanged(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
     F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
-      // the canvas field view follows (gui: canvas.set_show_field_mesh), as does this tab's map
+      // the canvas field view's mesh (gui: canvas.set_show_field_mesh)
       if (typeof OS.canvasShowFieldMesh === 'function') OS.canvasShowFieldMesh(F.mesh.checked);
-      reshow();
     } });
     F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
     F.keptLabel = el('span', { text: 'Sweep value' });
     F.slider = el('input', { type: 'range', min: '0', max: '0', value: '0', step: '1', disabled: true,
                              oninput: () => { snapshotLabel(); if (F.frames && framesMatch()) showFrame(Number(F.slider.value)); },
-                             onchange: () => { if (!(F.frames && framesMatch())) scheduleSnapshot(); } });
+                             onchange: () => { showCanvas(); if (!(F.frames && framesMatch())) scheduleSnapshot(); } });
     F.snapshotText = el('span', { class: 'res-msg', text: T.no_snapshots });
-    F.play = el('button', { text: 'Play', title: T.play_tip, onclick: () => togglePlay() });
+    F.play = el('button', { text: 'Play', title: T.play_tip, onclick: () => { if (!F.playing) showCanvas(); togglePlay(); } });
     F.fps = el('input', { type: 'number', min: '1', max: '60', value: '10', style: 'width: 4em',
                           onchange: () => { rateLabel(); if (F.playing) startTimer(); } });
     F.loop = el('input', { type: 'checkbox' });
@@ -712,24 +710,13 @@
                             onchange: () => { if (F.shown && F.shown.kind === 'frame') styleChanged(); } });
     F.rate = el('span', { class: 'res-msg' });
     F.exportVolume = el('button', { text: 'Export volume…', title: T.export_volume_tip, onclick: () => exportVolume() });
-    F.image = el('canvas', { class: 'img' });
-    F.bar = el('canvas', { class: 'bar' });
-    F.title = el('div', { class: 'res-msg' });
-    F.readout = el('div', { class: 'res-readout' });
-    F.image.title = 'Wheel: zoom about the pointer; drag: pan; double-click: the whole field';
-    F.image.style.cursor = 'grab';
-    F.image.addEventListener('mousemove', (event) => { hover(event); F.tools.hover(event); });
-    F.image.addEventListener('mouseleave', () => { readoutNext = null; F.readout.textContent = ''; F.tools.leave(); });
-    F.image.addEventListener('wheel', zoomField, { passive: false });
-    F.image.addEventListener('pointerdown', (event) => { if (!F.tools.pointerDown(event)) startPan(event); });
-    F.image.addEventListener('dblclick', () => { F.viewRange = null; drawField(); });
-    new ResizeObserver(() => drawField()).observe(F.image);
     const label = (text, ...nodes) => [el('span', { text }), el('span', { class: 'res-row' }, ...nodes)];
     page.append(
       el('div', { class: 'res-form' },
         ...label('Physics', F.physics), ...label('Field', F.component), F.planeLabel, F.planeRow,
         el('span'), el('span', { class: 'res-row' }, el('label', {}, F.followBox, ' Follow live updates'),
-          el('button', { text: 'Show', title: 'Show the selected field of the current results', onclick: () => showState() })),
+          el('button', { text: 'Show', title: 'Show the selected field of the current results on the Model tab',
+                         onclick: () => { showCanvas(); showState(); } })),
         ...label('Colormap', F.cmap), el('span'), el('label', {}, F.symmetricBox, ' Symmetric limits about 0'),
         el('span'), el('span', { class: 'res-row' }, el('label', {}, F.unfold, ' Unfold mirror planes'),
           el('label', {}, F.mesh, ' Show mesh')),
@@ -740,11 +727,9 @@
       el('div', { class: 'res-row' },
         el('button', { text: 'Export data…', title: 'Save the shown field (.npz / .csv)', onclick: () => exportField() }),
         F.exportVolume,
-        el('button', { text: 'View in browser', title: T.view_in_browser_tip, onclick: () => viewInBrowser() }),
-        el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
-                       onclick: () => exportFigure() })),
-      F.title, el('div', { class: 'res-map' }, el('div', { class: 'res-mapbox' }, F.image), F.bar), F.readout);
-    buildFieldTools(page);
+        el('button', { text: 'Show in viewer', title: T.viewer_tip, onclick: () => showInViewer() }),
+        el('button', { text: 'Export figure…', title: 'Write the shown field as a figure (PDF, SVG, EPS or PNG)',
+                       onclick: () => exportFigure() })));
     // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas), as
     // the Qt Field tab embeds the canvas PlotPanel
     if (typeof OS.canvasFigureBox === 'function') OS.canvasFigureBox(page);
@@ -830,6 +815,7 @@
     const s = selection();
     if (!s) return;
     F.symmetric = null;
+    showCanvas();
     sendLiveField(s);
     snapshotLabel();
     showState();
@@ -868,16 +854,16 @@
     }
     if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
-  // the canvas' View in browser button: one handler for both buttons (gui: canvas.view_in_browser_requested ->
-  // MainWindow._view_in_browser); emitted inside its click, so window.open still runs before any await
-  OS.on('view_in_browser_requested', () => viewInBrowser());
+  // the canvas' Show in viewer button: one handler for both buttons (the Qt GUI's View in browser: canvas
+  // view_in_browser_requested -> MainWindow._view_in_browser)
+  OS.on('viewer_requested', () => showInViewer());
 
   function fieldQuery(extra) {
-    return { ...selection(), plane: currentPlane(), unfold: F.unfold.checked, mesh: F.mesh.checked, ...extra };
+    return { ...selection(), plane: currentPlane(), unfold: F.unfold.checked, ...extra };
   }
 
   let fieldToken = 0;
-  async function readField(query, kind, retried = false) {   // GET /api/results/field -> shown
+  async function readField(query, kind) {   // GET /api/results/field -> shown (the canvas draws it)
     const token = ++fieldToken;
     // another view replaces the replay: a frame still in flight is dropped (else it would land over this read)
     stopReplay();
@@ -892,24 +878,9 @@
       setMessage(reply.message, true);
       return null;
     }
-    let shown;
-    try { shown = await fieldArrays(reply); }
-    catch (e) {
-      if (!(e instanceof ArrayEvicted) || retried) { if (token === fieldToken) failed('Results: field values not fetched', e); return null; }
-      return token === fieldToken ? readField(query, kind, true) : null;   // read again: new array ids
-    }
-    if (token !== fieldToken) return null;
+    const shown = { reply };
     showField({ ...shown, kind, query });
     return shown;
-  }
-
-  async function fieldArrays(reply) {   // {reply, values, mesh, elements} of a field reply (throws when not read)
-    const values = await fetchArray(reply.array_id, reply.dtype);
-    const mesh = reply.mesh_lines ? [await fetchArray(reply.mesh_lines.u), await fetchArray(reply.mesh_lines.v)] : null;
-    const m = reply.mesh_elements;
-    const elements = m ? { origin: m.origin, length: m.length, sets: await Promise.all(m.sets.map(
-      async (set) => ({ alpha: set.alpha, segments: await fetchArray(set.segments, 'float32') }))) } : null;
-    return { reply, values, mesh, elements };
   }
 
   function restoreShownPlane() {   // an unstored vertical cut: the combos go back to the shown field's cut
@@ -927,8 +898,6 @@
     if (PR.line && PR.choice && !PR.choice.value) { PR.field = shownFieldQuery(); PR.view.requestRedraw(); }
     if (shown.reply.note) setMessage(shown.reply.note, true);
     if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
-    drawField();
-    fieldToolsShown(shown);
     // the canvas field view shows the same field (canvas.js posts it to /api/scene/field)
     const reply = shown.reply;
     window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
@@ -947,7 +916,6 @@
   }
 
   function styleChanged() {
-    drawField();
     if (F.shown) window.dispatchEvent(new CustomEvent('os:field-style', { detail: fieldStyle() }));
   }
 
@@ -959,10 +927,10 @@
     readField(fieldQuery({}), 'state');
   }
 
-  function reshow() {   // unfold / mesh toggled: the same view again
+  function reshow() {   // unfold toggled: the same view again
     if (!F.shown) return;
     if (F.shown.kind === 'frame') { F.frames = null; showFrame(Number(F.slider.value)); fetchSnapshot(); return; }
-    readField({ ...F.shown.query, unfold: F.unfold.checked, mesh: F.mesh.checked }, F.shown.kind);
+    readField({ ...F.shown.query, unfold: F.unfold.checked }, F.shown.kind);
   }
 
   function pauseFollow() {   // a snapshot / DFT view unticks Follow live; the next run ticks it again
@@ -976,7 +944,7 @@
     if (!F.followBox || !F.followBox.checked || !s || !d.meta || d.meta.physics !== s.physics || d.meta.component !== s.component) return;
     if (liveBusy) { livePending = d; return; }
     liveBusy = true;
-    readField({ live: d.id, unfold: F.unfold.checked, mesh: F.mesh.checked }, 'live').finally(() => {
+    readField({ live: d.id, unfold: F.unfold.checked }, 'live').finally(() => {
       liveBusy = false;
       if (livePending) { const next = livePending; livePending = null; followLive(next); }
     });
@@ -1041,12 +1009,12 @@
   }
 
   /* ---- replay ---- */
-  const framesKey = () => JSON.stringify([selection(), currentPlane(), keptIndex(), F.unfold.checked, F.mesh.checked]);
+  const framesKey = () => JSON.stringify([selection(), currentPlane(), keptIndex(), F.unfold.checked]);
   function framesMatch() { return F.frames && F.frames.key === framesKey(); }
 
-  // the frames are prepared (and held) by the server: GET frames answers their count, GET frame reads one; the
-  // browser keeps a window of frames from the shown one on (REPLAY_WINDOW_BYTES, 2..16 frames) and drops the rest,
-  // so a long replay of a fine field never holds every frame (nor makes the server's array store evict them unread)
+  // the frames are prepared (and held) by the server: GET frames answers their count, GET frame one frame's reply
+  // (title, fixed colour limits; the canvas draws it); the browser asks a window of frames from the shown one on
+  // (REPLAY_WINDOW_BYTES, 2..16 frames) ahead, so a frame's reply is there when its turn comes
   const REPLAY_WINDOW_BYTES = 64e6;
   async function togglePlay() {
     if (F.playing) { stopReplay(); return; }
@@ -1098,18 +1066,15 @@
     showFrame(next);
   }
 
-  function frameAt(frames, index) {   // Promise of replay frame `index` {reply, values, mesh, elements}: read once
+  function frameAt(frames, index) {   // Promise of replay frame `index` {reply}: read once
     let frame = frames.cache.get(index);
     if (!frame) {
       const query = qs(fieldQuery({ kept: keptIndex(), index }));
       frame = (async () => {
-        for (let attempt = 0; ; attempt++) {
-          const reply = await OS.api(`/api/results/frame?${query}`);
-          if (!reply.available) throw new Error(reply.message);
-          if (reply.index !== index) throw new Error(`replay frame ${index} answered as frame ${reply.index}`);
-          try { return await fieldArrays(reply); }
-          catch (e) { if (!(e instanceof ArrayEvicted) || attempt >= 2) throw e; }   // evicted: read it again
-        }
+        const reply = await OS.api(`/api/results/frame?${query}`);
+        if (!reply.available) throw new Error(reply.message);
+        if (reply.index !== index) throw new Error(`replay frame ${index} answered as frame ${reply.index}`);
+        return { reply };
       })();
       frame.catch(() => {});   // a prefetched frame's failure is reported when it is shown
       frames.cache.set(index, frame);
@@ -1144,7 +1109,7 @@
     if (!frames || !(index >= 0 && index < frames.count)) return false;
     const token = ++frameToken;
     ++fieldToken;   // a field read still in flight would replace the frame
-    const query = fieldQuery({ snapshot: index, kept: keptIndex() });   // the frame's own (exports, cut plot, pins)
+    const query = fieldQuery({ snapshot: index, kept: keptIndex() });   // the frame's own (exports, line profile)
     prefetch(frames, index);
     F.frameLoading = true;
     let frame;
@@ -1172,249 +1137,16 @@
     if (F.play) F.play.textContent = 'Play';
   }
 
-  /* ---- drawing ---- */
-  let lutToken = 0;
-  async function drawField() {
-    const shown = F.shown;
-    const canvas = F.image, bar = F.bar, dpr = window.devicePixelRatio || 1;
-    if (!canvas) return;
-    for (const c of [canvas, bar]) {
-      c.width = Math.max(1, Math.round(c.clientWidth * dpr));
-      c.height = Math.max(1, Math.round(c.clientHeight * dpr));
-    }
-    const ctx = canvas.getContext('2d'), bctx = bar.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    bctx.clearRect(0, 0, bar.width, bar.height);
-    if (!shown) { F.title.textContent = ''; F.tools.redraw(); return; }
-    const reply = shown.reply;
-    const token = ++lutToken;
-    let table;
-    try { table = await OS.colormap(F.cmap.value || reply.cmap); }
-    catch (e) { failed('Results: colormap not fetched', e); return; }
-    if (token !== lutToken || shown !== F.shown) return;
-    const [low, high] = shownLevels(reply).limits;
-    F.title.textContent = reply.title;
-    const tileKey = `${low}|${high}|${F.cmap.value || reply.cmap}`;
-    if (F.tileOf !== shown || F.tileKey !== tileKey) {   // the coloured image: once per field / limits / colormap
-      F.tile = fieldTile(shown, table, low, high);
-      F.tileOf = shown;
-      F.tileKey = tileKey;
-    }
-    const view = fieldView(reply), box = imageBox(canvas, view);
-    const X = (u) => box.x + ((u - view[0]) / (view[1] - view[0])) * box.w;
-    const Y = (v) => box.y + (1 - (v - view[2]) / (view[3] - view[2])) * box.h;
-    const [u0, u1, v0, v1] = reply.extent;
-    ctx.save();
-    ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(F.tile, X(u0), Y(v1), X(u1) - X(u0), Y(v0) - Y(v1));
-    if (shown.elements) {   // Show mesh on built triangles: their edges (absorbing ring fainter), as the mesh view
-      const { origin, length } = shown.elements;
-      for (const set of shown.elements.sets) {
-        const seg = set.segments;
-        ctx.strokeStyle = `rgba(0,0,0,${(set.alpha / 255).toFixed(3)})`; ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let i = 0; i + 3 < seg.length; i += 4) {
-          ctx.moveTo(X(origin[0] + seg[i] * length), Y(origin[1] + seg[i + 1] * length));
-          ctx.lineTo(X(origin[0] + seg[i + 2] * length), Y(origin[1] + seg[i + 3] * length));
-        }
-        ctx.stroke();
-      }
-    } else if (shown.mesh) {   // Show mesh: the cell lines of the field's cells
-      ctx.strokeStyle = 'rgba(0,0,0,0.32)'; ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (const u of shown.mesh[0]) { ctx.moveTo(X(u), Y(v0)); ctx.lineTo(X(u), Y(v1)); }
-      for (const v of shown.mesh[1]) { ctx.moveTo(X(u0), Y(v)); ctx.lineTo(X(u1), Y(v)); }
-      ctx.stroke();
-    }
-    ctx.restore();
-    const ink = getComputedStyle(R.root).color || '#000';
-    const top = 8 * dpr, bottom = bar.height - 8 * dpr, gw = 14 * dpr;
-    for (let y = top; y < bottom; y++) {
-      const k = Math.round(((bottom - y) / (bottom - top)) * 255) * 3;
-      bctx.fillStyle = `rgb(${table[k]},${table[k + 1]},${table[k + 2]})`;
-      bctx.fillRect(2 * dpr, y, gw, 1);
-    }
-    bctx.fillStyle = ink;
-    bctx.strokeStyle = ink;
-    bctx.font = `${10 * dpr}px sans-serif`;
-    bctx.textBaseline = 'middle';
-    for (const [value, text] of shownLevels(reply).ticks) {   // server tick texts (canvas_field.colorbar_ticks)
-      const y = bottom - ((value - low) / ((high - low) || 1)) * (bottom - top);
-      bctx.fillRect(2 * dpr + gw, Math.round(y), 3 * dpr, Math.max(1, dpr));
-      bctx.fillText(text, gw + 7 * dpr, y);
-    }
-    F.tools.redraw();   // the cut line and pins over the map (their own overlay canvas)
-  }
-
+  /* ---- colour limits of the shown field (Export figure; the canvas draws the field) ---- */
   function shownLevels(reply) {   // {limits, ticks}: the fixed replay limits when ticked, symmetric or plain by the box
     const symmetric = F.symmetricBox.checked ? 'symmetric' : 'plain';
     const levels = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply.fixed_levels ? reply.fixed_levels : reply.levels;
     return { limits: levels[symmetric], ticks: levels.ticks[symmetric] };
   }
 
-  function fieldTile(shown, table, low, high) {   // the field image (one pixel per display cell, v up)
-    const [nu, nv] = shown.reply.shape, values = shown.values;
-    const span = high - low || 1;
-    const image = new ImageData(nu, nv), pixels = image.data;
-    for (let iu = 0; iu < nu; iu++) {
-      for (let iv = 0; iv < nv; iv++) {
-        const value = values[iu * nv + iv], p = ((nv - 1 - iv) * nu + iu) * 4;   // v up
-        if (!Number.isFinite(value)) { pixels[p + 3] = 0; continue; }
-        const k = Math.max(0, Math.min(255, Math.round(((value - low) / span) * 255))) * 3;
-        pixels[p] = table[k]; pixels[p + 1] = table[k + 1]; pixels[p + 2] = table[k + 2]; pixels[p + 3] = 255;
-      }
-    }
-    const tile = document.createElement('canvas');
-    tile.width = nu; tile.height = nv;
-    tile.getContext('2d').putImageData(image, 0, 0);
-    return tile;
-  }
-
-  // the shown view range [u0, u1, v0, v1] (m): the user's zoom while the field's extent stays (replay frames, another
-  // field on the same cells), else the whole field; zoom and pan keep the field's aspect
-  function fieldView(reply) {
-    const key = reply.extent.join(',');
-    if (F.viewExtent !== key) { F.viewExtent = key; F.viewRange = null; }
-    return F.viewRange || reply.extent;
-  }
-
-  function imageBox(canvas, view) {   // physical aspect kept, centred
-    const [u0, u1, v0, v1] = view;
-    const w = canvas.width, h = canvas.height, aspect = Math.abs((u1 - u0) / (v1 - v0)) || 1;
-    let bw = w, bh = w / aspect;
-    if (bh > h) { bh = h; bw = h * aspect; }
-    return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
-  }
-
-  function fieldPoint(event) {   // {u, v (m), box, view, inside} of a pointer event over the field map
-    const reply = F.shown.reply, dpr = window.devicePixelRatio || 1, rect = F.image.getBoundingClientRect();
-    const view = fieldView(reply), box = imageBox(F.image, view);
-    const px = (event.clientX - rect.left) * dpr - box.x, py = (event.clientY - rect.top) * dpr - box.y;
-    return { u: view[0] + (px / box.w) * (view[1] - view[0]), v: view[3] - (py / box.h) * (view[3] - view[2]),
-             box, view, inside: px >= 0 && py >= 0 && px < box.w && py < box.h };
-  }
-
-  function zoomField(event) {   // wheel: zoom about the pointer (out to the whole field)
-    if (!F.shown) return;
-    event.preventDefault();
-    const { u, v, view, inside } = fieldPoint(event);
-    if (!inside) return;
-    const f = Math.exp(Math.max(-1, Math.min(1, event.deltaY * 0.0015))), whole = F.shown.reply.extent;
-    if (f > 1 && (view[1] - view[0]) * f >= whole[1] - whole[0]) { F.viewRange = null; drawField(); return; }
-    F.viewRange = [u + (view[0] - u) * f, u + (view[1] - u) * f, v + (view[2] - v) * f, v + (view[3] - v) * f];
-    drawField();
-  }
-
-  function startPan(event) {   // drag: pan the zoomed view
-    if (!F.shown || event.button !== 0) return;
-    const start = fieldPoint(event);
-    if (!start.inside) return;
-    const dpr = window.devicePixelRatio || 1, x0 = event.clientX, y0 = event.clientY;
-    const { box, view } = start;
-    F.image.setPointerCapture(event.pointerId);
-    F.image.style.cursor = 'grabbing';
-    const move = (e) => {
-      const du = (-(e.clientX - x0) * dpr / box.w) * (view[1] - view[0]);
-      const dv = ((e.clientY - y0) * dpr / box.h) * (view[3] - view[2]);
-      if (!du && !dv) return;
-      F.viewRange = [view[0] + du, view[1] + du, view[2] + dv, view[3] + dv];
-      drawField();
-    };
-    const end = () => {   // up or cancel: all three listeners go (a once-listener of the other kind would stay)
-      F.image.removeEventListener('pointermove', move);
-      F.image.removeEventListener('pointerup', end);
-      F.image.removeEventListener('pointercancel', end);
-      F.image.style.cursor = 'grab';
-    };
-    F.image.addEventListener('pointermove', move);
-    F.image.addEventListener('pointerup', end);
-    F.image.addEventListener('pointercancel', end);
-  }
-
-  // hover readout: the server's line (canvas readout rule) of the shown reply; one request in flight, latest next
-  let readoutBusy = false, readoutNext = null;
-  function hover(event) {
-    const shown = F.shown;
-    if (!shown) return;
-    const point = fieldPoint(event);
-    if (!point.inside) { readoutNext = null; F.readout.textContent = ''; return; }
-    readoutNext = { id: shown.reply.array_id, u: point.u, v: point.v };
-    if (!readoutBusy) nextReadout();
-  }
-  async function nextReadout() {
-    const query = readoutNext;
-    readoutNext = null;
-    if (!query) return;
-    readoutBusy = true;
-    try {
-      const reply = await OS.api(`/api/results/readout?${qs(query)}`);
-      if (!readoutNext && F.shown && F.shown.reply.array_id === query.id) F.readout.textContent = reply.text;
-    } catch (e) { failed('Results: readout', e); }
-    finally { readoutBusy = false; }
-    nextReadout();
-  }
-
-  /* ---- cut line and pinned points (field_tools.js) ----
-     ONE drawn line: the cut line here is the Line profile tab's drawn line (PR.line) and the canvas profile line.
-     A canvas 'profile_line' moves it here; a drag here re-plots live (PlotView: one request in flight, the latest
-     line next) and, on release, moves the canvas line when its profile tool is on (OS.canvasProfileLine() not null:
-     never switches the canvas tool). The cut plot reads the shown field's query, so it follows snapshots, replay and
-     live frames; pins are read again on every shown field and cleared when the field's axes change. */
-  function buildFieldTools(page) {
-    F.tools = OSFieldTools.create({
-      image: F.image,
-      geometry: () => {
-        if (!F.shown) return null;
-        const view = fieldView(F.shown.reply);
-        return { view, box: imageBox(F.image, view), dpr: window.devicePixelRatio || 1 };
-      },
-      reply: () => (F.shown ? F.shown.reply : null),
-      color: () => getComputedStyle(R.root).getPropertyValue('--accent').trim() || '#2f6feb',
-      onLine: (line, final) => cutLineMoved(line, final),
-      onLineHover: (distance) => { const plot = F.cutView.holder.plot; if (plot) plot.setCursor(distance); },
-      onShow: (shown) => { F.cutView.root.hidden = !shown; if (shown) F.cutView.requestRedraw(); },
-      message: (text, bad) => setMessage(text, bad),
-    });
-    page.append(F.tools.controls, F.tools.pins);
-    F.cutView = new PlotView(page, {
-      request: () => (F.tools.shown() && F.tools.line() && F.shown
-        ? { view: 'profile', line: F.tools.line(), field: shownFieldQuery() } : null),
-      onPayload: (reply) => { F.cutInfo.textContent = reply.info; },
-      onPlotCreated: (plot) => plot.on('hover', (point) => F.tools.setMarker(point ? point.x : null)),
-    });
-    F.cutView.root.classList.add('res-cut');
-    F.cutInfo = el('div', { class: 'res-msg' });
-    F.cutView.root.prepend(F.cutInfo);
-    F.cutView.root.hidden = true;
-  }
-
-  function cutLineMoved(line, final) {
-    PR.line = line;
-    if (line) {
-      PR.field = shownFieldQuery();
-      PR.choice.value = '';   // as a canvas line: the drawn line replaces the chosen line curve
-    }
-    F.cutView.requestRedraw();
-    PR.view.requestRedraw();   // hidden: when its tab is shown
-    if (final && line && typeof OS.canvasProfileLine === 'function' && OS.canvasProfileLine()) {
-      OS.emit('profile_line_set', { p0: line.p0, p1: line.p1 });
-    }
-  }
-
-  function fieldToolsShown(shown) {   // a new field / frame: pins read again (cleared on other axes), the cut re-plots
-    const axes = JSON.stringify(shown.reply.axes);
-    if (F.toolAxes !== undefined && F.toolAxes !== axes) F.tools.clearPins();
-    F.toolAxes = axes;
-    F.tools.fieldShown();
-    if (F.tools.shown()) F.cutView.requestRedraw();
-  }
-
-  /* ---- exports / View in browser ---- */
+  /* ---- exports ---- */
   function shownBody(path) {   // the drawn field's own query (a replay frame's names its snapshot, not the slider's)
-    const query = { ...F.shown.query, unfold: F.unfold.checked, path };
-    delete query.mesh;
-    return query;
+    return { ...F.shown.query, unfold: F.unfold.checked, path };
   }
 
   async function exportField() {
@@ -1437,29 +1169,146 @@
     if (!path) return;
     const body = shownBody(path);
     body.cmap = F.cmap.value || F.shown.reply.cmap;
-    body.levels = shownLevels(F.shown.reply).limits;
-    body.view = { width: F.image.clientWidth + F.bar.clientWidth, height: F.image.clientHeight };
-    if (F.viewRange) {   // the zoomed view range (WYSIWYG)
-      const view = fieldView(F.shown.reply);
-      body.view.xrange = [view[0], view[1]];
-      body.view.yrange = [view[2], view[3]];
-    }
+    body.levels = shownLevels(F.shown.reply).limits;   // the whole field at the default figure size (no view)
     postExport('export_figure', body);
   }
 
-  async function viewInBrowser(fields) {
+  /* ================================================================================================ Viewer */
+  /* The Viewer panel (View column, left of the Model tab; the 3D preview's tab before). 'Result page': the chosen
+     field's self-contained page (the Qt GUI's View in browser page: viz field_viewer / mode_player) in an iframe of
+     /page/<id>; '3D model': canvas.js's 3D preview (3D models only: else the page alone, no switch). The Viewer has
+     its own Field list (every physics' fields; a choice there writes that page); Show in viewer (Field tab, canvas)
+     sets it to the Field tab's shown field and writes the page (one write in flight: the latest wins); failures show
+     in red on the Viewer's line. A new run marks the page stale; a finished study writes the Viewer's field and
+     lands on it (VW.land: set by 'study_finished', used by the reload that follows); New / Open clears it.
+     VW.body: the export_html request of the shown page (null: none), VW.version busts the browser cache of a page
+     rewritten under the same id. */
+  const VW = { frame: null, note: null, field: null, write: null, page: null, model: null, switch: null, modes: {},
+               mode: 'model', wanted: 'model', body: null, stale: false, loading: 0, version: 0, land: false };
+
+  function mountViewer(root) {
+    VW.note = el('span', { class: 'res-note' });
+    // the Viewer's own field choice (every physics' fields): choosing one shows its page
+    VW.field = el('select', { title: 'Field whose page the Viewer shows', disabled: true,
+                              onchange: () => showViewerChoice() });
+    VW.write = el('button', { type: 'button', text: 'Show', onclick: () => showViewerChoice() });
+    VW.frame = el('iframe', { class: 'res-viewer', title: 'Field viewer', allowfullscreen: true, hidden: true });
+    VW.frame.addEventListener('load', () => sendViewerTheme());
+    VW.page = el('div', { class: 'res-viewer-page' },
+                 el('div', { class: 'res-row res-viewer-bar' }, el('span', { text: 'Field' }), VW.field, VW.write, VW.note),
+                 VW.frame);
+    // the preview sets its own element's display: it mounts inside a wrapper that the mode switch hides
+    const preview = el('div', { class: 'res-viewer-model' });
+    VW.model = el('div', { class: 'res-viewer-model' }, preview);
+    for (const [mode, text] of [['page', 'Result page'], ['model', '3D model']]) {
+      VW.modes[mode] = el('button', { type: 'button', text, onclick: () => viewerModeChosen(mode) });
+    }
+    VW.switch = el('div', { class: 'res-viewer-modes' },
+                   el('span', { class: 'group', role: 'group', 'aria-label': 'Viewer' }, VW.modes.page, VW.modes.model));
+    root.append(VW.switch, VW.page, VW.model);
+    if (!OS.preview3d) throw new Error('results.js: OS.preview3d is missing (canvas.js must load first)');
+    OS.preview3d.mount(preview);
+    applyViewerTexts();
+    fillViewerFields();
+    setViewerMode(VW.body ? 'page' : 'model');
+  }
+
+  function applyViewerTexts() {   // the server's texts arrive with the first views
+    if (!VW.note || !R.texts.viewer_tip) return;
+    VW.write.title = VW.modes.page.title = R.texts.viewer_tip;
+    VW.modes.model.title = 'Perspective picture of the model (drag to turn it)';
+    if (!VW.note.textContent) VW.note.textContent = R.texts.viewer_empty;
+  }
+
+  const viewerHas3d = () => OS.preview3d && OS.preview3d.dimensions() === 3;
+
+  // VW.wanted: the chosen view; a model that is not 3D has no 3D model view: the result page alone, no switch
+  function setViewerMode(mode) {
+    VW.wanted = mode;
+    const model3d = viewerHas3d();
+    if (!model3d) mode = 'page';
+    VW.mode = mode;
+    if (!VW.page) return;
+    VW.switch.hidden = !model3d;
+    VW.page.hidden = mode !== 'page';
+    VW.model.hidden = mode !== 'model';
+    for (const [name, button] of Object.entries(VW.modes)) button.setAttribute('aria-pressed', String(name === mode));
+  }
+  OS.on('model_dimensions', () => setViewerMode(VW.wanted));
+
+  function viewerModeChosen(mode) {   // the switch: the result page written when there is none, a stale one again
+    setViewerMode(mode);
+    if (mode !== 'page' || !R.views || !R.views.finished || R.views.busy) return;
+    if (!VW.body) { if (viewerChoice()) showViewerChoice(); }
+    else if (VW.stale) writeViewer(VW.body);
+  }
+
+  OS.showViewer = (mode) => {   // the View menu's 3D preview ('model'), any panel: the Viewer to the front in `mode`
+    if (mode) setViewerMode(mode);
+    OS.showPanel('viewer');
+  };
+
+  function viewerNote(text, bad) {   // the Viewer's own line: its state, or why a page was not written (in red)
+    VW.note.textContent = text || '';
+    VW.note.classList.toggle('res-error', !!bad);
+  }
+
+  // every physics' fields of the views, grouped by physics; the choice kept, else the Field tab's shown field
+  function fillViewerFields() {
+    if (!VW.field || !R.views) return;
+    const v = R.views, before = VW.field.value, key = (f) => `${f.physics}.${f.name}`;
+    VW.field.replaceChildren(...v.physics.map((p) => el('optgroup', { label: p.text },
+      ...v.fields.filter((f) => f.physics === p.name).map((f) => el('option', { value: key(f), text: f.text })))));
+    const keys = v.fields.map(key), shown = viewerBody();
+    VW.field.value = keys.includes(before) ? before : shown && keys.includes(shown.field) ? shown.field : keys[0] || '';
+    VW.field.disabled = !keys.length;
+  }
+
+  function viewerChoice() {   // export_html request of the Viewer's field (the Field tab's DFT map when it shows that field)
+    const field = VW.field && VW.field.value;
+    if (!field) return viewerBody();
+    const body = { field };
+    const shown = viewerBody();
+    if (shown && shown.field === field && shown.dft) body.dft = shown.dft;
+    return body;
+  }
+
+  function showViewerChoice() {   // the Viewer's field list and Show button
+    const body = viewerChoice();
+    if (!body) { viewerNote(R.texts.viewer_empty, true); return; }
+    setViewerMode('page');
+    writeViewer(body);
+  }
+
+  function viewerBody() {   // export_html request of the Field tab's shown (else chosen) field
     const s = F.shown ? { physics: F.shown.reply.physics, component: F.shown.reply.component } : selection();
-    if (!s) { setMessage('Nothing to view in the browser: show a field first.', true); return; }
-    const tab = window.open('', '_blank');   // inside the click: browsers block window.open after an await
+    if (!s) return null;
     const body = { field: `${s.physics}.${s.component}` };
     if (F.shown && F.shown.kind === 'dft' && F.dft) body.dft = F.dft;
-    if (fields) body.fields = fields;
+    return body;
+  }
+
+  // Show in viewer (Field tab, canvas): the Field tab's shown field becomes the Viewer's choice, its page written there
+  function showInViewer() {
+    const body = viewerBody();
+    if (!body) { setMessage('Nothing to show in the viewer: show a field first.', true); return; }
+    OS.showViewer('page');
+    if (VW.field && [...VW.field.options].some((o) => o.value === body.field)) VW.field.value = body.field;
+    writeViewer(body);
+  }
+
+  // auto (a finished study): a mode animation past the size cap is not asked about, the note says to press Show
+  async function writeViewer(body, auto = false) {
+    const token = ++VW.loading;
+    viewerNote(R.texts.viewer_writing);
+    const failedNote = (text) => { if (token === VW.loading) viewerNote(text, true); };
     let reply;
     try { reply = await OS.post('/api/results/export_html', body); }
-    catch (e) { if (tab) tab.close(); setMessage(`View in browser failed: ${e.message}`, true); return; }
-    if (!reply.available) { if (tab) tab.close(); setMessage(reply.message, true); return; }
+    catch (e) { failedNote(`Viewer page not written: ${e.message}`); return; }
+    if (token !== VW.loading) return;
+    if (!reply.available) { failedNote(reply.message); return; }
+    if (reply.too_large && auto) { VW.body = body; VW.stale = true; viewerNote(R.texts.viewer_large); return; }
     if (reply.too_large) {   // a mode animation past the size cap: the mode page ask
-      if (tab) tab.close();
       const boxes = reply.groups.map((g) => el('input', { type: 'checkbox', checked: g.checked }));
       const total = el('p');
       const update = () => { total.textContent = reply.totals[reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group).join(',')]; };
@@ -1467,13 +1316,55 @@
       update();
       const ok = await modal(reply.title, [el('p', { text: reply.intro, style: 'white-space: pre-wrap' }),
         ...reply.groups.map((g, i) => el('label', {}, boxes[i], ` ${g.text}`)), total], [['Cancel', false], ['OK', true]]);
-      if (!ok) return;
-      viewInBrowser(reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group));
+      if (token !== VW.loading) return;
+      if (!ok) {   // the page already shown keeps its line
+        viewerNote(VW.body ? (VW.stale ? R.texts.viewer_stale : VW.note.dataset.shown || '') : R.texts.viewer_empty);
+        return;
+      }
+      writeViewer({ ...body, fields: reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group) });
       return;
     }
-    if (tab) tab.location.href = reply.url; else window.open(reply.url, '_blank');
-    setMessage(`Opened ${reply.what} in a new tab (written to ${reply.path})`);
+    VW.body = body;
+    VW.stale = false;
+    VW.frame.src = `${reply.url}?v=${++VW.version}`;
+    VW.frame.hidden = false;
+    VW.note.dataset.shown = `${reply.what} (page written to ${reply.path})`;
+    viewerNote(VW.note.dataset.shown);
+    setViewerMode('page');
   }
+
+  function viewerResultsChanged(v) {   // a run / build event: the page is the earlier run's; a finished study lands
+    const done = v.available && v.finished && !v.busy;
+    if (VW.land && done) {   // the Viewer's field (the Field tab's shown one unless chosen in the Viewer)
+      VW.land = false;
+      const body = viewerChoice() || VW.body;
+      if (body) { OS.showViewer('page'); writeViewer(body, true); return; }
+    }
+    if (!VW.body) return;
+    VW.stale = true;
+    viewerNote(R.texts.viewer_stale);
+    // the result page on screen: the new results' page at once
+    if (done && VW.mode === 'page' && VW.page && VW.page.offsetParent) writeViewer(VW.body);
+  }
+
+  function clearViewer() {   // New / Open: the page was the old model's; the Viewer shows the 3D model
+    ++VW.loading;
+    VW.body = null;
+    VW.stale = false;
+    VW.land = false;
+    setViewerMode('model');
+    if (!VW.frame) return;
+    VW.frame.src = 'about:blank';
+    VW.frame.hidden = true;
+    viewerNote(R.texts.viewer_empty || '');
+  }
+
+  // the app's light / dark theme into the page (its 'message' listener; the page's own Theme button still toggles)
+  function sendViewerTheme() {
+    const page = VW.frame && !VW.frame.hidden && VW.frame.contentWindow;
+    if (page && VW.body && typeof OS.theme === 'function') page.postMessage({ open_sol_theme: OS.theme() }, location.origin);
+  }
+  OS.on('theme', () => sendViewerTheme());
 
   /* ================================================================================== Probes / Spectra / FF */
   const P = {}, S = {}, FF = {}, D = {}, X = {}, W = {}, DV = {}, DC = {};
@@ -1565,12 +1456,13 @@
   }
   async function showDft() {
     if (!D.key.value || D.wavelength.value === '') { setMessage('No DFT result yet: compute first.', true); return; }
+    showCanvas();
     stopReplay();
     pauseFollow();
     const dft = D.key.value;
     const shown = await readField({ dft, frequency: D.wavelength.value, intensity: D.quantity.value,
-                                    unfold: F.unfold.checked, mesh: F.mesh.checked }, 'dft');
-    if (shown) F.dft = dft;   // the canvas shows it (os:field-shown), as does the Field tab's map
+                                    unfold: F.unfold.checked }, 'dft');
+    if (shown) F.dft = dft;   // the canvas shows it (os:field-shown)
   }
 
   /* ================================================================================= Curves & tables (xy) */
@@ -1765,9 +1657,7 @@
 
   function shownFieldQuery() {   // the query of the shown field (the one the canvas draws the profile line on)
     if (!F.shown) return null;
-    const query = { ...F.shown.query, unfold: F.unfold.checked };
-    delete query.mesh;
-    return query;
+    return { ...F.shown.query, unfold: F.unfold.checked };
   }
 
   // the canvas profile line (metres in the shown field's axes): a drawn-line profile of the shown field
@@ -1779,8 +1669,6 @@
     PR.field = field;
     PR.choice.value = '';   // a drawn line replaces the chosen curve's line
     PR.view.requestRedraw();
-    F.tools.setLine(PR.line, false);   // the one drawn line: the Field tab's cut line too (shown when ticked)
-    F.cutView.requestRedraw();
   });
 
   /* lists / choices of the result tabs after a views load (selections kept by key) */
@@ -1847,7 +1735,10 @@
   for (const type of ['built', 'study_finished', 'study_failed', 'build_failed', 'sweep_step', 'sweep_value_done']) {
     OS.on(type, () => scheduleReload(50, true));
   }
+  // a finished study lands on its result page in the Viewer (viewerResultsChanged, in the reload this event starts)
+  OS.on('study_finished', () => { VW.land = true; });
   OS.on('study_started', () => {
+    VW.land = false;
     stopReplay();
     if (F.pausedByView && F.followBox) { F.followBox.checked = true; F.pausedByView = false; }
     setMessage('Study running…');
@@ -1869,6 +1760,12 @@
       R.stateKey = key;
       scheduleReload(300, false);
     },
+  });
+
+  // the Viewer: right of the Model tab (order 0), which is the View column's first tab and the one a page opens on
+  OS.registerPanel('viewer', {
+    title: 'Viewer', area: 'right', order: 5, mount: mountViewer,
+    update(state) { if (OS.preview3d) OS.preview3d.update(state); },   // the 3D model follows edits and the selection
   });
 
   /* ---- shared with other panels (compare.js): the curve view over another route prefix ({api, say} options) ---- */

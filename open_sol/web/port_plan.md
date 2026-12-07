@@ -231,19 +231,11 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
     `model_tree._PATH_SEPARATOR` / `decode_node_path`; `preview_3d._EXPORT_ERRORS`; `solve_flow_view._FONTS`,
     `show_solve_flow`.
 - QSettings data (organisation and application 'open_sol', set in `gui/app.py`; native QSettings store: the registry
-  on Windows, `~/.config/open_sol/open_sol.conf` on Linux, a plist on macOS). The web store is `web.app_settings`:
-  `<config dir>/open_sol/open_sol.json`, `OPEN_SOL_WEB_SETTINGS` overrides the path.
-
-  | QSettings key | written by | web key |
-  |---|---|---|
-  | `recent_files` | main_window | `recent_files` (same rules, 10 entries) |
-  | `last_directory` | helpers | `last_directory`, plus `directories` per kind (model, run, export, import) |
-  | `main_window/geometry`, `main_window/state` | main_window | `layout` (pane sizes; Qt byte blobs: not migrated) |
-  | `curve_plot_style`, `canvas_plot_style` (PlotStyle JSON text) | plot_controls | same keys (an object of PlotStyle fields) |
-  `web.qt_settings.import_qt_settings` (web.app start) imports recent_files, last_directory and the two plot styles
-  once per settings file from the Linux INI (Qt-free reader; checked against QSettings(IniFormat)); keys the JSON
-  holds win; the window layout is not imported. Windows (registry) and macOS (plist) are not imported (INSTALL.md
-  says so).
+  on Windows, `~/.config/open_sol/open_sol.conf` on Linux, a plist on macOS) is only `recent_files` (gui.helpers);
+  everything else starts from its default every start in both GUIs. The web store is `web.app_settings`:
+  `<config dir>/open_sol/open_sol.json` (`recent_files`, same rules, 10 entries; `theme`, web only: the Qt GUI is
+  always light; `web_windows`),
+  `OPEN_SOL_WEB_SETTINGS` overrides the path. Nothing is imported from QSettings.
 - Delete: `open_sol/gui/`, `gui/sub_structure_conventions.md` (move rules still true for the web GUI into
   `web/sub_structure_conventions.md` / the app_state sub file first: thread rule, bridge state, post-processing,
   snapshots, meshes, examples naming, solve flow), `app_state/document`'s gui re-export note.

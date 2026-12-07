@@ -8,7 +8,6 @@ import math
 import numpy as np
 
 from ..model.result_views import count_text
-from .canvas_model import ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, GRID_LINES_MAX   # 'Show mesh' as the mesh view
 from .canvas_field import moment_text, time_text
 from .results_text import evaluation_mesh
 
@@ -393,47 +392,3 @@ def field_color_levels(values, signed, color_range=None):
     return {**levels, 'default_symmetric': bool(signed),
             'ticks': {kind: [[float(value), text] for value, text in colorbar_ticks(*limits)]
                       for kind, limits in levels.items()}}
-
-
-
-
-def field_element_edges(field_data, spec, built_drawing, tetrahedron_cut):
-    """'Show mesh' of a field on built elements (gui canvas _draw_field_mesh): [(segment end points float64 (2k, 2)
-    [m], alpha)] of the worker session's elements (built_drawing(mesh name) -> mesh_store.MeshDrawing | None),
-    absorbing-ring / PML-shell edges first: a 2D field's triangles, a 3D cut's tetrahedron cross-sections
-    (tetrahedron_cut = a canvas_model.TetrahedronCutCache's `cut`, cut by the field's plane in its axes). None when the
-    field has no built elements (its cell lines: field_cell_edges)."""
-    from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-    from .mesh_texts import field_mesh_name
-    name = field_mesh_name(field_data, spec)
-    drawing = built_drawing(name) if name else None
-    if drawing is None:
-        return None
-    if drawing.kind == TETRAHEDRON_MESH and field_data.plane is not None:
-        axis, position = field_data.plane
-        segments, shell = tetrahedron_cut(drawing.lines, axis, float(position), tuple(field_data.axes))
-        ring = shell
-    elif drawing.kind == TRIANGLE_MESH and field_data.plane is None:
-        segments, ring = drawing.lines.segments, drawing.lines.ring_segments
-    else:
-        return None
-    return [(np.asarray(ring, dtype=np.float64).reshape(-1, 2), ELEMENT_RING_ALPHA),
-            (np.asarray(segments, dtype=np.float64).reshape(-1, 2), ELEMENT_EDGE_ALPHA)]
-
-
-def field_cell_edges(field_data, extent, shape):
-    """(u edges, v edges) [m] of the cells a shown field lives on ('Show mesh'): its own centres' cell edges (the
-    native cells of a non-uniform field), else the uniform cells of its extent and shape; at most GRID_LINES_MAX per
-    axis (thinned, last edge kept)."""
-    from ..viz.common import edges_from_centers
-    x0, x1, y0, y1 = (float(value) for value in field_data.extent)
-    if field_data.x_centers is not None and field_data.y_centers is not None:
-        edges = (edges_from_centers(np.asarray(field_data.x_centers, dtype=np.float64), x0, x1),
-                 edges_from_centers(np.asarray(field_data.y_centers, dtype=np.float64), y0, y1))
-    else:
-        edges = (np.linspace(extent[0], extent[1], shape[0] + 1), np.linspace(extent[2], extent[3], shape[1] + 1))
-    thinned = []
-    for axis_edges in edges:
-        step = max(1, math.ceil(axis_edges.size / GRID_LINES_MAX))
-        thinned.append(np.unique(np.append(axis_edges[::step], axis_edges[-1])))
-    return tuple(thinned)

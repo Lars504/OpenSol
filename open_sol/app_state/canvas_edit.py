@@ -14,7 +14,7 @@ import numpy as np
 from ..model.expressions import ExpressionError, error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS
 from .canvas_scene import hit_entity, hit_object, node_feature_type
-from .canvas_texts import SIDE_VIEW_EDIT_HINT
+from .canvas_texts import DRAW_NEEDS_GEOMETRY_TEXT, PROFILE_NEEDS_FIELD_VIEW_TEXT, SIDE_VIEW_EDIT_HINT
 from .document import ESTIMATION_NODE
 from .tree import set_estimation
 
@@ -27,6 +27,22 @@ TOOLS = tuple(tool for tool, _label in CANVAS_TOOLS)
 TOOLBAR_TOOLS = ('select', 'rectangle', 'circle', 'polygon', 'line', 'point')
 DRAG_TOOLS = frozenset({'rectangle', 'circle', 'ellipse', 'line'})     # rubber-band tools
 DRAW_TOOLS = DRAG_TOOLS | {'polygon', 'point'}                           # tools that add objects (geometry view only)
+
+
+def tool_view(tool):
+    """The only canvas view `tool` works in and is offered in (toolbar, menus): 'geometry' for the draw tools, 'field'
+    for the line profile, None for Select (every view)."""
+    if tool not in TOOLS:
+        raise ValueError(f'unknown canvas tool {tool!r}; valid: {", ".join(TOOLS)}')
+    return 'geometry' if tool in DRAW_TOOLS else 'field' if tool == 'profile' else None
+
+
+def tool_refusal(tool, mode):
+    """Hint of a tool asked for outside its view (shown in the canvas banner), '' when `mode` allows it."""
+    wanted = tool_view(tool)
+    if wanted is None or wanted == mode:
+        return ''
+    return DRAW_NEEDS_GEOMETRY_TEXT if wanted == 'geometry' else PROFILE_NEEDS_FIELD_VIEW_TEXT
 
 # Params that place an editable object; an expression in any of them locks the ROI
 POSITION_PARAMS = {'rectangle': ('x0', 'y0', 'x1', 'y1'), 'circle': ('cx', 'cy', 'r'),
@@ -353,10 +369,10 @@ def select_at(document, model, x, y, pixel, control=False, shift=False):
     name = hit_object(model, x, y, pixel)
     if name is None:
         return None
-    if shift and wanted_kind is None:
-        document.toggle_geometry_group(name)
+    if shift and wanted_kind is None:   # on_canvas: the canvas keeps its view (canvas_model.selection_view)
+        document.toggle_geometry_group(name, on_canvas=True)
     else:
-        document.select(('geometry', name))
+        document.select(('geometry', name), on_canvas=True)
     return ''   # drop a stale miss hint
 
 

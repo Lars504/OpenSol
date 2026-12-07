@@ -1,8 +1,9 @@
 /* Compare runs panel: saved runs (and 'This run', the worker's last finished run) side by side, the first run the
    reference. Every rule and text is the server's (open_sol/web/compare_api.py over app_state.run_compare): this file
    keeps the run set, lays out the sections and draws.
-   Run set: [{kind: 'folder', path} | {kind: 'session'}] in the browser's localStorage (STORE_KEY; not in the model,
-   shared by this window and an own tab of it), sent with every request. 'Add run folder…' (OS.fileDialog, kind 'run')
+   Run set: [{kind: 'folder', path} | {kind: 'session'}] in the browser's localStorage (STORE_KEY {instance, runs}; not
+   in the model, shared by this window and an own tab of it; a set of another server instance reads as empty, so every
+   start begins with none), sent with every request. 'Add run folder…' (OS.fileDialog, kind 'run')
    adds the folder, or every run folder in it (POST /api/compare/runs); 'Add this run' while GET /api/compare says a
    finished run is held. Runs are moved up / down (the first is the reference) and removed; colours follow the order
    (overview runs[].color: results_plots.SERIES_COLORS, the curve colours).
@@ -27,6 +28,7 @@
   const BAR_PX = 70;          // colour bar canvas width (CSS px)
 
   const C = {
+    instance: null,   // /api/state instance of this server process (the run set is kept per instance)
     host: null, root: null, list: null, body: null, msg: null, empty: null, sessionButton: null, focusButton: null,
     runs: [], texts: null, session: { available: false, message: '' }, overview: null, token: 0, dirty: true,
     timer: 0, focus: false, overlay: null, sections: {}, plot: null, curveSel: null, fieldSel: null, symBox: null,
@@ -103,25 +105,28 @@
 .cmp-fields .rowlabel { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink-2); font-weight: 600; margin-top: 4px; }
 .cmp-fieldnote { font-size: 12px; color: var(--ink-2); margin-top: 4px; }`;
 
-  // ---- the run set (localStorage) ----
+  // ---- the run set (localStorage, per server instance) ----
   function loadRuns() {
-    const text = localStorage.getItem(STORE_KEY);
+    const text = C.instance ? localStorage.getItem(STORE_KEY) : null;
     if (!text) return [];
-    let runs;
-    try { runs = JSON.parse(text); } catch (e) { runs = null; }
+    let stored;
+    try { stored = JSON.parse(text); } catch (e) { stored = null; }
+    if (stored && stored.instance !== undefined && stored.instance !== C.instance) return [];   // an earlier start's
+    const runs = stored ? stored.runs : null;
     const good = Array.isArray(runs) && runs.every((r) => r && (r.kind === 'session' ||
                                                              (r.kind === 'folder' && typeof r.path === 'string')));
     if (!good) {
       localStorage.removeItem(STORE_KEY);
-      OS.notice('Compare runs: the remembered run list was not readable and is cleared.', true);
+      if (!Array.isArray(stored)) OS.notice('Compare runs: the stored run list was not readable and is cleared.', true);
       return [];
     }
     return runs;
   }
 
   function setRuns(runs) {
+    if (!C.instance) throw new Error('compare.js: the run set changed before the server instance was known');
     C.runs = runs;
-    localStorage.setItem(STORE_KEY, JSON.stringify(runs));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ instance: C.instance, runs }));
     schedule(0);
   }
 
@@ -157,7 +162,14 @@
     if (!OS.ResultsPlotView) throw new Error('compare.js: OS.ResultsPlotView is missing (results.js must load first)');
     C.host = host;
     if (!document.getElementById('compare-css')) document.head.append(h('style', { id: 'compare-css' }, STYLE));
+    C.instance = OS.state ? OS.state.instance : null;
     C.runs = loadRuns();
+    OS.on('state', (state) => {   // the first state names the instance (another instance reloads the page)
+      if (C.instance || !state.instance) return;
+      C.instance = state.instance;
+      C.runs = loadRuns();
+      schedule(0);
+    });
     C.sessionButton = h('button', { text: 'Add this run', onclick: addSession });
     C.focusButton = h('button', { text: 'Focus', title: 'Give the whole window to Compare runs (Esc returns).',
                                   onclick: () => setFocus(!C.focus) });

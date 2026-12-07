@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
 from ..app_state import canvas_texts
-from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS
+from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS, tool_refusal, tool_view
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.canvas_field import (VIEW_DELAY_MS, dark_field, field_readout,
@@ -21,9 +21,9 @@ from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, IN
                                       cut_position, cut_tolerance,
                                       element_mesh_lines, element_window_extent, evaluate, evaluation_inputs,
                                       fit_box, fit_state, highlighted_interface, interface_highlight, layer_choices,
-                                      mapped_mesh_polylines, mesh_view, node_view, picked_layer, section_glyph,
+                                      mapped_mesh_polylines, mesh_view, picked_layer, section_glyph, selection_view,
                                       shows_interface, spin_axis, split_markers as _split_markers, tensor_mesh_lines,
-                                      tetrahedron_cut_plane, view_is_stale)
+                                      tetrahedron_cut_plane, view_is_stale, view_node)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
 from ..app_state.canvas_scene import field_cells as _field_cells
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
@@ -109,13 +109,13 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
     # Results panel's cut plane follows and the field it fetches sets the view
     field_cut_requested = QtCore.Signal(str, object)
     view_in_browser_requested = QtCore.Signal()   # field view button: MainWindow writes and opens the web page
+    mode_changed = QtCore.Signal(str)   # the shown view changed: MainWindow offers that view's tools only
 
     def __init__(self, document, registry, parent=None):
         super().__init__(parent)
         self._document = document
         self._registry = registry
-        self.mode = 'geometry'                 # 'geometry' | 'mesh' | 'field'
-        self._node_view = None                 # view chosen by the selected Mesh / Results node (leaving it: geometry)
+        self.mode = 'geometry'                 # 'geometry' | 'mesh' | 'field': follows the tree (selection_view)
         self._tool = 'select'
         self._current_field = None
         self._cells = None                     # canvas_scene.field_cells of the field (view image, hover, profile)
@@ -346,15 +346,18 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return self._current_field
 
     def set_tool(self, tool):
-        """Activate a tool (TOOLS); 'profile' needs a field and switches to the field view, a draw tool to the geometry
-        view. tool_changed fires when
-        the tool changes or a request is refused (so tool actions resync)."""
+        """Activate a tool (TOOLS) in its own view only (canvas_edit.tool_view; elsewhere refused with a banner hint,
+        the view never switches); 'profile' needs a field. tool_changed fires on a change or a refusal (actions resync)."""
         if tool not in TOOLS:
             raise ValueError(f'unknown canvas tool {tool!r}; valid: {", ".join(TOOLS)}')
         requested = tool
         self._cancel_drawing()
+        refusal = tool_refusal(tool, self.mode)
         if tool == 'profile' and self._current_field is None:
             self._set_edit_message(canvas_texts.PROFILE_NEEDS_FIELD_TEXT)
+            tool = 'select'
+        elif refusal:
+            self._set_edit_message(refusal)
             tool = 'select'
         if tool != 'profile':
             self._remove_profile_roi()
@@ -364,23 +367,39 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             else QtCore.Qt.CursorShape.ArrowCursor
         self._graphics.viewport().setCursor(cursor)
         if tool == 'profile':
-            if self.mode != 'field':
-                self.show_field()
             self._ensure_profile_roi()
-        elif tool != 'select' and self.mode != 'geometry':   # drawing happens in the geometry view
-            self._set_mode('geometry')
         if changed:
             self.tool_changed.emit(tool)
 
+    def show_view(self, mode):
+        """Select the tree node of view `mode` (canvas_model.view_node), which switches the view (Show geometry / mesh /
+        results, Build mesh, the Results panel's Show); already shown: nothing changes (a canvas pick stays selected)."""
+        if mode == self.mode:
+            return
+        node = view_node(mode, self._model.mesh_name)
+        if tuple(self._document.current_node) == node:   # already selected: no node_selected follows
+            if mode != 'field' or self._current_field is not None:
+                self._set_mode(mode)
+        else:
+            self._document.select(node)
+        if mode == 'field' and self._current_field is None:
+            self._set_edit_message(canvas_texts.NO_FIELD_TEXT)   # the view switches when a field arrives (show_field)
+
     def show_geometry(self):
-        self._set_mode('geometry')
+        self.show_view('geometry')
 
     def show_mesh(self):
-        self._set_mode('mesh')
+        self.show_view('mesh')
+
+    def draw_profile(self):
+        """Results panel 'Draw line': the field view (Results node selected), then the line profile tool."""
+        if self._current_field is not None:
+            self.show_view('field')
+        self.set_tool('profile')
 
     def show_field(self, field_data=None, color_range=None):
-        """Show field_data (a CPU FieldData) in the field view; None re-shows the current field. color_range (e.g.
-        [min, max] over every replay frame) fixes the colour limits for this field_data."""
+        """Keep field_data (a CPU FieldData) and draw it when the field view is shown or the tree's Results node asks
+        for it (selection_view); None re-shows the current field. color_range fixes its colour limits (a replay)."""
         if field_data is not None:
             self._cells = _field_cells(field_data)
             self._current_field = field_data
@@ -388,6 +407,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         if self._current_field is None:
             self._set_edit_message(canvas_texts.NO_FIELD_TEXT)
             return
+        if self.mode != 'field' and selection_view(self._document) != 'field':
+            return   # the view follows the tree only: kept for when Results is selected
         if (self.mode != 'field' or not self._field_bounds.isVisible() or self._outlines_dark != self._dark_field()
                 or self._view_is_stale()):
             self._set_mode('field')      # full redraw: image visibility, colour bar, outline colour, cut view
@@ -470,9 +491,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         if self._tool == 'profile':
             self.set_tool('select')
         self._remove_profile_roi()
-        self._node_view = None               # the document selects ('model',) without node_selected
-        if self.mode == 'field':
+        if self.mode == 'field':               # the document selects ('model',) without node_selected
             self.mode = 'geometry'
+            self.mode_changed.emit(self.mode)
         self._update_browser_button()
         self._view, self._last_side_view, self._cuts = 'xy', None, {}
 
@@ -489,18 +510,11 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._schedule_refresh()
 
     def _on_node_selected(self, node_path):
-        """The Mesh / Results node switches to the mesh / field view (Results without a field: the field shown later);
-        another node then shows the geometry view unless the view was changed in between."""
-        view = node_view(node_path)
-        if view is not None:
-            switch = self.mode != view and (view != 'field' or self._current_field is not None)
-            if switch:
-                self._set_mode(view, deferred=True)
-            self._node_view = view
-            if switch:
-                return
-        elif self._node_view is not None:
-            self._set_mode('geometry', deferred=True)
+        """Only a Geometry / Mesh / Results node selected in the tree switches the view (canvas_model.selection_view;
+        Results without a field: show_field switches when one arrives); other nodes and canvas picks keep it."""
+        view = selection_view(self._document)
+        if view is not None and view != self.mode and (view != 'field' or self._current_field is not None):
+            self._set_mode(view, deferred=True)
             return
         self._schedule_refresh(selection_only=True)
 
@@ -543,17 +557,16 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return shown_axes(model, self.mode, self._current_field)
 
     def _set_mode(self, mode, deferred=False):
-        """Switch view; a switch to another view than the Mesh / Results node chose ends that node's auto switch.
+        """Switch view (callers: the tree selection, show_view, show_field); a tool of another view ends (tool_view).
         deferred: redraw via the timer."""
-        if mode != self._node_view:
-            self._node_view = None
         if mode != 'field':
             self._remove_profile_roi()
-            if self._tool == 'profile':
-                self.set_tool('select')
-        if mode != 'geometry' and self._tool not in ('select', 'profile'):   # draw tools belong to the geometry view
+        if self._tool != 'select' and tool_view(self._tool) != mode:
             self.set_tool('select')
+        changed = mode != self.mode
         self.mode = mode
+        if changed:
+            self.mode_changed.emit(mode)
         self._update_browser_button()
         if deferred:
             self._schedule_refresh()

@@ -103,7 +103,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..app_state.defaults import DEFAULT_TEMPLATE, USER_ERRORS as EDIT_ERRORS
+from ..app_state.canvas_model import NODE_VIEWS
 from ..app_state.document import ModelDocument
+from ..app_state.examples import is_example_file
 from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
@@ -456,6 +458,8 @@ class WebApp:
                 'spec': document.spec_dict(),
                 'tree': tree,
                 'selected': list(document.current_node),
+                # canvas_model.NODE_VIEWS by a node path's first element: a tree click on one raises the Model panel
+                'node_views': {node[0]: view for node, view in NODE_VIEWS.items()},
                 'geometry_group': list(document.geometry_group),
                 'issues': model_view.issues_json(self._issues(), node_paths),
                 'can_undo': document.can_undo(), 'can_redo': document.can_redo(),
@@ -628,14 +632,25 @@ class WebApp:
 
     def _cmd_open_example(self, file):
         """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
-        overwrites the example; as gui.main_window._open_example it is not a recent file (a recent entry opens it
-        titled, so Save would overwrite the example)."""
-        path = model_view.example_path(_text(file, 'file'))
+        overwrites the example; recorded as a recent file, which Open recent reopens the same way (_cmd_open_recent,
+        gui.main_window._open_example_copy)."""
+        return self._open_example_copy(model_view.example_path(_text(file, 'file')))
+
+    def _cmd_open_recent(self, file):
+        """File > Open recent: an examples/ file (`app_state.examples.is_example_file`) as an untitled copy, any other
+        model file as Open."""
+        file = os.path.abspath(os.path.expanduser(_text(file, 'file')))
+        return self._open_example_copy(Path(file)) if is_example_file(file) else self._cmd_open(file)
+
+    def _open_example_copy(self, path):
         try:
             with self.doc_lock:
                 self.document.new_from_file(path)
         except (OSError, ValueError, KeyError) as exc:
+            if not os.path.exists(path):
+                self.app_settings.remove_recent_file(path)
             raise ValueError(f'Could not open {path}:\n{error_message(exc)}') from None
+        self.app_settings.add_recent_file(path)     # outside doc_lock (file lock); not the model folder
         return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
@@ -709,7 +724,8 @@ COMMANDS = {
     'select': WebApp._cmd_select, 'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
     'select_geometry_range': WebApp._cmd_select_geometry_range, 'add': WebApp._cmd_add, 'undo': WebApp._cmd_undo,
     'redo': WebApp._cmd_redo, 'new': WebApp._cmd_new, 'open': WebApp._cmd_open,
-    'open_example': WebApp._cmd_open_example, 'save': WebApp._cmd_save, 'build': WebApp._cmd_build,
+    'open_example': WebApp._cmd_open_example, 'open_recent': WebApp._cmd_open_recent, 'save': WebApp._cmd_save,
+    'build': WebApp._cmd_build,
     'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop, 'pause': WebApp._cmd_pause,
     'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
     'list_templates': WebApp._cmd_list_templates, 'list_examples': WebApp._cmd_list_examples,

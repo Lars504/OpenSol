@@ -328,6 +328,7 @@ class ModelDocument(SpecEstimates):
         self.dirty = False
         self.current_node = ('model',)
         self.geometry_group = ()             # >= 2 object names selected together, current_node's among them; else ()
+        self.selected_on_canvas = False      # current_node came from a canvas click: the canvas keeps its view
         self.revision = 0
         self._undo_stack = []                # [(label, spec dict before the edit)]
         self._redo_stack = []
@@ -346,7 +347,7 @@ class ModelDocument(SpecEstimates):
     # ---- whole-model state ----
     def set_spec(self, spec, path=None):
         """Replace the model (new/open): clears undo/redo, marks it clean, emits replaced then changed('all') and
-        selects the root."""
+        selects Geometry (an opened model starts in the geometry view)."""
         self._check_not_reentrant()
         if not isinstance(spec, ModelSpec):
             raise TypeError(f'expected a ModelSpec, got {type(spec).__name__}')
@@ -359,8 +360,9 @@ class ModelDocument(SpecEstimates):
             self._undo_stack.clear()
             self._redo_stack.clear()
             self.revision += 1
-            self.current_node = ('model',)   # already valid when changed fires, as after every edit
+            self.current_node = ('geometry',)   # already valid when changed fires, as after every edit
             self.geometry_group = ()
+            self.selected_on_canvas = False
             self._element_counts = {}
             self._set_path(path)
             self._set_dirty(False)
@@ -448,16 +450,18 @@ class ModelDocument(SpecEstimates):
         self._set_dirty(False)
 
     # ---- current node ----
-    def select(self, node_path):
-        """Make node_path (or its nearest existing ancestor) the current node, alone; node_selected only on a change."""
-        self._set_selection(tuple(node_path), ())
+    def select(self, node_path, on_canvas=False):
+        """Make node_path (or its nearest existing ancestor) the current node, alone; node_selected only on a change.
+        on_canvas: a canvas click selected it (selected_on_canvas: the canvas keeps its view)."""
+        self._set_selection(tuple(node_path), (), on_canvas)
 
-    def toggle_geometry_group(self, name):
+    def toggle_geometry_group(self, name, on_canvas=False):
         """Shift-click: add geometry object `name` to the selected objects (it becomes current) or remove it (the last
-        one added of the rest becomes current); a plain select when no geometry object is current."""
+        one added of the rest becomes current); a plain select when no geometry object is current. on_canvas: as
+        select's."""
         current = tuple(self.current_node or ())
         if len(current) != 2 or current[0] != 'geometry':
-            self.select(('geometry', name))
+            self.select(('geometry', name), on_canvas)
             return
         names = list(self.selected_geometry())
         if name in names:
@@ -468,14 +472,15 @@ class ModelDocument(SpecEstimates):
         else:
             names.append(name)
             current = ('geometry', name)
-        self._set_selection(current, tuple(names) if len(names) > 1 else ())
+        self._set_selection(current, tuple(names) if len(names) > 1 else (), on_canvas)
 
-    def select_geometry(self, names, current):
-        """Select the geometry objects `names` together (tree Shift+click range), `current` (one of them) current."""
+    def select_geometry(self, names, current, on_canvas=False):
+        """Select the geometry objects `names` together (tree Shift+click range), `current` (one of them) current;
+        on_canvas: as select's."""
         names = tuple(dict.fromkeys(names))
         if current not in names:
             raise ValueError(f'{current!r} is not among the selected objects')
-        self._set_selection(('geometry', current), names if len(names) > 1 else ())
+        self._set_selection(('geometry', current), names if len(names) > 1 else (), on_canvas)
 
     def selected_geometry(self) -> tuple:
         """Names of the selected geometry objects: the shift-click group, else the current object alone, else ()."""
@@ -638,6 +643,36 @@ class ModelDocument(SpecEstimates):
         self._apply('geometry', lambda spec: spec.geometry.append(GeometrySpec(name, kind, values)),
                     f'{GEOMETRY_KINDS[kind].label} of {", ".join(names)}', None, select=('geometry', name))
         return name
+
+    def add_geometry_objects(self, objects, label) -> list:
+        """Add [(kind, params)] as one edit and select the last (canvas shape tools: a ring is two circles and their
+        difference); a composite names an earlier entry '#<index>'. Returns the names."""
+        names, entries = [], []
+        for kind, params in objects:
+            geometry_kind = GEOMETRY_KINDS.get(kind)
+            if geometry_kind is None:
+                raise ValueError(f'unknown geometry kind {kind!r}; valid: {", ".join(GEOMETRY_KINDS)}')
+            unknown = sorted(set(params) - {param.name for param in geometry_kind.params})
+            if unknown:
+                raise ValueError(f'{kind}: unknown parameters {unknown}')
+
+            def named(value):
+                if isinstance(value, str) and value.startswith('#'):
+                    index = int(value[1:])
+                    if not 0 <= index < len(names):
+                        raise ValueError(f'{kind}: {value!r} names no earlier object')
+                    return names[index]
+                return [named(item) for item in value] if isinstance(value, list) else value
+            values = fill_defaults(geometry_kind.params, {key: named(value) for key, value in params.items()})
+            values = {key: value for key, value in values.items()
+                      if not (key in Z_PARAM_NAMES and not z_param_set(key, value))}
+            names.append(self._new_name(kind, also_taken=names))
+            entries.append(GeometrySpec(names[-1], kind, values))
+        if not entries:
+            raise ValueError('nothing to add')
+        self._apply('geometry', lambda spec: spec.geometry.extend(entries), label, None,
+                    select=('geometry', names[-1]))
+        return names
 
     def delete_geometry(self, names):
         """Delete several geometry objects and the references that would dangle; one edit."""
@@ -1118,6 +1153,7 @@ class ModelDocument(SpecEstimates):
         self.geometry_group = group if keep_group else ()
         self.changed.emit(section, origin)
         if self.current_node != previous_node:
+            self.selected_on_canvas = False
             self.node_selected.emit(self.current_node)
         if self.geometry_group != previous_group:
             self.geometry_group_changed.emit(self.geometry_group)
@@ -1128,17 +1164,18 @@ class ModelDocument(SpecEstimates):
             raise RuntimeError('ModelDocument edits are not re-entrant: defer edits made from a changed / '
                                'node_selected handler (Qt GUI: QTimer.singleShot(0, ...))')
 
-    def _set_current(self, path):
+    def _set_current(self, path, on_canvas=False):
         node = self._existing_node(path)
         if node != self.current_node:
             self.current_node = node
+            self.selected_on_canvas = bool(on_canvas)
             self.node_selected.emit(node)
 
-    def _set_selection(self, path, group):
+    def _set_selection(self, path, group, on_canvas=False):
         """Current node + geometry group; the group is set first, so node_selected handlers already see it."""
         previous_group = self.geometry_group
         self.geometry_group = group
-        self._set_current(path)
+        self._set_current(path, on_canvas)
         if group != previous_group:
             self.geometry_group_changed.emit(group)
 
@@ -1185,6 +1222,11 @@ class ModelDocument(SpecEstimates):
             raise KeyError(f'{path!r} is not a feature node')
         physics = self.spec.physics_by_name(path[1])
         return self.registry.physics_type(physics.type).feature_type(physics.feature(path[2]).type)
+
+    def free_name(self, prefix, also_taken=()) -> str:
+        """prefix + the smallest free integer suffix among node / reserved names and `also_taken` (canvas_transform's
+        copies, named before the edit that adds them)."""
+        return self._new_name(prefix, also_taken=also_taken)
 
     def _new_name(self, prefix, preferred=None, also_taken=()):
         """`preferred` when free, else prefix + the smallest free integer suffix; avoids every node name, reserved

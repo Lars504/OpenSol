@@ -3,7 +3,7 @@ Duplicate in new window, closeEvent). One browser window = one server process, a
 document, worker, GPU session and graphics card memory budget (gpu_memory.set_budget is per process), so computing in
 two windows at once shares the card (file_rules.WINDOW_TIP).
 
-A new window is `python -m open_sol.web [model | --copy ...] --no-browser --host <this host> --port 0 [--window-log
+A new window is `python -m open_sol.web [model | --copy ... | --template] --no-browser --host <this host> --port 0 [--window-log
 <its output file>]` (the package root first on its PYTHONPATH, as launch_window): it registers itself in the settings
 file's `web_windows` key ({pid: {url, port, model, started}}, app_settings.WINDOWS; announce / withdraw below, called by web.app) and this
 server answers with its URL once it is there, so the page sends its pre-opened tab to it (a tab opened after an await
@@ -199,7 +199,7 @@ def register(app):
         body = req.json if isinstance(req.json, dict) else {}
         mode = body.get('mode')
         if mode == 'new':
-            return _launch(app, [])
+            return _launch(app, ['--template'])   # a template, not the last opened model (web.app)
         if mode == 'open':
             path = os.path.abspath(os.path.expanduser(str(body.get('path') or '')))
             if not os.path.isfile(path):

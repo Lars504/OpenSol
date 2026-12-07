@@ -1,31 +1,29 @@
-"""Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views
-of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour
-limits and cell lines, replay frames, colormap tables, the curve views (results_views), derived values, every export
-(field, volume, figure, curve data, raw result, derived table) and the View in browser page. Session reads go to the
+"""Results routes of the web server (the data side of gui.results* and of MainWindow's View in browser): the result
+views of the current run, session / snapshot / kept sweep value / live / DFT field replies with their colour limits,
+replay frames, colormap tables, the curve views (results_views), derived values, every export (field, volume, figure,
+curve data, raw result, derived table) and the Viewer tab's field page. Session reads go to the
 worker through app.worker_call; every rule is app_state's (results_field / results_tabs / results_text / result_pages).
 
   GET  /api/results                         views of the current run (choices, tabs, banners, snapshots)
-  GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&mesh&live&dft...   one field image
+  GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&live&dft...   one field's reply (title,
+                                            colour levels, note; no arrays: the model canvas draws the field)
   GET  /api/results/frames?physics&component&plane&kept   prepare a replay (held): {count, frame_bytes, message}
-  GET  /api/results/frame?physics&component&plane&kept&unfold&mesh&index   one frame of it (fixed colour limits)
+  GET  /api/results/frame?physics&component&plane&kept&unfold&index   one frame's reply (fixed colour limits)
   GET  /api/results/snapshot_label?physics&component&plane&index&kept&fps   slider label + replay rate text
   GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
   GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
-  GET  /api/results/readout?id&u&v          hover line of a field image reply (id = its array_id) at (u, v) [m]
-  POST /api/results/pins {id, points: [[u, v], ...]}   pinned probes of the Field tab: {rows: [{position, value}]}
   GET  /api/results/derived                 Derived values rows of the stored values
   POST /api/results/evaluate                evaluate the derived values (current definitions) -> rows
   POST /api/results/view {view, ...}        a curve view (results_views.VIEWS)
   POST /api/results/compare_file {path, tags}
   POST /api/results/export_{field,volume,figure,curves,result,derived} {..., path}
-  POST /api/results/export_html {field | what, dft?, fields?}; GET /page/<id>
+  POST /api/results/export_html {field | what, dft?, fields?}; GET /page/<id>   the Viewer tab's page (its iframe)
   POST /api/results/export_profile {request, path}   Raw profile of a Line profile view request
   POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
   POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
 For the other modules (register): app.read_results_field (scene_api's canvas field), app.read_results_frames /
 results_replay_count / results_session_refusal (animation_api's canvas animation), app.results_bridge (every view).
 """
-import collections
 import copy
 import dataclasses
 import os
@@ -34,17 +32,15 @@ import types
 
 import numpy as np
 
-from ..app_state.canvas_model import TetrahedronCutCache
-from ..app_state.canvas_field import field_readout
 from ..app_state.canvas_scene import display_grid
-from ..app_state.canvas_texts import position_text
 from ..app_state.mesh_texts import field_mesh_name
 from ..app_state import results_field, results_plots, results_tabs
-from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, VIEW_IN_BROWSER_TIP,
-                                      file_stem, mode_page_groups, mode_shape_keys, page_path, page_target)
+from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, RESULTS_VIEWER_EMPTY,
+                                      RESULTS_VIEWER_LARGE, RESULTS_VIEWER_STALE, RESULTS_VIEWER_TIP,
+                                      RESULTS_VIEWER_WRITING, file_stem, mode_page_groups, mode_shape_keys, page_path, page_target)
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
-                                       field_cell_edges, field_color_levels, field_element_edges, field_export_text,
+                                       field_color_levels, field_export_text,
                                        frames_range, kept_snapshot_list, kept_snapshots, kept_sweep_values,
                                        labelled_field,
                                        plane_centres,
@@ -80,9 +76,6 @@ FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
 _NO_BUILD = 'No results yet: build or compute the model first.'
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
-_PINS_MAX = 64        # pinned probes of one POST /api/results/pins
-_DISPLAYS_KEPT = 64   # field replies whose hover readout is served (a replay holds one per frame)
-_DISPLAYS_BYTES = 256 * 1024 ** 2   # and the host bytes they may pin (the newest reply always stays)
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
 # tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
 _TEXTS = {name.lower(): getattr(module, name) for module, names in (
@@ -94,15 +87,15 @@ _TEXTS = {name.lower(): getattr(module, name) for module, names in (
     (results_study, ('CONVERGENCE_TABLE_TIP', 'CONVERGENCE_PLOT_TIP', 'KEEP_MESH_TIP', 'PARAMETERS_TABLE_TIP',
                      'DATA_TABLE_TIP', 'USE_FITTED_TIP'))) for name in names}
 _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=SECTORS_TIP,
-              profile_choice_tip=PROFILE_CHOICE_TIP, view_in_browser_tip=VIEW_IN_BROWSER_TIP,
+              profile_choice_tip=PROFILE_CHOICE_TIP, viewer_tip=RESULTS_VIEWER_TIP, viewer_empty=RESULTS_VIEWER_EMPTY,
+              viewer_stale=RESULTS_VIEWER_STALE, viewer_writing=RESULTS_VIEWER_WRITING,
+              viewer_large=RESULTS_VIEWER_LARGE,
               parameter_columns=list(results_study.PARAMETER_COLUMNS),
               data_columns=list(results_study.DATA_COLUMNS))
 
 
 def register(app):
     routes = _ResultsRoutes(app)
-    with app.doc_lock:   # the old model's field replies go with it (their arrays are host memory)
-        app.document.replaced.connect(lambda *args: routes.forget_displays())
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
     app.read_results_frames = routes.read_shown_frames  # animation_api's replay: the Field tab's Play frames
     app.results_replay_count = routes.replay_count      # animation_api's choices: (count, timed) without a read
@@ -157,7 +150,7 @@ class ReplayFrames:
 
 def field_query(body):
     """The parsed Field tab query (namespace physics, component, plane (axis, position) | None, snapshot, kept,
-    unfold, mesh, live, dft, frequency, intensity) of a body as POST /api/scene/field keeps it; ValueError for a bad
+    unfold, live, dft, frequency, intensity) of a body as POST /api/scene/field keeps it; ValueError for a bad
     one."""
     return _field_body(body)
 
@@ -169,10 +162,6 @@ class _ResultsRoutes:
         self._pages = {}                      # page id -> written html path (served at /page/<id>)
         self._page_ids = {}                   # path -> page id (a rewritten page keeps its id)
         self._pages_lock = threading.Lock()
-        self._tetrahedron_cuts = TetrahedronCutCache()   # Show mesh of tetrahedra: used under app.doc_lock only
-        self._displays = collections.OrderedDict()   # array id -> (FieldData, values, extent, native, bytes) of
-        self._displays_lock = threading.Lock()       # the last field replies (hover readouts, pins): _keep_display
-        self._displays_bytes = 0
         self._replay = None                          # the prepared replay (_replay_frames): one at a time
         self._replay_lock = threading.Lock()
 
@@ -180,7 +169,7 @@ class _ResultsRoutes:
         handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/frame': self._frame,
                     '/derived': self._derived,
                     '/snapshot_label': self._snapshot_label, '/cut_centres': self._cut_centres,
-                    '/colormap': self._colormap, '/readout': self._readout}
+                    '/colormap': self._colormap}
         return self._dispatch(app, req, handlers, 'GET')
 
     def post(self, app, req):
@@ -190,7 +179,6 @@ class _ResultsRoutes:
                     '/export_result': self._export_result, '/export_derived': self._export_derived,
                     '/export_html': self._export_html, '/export_profile': self._export_profile,
                     '/keep_adapted_mesh': self._keep_adapted_mesh, '/use_fitted': self._use_fitted}
-        handlers['/pins'] = self._pins   # Field tab pinned probes (field_tools.js)
         return self._dispatch(app, req, handlers, 'POST')
 
     @staticmethod
@@ -210,7 +198,7 @@ class _ResultsRoutes:
         with self._pages_lock:
             path = self._pages.get(page_id)
         if path is None:
-            raise FileNotFoundError(f'no page {page_id!r}: open it again with View in browser')   # 404
+            raise FileNotFoundError(f'no page {page_id!r}: show it again in the Results Viewer tab')   # 404
         with open(path, 'rb') as handle:
             return 'text/html; charset=utf-8', handle.read()
 
@@ -287,9 +275,9 @@ class _ResultsRoutes:
 
     # ---- GET /api/results/field ----
     def _field(self, app, req):
-        """One field image: the session state (default), snapshot `snapshot` (0-based) of the session or of kept sweep
-        value `kept`, live frame `live` (an event id) or DFT map `dft` ('physics.feature', freq, quantity);
-        unfold=1 mirrors it, mesh=1 adds its cell lines. Values: [u, v] float32 (DFT float64) on uniform cells."""
+        """One field's reply (title, colour levels, note; the canvas draws it): the session state (default), snapshot
+        `snapshot` (0-based) of the session or of kept sweep value `kept`, live frame `live` (an event id) or DFT map
+        `dft` ('physics.feature', freq, quantity); unfold=1 mirrors it."""
         query = _field_query(req)
         bridge = _bridge_snapshot(app)
         field, snapshot_problem = self._read_field(app, bridge, query)
@@ -427,47 +415,24 @@ class _ResultsRoutes:
     def _field_json(self, app, bridge, field, query, color_range=None):
         field, note = self._unfolded(bridge, field, query)
         values, extent, native = display_grid(field)
-        values = np.ascontiguousarray(values)
-        array_id = app.store_array(values)
-        self._keep_display(array_id, field, values, extent, native)
         spec = bridge.results_spec
         if spec is None:
             with app.doc_lock:
                 spec = app.document.spec.copy()
-        reply = {'available': True, 'physics': field.physics, 'component': field.component,
-                 'array_id': array_id, 'shape': list(values.shape), 'dtype': values.dtype.name,
-                 'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
-                 'label': field.info.label, 'cmap': field.info.cmap,
-                 'title': field_title(field, spec, _level_text(bridge, field, spec)),
-                 'levels': field_color_levels(values if native is None else native.values, field.info.signed),
-                 'fixed_levels': None if color_range is None else field_color_levels(None, field.info.signed,
-                                                                                     color_range),
-                 'export_stem': file_stem(f'{field.physics}.{field.component}'),
-                 'time': float(field.time), 'time_label': field.time_label,
-                 'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
-                 'native_shape': None if field.native_shape is None else list(field.native_shape),
-                 'resampled': native is not None, 'note': note,
-                 'sweep_value': self._sweep_value(bridge, query)}
-        if query.mesh:
-            reply.update(self._mesh_json(app, field, spec, extent, values.shape))
-        return reply
-
-    def _keep_display(self, array_id, field, values, extent, native):
-        """Hold a field reply for its hover readout / pins: the last _DISPLAYS_KEPT within _DISPLAYS_BYTES, oldest
-        dropped first; the newest is always held, whatever its size (the shown field's pins and readout read it)."""
-        size = _held_bytes(field, values, native)
-        with self._displays_lock:
-            self._displays[array_id] = (field, values, extent, native, size)
-            self._displays_bytes += size
-            while len(self._displays) > 1 and (len(self._displays) > _DISPLAYS_KEPT
-                                               or self._displays_bytes > _DISPLAYS_BYTES):
-                self._displays_bytes -= self._displays.popitem(last=False)[1][4]
-
-    def forget_displays(self):
-        """Drop every held field reply (document replace: they are the old model's)."""
-        with self._displays_lock:
-            self._displays.clear()
-            self._displays_bytes = 0
+        return {'available': True, 'physics': field.physics, 'component': field.component,
+                'shape': list(values.shape),
+                'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
+                'label': field.info.label, 'cmap': field.info.cmap,
+                'title': field_title(field, spec, _level_text(bridge, field, spec)),
+                'levels': field_color_levels(values if native is None else native.values, field.info.signed),
+                'fixed_levels': None if color_range is None else field_color_levels(None, field.info.signed,
+                                                                                    color_range),
+                'export_stem': file_stem(f'{field.physics}.{field.component}'),
+                'time': float(field.time), 'time_label': field.time_label,
+                'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
+                'native_shape': None if field.native_shape is None else list(field.native_shape),
+                'resampled': native is not None, 'note': note,
+                'sweep_value': self._sweep_value(bridge, query)}
 
     def _sweep_value(self, bridge, query):
         """[parameter, value] of a finished sweep's shown results (results_field.results_sweep_value: the kept value,
@@ -479,24 +444,6 @@ class _ResultsRoutes:
             parameters = None if self._state.parameters is None else dict(self._state.parameters)
         shown = results_sweep_value(study, query.kept, parameters)
         return None if shown is None else [shown[0], shown[1]]
-
-    def _mesh_json(self, app, field, spec, extent, shape):
-        """Show mesh: {mesh_elements: {origin, length, sets: [{segments: float32 (2k, 2) (p - origin) / length
-        (scene_api's mesh view frame), alpha}]}} of a field on built triangles / a cut of built tetrahedra, else
-        {mesh_lines: {u, v}} (its cell edges)."""
-        store = getattr(app, 'mesh_store', None)
-        if store is not None:
-            with app.doc_lock:   # the pump replaces the store's built drawings under it
-                edge_sets = field_element_edges(field, spec, store.built_drawing, self._tetrahedron_cuts.cut)
-            if edge_sets is not None:
-                u0, u1, v0, v1 = (float(value) for value in extent)
-                origin, length = np.array([0.5 * (u0 + u1), 0.5 * (v0 + v1)]), max(u1 - u0, v1 - v0, 1e-300)
-                return {'mesh_elements': {
-                    'origin': origin.tolist(), 'length': length,
-                    'sets': [{'segments': app.store_array(((segments - origin) / length).astype(np.float32)),
-                              'alpha': alpha} for segments, alpha in edge_sets if len(segments)]}}
-        u_edges, v_edges = field_cell_edges(field, extent, shape)
-        return {'mesh_lines': {'u': app.store_array(u_edges), 'v': app.store_array(v_edges)}}
 
     # ---- GET /api/results/frames, frame ----
     def _frames(self, app, req):
@@ -601,43 +548,6 @@ class _ResultsRoutes:
         centres = app.worker_call(lambda session: {axis: [float(value) for value in session.cut_centers(axis, physics)]
                                                    for axis in 'xyz'})
         return {'available': True, 'planes': _plane_json(centres)}
-
-    def _readout(self, app, req):
-        """Hover line of a field image reply: 'x = 1.2 µm, y = 3 µm   Ez = 0.5 V/m' (canvas_texts.position_text and
-        canvas_field.field_readout, the canvas readout's rule); '' outside the field or once the reply was dropped."""
-        from ..viz.common import length_unit
-        with self._displays_lock:
-            entry = self._displays.get(_query(req, 'id') or '')
-        if entry is None:
-            return {'text': ''}
-        field, values, extent, native, _size = entry
-        u, v = _float_param(req, 'u'), _float_param(req, 'v')
-        detail = field_readout(field, values, extent, native, u, v)
-        if not detail:
-            return {'text': ''}
-        x0, x1, y0, y1 = extent
-        scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
-        return {'text': f'{position_text(*field.axes, u, v, scale, unit)}   {detail}'}
-
-    def _pins(self, app, req):
-        """Pinned probes of the Field tab (field_tools.js): each point's position and value texts, by the hover
-        readout's rule (position_text, field_readout; value '' outside the field). Refused once the reply was dropped
-        (the shown one never is: it is the newest)."""
-        from ..viz.common import length_unit
-        body = req.json or {}
-        points = np.asarray(body.get('points') or [], dtype=np.float64)
-        if points.ndim != 2 or points.shape[1] != 2 or len(points) > _PINS_MAX:
-            raise ValueError(f'POST /api/results/pins needs points: [[u, v], ...] (at most {_PINS_MAX})')
-        with self._displays_lock:
-            entry = self._displays.get(str(body.get('id') or ''))
-        if entry is None:
-            raise _Refused('The pinned field is no longer held: show it again.')
-        field, values, extent, native, _size = entry
-        x0, x1, y0, y1 = extent
-        scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
-        return {'available': True, 'rows': [
-            {'position': position_text(*field.axes, u, v, scale, unit),
-             'value': field_readout(field, values, extent, native, u, v)} for u, v in points.tolist()]}
 
     def _colormap(self, app, req):
         name = _query(req, 'name')
@@ -844,21 +754,22 @@ class _ResultsRoutes:
 
     # ---- POST /api/results/export_html {what | field, dft?, physics?, fields?} ----
     def _export_html(self, app, req):
-        """Write the View in browser page (api.export_session_html on the worker, as MainWindow._view_in_browser) and
-        serve it at /page/<id>; a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose
-        (result_pages.mode_page_groups) unless `fields` names the groups to keep. The page is written where the Qt GUI
-        writes it (result_pages.page_path beside the model file), never to a path from the request."""
+        """Write the Results Viewer tab's page (api.export_session_html on the worker, as the Qt
+        MainWindow._view_in_browser) and serve it at /page/<id> (the tab's iframe); a mode page past
+        MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose (result_pages.mode_page_groups) unless
+        `fields` names the groups to keep. The page is written where the Qt GUI writes it (result_pages.page_path),
+        never to a path from the request."""
         body = req.json or {}
         if 'path' in body:
             raise ValueError('export_html takes no path: the page is written beside the model file (page_path)')
         bridge = _bridge_snapshot(app)
         if bridge.busy:
-            raise _Refused('Nothing to view in the browser while a job runs: wait until it finishes.')
+            raise _Refused('Nothing to show in the viewer while a job runs: wait until it finishes.')
         spec, build, study = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         if spec is None or build is None or study is None:
             reason = study_lost_reason(study)
             raise _Refused(out_of_date_text(None, reason) if reason else
-                           'Nothing to view in the browser: compute first, then show a field.')
+                           'Nothing to show in the viewer: compute first, then show a field.')
         field_key = body.get('field')
         what = body.get('what') or (page_target(build.feature_results, *split_key(field_key, 'physics.component'),
                                                 body.get('dft')) if field_key else None)
@@ -1026,17 +937,6 @@ def _int_query(req, name):
         raise ValueError(f'{name} must be an integer, got {text!r}') from None
 
 
-def _float_param(req, name):
-    text = _query(req, name)
-    try:
-        value = float(text)
-    except (TypeError, ValueError):
-        raise ValueError(f'{name} must be a number, got {text!r}') from None
-    if not np.isfinite(value):
-        raise ValueError(f'{name} must be finite, got {text!r}')
-    return value
-
-
 def _plane_value(text):
     """(axis, position) of 'axis:position', None for none."""
     if text is None:
@@ -1059,7 +959,7 @@ def _field_values(get):
     live = get('live')
     query = types.SimpleNamespace(physics=get('physics'), component=get('component'), plane=_plane_value(get('plane')),
                                   snapshot=integer('snapshot'), kept=integer('kept'), unfold=_flag(get('unfold')),
-                                  mesh=_flag(get('mesh')), live=None if live in (None, '') else str(live),
+                                  live=None if live in (None, '') else str(live),
                                   dft=get('dft') or None, frequency=integer('frequency') or 0,
                                   intensity=get('intensity') or 'intensity')
     if query.live is None and query.dft is None and (not query.physics or not query.component):
@@ -1087,26 +987,6 @@ def _snapshots_json(times, labels, live):
     return {'count': len(times), 'start': snapshot_start([float(time) for time in times], live)}
 
 
-def _held_bytes(field, values, native):
-    """Host bytes a held field reply keeps alive: the arrays of its FieldData (and of its display image), the display
-    values and the native cells, each underlying buffer counted once (a view counts as its base)."""
-    arrays = [values]
-    for data in (field, field.display):
-        if data is None:
-            continue
-        for item in dataclasses.fields(data):
-            part = getattr(data, item.name)
-            arrays.extend(entry for entry in (part if isinstance(part, tuple) else (part,))
-                          if isinstance(entry, np.ndarray))
-    if native is not None:
-        arrays.extend(entry for entry in (native.values, native.x_centers, native.y_centers, native.x_edges,
-                                          native.y_edges) if isinstance(entry, np.ndarray))
-    bases = {}
-    for array in arrays:
-        while isinstance(array.base, np.ndarray):
-            array = array.base
-        bases[id(array)] = array.nbytes
-    return sum(bases.values())
 
 
 def _mode_totals(sizes, groups):

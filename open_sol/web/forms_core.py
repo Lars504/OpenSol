@@ -2,8 +2,9 @@
 forms_mesh, forms_material and forms_results hold the node builders): the Form under construction, Param fields,
 text parsing, and the edit / check endpoints' work.
 
-Description: {path, title, summary, details, issues: [{severity, message}], sections: [section]} or
-{path, title, fallback: true, reason} for nodes no builder describes (forms.js shows the reason).
+Description: {path, title, summary, counts: [{count, noun}], details, issues: [{severity, message}], sections: [section]}
+or {path, title, fallback: true, reason} for nodes no builder describes (forms.js shows the reason); `counts` (the
+Model form's) is drawn as a row of chips above the summary, zero counts dimmed.
 Section: {title, note, fields, key, level, collapsible, collapsed, check, disabled}; level indents a sub-section (a
 refinement, pole, estimation item), collapsible sections remember their state per key in the browser, `check` is a
 'bool' field drawn in the section header (a checkable group: sweep, mesh refinement, estimation), `disabled` a reason
@@ -20,7 +21,8 @@ the Results panel and commits nothing; 'show_panel': shows the panel `panel` (e.
 field are offered while typing (any text is accepted). A 'grid' holds rows of cell fields ({id, cells}) committed like
 any field. A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
 parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the Qt GUI reports in
-its status bar). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
+its status bar). `stacked` puts the label above an editor across the whole row (always for 'markdown' and 'table'
+fields: long texts never sit in the value column). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
 and value read-back while typing)."""
 import json
 import math
@@ -121,6 +123,7 @@ class Form:
         self.path = path
         self.title = node_title(path)
         self.summary = ''
+        self.counts = []           # [{count, noun}]: the Model form's chips
         self.details = ''
         self.sections = []
         self.setters = {}          # key -> Setter
@@ -144,8 +147,8 @@ class Form:
             return {'path': list(self.path), 'title': self.title, 'fallback': True, 'reason': self.reason}
         issues = [{'severity': issue.level, 'message': issue.message} for issue in self.document.issues()
                   if issue_node_path(issue) == self.path]
-        return {'path': list(self.path), 'title': self.title, 'summary': self.summary, 'details': self.details,
-                'issues': issues, 'sections': self.sections}
+        return {'path': list(self.path), 'title': self.title, 'summary': self.summary, 'counts': self.counts,
+                'details': self.details, 'issues': issues, 'sections': self.sections}
 
     def give_up(self, reason):
         self.fallback, self.reason = True, reason

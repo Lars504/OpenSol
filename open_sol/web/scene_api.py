@@ -12,6 +12,7 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              field_cuts {view: [axis, position | null]} a view choice requests), sweep slider rows and
                              status (a running sweep's value wins), fit keys, stretched, scale bar lengths,
                              edit colours / draw_allowed / edit_hint, node_view of the current node
+                             (canvas_model.selection_view) and view_nodes {mode: tree node path selecting it}
   GET  /api/scene/selection  highlight of the current node (faces / objects / points, domain fill mask; an interface
                              selection's outline segments + read-side band in 2D top views) and the editable ROI
                              {name, kind, geometry [m] (canvas_edit.roi_geometry)} with roi_hint
@@ -80,7 +81,8 @@ from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, IN
                                       cut_control, cut_position, element_mesh_lines, element_window_extent,
                                       evaluate, evaluation_inputs, fit_box, fit_state, mesh_view,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
-                                      node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
+                                      scale_bar_lengths, section_glyph, selection_view, shown_axes, shows_interface,
+                                      view_node,
                                       split_markers, tensor_mesh_lines, tetrahedron_cut_plane)
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
                                       LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
@@ -133,9 +135,12 @@ def register(app):
     app.on_event('study_finished', lambda data, job: _set_running(app, None))
     app.on_event('study_failed', lambda data, job: _set_running(app, None))
     app.static_scripts.append('canvas.js')
-    from . import scene_edit, scene_export   # they use this module's evaluation (imported once it is complete)
+    from . import scene_draw, scene_edit, scene_export   # they use this module's evaluation (imported once complete)
     scene_edit.register(app)
+    scene_draw.register(app)
     scene_export.register(app)
+    from . import scene_transform   # canvas edits of existing geometry (edit_tools.js)
+    scene_transform.register(app)
 
 
 def _on_sweep_step(app, data):
@@ -343,7 +348,7 @@ class _Shown:
     spec: object                 # the model's private spec copy
     registry: object
     node: tuple
-    node_view: str | None
+    node_view: str | None        # canvas_model.selection_view: the view the selected tree node asks for
     field_key: int
     has_field: bool              # a field is shown (in any mode: the Results node switches to it)
     field: object                # FieldData shown in the field view (None otherwise)
@@ -376,6 +381,7 @@ def _shown(app, view) -> _Shown:
         document = app.document
         spec = document.spec
         node = tuple(document.current_node or ())
+        wanted_view = selection_view(document)   # the view the selected tree node asks for (None: keep the shown one)
         mesh_name = None
         if field is not None:
             name = field_mesh_name(field, spec)
@@ -417,7 +423,7 @@ def _shown(app, view) -> _Shown:
         cached = (model, inputs.spec)
         app.scene_cache.put(key, cached)
     model, spec = cached
-    return _Shown(model, view, spec, registry, node, node_view(node), field_key, has_field, field, cells,
+    return _Shown(model, view, spec, registry, node, wanted_view, field_key, has_field, field, cells,
                   style.colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
                   adapted, level_text if adapted is not None else '', generation)
 
@@ -471,6 +477,8 @@ def _scene_json(app, shown):
     valid = model.size_x is not None
     u_axis, v_axis = shown_axes(model, mode, field)
     base = {'generation': shown.generation, 'revision': model.revision, 'valid': valid, 'mode': mode, 'node_view': shown.node_view,
+            # the tree node each view button / Study > Show ... selects (the view follows the tree's selection)
+            'view_nodes': {name: list(view_node(name, model.mesh_name)) for name in ('geometry', 'mesh', 'field')},
             'banner': canvas_texts.banner_lines('', model.problems), 'title': '',
             'dimensions': spec.dimensions if spec is not None else None, 'scale': model.scale, 'unit': model.unit,
             'axes': [u_axis, v_axis], 'mesh_name': model.mesh_name, 'highlight_color': HIGHLIGHT_COLOR,

@@ -3,7 +3,11 @@ tool's click, the draw tools and the editable ROI of the current object. Every r
 canvas.js keeps the tool state machine, drags ROI handles / rubber bands locally and commits once on release.
 
 Routes (registered by scene_api; every one takes scene_api's view query, so the edit uses the shown layer / view):
-  GET  /api/scene/tools        {tools: [{name, label}], toolbar, drag_tools, draw_tools, min_drag_px,
+  GET  /api/scene/tools        {tools: [{name, label, view (canvas_edit.tool_view: the only view it is offered in,
+                               null = every view), refusal {mode: hint ('' = allowed)}, shape tools also
+                               canvas_draw_shapes.tool_entry's fields (scene_draw.with_shape_tools)}], snap
+                               (snap_settings), toolbar, drag_tools,
+                               draw_tools, min_drag_px,
                                profile_needs_field (the hint of a refused Line profile tool), add_object:
                                [{kind, label, summary, composite}] (Geometry > Add object for the model's dimension),
                                texts: {view_tip, layer_tip, cut_tip, ...: canvas_texts' control tooltips},
@@ -30,18 +34,18 @@ import math
 
 from ..app_state.canvas_edit import (CANVAS_TOOLS, DRAG_TOOLS, DRAW_TOOLS, MIN_DRAG_PX, TOOLBAR_TOOLS,
                                      add_drawn_object, add_object_kinds, commit_roi, delete_target, drawn_shape,
-                                     point_params, polygon_params, roi_target, select_at)
-from ..app_state.canvas_model import picked_layer
+                                     point_params, polygon_params, roi_target, select_at, tool_refusal, tool_view)
+from ..app_state.canvas_model import MODES, picked_layer
 from ..app_state import canvas_texts
 from ..app_state.canvas_texts import PROFILE_NEEDS_FIELD_TEXT, SIDE_VIEW_EDIT_HINT
-from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
+from ..app_state.result_pages import RESULTS_VIEWER_TIP
 from ..app_state.results_plots import PLOT_FILE_TYPES
 from ..model.expressions import error_message
-from . import scene_api
+from . import scene_api, scene_draw
 
 _STALE = 'The model changed while editing: try again.'
 # tooltips and fixed texts of the canvas and 3D preview controls (the Qt widgets'; canvas.js shows them as given)
-_TEXTS = {'view_in_browser_tip': VIEW_IN_BROWSER_TIP, **{name.lower(): getattr(canvas_texts, name) for name in (
+_TEXTS = {'viewer_tip': RESULTS_VIEWER_TIP, **{name.lower(): getattr(canvas_texts, name) for name in (
     'VIEW_TIP', 'LAYER_TIP', 'CUT_TIP', 'STRETCH_TIP', 'PREVIEW_TIP', 'PREVIEW_STRETCH_TIP',
     'PREVIEW_PLANES_TIP', 'PREVIEW_RESET_TIP', 'PREVIEW_EXPORT_TIP', 'PREVIEW_NOTHING_TEXT', 'CANVAS_NOTHING_TEXT',
     'NO_FIELD_TEXT')}}
@@ -59,7 +63,11 @@ def register(app):
 def _get_tools(app, _req):
     with app.doc_lock:
         kinds = add_object_kinds(app.document.spec)
-    return {'tools': [{'name': name, 'label': label} for name, label in CANVAS_TOOLS], 'toolbar': list(TOOLBAR_TOOLS),
+        dimensions = 3 if app.document.spec.is_3d else 2
+    # the shape tools (scene_draw: canvas_draw_shapes' CAD-style catalogue) merged in, with the snap constants
+    return {**scene_draw.with_shape_tools([{'name': name, 'label': label, 'view': tool_view(name), 'refusal': {
+                mode: tool_refusal(name, mode) for mode in MODES}} for name, label in CANVAS_TOOLS], dimensions),
+            'toolbar': list(TOOLBAR_TOOLS),
             'drag_tools': sorted(DRAG_TOOLS), 'draw_tools': sorted(DRAW_TOOLS), 'min_drag_px': MIN_DRAG_PX,
             'profile_needs_field': PROFILE_NEEDS_FIELD_TEXT, 'texts': _TEXTS,
             'preview_export_suffixes': [suffix for _, suffix in canvas_texts.PREVIEW_EXPORT_TYPES],

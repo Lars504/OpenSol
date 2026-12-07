@@ -24,7 +24,7 @@ class ProfileTabMixin:
         self._profile_combo.setToolTip(rich_tooltip(PROFILE_CHOICE_TIP))
         self._profile_combo.currentIndexChanged.connect(self._on_profile_choice)
         draw_button = QtWidgets.QPushButton('Draw profile line')
-        draw_button.clicked.connect(lambda checked=False: self._canvas.set_tool('profile'))
+        draw_button.clicked.connect(lambda checked=False: self._canvas.draw_profile())
         self._profile_view = self._plot_view(
             self._profile_plots, overlays=self._profile_overlays,
             export_stem=lambda name: profile_export_stem(self._profile),

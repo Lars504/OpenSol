@@ -12,7 +12,6 @@ import webbrowser
 from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
 from ..model.expressions import error_message
-from .qt_settings import import_qt_settings
 from .server import WebApp, WebServer
 from .windows_api import announce, withdraw
 
@@ -29,7 +28,9 @@ _EPILOG = ('The server listens on 127.0.0.1 only, by default, and then refuses r
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='python -m open_sol.web', epilog=_EPILOG,
                                      description='open_sol model editor and GPU solver in the browser')
-    parser.add_argument('model', nargs='?', default=None, help='model file (.json) to open; default: a template')
+    parser.add_argument('model', nargs='?', default=None,
+                        help='model file (.json) to open; default: the last opened model (File > Open recent), else '
+                             'a template')
     parser.add_argument('--host', default='127.0.0.1',
                         help='address to listen on (default 127.0.0.1; any other address lets everyone who reaches '
                              'it open, save and run files as you)')
@@ -40,6 +41,8 @@ def main(argv=None) -> int:
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
     parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)
+    # internal, from windows_api (New window): start from the template, not the last opened model
+    parser.add_argument('--template', action='store_true', help=argparse.SUPPRESS)
     # internal, from windows_api: the temp file holding this process's output, deleted at a clean exit (kept after a
     # crash, a failed start or Force quit, for its traceback)
     parser.add_argument('--window-log', default=None, help=argparse.SUPPRESS)
@@ -66,12 +69,10 @@ def main(argv=None) -> int:
     app.http_server = server             # windows_api: new windows on this host, Quit
     try:
         _report_uncaught(app)
-        imported = import_qt_settings(app.app_settings)   # once per settings file: the Qt GUI's recent files, folders
-        if imported:
-            sys.stderr.write(imported + '\n')
-            app.startup_notices.append(imported)
         if arguments.copy is not None:
             _open_copy(app, arguments)
+        elif arguments.model is None and not arguments.template:
+            _reopen_last_model(app)
         announce(app, server)
         if not server.loopback_only:
             sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
@@ -116,6 +117,22 @@ def _open_copy(app, arguments):
             return
     os.remove(arguments.copy)
     app.startup_notices.append(copy_opened_text(arguments.copy_name))
+
+
+def _reopen_last_model(app):
+    """A start without a model file opens the newest recent model as Open recent does (an example as an untitled
+    copy); a failure keeps the template and is shown as a startup error (a missing file also leaves the list)."""
+    recent = app.app_settings.recent_files()
+    if not recent:
+        return
+    try:
+        notice = app._cmd_open_recent(recent[0])
+    except ValueError as exc:
+        message = f'{exc}\nShowing the {DEFAULT_TEMPLATE} template.'
+        app.startup_errors.append(message)
+        sys.stderr.write(message + '\n')
+        return
+    app.startup_notices.append(notice)
 
 
 def _report_uncaught(app):

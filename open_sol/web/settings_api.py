@@ -1,6 +1,6 @@
-"""Settings routes of the browser GUI: user settings (app_settings.AppSettings, the QSettings of the Qt GUI), recent
-files, file-dialog start folders and the Examples menu tree. Paths are the server's (the browser never sees its disk
-otherwise)."""
+"""Settings routes of the browser GUI: settings (app_settings.AppSettings: recent files saved, the rest for this
+process), recent files, file-dialog start folders and the Examples menu tree. Paths are the server's (the browser
+never sees its disk otherwise)."""
 from ..model.schema import get_registry
 from .app_settings import SETTINGS, AppSettings, ExampleCatalog, examples_menu_tree
 

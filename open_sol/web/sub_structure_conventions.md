@@ -38,16 +38,20 @@ there and in `static/` together.
   model_view is an extension for these routes): a node or menu rule changes there, never in app.js, which only draws
   the entries (separators collapsed as QMenu does; `rename_node` asks for `new_name` first).
 - Settings (`app_settings.AppSettings`, one per process: `app.app_settings`, made before the extensions register and
-  reused by `settings_api`): one JSON file shared by every server process; each write is read-modify-write of its own
-  key under an inter-process file lock (atomic replace), so never cache and write back the whole object. Open / Save
-  record the recent file and the model folder outside doc_lock; Open example does not (as the Qt GUI: a recent entry
-  would open the example titled, and Save would overwrite it). `start_directory` falls back to the home folder.
-- `qt_settings.import_qt_settings` (web.app start only, never WebApp: tests construct that) copies the Qt GUI's
-  QSettings once per settings file (key `qt_settings_imported`), Linux INI only, never over a key the JSON holds, and
-  not while OPEN_SOL_WEB_SETTINGS is set. Its INI reader follows Qt's escaping (quotes, `\x` hex runs, octal,
-  unquoted commas = lists, `@@` / `@Invalid()` / `@Type(...)`): check a reader change against QSettings(IniFormat).
-- Plot styles: ONE PlotStyle per key (`PLOT_STYLE_KEYS`), shared by every plot of that kind (as the Qt GUI's
-  `_SharedPlotStyle`), not one per plot.
+  reused by `settings_api`). Only the `saved` keys outlive the process (the user's choice): `recent_files` (which model
+  was opened last), `theme` (light / dark) and `web_windows` (the multi-window registry). Everything else (layout,
+  front tabs, plot styles, file-dialog folders, auto-play) lives in the process's memory: a page reload or the window's own tabs keep it, every start
+  begins at the defaults. A new setting is a process key unless the user asked for it to be kept. The saved keys are
+  one JSON file shared by every server process; each write is read-modify-write of its own key under an inter-process
+  file lock (atomic replace), so never cache and write back the whole object. Open / Save record the recent file and
+  the model folder outside doc_lock; Open example records the recent file only (not its folder). Open recent is the
+  op `open_recent`: an entry inside the examples folder (`app_state.examples.is_example_file`) reopens as an untitled
+  copy, as Open example (as the Qt GUI's `_open_recent`), so Save never overwrites an example. `start_directory` falls
+  back to the newest recent model's folder (examples skipped), then home. A start without a model file or `--copy`
+  reopens the newest recent model (`app._reopen_last_model`, through `_cmd_open_recent`; a failure is a startup
+  error); New window passes the internal `--template` so it starts from the template.
+- Plot styles: ONE PlotStyle per key (`PLOT_STYLE_KEYS`), shared by every plot of that kind in the process (as the Qt
+  GUI's `_SharedPlotStyle`), not one per plot.
 - Examples: the only list is `GET /api/examples` (`app_state.examples.examples_menu_tree`, re-exported by
   app_settings; the `list_examples` op calls that route); `open_example` takes its `file`. The catalog is the Qt
   GUI's too: no local copy.
@@ -60,15 +64,29 @@ there and in `static/` together.
 - Never hold `app.doc_lock` across `worker_call`: deep-copy the document's definitions under the lock, then call.
 - Post-processing (derived values, derived curves, references) comes from the document's current definitions, never
   the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
-- Results Field tab images reach the browser on uniform cells through `app_state.canvas_scene.display_grid`:
-  native non-uniform cells (graded snapshots) and fields above DISPLAY_PIXELS_MAX are reduced server-side per pixel
-  (viz.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
-  centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`); `resampled` says
-  whether the image is not the field's cells (hover and colour levels then read the native cells). The model canvas
-  instead asks for view images (Model canvas below).
+- The Field tab draws no map: it chooses the field and the model canvas draws it (`os:field-shown`, Model canvas
+  below). A user's choice (field, Show, slider release, Play, DFT Show) brings the Model panel to the front and
+  selects the tree's Results node (`showCanvas` emits `canvas_show` 'field'); automatic reads (new results, live
+  frames, edit reloads) never do. A `GET /api/results/field` /
+  `frame` reply carries no arrays, only what the tab and its exports need (title, colour `levels` / `fixed_levels`
+  from `display_grid`'s values, else the native cells when `resampled`, note, extent, axes, sweep value, export stem).
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
-  texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
+  texts / checks (`model.result_views`) and the field page rules (`app_state.result_pages`) are the Qt GUI's own.
+- Viewer panel (results.js registers it: View column, order 5 = right of the Model tab; the Qt GUI's View in browser
+  page inside the app, no new browser tab, no `window.open`). Two views: 'Result page' (an iframe) and '3D model'
+  (canvas.js's 3D preview, `OS.preview3d.mount / update / dimensions`; it has no tab of its own; View > 3D preview
+  is `OS.showViewer('model')`). The switch shows for a 3D model only (`model_dimensions` event); else the page alone.
+  The page has its own Field list (every physics' fields, grouped; a choice or its Show button writes that page);
+  Show in viewer (Field tab; the canvas button emits the local event `viewer_requested`) sets the list to the Field
+  tab's shown field. One writer, `writeViewer`: posts export_html (the Field tab's DFT monitor when it shows that
+  field, the mode-page size ask) and loads `/page/<id>?v=<n>` into the iframe (`v` busts the cache of a page
+  rewritten under the same id; one write in flight, the latest wins); a refusal shows in red on the Viewer's own line.
+  A finished study (`study_finished` sets `VW.land`, the reload it starts acts) raises the Viewer and writes the
+  list's field without the size ask (a too-large mode page only says so). A new run marks the page stale (rewritten
+  at once when it is on screen and the run has finished); New / Open clears it and shows the 3D model. The app theme reaches the page
+  by `postMessage({open_sol_theme})` on load and on every `theme` event (viz sub file "HTML pages"). Texts:
+  `result_pages.RESULTS_VIEWER_*` (Qt keeps `VIEW_IN_BROWSER_TIP`).
 - `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
   progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
@@ -86,18 +104,17 @@ there and in `static/` together.
   rebuilds exactly the view the user sees.
 - Compared sets live in the browser (`[{kind: 'file' | 'run', path?, plot, tag}]`, not saved); files are re-read
   server-side per request (cached by mtime) and tags made unique there.
-- Field images: `levels` is `{plain, symmetric, default_symmetric}`, replay frames add `fixed_levels` (one range over
-  all frames); colours come from `OS.colormap(name)` (server LUT, never a JS colormap). A live-frame id can be
-  evicted before it is read: that refusal is expected (the next frame follows), not an error.
+- Field replies: `levels` is `{plain, symmetric, default_symmetric}`, replay frames add `fixed_levels` (one range over
+  all frames, sent to the canvas as `color_range`). A live-frame id can be evicted before it is read: that refusal is
+  expected (the next frame follows), not an error.
 - Replay: `GET frames` prepares the frames server-side (one replay held, dropped on a new run; snapshot reads of the
-  same field/cut/sweep value are served from it) and answers only `{count, frame_bytes}`; results.js reads frames one
-  by one (`GET frame?index`) and keeps a bounded window ahead (`REPLAY_WINDOW_BYTES`, 2..16), never every frame: all
-  frames at once would exceed the ArrayStore's byte cap on fine fields (early ids evicted before being fetched).
+  same field/cut/sweep value, the canvas's included, are served from it) and answers only `{count, frame_bytes}`;
+  results.js asks frame replies one by one (`GET frame?index`: each a display grid on the server) a bounded window
+  ahead (`REPLAY_WINDOW_BYTES`, 2..16), never every frame at once.
   The slider (and the replay's frames) is set up again only for new results or when what it addresses changed (kept
   value, snapshot count / start), never by an edit reload. A shown frame's query is built when it is asked (its
   snapshot = the frame's index): exports name the drawn frame, never the slider's. Any field read ends the replay
   and drops a frame in flight.
-- `window.open` for View in browser must run inside the click, before any await (popup blockers).
 - Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
   texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values
   are `POST /api/results/keep_adapted_mesh` / `use_fitted` (one document edit each, under doc_lock).
@@ -109,27 +126,16 @@ there and in `static/` together.
 - `app.read_results_field(body)` is the Field tab's read for other modules (scene_api's canvas field): call it
   without doc_lock; it raises `results_api.FieldRefused` when the field cannot be read now. Never call results_api's
   private helpers from another module: their signatures change.
-- Field map pan / zoom is client-only (`F.viewRange`, kept while the field's extent stays); Export figure sends it
-  as `view.xrange / yrange` (m). Show mesh sends built element edges (`mesh_elements`, scene_api's normalised frame:
-  2D triangles, or a 3D cut's tetrahedron cross-sections through results_api's own TetrahedronCutCache under
-  doc_lock) when the field's mesh has them, else the cell lines (`mesh_lines`). The Field tab's Show mesh is the ONE
-  box: it also sets the canvas field view's (`OS.canvasShowFieldMesh`; the canvas has no box of its own, as Qt).
-- No number formatting in results.js: colour bar tick texts come with the levels (`levels.ticks`,
-  canvas_field.colorbar_ticks), the hover line from `GET /api/results/readout?id=<array_id>` (the canvas readout
-  rule over the last `_DISPLAYS_KEPT` field replies within `_DISPLAYS_BYTES`, the newest always, all dropped on a
-  document replace; one request in flight), slider label and replay rate from `snapshot_label` (also one in
+- Export figure writes the whole shown field at plot_export's default size (no view range: the canvas' own Export
+  plot is the WYSIWYG one). The Field tab's Show mesh only sets the canvas field view's (`OS.canvasShowFieldMesh`;
+  the canvas has no box of its own, as Qt); field reads carry no `mesh`.
+- No number formatting in results.js: slider label and replay rate come from `snapshot_label` (one request in
   flight). The views reply carries no per-snapshot lists (count and start only): it is refetched after every
   document edit, i.e. when a state refetch brings another `version` or `run` (a bare selection reloads nothing).
 - `export_html` takes no `path` (refused): the page goes to `result_pages.page_path`, as the Qt GUI's.
-- ONE drawn line: the Field tab's cut line (`static/field_tools.js`), the Line profile tab's drawn line (`PR.line`)
-  and the canvas profile line are the same line. A canvas `profile_line` moves the cut line; a cut drag re-plots
-  live (its PlotView: one request in flight, the latest line next) and on release sends `profile_line_set` {p0, p1}
-  only while `OS.canvasProfileLine()` is not null (the canvas profile tool is on: never switch its tool from here).
-  The cut plot reads the shown field's query, so it follows snapshots, replay and live frames; the drawn-line read
-  is cached with its `display_grid` (`results_views.line_profile`), not redone per drag move.
-- Pinned points (`POST /api/results/pins {id, points}`) read the shown reply by its `array_id` through the hover
-  readout's rule (`position_text`, `field_readout`), one request in flight, again on every shown field / frame;
-  cleared when the field's axes change. A dropped reply is refused (the shown one never is: it is the newest).
+- ONE drawn line: the canvas profile line is the Line profile tab's drawn line (`PR.line`); its plot reads the shown
+  field's query, so it follows snapshots, replay and live frames; the drawn-line read is cached with its
+  `display_grid` (`results_views.line_profile`).
 
 ## Iterations tab (`iterations_api`, `static/iterations.js`)
 
@@ -185,8 +191,7 @@ there and in `static/` together.
   load a waiting one supersedes drops it quietly); only a store too small for one reply shows an error.
 - The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
   tool state, profile and 3D view (gui: the canvas is reset on document replace).
-- View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
-  `view_in_browser_requested` synchronously inside its click, so window.open still runs before any await.
+- The canvas' Show in viewer button only emits `viewer_requested` (results.js `showInViewer`: the Viewer panel).
 - Export plot / Export 3D preview ask through `OS.fileDialog` (kind 'export'), never `window.prompt`.
 - Mouse (pyqtgraph ViewBox, never aspect-locked): left drag pans, right drag zooms about the press point (1.02 per
   px), the wheel zooms 1.02 per 1/8 notch; over the left / bottom axis margin (Axes shown) each acts on that axis
@@ -202,7 +207,8 @@ there and in `static/` together.
   models cache per (generation, revision, estimate_inputs_version, mesh, sweep value, field, view, layer, cuts):
   set_element_counts changes estimates without a revision, so the key holds `estimate_inputs_version` and canvas.js
   reloads on `issues` / `mesh_store`.
-- The hover readout is one request in flight (the latest point next). Field and mesh views are per view: canvas.js
+- The hover readout is one request in flight (the latest point next). It has its own line right under the plot
+  (READOUT_PX, always reserved by `placePlot`, even when empty), so the plot and toolbar never move with the pointer. Field and mesh views are per view: canvas.js
   sends the visible range and the plot's pixels (`/api/scene/field_image` at backing-store pixels, dpr included;
   `/api/scene/mesh_view` at CSS pixels) VIEW_DELAY_MS after the last pan / zoom / resize, one request each in flight
   (the latest view next), and draws the last image until the new one lands (field: the previous image of the same
@@ -239,8 +245,44 @@ there and in `static/` together.
 - Del on the focused canvas posts `/api/scene/delete` (`canvas_edit.delete_target`, the Qt Edit > Delete node rule
   that gui.model_tree uses too); a refusal is the server's notice. Edit > Delete node and Del in the model tree post
   the same route (app.js `deleteNode`): there is no other delete path.
-- Study > Show geometry / mesh / results emit the local event `canvas_show` ({mode: 'geometry' | 'mesh' | 'field'});
-  canvas.js switches its view on it (app.js has no other way to ask the canvas for a view).
+- The canvas view follows the model tree only (as Qt): selecting Geometry (or an object in the tree), Meshes / a
+  mesh, or Results switches it (`canvas_model.selection_view` -> the scene's `node_view`; Results waits for a field
+  and switches when `scene_field` brings one); other nodes, canvas picks (`selected_on_canvas`), new fields, tool
+  picks keep it. The view buttons, Study > Show geometry / mesh / results (local event `canvas_show` {mode}), Build
+  mesh and the Results tab select the view's tree node (`selectView` over the scene's `view_nodes`), never set the
+  view themselves (app.js has no other way to ask the canvas for a view).
+- Tools by view (`canvas_edit.tool_view`, the tools reply's `view` / `refusal`): draw tools in the geometry view only,
+  the line profile in the field view only; the canvas tool menu and the Geometry / Study menus list only the shown
+  view's tools (`OS.canvasMode()`), a view switch drops a tool of another view. The canvas bar shows its tool menu
+  in the field view only (geometry's tools are the palette, mesh has Select alone) and Add object in the geometry
+  view only (`syncTools`). The top toolbar has no canvas tools:
+  the draw tools (Select + view 'geometry') are a vertical glyph-only palette on the right edge of the Settings panel
+  (app.js `renderDrawTools`; names in tooltips / aria-labels, so every tool needs an app.css `[data-icon]` glyph),
+  shown only while Geometry / a geometry object is selected and the geometry view is shown; it re-renders on the
+  state and the local events `canvas_tool` / `canvas_mode` (canvas.js emits `canvas_tool` once its tools load).
+- Shape tools (`scene_draw`, `static/draw_tools.js`, rules `app_state.canvas_draw_shapes`): tools-reply entries with
+  `shape: true` (rectangle / circle / ellipse / polygon / point / line too) are drawn by draw_tools.js, not canvas.js'
+  rubber band / polygon code: canvas.js only hands the pointer, keys, cancel and overlay over (`shapeTool()`) through
+  the host object it passes to `OS.drawTools.attach`. Every preview / typed point / commit goes to the server
+  (`/api/scene/shape_preview`, `shape_point`, `shape_draw`); the browser keeps points, the `exact` flags (snapped /
+  typed points are kept as sent, pointer points rounded like `canvas_edit.to_si`) and `via` flags (arc through-points).
+  Snap candidates (`/api/scene/snap_points`, arrays) are cached per scene generation | revision | view query; the
+  pick and grid step are the JS mirror of `snap_pick` / `grid_step` (change both). The palette shows one button per
+  `group` (right click or a click on the active one: its variants via `OS.menu`) and the snap toggles; Geometry
+  menus group by `group_label`. Each tool still needs an app.css glyph. A tool returns to Select after one shape.
+- Edit tools (`scene_transform`, `static/edit_tools.js`, rules `app_state.canvas_transform`): edits of the selected
+  objects (move / nudge / rotate / scale / mirror / duplicate / clipboard / arrays / booleans / align / convert)
+  are `POST /api/scene/edit` {op, values}, one undoable edit each; `GET /api/scene/edit_info` gives the ops (labels,
+  tips, shortcuts, dialog fields with defaults, refusal reasons), palette / menu layout, readout lines and the
+  selection's outlines for drag previews. With the Select tool canvas.js hands presses to `OS.editTools.press` after
+  the ROI handles and before the ROI body (pointer kind 'edit'), plus keys (before its own Escape / Delete), still
+  right clicks (the edit menu, after a polygon vertex's handle menu) and its overlay; Del stays canvas.js'. The Edit
+  palette is appended under the draw palette (`drawToolsBar`), shown while objects are selected; its glyphs are
+  app.css `e-*`. Dialogs use `OS.modal` (app.js `openModal`). Lengths travel in metres, the dialogs show
+  `scale` units. The clipboard is the page's (copy reply), so it survives a model switch in the same window.
+- A tree click on a node with a canvas view (state `node_views` = `canvas_model.NODE_VIEWS` by first path element:
+  Geometry / objects, Meshes / meshes, Results) brings the Model panel to the front (app.js `treeClick`); other
+  nodes, keyboard moves and programmatic selections (run start) leave the panels.
 - Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
@@ -254,8 +296,8 @@ there and in `static/` together.
   `model.analytic.built_parameters(results_spec, last_study_summary)`, the parameters the session was built at).
 - Cross-panel canvas events are local OS events (`OS.emit`): `profile_line`, `field_cut_requested`, `canvas_tool`
   out; `profile_line_set` ({p0: null, p1: null}: start the profile tool), `results_meshes`, `highlight` in (canvas.js
-  header). The 3D preview panel (`preview3d`) renders on the
-  server (one matplotlib render at a time) and only while visible (ResizeObserver).
+  header). The 3D preview (the Viewer panel's '3D model', `OS.preview3d`) renders on the
+  server (one matplotlib render at a time) and only while its picture box has a size (ResizeObserver).
 
 ## Canvas animation and movies (`animation_api`, `static/animation.js`)
 
@@ -292,7 +334,7 @@ there and in `static/` together.
   `video` state is set by the wrapper's `record(..., control)`): never put a static/video.js file there. Movies go
   up as base64 chunks of at most MOVIE_CHUNK_BYTES raw to `<path>.partial` (offset 0 recreates it, others must equal
   its size), renamed only after the final chunk's signature check; animation.js checks the suffix before recording.
-- Auto-play after a run (setting `canvas_play_after_run`): on study_finished the player waits (AUTO_WAIT_MS) for the
+- Auto-play after a run (process setting `canvas_play_after_run`, on at every start): on study_finished the player waits (AUTO_WAIT_MS) for the
   Results panel's next scene_field, plays the choices' `auto` kind once (a timed replay, else the phase; labelled
   snapshots never) while the canvas is on screen; a field posted again inside the wait restarts it; bar use or a new
   run cancels it.
@@ -383,6 +425,10 @@ there and in `static/` together.
   the description changed (same keys / kinds / choices / sections / buttons: patched in place, notes and read-only
   texts included); a focused or uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
   first; a lone '~' is never struck through): never render model text as HTML in JS.
+- Layout: 'markdown' and 'table' fields (and any field the builder marks `stacked`) put the label above an editor
+  across the whole row, never in the value column; a new long-text field kind joins that rule in forms.js `fieldRow`,
+  not a per-node special case. The Model form's counts are `counts` chips (`node_forms.model_counts`, the Qt summary's
+  numbers), not a summary text.
 - `OS.flushEdits()` (forms.js) blurs the focused editor and waits for every commit in flight: anything that reads or
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
 - Hovering a 'selection' entry calls `OS.highlight([entity], field.hover_fill)` (canvas.js; domains filled, as
@@ -411,7 +457,8 @@ there and in `static/` together.
   click scrolls to its first card, a card click selects its box and pans it into view; j / k and the arrow keys walk
   the cards when the reading path has focus). The totals and largest items are the story's last section ('Totals');
   the details pane without a box shows `flow_story.DETAILS_HINT` (Qt's overview list would repeat the cards).
-- Layout: below NARROW_PX the cards alone, the chart behind 'Show chart' (a separate wide / narrow choice). Focus
+- Layout: wide, the chart and details on the left, the cards on the right; below NARROW_PX the cards alone, the
+  chart behind 'Show chart' above them (a separate wide / narrow choice). Focus
   moves the panel's root into a fixed overlay on `document.body` (Esc returns); the panel element stays in its area,
   so the overlay works whatever area or tab state. 'Open in its own tab' opens `/?view=flow`: the whole app with the
   panel in focus for good (same server, SSE, theme); its beforeunload is swallowed (the main tab asks about edits).
@@ -428,8 +475,9 @@ there and in `static/` together.
 
 - Every rule and text (which settings differ and how they read, cost rows and ratios, derived differences, curve
   choices, common-grid differences and their notes) is `app_state.run_compare`; compare.js lays out and draws only.
-  The run set is the browser's (localStorage `open_sol.compare_runs`, shared with the `/?view=compare` tab through
-  the storage event), never the model's: every request carries `runs`, and a run that cannot be read is a column
+  The run set is the browser's (localStorage `open_sol.compare_runs` = {instance, runs}, shared with the
+  `/?view=compare` tab through the storage event; another server instance's set reads as empty, so a new start
+  begins with none), never the model's: every request carries `runs`, and a run that cannot be read is a column
   with its problem text (`_Problem`), not an HTTP error; so is a model.json / results.npz read that fails with one of
   `compare_api._READ_ERRORS` (a curve run's problem joins the plot note). Section titles, empty texts and captions
   come from the server too (`GET /api/compare` texts, the field reply).
@@ -512,8 +560,8 @@ there and in `static/` together.
 - Every POST is JSON (the server's origin guard refuses anything else).
 - A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
 - The theme variables are copied from `viz/field_viewer.html`: change both together. The chosen theme is app_settings
-  `theme` (every window is its own origin, so localStorage would not reach the other windows; it only keeps the
-  theme for the first paint).
+  `theme`, saved and shared by every window (every window is its own origin, so localStorage would not reach the
+  other windows; it only keeps the theme for the first paint).
 - One popup menu implementation (app.js `openMenu`; plugins call `OS.menu(entries, x, y, owner)` and
   `OS.menuShownBy(owner)` for a toggling button): keyboard navigation (F10, arrows, Escape returning the focus to
   its opener) lives there, never a private dropdown in a plugin.
@@ -530,12 +578,21 @@ there and in `static/` together.
   (same-target listeners run in the order added): keep it so.
 - A successful command / tree action refetches the state only when no refetch was sent meanwhile (`refreshAfter`):
   the SSE event it caused usually refetched first; with the SSE connection down none comes.
-- Layout: pane sizes, hidden panes and moved tabs are app_settings `layout` (`tree_width`, `settings_width`,
-  `bottom_height`, `<pane>_hidden`, `area_<panel>` = index into AREAS; a null entry removes the key: the default).
+- Layout: pane sizes, hidden panes and moved tabs are app_settings `layout` of this process (`tree_width`,
+  `settings_width`, `bottom_height`, `<pane>_hidden`, `bottom_collapsed`, `area_<panel>` = index into AREAS; a null entry removes the
+  key: the default). The bottom (output) area sits under the Settings column only (`applyLayout` moves it to the
+  View column, else the tree column, when Settings is hidden; default height about a quarter of the column,
+  app.css `--bottom-h`); the other columns run down to the status bar.
+  Collapsed it shows its tab strip only; raising one of its tabs (`showPanel`, remember) opens it again.
   `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
-  the central canvas: a profile line drawn on the canvas shows in the profile plot at once). The front tab per area
-  is app_settings `front_tabs` ({area: panel id}; not localStorage: every window is its own origin), shared by every
-  window.
+  the central canvas: a profile line drawn on the canvas shows in the profile plot at once); the View column holds
+  Model (canvas), Viewer and the other right-area panels in `order`. The front tab per area
+  is app_settings `front_tabs` of this process ({area: panel id}), except the View column's: a (re)opened page starts
+  on Model with Geometry selected (`start` selects it; `document.set_spec` selects it on New / Open too).
+  Tabs follow the selected tree node (`PANEL_NODES`, by the path's first part): Estimates beside the nodes that size
+  a run, Results beside the result nodes, every other panel always. `showPanel(id)` with remember raises a hidden
+  tab until the next selection (a run, Show results). An area left with one tab hides its strip (not the bottom:
+  Collapse lives there). Web only: Qt's docks stay.
 - `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
   modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical). Save mode adds
   the first filter suffix to a name typed without one before its Replace question, which lists the target's own
@@ -546,7 +603,9 @@ there and in `static/` together.
   covered dialog yourself, and close your own through its handle after an await (`closeModal` closes the top one).
 - The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
   arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it); it scrolls to
-  the selected row only when the selection changed. A selection by
+  the selected row only when the selection changed. Groups start collapsed except the model root (`treeOpen`:
+  `S.treeToggled` holds the user's flips, as gui.model_tree `_open_paths`); a new selection opens the groups above
+  its row (`revealTreePath`). A selection by
   click or by key raises Settings, on the Results node the results (Qt shows both docks side by side; here they share
   the middle column).
 - Messages: a reconnect's `job_log` adds only the replay's lines after the longest start of it that ends the lines

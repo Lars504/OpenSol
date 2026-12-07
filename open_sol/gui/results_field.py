@@ -162,7 +162,8 @@ class FieldTabMixin:
         self._follow_live.setChecked(True)
         self._follow_live.clicked.connect(self._on_follow_live_clicked)   # user clicks only, not setChecked
         show_button = QtWidgets.QPushButton('Show')
-        show_button.clicked.connect(lambda checked=False: self.show_selected_field())
+        # the user's Show selects the tree's Results node: the canvas shows the field view (it follows the tree only)
+        show_button.clicked.connect(lambda checked=False: (self._canvas.show_view('field'), self.show_selected_field()))
         form.addRow(self._row(self._follow_live, None, show_button))
         self._colormap_combo = QtWidgets.QComboBox()
         self._colormap_combo.addItem('Field default', None)

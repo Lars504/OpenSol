@@ -8,8 +8,8 @@
    current object's ROI handles are dragged here and committed once on release (/api/scene/roi_commit; polygon: an
    edge click inserts a vertex, a vertex's right click offers Remove handle). Line profile tool: a segment over the
    field, OS event 'profile_line'. A shown field and its colours come from the Results panel (DOM events
-   os:field-shown / os:field-style -> POST /api/scene/field / field_style; SSE scene_field / scene_field_style); View
-   in browser emits 'view_in_browser_requested' (results.js answers). Figure box (OSPlot.createControls mode
+   os:field-shown / os:field-style -> POST /api/scene/field / field_style; SSE scene_field / scene_field_style); Show
+   in viewer emits 'viewer_requested' (results.js answers: its Viewer panel). Figure box (OSPlot.createControls mode
    'scene' over the shared 'canvas_plot_style', the Qt canvas PlotPanel): Axes (axis style, scale bar), Labels,
    Exports (Export plot…, export file, dpi); the drawing follows the style from GET /api/scene/figure_style (fonts,
    sizes, colours, axes or the scale bar: the 'Axes' box is the style's 'Scale bar instead of axes'). Export plot
@@ -18,8 +18,18 @@
    (app_state.mesh_quality: element polygons per colour level, a worst-per-block image for sub-pixel elements, the
    worst elements outlined, a legend with its colour bar, histogram and explanation); an on-screen overlay, not part
    of Export plot.
-   The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
-   OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),
+   The 3D preview (server PNG, drag to turn, right-drag to zoom) is OS.preview3d {mount(element), update(state),
+   dimensions()}: the Viewer panel (results.js) shows it as its '3D model' view, for a 3D model only (the OS event
+   'model_dimensions' {dimensions} after a scene load that changes them).
+   View: follows the model tree only (the scene's node_view, canvas_model.selection_view: Geometry and its objects,
+   a Mesh, Results; other nodes and objects picked on the canvas keep it); the view buttons, Study > Show ...,
+   Build mesh and the Results panel's field choices select that view's tree node (selectView, scene.view_nodes).
+   Tools work only in their view (draw tools geometry, line profile field: tools[].view / refusal). Tools whose entry
+   has `shape` (the draw tools incl. rectangle ... point: snapping, typed values) are draw_tools.js's: this file
+   hands it their pointer / key events and overlay (shapeTool, OS.drawTools.attach); its rubber band / polygon code
+   serves the others only. With the Select tool, edits of the selected objects are edit_tools.js's (pointer kind
+   'edit' after the ROI handles and before the ROI body, keys, still right clicks, overlay: OS.editTools.attach).
+   OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasMode(), OS.canvasAddObjectKinds(),
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
    highlight from other panels, also the local event 'highlight' with {entities, fill} | {node} | null),
    OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null, OS.canvasFigureBox(container) -> the
@@ -37,6 +47,7 @@
    view only); OS.canvasFieldName() -> 'physics.component' of the drawn field ('' without one).
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
    position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool},
+   'canvas_mode' {mode} (the shown view changed),
    'canvas_mounted' {} (the model panel's elements exist: the animation slot), 'canvas_animation_ended' {reason:
    'scene_field' | 'document' | 'mode' | 'field' | 'stale' | 'unavailable' | 'error', message} (the field view left
    the animation by itself: a new shown field, New / Open, another view, a refused frame; never after the player's own
@@ -53,6 +64,7 @@
   const COLORBAR_TEMPLATE = '-0.000e-00';     // colour bar tick label room: always kept (the plot never moves)
   const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES), its
                                     // text's height up to style.info_max_fraction of the area (canvas_model)
+  const READOUT_PX = 18;            // the pointer readout's line right under the plot: always reserved (no jumps)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
   const VIEW_DELAY_MS = 60;         // zoom / pan settle time before the view images (canvas_field.VIEW_DELAY_MS)
@@ -94,8 +106,10 @@
   let boxAspect = null;             // plot frame height / width of the last fit (null: fill the area; _box_aspect)
   const choices = { mode: 'geometry', view: 'xy', layer: null, cuts: {}, lastSide: null, sweep: {}, stretch: false,
                     fieldMesh: false, quality: '' };   // quality: 'Colour by' measure of the mesh view ('' = off)
-  let nodeView = null;              // the Mesh / Results node's view while it is the shown one (gui: _node_view)
-  let shownVersion = null, shownSelection = null, nodeKey = null;
+  // the view follows the model tree: only selecting the Geometry / a Mesh / the Results node switches it (the scene's
+  // node_view, canvas_model.selection_view); nodeKey: the selection last applied; pendingProfile: Results 'Draw profile
+  // line' asked for the field view (the tool starts once the Results node's field view is loaded)
+  let shownVersion = null, shownSelection = null, nodeKey = null, pendingProfile = false;
   let sceneToken = 0, selectionToken = 0, fieldToken = 0;
   let figure = null;                // {style (every PlotStyle field), scale_bar, margins}: GET /api/scene/figure_style
   const figureStore = OSPlot.styleStore('canvas_plot_style', (text) => OS.showError(text));   // the boxes edit it
@@ -203,7 +217,10 @@
       const dimensionsChanged = !scene || scene.dimensions !== data.dimensions;
       scene = data;
       style = data.style;
-      if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
+      if (dimensionsChanged) {
+        loadTools();   // Add object kinds follow the model's dimension
+        OS.emit('model_dimensions', { dimensions: data.dimensions });   // the Viewer offers its 3D model for 3D only
+      }
       adoptChoices(data, sentSweep);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       const shownMesh = meshDrawing && meshDrawing.view;
@@ -212,6 +229,7 @@
       applyFit(data.fit);
       syncControls();
       if (applyNodeView()) return;   // switched view: that load draws
+      if (pendingProfile && data.mode === 'field') { pendingProfile = false; setTool('profile'); }
       if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
       else if (data.mode !== 'field' || data.field_key == null) dropField(data.mode !== 'field' ? 'mode' : 'field');
@@ -235,8 +253,8 @@
     cancelDrawing();
     if (tool === 'profile') setTool('select');
     profile = null;
-    nodeView = null;
-    if (choices.mode === 'field') choices.mode = 'geometry';
+    pendingProfile = false;
+    if (choices.mode === 'field') setChoiceMode('geometry');
     Object.assign(choices, { view: 'xy', lastSide: null, cuts: {}, sweep: {} });
     P3.view = null; P3.zoom = 1;
     schedulePreview(0);
@@ -762,7 +780,7 @@
       for (const child of ui.infoBox.children) needed += child.offsetHeight;   // hidden parts: 0
       textH = Math.max(INFO_MIN_PX, Math.min(needed, Math.floor(style.info_max_fraction * areaH)));
     }
-    const maxH = Math.max(areaH - textH - 2, 50);
+    const maxH = Math.max(areaH - textH - READOUT_PX - 2, 50);
     let width = areaW, height = maxH;
     if (boxAspect != null) {
       const m = margins(), extraW = m.left + m.right, extraH = m.top + m.bottom;
@@ -777,7 +795,8 @@
     wrap.style.left = Math.floor((areaW - width) / 2) + 'px';
     wrap.style.width = width + 'px';
     wrap.style.height = height + 'px';
-    ui.infoBox.style.top = (height + 2) + 'px';
+    ui.readout.style.top = (height + 2) + 'px';
+    ui.infoBox.style.top = (height + 2 + READOUT_PX) + 'px';
     setCanvasSize(width, height);
   }
 
@@ -1307,6 +1326,8 @@
       drawHandle(profile.p0[0], profile.p0[1], colors.profile);
       drawHandle(profile.p1[0], profile.p1[1], colors.profile);
     }
+    if (shapeTool()) OS.drawTools.drawOverlay();   // shape preview, snap marker, grid (draw_tools.js)
+    else if (OS.editTools) OS.editTools.drawOverlay();   // selection frame, handles, drag preview (edit_tools.js)
   }
 
   function drawColorbar(fg) {
@@ -1629,11 +1650,16 @@
 
   function syncTools() {
     if (!ui.tool) return;
-    if (tools && ui.tool.dataset.filled !== '1') {
-      ui.tool.innerHTML = tools.tools.map((entry) => `<option value="${entry.name}">${escapeHtml(entry.label)}</option>`).join('');
-      ui.tool.dataset.filled = '1';
+    if (tools && ui.tool.dataset.filled !== choices.mode) {   // the tools of the shown view (and Select)
+      ui.tool.innerHTML = tools.tools.filter((entry) => entry.view === null || entry.view === choices.mode)
+        .map((entry) => `<option value="${entry.name}">${escapeHtml(entry.label)}</option>`).join('');
+      ui.tool.dataset.filled = choices.mode;
     }
     ui.tool.value = tool;
+    // a control only where it does something: the geometry draw tools live on the Settings column's palette, the mesh
+    // view has Select alone, so the tool menu is the field view's (Select / Line profile); Add object is geometry's
+    ui.tool.hidden = choices.mode !== 'field';
+    ui.addObject.hidden = choices.mode !== 'geometry';
     if (tools) {
       const key = JSON.stringify(tools.add_object.map((kind) => kind.kind));
       if (ui.addObject.dataset.key !== key) {
@@ -1719,19 +1745,46 @@
     ui.sweepStatus.style.color = status && status.over ? 'var(--error)' : '';
   }
 
-  function setMode(mode) {
-    // gui.canvas._set_mode: a switch to another view than the Mesh / Results node chose ends that node's switch
-    if (mode !== nodeView) nodeView = null;
+  function setChoiceMode(mode) {
+    // every view change goes through here: the toolbar / menus offer the tools of the shown view (app.js)
     choices.mode = mode;
+    OS.emit('canvas_mode', { mode });
+  }
+
+  function setMode(mode) {
+    // gui.canvas._set_mode; called only for the view the selected tree node asks for (applyNodeView, a field arriving
+    // while the Results node is selected, the same node asked for again: selectView)
+    setChoiceMode(mode);
     toolFollowsMode();
     cancelDrawing();
     loadScene();
   }
 
+  function selectView(mode) {
+    // the view buttons, Study > Show geometry / mesh / results, Build mesh, the Results panel's field choices: select
+    // the tree node of that view (scene.view_nodes, canvas_model.view_node); the selection switches the view
+    if (!scene || !scene.view_nodes) { setHint('The model view is still loading: try again.'); return; }
+    if (choices.mode === mode) return;   // already shown: the selection (perhaps a canvas pick) stays
+    const path = scene.view_nodes[mode];
+    if (!path) throw new Error(`canvas: no tree node for the view ${JSON.stringify(mode)}`);
+    if (JSON.stringify(OS.selected) === JSON.stringify(path)) {   // already selected: no selection event follows
+      if (choices.mode !== mode && (mode !== 'field' || scene.has_field)) setMode(mode);
+      return;
+    }
+    OS.command('select', { path }).catch(() => {});   // OS.command shows a refusal
+  }
+
+  // a CAD-style shape tool (draw_tools.js: the tools reply's `shape` entries) takes the pointer and keys over
+  const shapeTool = () => !!(OS.drawTools && OS.drawTools.handles(tool));
+
+  const toolView = (name) => {
+    const entry = tools && tools.tools.find((t) => t.name === name);
+    return entry ? entry.view : null;
+  };
+
   function toolFollowsMode() {
-    // the line profile belongs to the field view, draw tools to the geometry view (gui.canvas._set_mode)
-    const mode = choices.mode;
-    if ((tool === 'profile' && mode !== 'field') || (tool !== 'select' && tool !== 'profile' && mode !== 'geometry')) {
+    // a tool works only in its own view (canvas_edit.tool_view: draw tools geometry, the line profile field)
+    if (tool !== 'select' && toolView(tool) !== choices.mode) {
       tool = 'select';
       profile = null;
       syncTools();
@@ -1744,7 +1797,7 @@
     if (!tools) return;
     const t = tools.texts;
     const titles = [[ui.viewSelect, t.view_tip], [ui.layerSelect, t.layer_tip], [ui.cutInput, t.cut_tip],
-                    [ui.stretchBox, t.stretch_tip], [ui.browser, t.view_in_browser_tip], [P3.box, t.preview_tip],
+                    [ui.stretchBox, t.stretch_tip], [ui.browser, t.viewer_tip], [P3.box, t.preview_tip],
                     [P3.img, t.preview_tip], [P3.stretchLabel, t.preview_stretch_tip],
                     [P3.planesLabel, t.preview_planes_tip], [P3.reset, t.preview_reset_tip],
                     [P3.export, t.preview_export_tip]];
@@ -1756,31 +1809,36 @@
       tools = await OS.api('/api/scene/tools');
       applyTexts();
       syncTools();
+      OS.emit('canvas_tool', { tool });   // OS.canvasTools() is filled now: app.js draws the Settings draw tools
     } catch (error) {
       OS.showError(`Model view tools: ${error.message || error}`);
     }
   }
 
   function setTool(name) {
-    // gui.canvas.set_tool: 'profile' needs a field and shows the field view, a draw tool the geometry view
+    // gui.canvas.set_tool: a tool works only in its view (canvas_edit.tool_refusal: draw tools the geometry view, the
+    // line profile the field view, which needs a field); asked elsewhere it is refused with a hint, never a view switch
     if (!tools) throw new Error('canvas tools are not loaded yet');
-    if (!tools.tools.some((entry) => entry.name === name)) {
-      throw new Error(`unknown canvas tool '${name}'; valid: ${tools.tools.map((entry) => entry.name).join(', ')}`);
+    const entry = tools.tools.find((t) => t.name === name);
+    if (!entry) {
+      throw new Error(`unknown canvas tool '${name}'; valid: ${tools.tools.map((t) => t.name).join(', ')}`);
     }
     cancelDrawing();
     let chosen = name;
-    if (name === 'profile' && !(scene && scene.has_field)) { setHint(tools.profile_needs_field); chosen = 'select'; }
+    const refusal = entry.refusal[choices.mode];
+    if (refusal) { setHint(refusal); chosen = 'select'; }
+    else if (name === 'profile' && !(scene && scene.has_field)) { setHint(tools.profile_needs_field); chosen = 'select'; }
     if (chosen !== 'profile') profile = null;
     tool = chosen;
     syncTools();
-    if (chosen === 'profile') { if (choices.mode !== 'field') setMode('field'); else ensureProfile(); }
-    else if (chosen !== 'select' && choices.mode !== 'geometry') setMode('geometry');
+    if (chosen === 'profile') ensureProfile();
     draw();
     OS.emit('canvas_tool', { tool });
     return tool;
   }
 
   function cancelDrawing() {
+    if (OS.drawTools) OS.drawTools.cancel();
     polygon = [];
     cursorPoint = null;
     rubber = null;
@@ -1810,10 +1868,14 @@
   function setProfileLine(data) {
     // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view); {p0: null, p1:
     // null}: Results 'Draw profile line' (gui: canvas.set_tool('profile'), the line kept or the default one), the
-    // Model panel brought to the front to draw it
+    // Model panel brought to the front to draw it; outside the field view it selects the Results node first (the
+    // tool starts once its field view is loaded: pendingProfile)
     if (data && data.p0 === null && data.p1 === null) {
       if (OS.showPanel) OS.showPanel('model');
-      setTool('profile');
+      if (choices.mode === 'field') { setTool('profile'); return; }
+      if (scene && scene.node_view === 'field') { setHint(tools ? tools.profile_needs_field : ''); return; }   // no field yet
+      pendingProfile = true;
+      selectView('field');
       return;
     }
     const valid = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
@@ -1863,24 +1925,20 @@
   }
 
   function applyNodeView() {
-    // gui.canvas._on_node_selected after a selection change: the Mesh / Results node shows the mesh / field view
-    // (Results without a field: later), another node the geometry view unless the view was changed in between
+    // gui.canvas._on_node_selected after a selection change: the Geometry / a Mesh / the Results node shows its view
+    // (Results without a field: when one is shown, the scene_field handler); every other node, and an object picked
+    // on the canvas, keeps the shown view (scene.node_view null)
     const key = JSON.stringify((OS.state && OS.state.selected) || null);
     if (key === nodeKey) return false;
     nodeKey = key;
     const wanted = scene.node_view;
-    if (wanted) {
-      const switching = choices.mode !== wanted && (wanted !== 'field' || scene.has_field);
-      nodeView = wanted;
-      if (switching) { choices.mode = wanted; toolFollowsMode(); loadScene(); return true; }
-    } else if (nodeView) {
-      nodeView = null;
-      choices.mode = 'geometry';
-      toolFollowsMode();
-      loadScene();
-      return true;
-    }
-    return false;
+    if (wanted !== 'field') pendingProfile = false;
+    if (!wanted || choices.mode === wanted || (wanted === 'field' && !scene.has_field)) return false;
+    setChoiceMode(wanted);
+    toolFollowsMode();
+    cancelDrawing();
+    loadScene();
+    return true;
   }
 
   // ---------------------------------------------------------------- readout
@@ -1971,13 +2029,23 @@
     // clicks: the press's click count (pointer events carry none: the canvas' mousedown, fired after this, sets it)
     pointer = { id: event.pointerId, x: px, y: py, cx: view.cx, cy: view.cy, dragged: false, kind: 'pan',
                 world: toWorld(px, py), axis: marginAxis(px, py), clicks: 1 };
+    if (shapeTool() && scene && scene.valid && inPlot(px, py) && !nearCutLine(px, py)) {   // draw_tools.js
+      pointer.kind = 'shape';
+      canvas.setPointerCapture(event.pointerId);
+      OS.drawTools.down(pointer.world, event);
+      return;
+    }
     const dragTool = tools && tools.drag_tools.includes(tool);
     let grip;
     if (nearCutLine(px, py)) {
       pointer.kind = 'cut'; pointer.cut = scene.cut_line.axis;
     } else if ((grip = profileGrip(px, py))) {
       pointer.kind = 'profile'; pointer.grip = grip; pointer.start = { p0: profile.p0.slice(), p1: profile.p1.slice() };
-    } else if ((grip = roiGrip(px, py))) {
+    } else if ((grip = roiGrip(px, py)) && !grip.body) {
+      pointer.kind = 'roi'; pointer.grip = grip; pointer.start = JSON.parse(JSON.stringify(selection.roi.geometry));
+    } else if (tool === 'select' && OS.editTools && inPlot(px, py) && OS.editTools.press(pointer.world, px, py, event)) {
+      pointer.kind = 'edit';   // edit_tools.js: the selection's rotate / scale handles or its body (move)
+    } else if (grip) {
       pointer.kind = 'roi'; pointer.grip = grip; pointer.start = JSON.parse(JSON.stringify(selection.roi.geometry));
     } else if (dragTool && scene && scene.valid && inPlot(px, py)) {
       if (scene.draw_allowed) pointer.kind = 'rubber';
@@ -1990,9 +2058,10 @@
     if (!view) return;
     const [px, py] = eventPoint(event);
     const world = toWorld(px, py);
-    if (pointer && pointer.id === event.pointerId && pointer.kind === 'roi' && event.button === 2) {
+    if (pointer && pointer.id === event.pointerId && (pointer.kind === 'roi' || pointer.kind === 'edit')
+        && event.button === 2) {
       // a chorded right press arrives as a move: it cancels the handle drag (pg.Handle.mouseClickEvent)
-      cancelRoiDrag();
+      if (pointer.kind === 'edit') OS.editTools.cancel(); else cancelRoiDrag();
       pointer.kind = 'none';
       pointer.dragged = true;   // its release is no click either
       return;
@@ -2000,7 +2069,9 @@
     if (pointer && pointer.id === event.pointerId) {
       if (!pointer.dragged && Math.hypot(px - pointer.x, py - pointer.y) >= MIN_DRAG_PX) pointer.dragged = true;
       const dx = world[0] - pointer.world[0], dy = world[1] - pointer.world[1];
-      if (!pointer.dragged || pointer.kind === 'none') {
+      if (pointer.kind === 'shape') {
+        OS.drawTools.move(world, event);
+      } else if (!pointer.dragged || pointer.kind === 'none') {
         // a press that has not moved yet
       } else if (pointer.kind === 'cut') {
         const high = pointer.cut === 'x' ? scene.size[0] : scene.size[1];
@@ -2009,6 +2080,8 @@
       } else if (pointer.kind === 'roi') {
         selection.roi.geometry = movedRoi(selection.roi.kind, pointer.start, pointer.grip, dx, dy, world);
         draw();
+      } else if (pointer.kind === 'edit') {
+        OS.editTools.drag(world, event);
       } else if (pointer.kind === 'profile') {
         const start = pointer.start, grip = pointer.grip;
         profile = grip.body ? { p0: [start.p0[0] + dx, start.p0[1] + dy], p1: [start.p1[0] + dx, start.p1[1] + dy] }
@@ -2030,6 +2103,8 @@
         draw();
         scheduleImage();
       }
+    } else if (shapeTool()) {   // the snap marker and the shape's preview follow the pointer
+      if (inPlot(px, py)) OS.drawTools.hover(world, event); else OS.drawTools.leave();
     } else if (tool === 'polygon' && polygon.length) {
       cursorPoint = world;
       draw();
@@ -2037,6 +2112,7 @@
     let cursor = tool === 'select' || tool === 'profile' ? 'default' : 'crosshair';
     if (nearCutLine(px, py)) cursor = scene.cut_line.axis === 'x' ? 'ew-resize' : 'ns-resize';
     else if (!pointer && (profileGrip(px, py) || roiGrip(px, py))) cursor = 'move';
+    else if (!pointer && OS.editTools && inPlot(px, py)) cursor = OS.editTools.cursor(px, py) || cursor;   // edit_tools.js
     canvas.style.cursor = cursor;
     requestReadout(inPlot(px, py) ? world : null);
   }
@@ -2048,8 +2124,12 @@
     const world = toWorld(px, py);
     const start = pointer;
     pointer = null;
+    if (kind === 'edit' && !dragged) OS.editTools.cancel();   // a press on the selection that stayed a click
     if (kind === 'zoom') {
       if (!dragged && start.grip && start.grip.vertex != null) openHandleMenu(event, start.grip.vertex);
+      else if (!dragged && OS.editTools && inPlot(px, py)) OS.editTools.contextMenu(event, world);   // edit_tools.js
+    } else if (kind === 'edit' && dragged) {
+      OS.editTools.release();
     } else if (!dragged && kind === 'roi' && start.grip.edge != null) {   // pg.PolyLineROI.segmentClicked
       selection.roi.geometry.points.splice(start.grip.edge + 1, 0, world);
       draw();
@@ -2061,6 +2141,8 @@
       commitRoi(event.shiftKey);
     } else if (dragged && kind === 'profile') {
       emitProfile(true);
+    } else if (kind === 'shape') {
+      OS.drawTools.up(world, event, dragged, start.clicks);
     } else if (kind === 'rubber') {
       const band = rubber;
       rubber = null;
@@ -2077,6 +2159,7 @@
   function onDoubleClick(event) {
     if (!view || !scene) return;
     const [px, py] = eventPoint(event);
+    if (shapeTool()) { OS.drawTools.doubleClick(); return; }
     if (tool === 'polygon') { finishPolygon(); return; }
     if (tool === 'select' && scene.valid && scene.mode !== 'field' && scene.view && scene.view.view !== 'xy'
         && inPlot(px, py)) {
@@ -2087,6 +2170,8 @@
   }
 
   function onKeyDown(event) {
+    if (shapeTool() && OS.drawTools.key(event)) return;   // the shape tools' keys (draw_tools.js header)
+    if (!shapeTool() && !polygon.length && !rubber && OS.editTools && OS.editTools.key(event)) return;   // edit_tools.js
     if (event.key === 'Escape') {   // gui.canvas_interaction._on_escape
       if (OS.menuShownBy(canvas)) { /* the handle menu: app.js closes it on Escape, nothing else */ }
       else if (polygon.length || rubber) { cancelDrawing(); draw(); } else if (tool !== 'select') setTool('select');
@@ -2261,7 +2346,7 @@
       const reply = await OS.post('/api/scene/build_mesh' + viewQuery(), {});   // the view's active mesh
       if (reply.refusal) { setHint(reply.refusal); return; }
       setHint('');
-      if (choices.mode !== 'mesh') setMode('mesh'); else loadScene();
+      if (choices.mode !== 'mesh') selectView('mesh'); else loadScene();   // the view follows the tree's mesh node
     } catch (error) {
       OS.showError(`Build mesh: ${error.message || error}`);
     }
@@ -2303,8 +2388,7 @@
           <input data-act="high" size="7" title="Highest colour value (empty: the field's)">
         </span>
         <label data-role="quality-box" hidden title="Colour the mesh elements by their shape quality (red: poor, blue: good)">Colour by <select data-act="quality"></select></label>
-        <button type="button" data-act="browser" hidden>View in browser</button>
-        <span class="num" data-role="readout" style="color:var(--ink-2);margin-left:auto;white-space:nowrap"></span>
+        <button type="button" data-act="browser" hidden>Show in viewer</button>
       </div>
       <div data-role="animation-bar" hidden></div>
       <div data-role="view-row" hidden style="display:flex;gap:6px;align-items:center;padding:2px 4px">
@@ -2319,6 +2403,7 @@
         <div data-role="wrap" tabindex="0" style="position:absolute;left:0;top:0;width:100%;height:100%;outline:none;user-select:none">
           <canvas style="position:absolute;inset:0;touch-action:none;cursor:default"></canvas>
         </div>
+        <div class="num" data-role="readout" style="position:absolute;left:0;right:0;top:100%;height:${READOUT_PX}px;line-height:${READOUT_PX}px;padding:0 6px;font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text"></div>
         <div data-role="info-box" style="position:absolute;left:0;right:0;bottom:0;top:100%;overflow:auto;padding:2px 6px;font-size:12px;user-select:text">
           <details data-role="quality-legend" class="quality-legend" open hidden><summary data-role="quality-title"></summary>
           <canvas data-role="quality-bar" width="220" height="12"></canvas>
@@ -2361,10 +2446,23 @@
            qualityBox: q('[data-role="quality-box"]'), quality: q('[data-act="quality"]'),
            qualityLegend: q('[data-role="quality-legend"]'), animationSlot: q('[data-role="animation-bar"]') };
     mountQualityLegend(q);
+    if (OS.drawTools) {   // the shape tools draw and ask through these (draw_tools.js loads after this file)
+      OS.drawTools.attach({
+        tool: () => tool, setTool, setHint, draw, viewQuery, pixelSize, toScreen, toWorld, plotRect, fetchArray,
+        strokePoints, drawSymbol, scene: () => scene, toolsReply: () => tools, area: () => area,
+        context: () => ctx, focus: () => wrap.focus({ preventScroll: true }) });
+    }
+    if (OS.editTools) {   // edits of the selected objects (edit_tools.js, loaded after this file)
+      OS.editTools.attach({
+        tool: () => tool, setHint, draw, viewQuery, pixelSize, toScreen, toWorld, strokePoints,
+        scene: () => scene, roiActive: () => !!activeRoi(), colors: () => (scene && scene.edit_colors) || {},
+        dashes: DASHES, context: () => ctx, infoSlot: (node) => ui.hint.after(node) });
+    }
     for (const [mode, label] of MODES) {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = label; button.dataset.mode = mode;
-      button.addEventListener('click', () => setMode(mode));
+      // a view button selects that view's tree node (Geometry, the shown mesh, Results): the view follows the tree
+      button.addEventListener('click', () => selectView(mode));
       q('[data-role="modes"]').append(button);
       ui.modes.push(button);
     }
@@ -2416,8 +2514,12 @@
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', () => { cancelRoiDrag(); pointer = null; });
-    canvas.addEventListener('pointerleave', () => requestReadout(null));
+    canvas.addEventListener('pointercancel', () => {
+      cancelRoiDrag();
+      if (pointer && pointer.kind === 'edit') OS.editTools.cancel();
+      pointer = null;
+    });
+    canvas.addEventListener('pointerleave', () => { requestReadout(null); if (OS.drawTools) OS.drawTools.leave(); });
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('dblclick', onDoubleClick);
     // the press's click count for onPointerUp (pointer events carry none: `detail` is 0 there; a touch press has no
@@ -2437,10 +2539,10 @@
       if (kind) OS.command('add', { what: 'geometry', kind }).catch(() => {});   // the refusal is shown already
     });
     q('[data-act="export"]').addEventListener('click', exportPlot);
-    // one handler for both View in browser buttons (gui: view_in_browser_requested -> MainWindow): results.js writes
-    // the page of the Field tab's shown field, which is the canvas field; synchronous, so its window.open stays inside
-    // this click (popup blockers)
-    ui.browser.addEventListener('click', () => OS.emit('view_in_browser_requested', {}));
+    // one handler for both Show in viewer buttons (the Qt GUI's View in browser: view_in_browser_requested ->
+    // MainWindow): results.js writes the page of the Field tab's shown field, which is the canvas field, into the
+    // Viewer panel
+    ui.browser.addEventListener('click', () => OS.emit('viewer_requested', {}));
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
     ui.quality.addEventListener('change', () => {
       choices.quality = ui.quality.value;
@@ -2469,9 +2571,9 @@
     }
   }
 
-  // ---------------------------------------------------------------- 3D preview panel (gui.preview_3d)
+  // ---------------------------------------------------------------- 3D preview (gui.preview_3d; the Viewer panel's 3D model)
   // the server draws (scene_export.py: model.scene_3d with viz.scene_figure); here: the view direction, drag to turn
-  // (small pictures while dragging, a full one on release), redraws only while the panel is visible
+  // (small pictures while dragging, a full one on release), redraws only while the picture is on screen
   const PREVIEW_DELAY_MS = 300;     // gui.preview_3d._REDRAW_DELAY_MS
   const PREVIEW_DRAG_SCALE = 0.4;   // picture size while dragging
   const PREVIEW_ZOOM = [0.02, 50];   // scene_export._PREVIEW_ZOOM
@@ -2608,20 +2710,24 @@
   function start() {
     if (!window.OS) throw new Error('canvas.js: window.OS is missing (app.js must load first)');
     OS.registerPanel('model', { title: 'Model', area: 'right', order: 0, mount, update });
-    OS.registerPanel('preview3d', { title: '3D preview', area: 'right', order: 5, mount: mountPreview, update: updatePreview });
+    // the 3D preview has no tab of its own: the Viewer panel (results.js) shows it as its '3D model' view
+    OS.preview3d = { mount: mountPreview, update: updatePreview, dimensions: () => (scene ? scene.dimensions : null) };
     // the field cut planes follow the shown field and its colours (gui: ResultsPanel.field_view_changed)
     for (const type of ['scene_field', 'scene_field_style', 'built', 'study_finished']) {
       OS.on(type, () => { if (P3.planes && P3.planes.checked) schedulePreview(0); });
     }
     OS.on('theme', draw);
-    // gui.canvas.show_field: a field shown by the Results panel switches to the field view
+    // gui.canvas.show_field: a field shown by the Results panel switches to the field view only while the Results
+    // node is selected (its view waited for a field); else the canvas keeps its view and shows the field there later.
     // A live run's frames: the last frame stays drawn until the new one lands, and a scene load in flight is not
     // cancelled (frames faster than a load showed none and lagged the Results panel); it reloads once it ends
     OS.on('scene_field', () => {
       endAnimation('scene_field');   // the shown field changed: the prepared animation was the old one's
       if (!el) return;
-      // gui.canvas.show_field -> _set_mode('field'): the node view, draw tools and a shape in progress end there too
-      if (choices.mode !== 'field') { setMode('field'); return; }
+      if (choices.mode !== 'field') {
+        if (scene && scene.node_view === 'field') setMode('field');
+        return;
+      }
       if (sceneLoading) reloadAgain = true; else loadScene();
     });
     // gui.canvas._on_mesh_store_changed: the shown mesh's drawings / preview state moved its sweep status line, and
@@ -2639,11 +2745,12 @@
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
     OS.on('profile_line_set', setProfileLine);
-    // Study > Show geometry / mesh / results (app.js; gui.canvas show_geometry / show_mesh / show_field): the field
-    // view without a field shows its banner, as Qt
+    // Study > Show geometry / mesh / results (app.js) and the Results panel's field choices (results.js): the Model
+    // panel in front and the view's tree node selected (the view follows the tree: selectView)
     OS.on('canvas_show', ({ mode }) => {
       if (!MODES.some(([name]) => name === mode)) throw new Error(`canvas_show: unknown mode ${JSON.stringify(mode)}`);
-      if (el) setMode(mode); else choices.mode = mode;   // not mounted yet: the mount loads that view
+      if (OS.showPanel) OS.showPanel('model');
+      if (el) selectView(mode);
     });
     // the Convergence tab's level changed: the field view's 'Show mesh' draws that level's meshes (the server reads
     // them from the study summary: scene_api, results_study.adapted_mesh_estimates; gui canvas.set_results_meshes)
@@ -2666,6 +2773,9 @@
         if (el) loadScene();
       },
       canvasProfileLine: () => (profile ? { p0: profile.p0.slice(), p1: profile.p1.slice() } : null),
+      // the shown view ('geometry' | 'mesh' | 'field'; local event 'canvas_mode' {mode} on a change): the toolbar and
+      // menus offer only the tools of that view (canvasTools entries' `view`)
+      canvasMode: () => choices.mode,
       // the animation player's hooks (animation.js; header)
       canvasAnimationFrame: showAnimationFrame,
       canvasPrefetchFrames: prefetchFrames,

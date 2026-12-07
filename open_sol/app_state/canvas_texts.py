@@ -314,6 +314,9 @@ def element_kind_noun(kind):
 
 
 PROFILE_NEEDS_FIELD_TEXT = 'The line profile needs a field: show a result first.'
+# a tool asked for outside its view (canvas_edit.tool_refusal): the view follows the model tree's selection
+DRAW_NEEDS_GEOMETRY_TEXT = 'Drawing works in the geometry view: select Geometry in the model tree.'
+PROFILE_NEEDS_FIELD_VIEW_TEXT = 'The line profile works in the field view: select Results in the model tree.'
 
 # ---- 3D preview ----
 PREVIEW_2D_TEXT = "The 3D preview shows 3D models: set 'Depth (z, 3D only)' in the domain settings."

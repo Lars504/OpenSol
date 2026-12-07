@@ -69,7 +69,7 @@ class ModelTree(QtWidgets.QTreeWidget):
         self.registry = registry
         self._items = {}                 # node path -> QTreeWidgetItem of the current build
         self._signature = None
-        self._collapsed_paths = set()
+        self._open_paths = {('model',)}   # groups shown open: the model root at first, the rest collapsed
         self._refresh_pending = False
         self._results_available = False  # show the 'Results' node of the last build / run
         self._hovered_path = None
@@ -171,7 +171,7 @@ class ModelTree(QtWidgets.QTreeWidget):
                     item.setForeground(0, disabled_brush)
                 self._items.setdefault(node.path, item)
             for path, item in self._items.items():
-                item.setExpanded(path not in self._collapsed_paths)
+                item.setExpanded(path in self._open_paths)
         finally:
             self.blockSignals(False)
         self.verticalScrollBar().setValue(scroll_position)
@@ -189,7 +189,11 @@ class ModelTree(QtWidgets.QTreeWidget):
                 return
             if item is not self.currentItem():
                 self.setCurrentItem(item)
-                self.scrollToItem(item)
+                self.scrollToItem(item)   # opens the collapsed groups above it (signals blocked: recorded here)
+                parent = item.parent()
+                while parent is not None:
+                    self._open_paths.add(decode_node_path(parent.data(0, _PATH_ROLE)))
+                    parent = parent.parent()
             wanted = {id(other): other for other in [item, *group_items]}
             if {id(other) for other in self.selectedItems()} != set(wanted):
                 self.clearSelection()
@@ -260,10 +264,10 @@ class ModelTree(QtWidgets.QTreeWidget):
             self.node_hovered.emit(path)
 
     def _on_item_expanded(self, item):
-        self._collapsed_paths.discard(decode_node_path(item.data(0, _PATH_ROLE)))
+        self._open_paths.add(decode_node_path(item.data(0, _PATH_ROLE)))
 
     def _on_item_collapsed(self, item):
-        self._collapsed_paths.add(decode_node_path(item.data(0, _PATH_ROLE)))
+        self._open_paths.discard(decode_node_path(item.data(0, _PATH_ROLE)))
 
     # ---- operations ----
     def _run_operation(self, operation, label=''):

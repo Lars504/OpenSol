@@ -4,7 +4,7 @@
    Self-contained: no external scripts, fonts or CDNs.
 
    PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, video.js (served:
-   viz/page_common.js's recorder), animation.js, mesh.js, field_tools.js, results.js, iterations.js, flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
+   viz/page_common.js's recorder), animation.js, mesh.js, results.js, iterations.js, flow.js, compare.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
    DOMContentLoaded.
    Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
@@ -24,11 +24,14 @@
                              at once when registered later), update(state) after every state refetch, shown(el) each
                              time the panel comes to the front of its area. The area is the
                              panel's default: the layout puts some elsewhere (PANEL_AREAS: Results beside the canvas,
-                             as the Qt Results dock) and the user moves a tab with its right-click menu (remembered).
+                             as the Qt Results dock) and the user moves a tab with its right-click menu (kept while
+                             this server process runs).
                              Built-in panels: 'settings' (middle), 'log' / 'issues' / 'progress' (bottom).
      OS.formRenderer         set by forms.js: fn(el, node_path, state) -> true when it drew the form of that node
      OS.showError(message, traceback)   red banner, stays until dismissed (never swallow errors)
      OS.notice(text, bad)    status-bar notice (also logged; bad: shown in red, logged as a warning)
+     OS.modal(nodes, onCancel)  a dialog of these nodes over the page (header / .form / footer, as app.js' own)
+                             -> {close(), open}; Esc / backdrop close it as cancelled (onCancel runs)
      OS.showPanel(id)        brings panel `id` to the front of its area (e.g. 'results'; a hidden area is shown)
      OS.flushEdits()         -> Promise: set by forms.js; commits the focused settings editor and waits for every
                              form commit in flight (menus / toolbar / shortcuts await it before an operation that
@@ -42,8 +45,8 @@
                              opened for `owner` (e.g. a dropdown button, to close it on a second click) is open
      OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir})
                              -> Promise<path | null>: the server-side file browser (paths on the server machine; null
-                             = cancelled); start folder and remembered folder per kind ('model' | 'run' | 'export' |
-                             'import')
+                             = cancelled); start folder and the folder this process last used per kind ('model' |
+                             'run' | 'export' | 'import')
      OS.colormap(name)       -> Promise<Uint8Array(768)> a matplotlib colormap table
      OS.start()              called once by index.html
    Menus (gui.main_window._create_menus): File, Edit, Geometry, Study, View, Examples, Help, built when opened from
@@ -98,13 +101,14 @@ function joinPath(dir, name) {
 const S = {
   state: null,            // last GET /api/state
   selectedKey: undefined, // pathKey of the last 'select' emitted
-  collapsed: new Set(),   // pathKeys the user collapsed in the tree (default: expanded)
+  treeToggled: new Set(), // pathKeys whose open state the user flipped (default: the model root open, the rest closed)
   undo: { can_undo: false, can_redo: false, undo_text: '', redo_text: '' },
   startupShown: false,    // state.startup_errors / startup_notices shown once
   dirty: { dirty: false, path: '' },
   run: null,              // last run_status payload (app_state.run_status texts, web/run_api.py)
-  layout: {},             // app_settings 'layout': pane sizes, hidden panes, moved panels
-  frontTabs: {},          // app_settings 'front_tabs': {area: panel id last brought to the front there}
+  layout: {},             // app_settings 'layout' (this server process): pane sizes, hidden panes, moved panels
+  frontTabs: {},          // app_settings 'front_tabs' (this server process): {area: panel id last brought to the front}
+  theme: 'system',        // app_settings 'theme' (saved: kept between starts, shared by every window): one of THEMES
   quitting: false,        // Quit asked: no reconnects, no unload question
   instance: null,         // /api/state instance of the server process this page shows (another one: reload)
   reloading: false,       // reloading for another server process: no unload question
@@ -213,7 +217,7 @@ async function run(op, args = {}) {
 
 /* ===================================================================================== event bus (OS.on) */
 const listeners = new Map();      // type -> [fn]
-const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested', 'canvas_show']);   // OS.emit only, no SSE
+const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested', 'canvas_show', 'canvas_mode']);   // OS.emit only, no SSE
 function emit(type, data) {
   for (const fn of listeners.get(type) || []) {
     try { fn(data); } catch (err) { showError(`'${type}' listener failed`, err.message, err.stack); }
@@ -290,7 +294,11 @@ function render() {
   if (!S.state || !S.started) return;
   const key = pathKey(S.state.selected);
   const selectionChanged = key !== S.selectedKey;
-  if (selectionChanged) S.selectedKey = key;
+  if (selectionChanged) {
+    S.selectedKey = key;
+    for (const panel of panels.values()) panel.raised = false;   // a tab raised by an action lasts until a new node
+    applyPanelRelevance();
+  }
   renderToolbar();
   renderTree();
   renderStatus();
@@ -308,12 +316,13 @@ function render() {
    the Results profile plot at once). A tab's right-click menu moves it; the choice is layout 'area_<id>'. */
 const PANEL_AREAS = { results: 'middle' };
 const AREA_TITLES = { middle: 'Settings column', right: 'View column', bottom: 'Output (bottom)' };
-// pane sizes [px] in app_settings 'layout' (CSS variable -> layout key) and the panes View can hide
+// pane sizes [px] in app_settings 'layout' (CSS variable -> layout key; this process only) and the panes View can hide
 const LAYOUT_SIZES = { '--tree-w': 'tree_width', '--settings-w': 'settings_width', '--bottom-h': 'bottom_height' };
 const PANES = [['tree', 'Model tree'], ['middle', 'Settings column'], ['right', 'View column'], ['bottom', 'Output'],
                ['toolbar', 'Toolbar']];
 
 const paneHidden = (pane) => S.layout[`${pane}_hidden`] === 1;
+const bottomCollapsed = () => S.layout.bottom_collapsed === 1;   // the output area shows its tab strip only
 
 function panelArea(id, registered) {
   const moved = S.layout[`area_${id}`];
@@ -352,6 +361,33 @@ function placePanel(panel) {
   const wanted = S.frontTabs[panel.area];
   const shown = siblings.some((p) => !p.el.hidden);
   if (wanted === panel.id || !shown) showPanel(panel.id, false); else panel.el.hidden = true;
+  applyPanelRelevance();
+}
+
+/* Tabs only where the selected tree node uses them: Estimates beside the nodes that size a run, Results beside the
+   result nodes. A tab raised by an action (Show results, a run) stays until another node is selected. An area left
+   with one tab shows no strip (not the bottom one: its strip holds Collapse). */
+const PANEL_NODES = {
+  estimates: new Set(['model', 'meshes', 'mesh', 'physics', 'solvers', 'solver', 'study', 'estimation']),
+  results: new Set(['computed_results', 'results', 'derived_values', 'derived', 'analytic_curves', 'curve',
+                    'derived_curves', 'derived_plot', 'derived_curve']),
+};
+function panelRelevant(panel) {
+  const nodes = PANEL_NODES[panel.id];
+  if (!nodes || panel.raised) return true;
+  const selected = S.state && S.state.selected;
+  return Array.isArray(selected) && nodes.has(selected[0]);
+}
+function applyPanelRelevance() {
+  for (const area of AREAS) {
+    const placed = [...panels.values()].filter((p) => p.area === area && p.mounted).sort((a, b) => a.order - b.order);
+    for (const panel of placed) panel.tab.hidden = !panelRelevant(panel);
+    const front = placed.find((p) => !p.el.hidden);
+    const first = placed.find((p) => !p.tab.hidden);
+    if (front && front.tab.hidden && first) showPanel(first.id, false);
+    const single = area !== 'bottom' && placed.filter((p) => !p.tab.hidden).length < 2;
+    $(`area-${area}`).querySelector('.tabs').hidden = single;
+  }
 }
 
 function showPanel(id, remember = true) {
@@ -363,13 +399,15 @@ function showPanel(id, remember = true) {
   }
   if (panel.shown) panel.shown(panel.el);   // e.g. the Messages view back at its newest line
   if (remember) {
-    // app_settings, not localStorage: every window is its own origin (port), the choice is shared by all of them
+    if (panel.tab.hidden) { panel.raised = true; applyPanelRelevance(); }   // asked for: its tab comes back
+    // app_settings of this server process: a reload or the window's own tabs keep it, a new start begins at the default
     if (S.frontTabs[panel.area] !== id) {
       S.frontTabs[panel.area] = id;
       postJSON('/api/settings', { key: 'front_tabs', value: { [panel.area]: id } })
         .catch((e) => showError('Front tab not saved', e.message, e.traceback));
     }
     if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });   // as raising a hidden Qt dock
+    if (panel.area === 'bottom' && bottomCollapsed()) setLayout({ bottom_collapsed: null });   // a raised tab opens
   }
 }
 
@@ -389,7 +427,7 @@ function movePanel(panel, area) {
 
 function tabMenu(panel, x, y) {
   const entries = AREAS.filter((area) => area !== panel.area).map((area) => item(`Move to the ${AREA_TITLES[area]}`,
-    () => movePanel(panel, area), { tip: 'Show this panel in another part of the window (remembered)' }));
+    () => movePanel(panel, area), { tip: 'Show this panel in another part of the window (until the window is closed)' }));
   if (panel.area !== panelAreaDefault(panel)) {
     entries.push(SEP, item('Back to its default place', () => movePanel(panel, panelAreaDefault(panel))));
   }
@@ -399,14 +437,16 @@ const panelAreaDefault = (panel) => PANEL_AREAS[panel.id] || panel.home;
 
 const setBadge = (id, text) => { const p = panels.get(id); if (p) p.badge.textContent = text ? ` ${text}` : ''; };
 
-/* ---- layout: pane sizes, visibility and front tabs (app_settings 'layout' / 'front_tabs', shared by the windows
-   of this user) ---- */
+/* ---- layout: pane sizes, visibility and front tabs (app_settings 'layout' / 'front_tabs' of this server process: a
+   page reload keeps them, every start begins at the defaults) and the theme (app_settings 'theme': saved, shared by
+   every window, each its own origin) ---- */
 async function loadLayout() {
   try {
     const settings = (await getJSON('/api/settings')).settings;
     S.layout = settings.layout || {};
     S.frontTabs = settings.front_tabs || {};
-    applyTheme(settings.theme, false);   // app_settings 'theme': shared by every window (each its own origin)
+    delete S.frontTabs.right;   // a (re)opened page starts on the View column's first tab: Model (start selects Geometry)
+    applyTheme(settings.theme, false);
   } catch (e) { showError('Window layout not read (defaults used)', e.message, e.traceback); }
   applyLayout();
 }
@@ -424,11 +464,18 @@ function applyLayout() {
     if (typeof L[key] === 'number') root.setProperty(cssVar, `${L[key]}px`);
   }
   const tree = !paneHidden('tree'), middle = !paneHidden('middle'), right = !paneHidden('right');
-  const bottom = !paneHidden('bottom');
+  const bottom = !paneHidden('bottom'), collapsed = bottom && bottomCollapsed();
   $('treePane').hidden = !tree;
   $('area-middle').hidden = !middle;
   $('area-right').hidden = !right;
-  $('area-bottom').hidden = $('splitBottom').hidden = !bottom;
+  $('area-bottom').hidden = !bottom;
+  $('splitBottom').hidden = !bottom || collapsed;
+  $('area-bottom').classList.toggle('collapsed', collapsed);
+  const toggle = $('btnBottomCollapse');
+  toggle.textContent = collapsed ? '▴' : '▾';
+  toggle.title = collapsed ? 'Expand the output' : 'Collapse the output to its tabs';
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
   $('toolbar').hidden = paneHidden('toolbar');
   $('splitTree').hidden = !tree || !(middle || right);
   $('splitSettings').hidden = !(middle && right);
@@ -437,10 +484,19 @@ function applyLayout() {
                    middle ? (right ? 'var(--settings-w)' : 'minmax(0, 1fr)') : '0px',
                    $('splitSettings').hidden ? '0px' : '5px', right ? 'minmax(0, 1fr)' : '0px'];
   $('app').style.gridTemplateColumns = columns.join(' ');
-  $('app').style.gridTemplateRows = `auto auto minmax(0, 1fr) ${bottom ? '5px var(--bottom-h)' : '0px 0px'} auto`;
+  const bottomRows = !bottom ? '0px 0px' : collapsed ? '0px auto' : '5px var(--bottom-h)';
+  $('app').style.gridTemplateRows = `auto auto minmax(0, 1fr) ${bottomRows} auto`;
+  // the output sits under the Settings column (else under the View column, else the tree); that column's pane stops
+  // above it, the others run down to the status bar
+  const column = middle ? 3 : right ? 5 : 1;
+  for (const [id, at] of [['treePane', 1], ['area-middle', 3], ['area-right', 5]]) {
+    $(id).style.gridRow = bottom && at === column ? '3' : '3 / 6';
+  }
+  $('area-bottom').style.gridColumn = $('splitBottom').style.gridColumn = String(column);
 }
 
 function wireSplitters() {
+  $('btnBottomCollapse').addEventListener('click', () => setLayout({ bottom_collapsed: bottomCollapsed() ? null : 1 }));
   for (const split of document.querySelectorAll('.split')) {
     const name = split.dataset.var;
     const horizontal = split.classList.contains('h');
@@ -482,7 +538,6 @@ function renderToolbar() {
   $('btnPause').setAttribute('aria-pressed', r.paused ? 'true' : 'false');
   $('btnPause').textContent = r.paused ? 'Resume' : 'Pause';
   $('btnPause').dataset.icon = r.paused ? 'resume' : 'pause';
-  renderToolButtons();
 }
 
 /* commit what the settings form holds before an operation that reads or replaces the model */
@@ -525,21 +580,38 @@ async function compute() {
   if (panels.has('issues')) showPanel('issues');
 }
 
-/* the canvas tools of the toolbar (OS.canvasTools entries with toolbar: true), drawn once the canvas is loaded */
-function renderToolButtons() {
-  const host = $('toolButtons');
-  if (!host) return;
-  if (!host.childElementCount && canvasReady()) {
-    host.replaceChildren(...OS.canvasTools().filter((t) => t.toolbar).map((t) => el('button', {
-      // short names ('Rectangle'); narrow windows show the glyph only (app.css), the full name stays the tooltip
-      text: t.label.replace(/^(Draw|Add) (.)/, (_, verb, first) => first.toUpperCase()), 'aria-label': t.label,
-      title: `Canvas tool: ${t.label.toLowerCase()}`, dataset: { tool: t.name, icon: t.name },
-      onclick: () => { try { OS.canvasTool(t.name); } catch (e) { notice(e.message, true); } } })));
-    host.hidden = !host.childElementCount;
-    $('toolButtonsSep').hidden = host.hidden;
+/* a canvas tool offered now: the shown view's (a draw tool in the geometry view, the profile in the field view) */
+const toolInView = (t) => t.view === null || t.view === OS.canvasMode();
+
+/* Geometry's draw tools (Select and every tool of view 'geometry') as a drawing-program palette on the right edge of
+   the Settings column (glyph buttons, the name in the tooltip), shown while the Geometry node or a geometry object is
+   selected and the canvas shows the geometry view; a click picks the tool, the user draws on the canvas (the top
+   toolbar has no canvas tools) */
+const drawToolsPalette = el('div', { class: 'palette', role: 'toolbar', 'aria-label': 'Draw tools',
+                                     'aria-orientation': 'vertical' });
+const drawToolsBar = el('div', { class: 'drawtools', hidden: true }, drawToolsPalette);
+function renderDrawTools() {
+  if (!canvasReady()) { drawToolsBar.hidden = true; return; }
+  const offered = OS.canvasTools().filter((t) => t.name === 'select' || t.view === 'geometry');
+  const key = offered.map((t) => t.name).join(',');   // rebuilt when the tools change (a 3D model adds the solids)
+  if (drawToolsPalette.dataset.key !== key) {
+    drawToolsPalette.dataset.key = key;
+    const pick = (name) => { try { OS.canvasTool(name); } catch (e) { notice(e.message, true); } };
+    // draw_tools.js groups the shape tools (one glyph per group, variants on right click) and adds the snap toggles
+    drawToolsPalette.replaceChildren(...(OS.drawTools ? OS.drawTools.paletteButtons(offered, pick) : offered
+      .map((t) => el('button', {   // a glyph per tool: app.css [data-icon="<tool>"]
+        class: 'icon-only', text: t.label, 'aria-label': t.label, title: t.label, dataset: { tool: t.name, icon: t.name },
+        onclick: () => pick(t.name) }))));
   }
-  const current = canvasReady() ? OS.canvasTool() : null;
-  for (const b of host.children) b.setAttribute('aria-pressed', b.dataset.tool === current ? 'true' : 'false');
+  // edit_tools.js: the Edit palette under the draw tools (shown while objects are selected)
+  if (OS.editTools && OS.editTools.palette.parentNode !== drawToolsBar) drawToolsBar.append(OS.editTools.palette);
+  const selected = S.state && S.state.selected;
+  drawToolsBar.hidden = !(Array.isArray(selected) && selected[0] === 'geometry' && OS.canvasMode() === 'geometry');
+  const current = OS.canvasTool();
+  for (const b of drawToolsPalette.children) {
+    if (OS.drawTools) OS.drawTools.syncButton(b, current);
+    else b.setAttribute('aria-pressed', b.dataset.tool === current ? 'true' : 'false');
+  }
 }
 
 const togglePause = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
@@ -600,8 +672,8 @@ async function openDialog() {
   if (file !== null) fileOp('open', { file }, 'Open failed');
 }
 
-async function openRecent(path) {
-  if (await confirmDiscard()) fileOp('open', { file: path }, 'Open failed');
+async function openRecent(path) {   // server open_recent: an example reopens as an untitled copy
+  if (await confirmDiscard()) fileOp('open_recent', { file: path }, 'Open failed');
 }
 
 async function openExample(file) {
@@ -1086,14 +1158,22 @@ function geometryMenu() {
     if (kind.composite && index > 0 && !kinds[index - 1].composite) add.push(SEP);
     add.push(item(kind.label, () => OS.canvasAddObject(kind.kind).catch(() => {}), { tip: kind.summary }));
   });
-  return [...OS.canvasTools().filter((t) => t.name !== 'profile').map(toolEntry), SEP,
+  // the shown view's tools only: the draw tools while the geometry view is shown (select Geometry in the tree); the
+  // shape tools of one palette group share a submenu (draw_tools.js groups)
+  const tools = [], groups = new Map();
+  for (const t of OS.canvasTools().filter((t) => t.name !== 'profile' && toolInView(t))) {
+    if (!t.group) { tools.push(toolEntry(t)); continue; }
+    if (!groups.has(t.group)) { groups.set(t.group, []); tools.push({ label: t.group_label, children: groups.get(t.group) }); }
+    groups.get(t.group).push(toolEntry(t));
+  }
+  return [...tools.map((entry) => (entry.children && entry.children.length === 1 ? entry.children[0] : entry)), SEP,
           { label: 'Add object', children: add }];
 }
 
 function studyMenu() {
   const r = (S.state && S.state.run) || {};
   const controllable = !!r.running && r.job === 'run';
-  const profile = canvasReady() ? OS.canvasTools().filter((t) => t.name === 'profile').map(toolEntry) : [];
+  const profile = canvasReady() ? OS.canvasTools().filter((t) => t.name === 'profile' && toolInView(t)).map(toolEntry) : [];
   return [
     item('Build', () => flushed('build'), { enabled: !r.running, key: 'F7',
       tip: 'Set up the model on the graphics card without running the study, and report any setup errors' }),
@@ -1109,15 +1189,15 @@ function studyMenu() {
   ];
 }
 
-/* Show geometry / mesh / results: the model canvas switches its view on the local event 'canvas_show' */
+/* Show geometry / mesh / results: the model canvas selects that view's tree node on the local event 'canvas_show'
+   (the view follows the tree) */
 function canvasShow(mode) {
   if (panels.has('model')) showPanel('model');
   emit('canvas_show', { mode });
 }
 
-/* MainWindow._show_results: the tree's Results node selected, the field view, the Results panel in front */
+/* MainWindow._show_results: the tree's Results node selected (the field view), the Results panel in front */
 function showResults() {
-  if (findTreeNode(['computed_results'])) select(['computed_results']);
   canvasShow('field');
   if (panels.has('results')) showPanel('results');
 }
@@ -1127,8 +1207,9 @@ function viewMenu() {
     ...PANES.map(([pane, label]) => item(label, () => setLayout({ [`${pane}_hidden`]: paneHidden(pane) ? 0 : 1 }),
                                          { checked: !paneHidden(pane), tip: `Show or hide the ${label.toLowerCase()}` })),
     SEP,
-    item('3D preview', () => showPanel('preview3d'), { enabled: panels.has('preview3d'),
-      tip: 'Perspective picture of a 3D model (drag to turn it)' }),
+    // the Viewer panel (results.js): its 3D model view
+    item('3D preview', () => OS.showViewer('model'), { enabled: panels.has('viewer') && typeof OS.showViewer === 'function',
+      tip: 'Perspective picture of a 3D model in the Viewer tab (drag to turn it)' }),
     item('Solve flow', () => showPanel('flow'), { enabled: panels.has('flow'),
       tip: 'The steps of a run of this model with their estimated memory and time' }),
     // Compare runs (compare.js)
@@ -1278,6 +1359,9 @@ const isObjectPath = (path) => Array.isArray(path) && path.length === 2 && path[
    (Ctrl+Shift: adds them; app_state.tree.select_geometry_range); a right click on a selected object keeps the group
    (its menu acts on all); a plain click selects one node alone (on the current object it drops the group) */
 async function treeClick(e, path) {
+  // Geometry / an object, Meshes / a mesh, Results: the canvas shows that view, so the Model panel comes to the front
+  // (also over Viewer / Solve flow after a run); other nodes leave the panels as they are
+  if (S.state && S.state.node_views && S.state.node_views[path[0]] && panels.has('model')) showPanel('model');
   const object = isObjectPath(path);
   const group = (S.state && S.state.geometry_group) || [];
   if (object && e.shiftKey) {
@@ -1310,12 +1394,14 @@ const TREE_ICONS = {
 let treeScrolledKey;   // pathKey of the selection the tree last scrolled to
 function renderTree() {
   const selectedKey = pathKey(S.state.selected);
+  // a new selection (a canvas pick, an issue, the server) opens the groups above it, so its row shows
+  if (selectedKey !== treeScrolledKey && Array.isArray(S.state.selected)) revealTreePath(S.state.selected);
   const grouped = new Set(((S.state && S.state.geometry_group) || []).map((name) => pathKey(['geometry', name])));
   let selectedRow = null;
   const build = (node) => {
     const key = pathKey(node.path);
     const kids = node.children || [];
-    const open = kids.length && !S.collapsed.has(key);
+    const open = kids.length && treeOpen(key);
     let severity = node.level || null;   // issues shown at this node (app_state.tree.issues_by_node)
     if (kids.length && !open) {   // a collapsed node shows the worst issue below it
       const walk = (n) => { for (const c of n.children || []) { severity = worse(severity, c.level || null); walk(c); } };
@@ -1399,7 +1485,7 @@ function treeKey(e) {
     End: () => go(rows[rows.length - 1]),
     ArrowLeft: () => {
       if (!node) return;
-      if (kids && !S.collapsed.has(pathKey(node.path))) toggle(pathKey(node.path));
+      if (kids && treeOpen(pathKey(node.path))) toggle(pathKey(node.path));
       else {
         const parentItem = rows[at].parentElement.parentElement.closest('li');   // row < li < ul < parent li
         if (parentItem) go(parentItem.querySelector(':scope > .row'));
@@ -1407,7 +1493,7 @@ function treeKey(e) {
     },
     ArrowRight: () => {
       if (!kids) return;
-      if (S.collapsed.has(pathKey(node.path))) toggle(pathKey(node.path));
+      if (!treeOpen(pathKey(node.path))) toggle(pathKey(node.path));
       else go(rows[at + 1]);
     },
     F2: () => { if (node) renameFromKey(node.path); },
@@ -1441,8 +1527,19 @@ function treeBackgroundMenu(e) {
   openNodeMenu(e.clientX, e.clientY, ['model']);
 }
 
+/* tree groups start collapsed except the model root (its groups stay listed); a user's toggle flips one key */
+const treeRoot = (key) => ((S.state && S.state.tree) || []).some((node) => pathKey(node.path) === key);
+const treeOpen = (key) => treeRoot(key) !== S.treeToggled.has(key);
+function setTreeOpen(key, open) {
+  if (treeOpen(key) === open) return;
+  if (S.treeToggled.has(key)) S.treeToggled.delete(key); else S.treeToggled.add(key);
+}
+function revealTreePath(path) {   // open every group above path's row
+  for (let i = 1; i < path.length; i++) setTreeOpen(pathKey(path.slice(0, i)), true);
+}
+
 function toggle(key) {
-  if (S.collapsed.has(key)) S.collapsed.delete(key); else S.collapsed.add(key);
+  setTreeOpen(key, !treeOpen(key));
   renderTree();
 }
 
@@ -1664,7 +1761,7 @@ let renaming = null;   // {key, old, value, start, end, finish} of the tree row 
 function renameInPlace(path) {
   if (renaming) renaming.finish(null);
   const key = pathKey(path);
-  for (let i = 1; i < path.length; i++) S.collapsed.delete(pathKey(path.slice(0, i)));   // show the row
+  revealTreePath(path);   // show the row
   const old = path[path.length - 1];
   return new Promise((resolve) => {
     renaming = { key, old, value: old, start: 0, end: old.length, focused: true,
@@ -1709,6 +1806,7 @@ function attachRenameInput(row) {
 const settingsHost = el('div', { class: 'settings-host' });
 
 function renderSettings(state) {
+  renderDrawTools();
   const path = state.selected;
   if (path === null || path === undefined) {
     settingsHost.replaceChildren(el('div', { class: 'empty', text: 'Select a node in the model tree.' }));
@@ -2202,7 +2300,8 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
 /* OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir}) ->
    Promise<path | null> (open_many: Promise<[path, ...] | null>, Ctrl/Shift+click picks several files, as Qt
    getOpenFileNames): the server-side file browser (paths are the server's). The start folder is startDir, else GET
-   /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind); a picked
+   /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind this
+   process used, else the newest recent model's folder); a picked
    file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
    e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
    suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode adds the first filter suffix to a
@@ -2235,7 +2334,8 @@ function applyTheme(theme, save = true) {
   else document.documentElement.dataset.theme = theme;
   $('btnTheme').textContent = theme[0].toUpperCase() + theme.slice(1);
   $('btnTheme').dataset.icon = theme;
-  localStorage.setItem('open_sol.theme', theme);
+  S.theme = theme;
+  try { localStorage.setItem('open_sol.theme', theme); } catch (e) { /* no storage: the first paint is 'system' */ }
   if (save) postJSON('/api/settings', { key: 'theme', value: theme }).catch((e) => showError('Theme not saved', e.message, e.traceback));
   emit('theme', resolvedTheme());
 }
@@ -2261,6 +2361,7 @@ const OS = window.OS = {
   formRenderer: null,
   showError: (message, traceback) => showError('Error', message, traceback),
   alert: alertDialog,   // OS.alert(title, text) -> Promise: a message box with OK (Qt QMessageBox.warning)
+  modal: openModal,     // OS.modal(children, onCancel) -> {close, open}: a dialog of these nodes (edit_tools.js)
   notice: (text, bad) => { notice(text, bad); logLine(bad ? 'warning' : 'info', text); },
   showPanel: (id) => {
     if (!panels.has(id)) throw new Error(`OS.showPanel: no panel '${id}'`);
@@ -2281,7 +2382,7 @@ const OS = window.OS = {
 
 /* built-in panels: registered like plugin panels */
 registerPanel('settings', { title: 'Settings', area: 'middle', order: 0,
-  mount: (host) => { host.classList.add('scroll'); host.append(settingsHost); if (S.state) renderSettings(S.state); },
+  mount: (host) => { host.classList.add('scroll'); host.append(drawToolsBar, settingsHost); if (S.state) renderSettings(S.state); },
   update: renderSettings });
 registerPanel('log', { title: 'Messages', area: 'bottom', order: 0,
   mount: (host) => {
@@ -2302,7 +2403,8 @@ let startCalled = false;
 async function start() {
   if (startCalled) throw new Error('OS.start() called twice');
   startCalled = true;
-  const cached = localStorage.getItem('open_sol.theme');
+  let cached = null;
+  try { cached = localStorage.getItem('open_sol.theme'); } catch (e) { /* no storage */ }
   applyTheme(THEMES.includes(cached) ? cached : 'system', false);   // first paint; loadLayout reads app_settings
   await loadLayout();   // before placing: moved panels and pane sizes come from app_settings 'layout'
   S.started = true;     // panels registered from now on are placed at once
@@ -2314,7 +2416,8 @@ async function start() {
   for (const panel of [...panels.values()].sort((a, b) => a.order - b.order)) placePanel(panel);
   wireMenubar();
   wireToolbar();
-  on('canvas_tool', renderToolButtons);
+  on('canvas_tool', renderDrawTools);
+  on('canvas_mode', renderDrawTools);   // the Settings draw tools show in the geometry view only
   $('tree').addEventListener('keydown', treeKey);
   // S.treeActive: the user's last click / focus was in the tree (renderTree gives the focus back after a redraw)
   document.addEventListener('pointerdown', (e) => { S.treeActive = $('tree').contains(e.target); }, true);
@@ -2330,12 +2433,10 @@ async function start() {
   });
   // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
   window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting && !S.reloading) { e.preventDefault(); e.returnValue = ''; } });
-  $('btnTheme').onclick = () => {
-    const now = localStorage.getItem('open_sol.theme');
-    applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length]);
-  };
+  $('btnTheme').onclick = () => applyTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));
   renderProgressPanel();
   restorePreviousLog();
   connect();          // onopen refetches the state and the run status
+  select(['geometry']);   // a (re)opened page starts on Geometry, as an opened model (document.set_spec)
 }

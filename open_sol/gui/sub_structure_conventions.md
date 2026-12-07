@@ -44,7 +44,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   conversion; plot names (Spectra quantities, Sweep labels) key the overlays.
 - `plot_controls.PlotPanel` ends every redraw (`apply(context)`); axis limits, tick steps and per-curve settings
   belong to that view / context and are not saved (a redraw keeps a mouse zoom). The `viz.curve_figure.PlotStyle` is
-  ONE object per QSettings key shared by every panel (`_SharedPlotStyle`), so a style value must suit every plot:
+  ONE object per settings key shared by every panel of the process (`_SharedPlotStyle`; defaults at every start, not
+  saved), so a style value must suit every plot:
   data-dependent settings go to the Axes / Curves tables. Export plot is WYSIWYG: `PlotPanel.export` hands what the
   screen drew (visible items, view range, shown axis texts, SI scales, the ticks `_ArticleAxis` drew last) to
   `save_curve_figure` (pt -> px through `_px_per_pt`), never the pyqtgraph exporters (cosmetic pens stay thin).
@@ -69,6 +70,13 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   WorkerBridge and one worker session (`main_window.launch_window`; Duplicate: `window_copy_directory`). The GPU budget
   and the element-mesh and cuDSS ordering caches are per process, so two windows computing at once can run the later
   one out of memory. Windows share QSettings.
+- Remembered between starts: only the recent models (`helpers.recent_files` / `set_recent_files`, QSettings
+  'recent_files'); the Qt GUI has no theme choice (`app._force_light_theme`), the web GUI's theme is saved. Window size, dock layout, plot styles and the file-dialog folder start from their defaults every
+  start (the folder: `helpers.remember_directory` for this process, else the newest recent model's folder, examples
+  skipped); a new setting stays in memory unless the user asked for it to be kept. An opened example is a recent
+  file too; `_open_recent` reopens an entry inside the examples folder (`app_state.examples.is_example_file`) as an
+  untitled copy (`_open_example_copy`), never titled. A start without a model file or `--copy` reopens the newest
+  recent model (`MainWindow.open_last_model`, as Open recent); New window (`--cascade`) starts from the template.
 - PySide6 is imported before pyqtgraph (`gui/__init__`). `app.main` sets `imageAxisOrder='col-major'` (images are
   `[i, j]`) and the QSettings organisation / application names every bare `QSettings()` relies on.
 - Views: defer rebuilds with `QTimer.singleShot(0)` and a pending flag; block an editor's signals before deleting it;
@@ -136,8 +144,12 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   node form greys those choices, the physics' Solver combo greys nodes set to one (`schema.unavailable_reason`), and
   Automatic labels name what 'auto' runs as here (`schema.expected_auto_choice`), never a local find_spec.
 - New node kind: the node tables of app_state/document first (app_state sub file "Node tables").
-- Canvas views: selecting Meshes / a mesh / Results switches to the mesh / field view (`canvas_model.node_view`);
-  when the view refits: `_reset_view_if_needed` over `canvas_model.fit_state` (a mode switch, a new field or another
+- Canvas views follow the tree only: selecting Geometry / an object, Meshes / a mesh, or Results switches to that
+  view (`canvas_model.selection_view`; Results waits for a field, `show_field` switches when one comes); canvas
+  picks, other nodes, new fields and tool picks never switch it. Show geometry / mesh / results, Build mesh and the
+  Results panel's Show / Draw line select the view's node (`ModelCanvas.show_view`, `canvas_model.view_node`). A
+  tool works in its own view only (`canvas_edit.tool_view`: else refused with `tool_refusal`); MainWindow shows only
+  that view's tool actions (`mode_changed`). When the view refits: `_reset_view_if_needed` over `canvas_model.fit_state` (a mode switch, a new field or another
   sweep value never refits). The canvas' evaluation, view rules, texts, colour scale and sweep rules are app_state's
   (`canvas_model`, `canvas_texts`, `canvas_field`, `canvas_sweep`; the browser canvas draws the same): a canvas rule
   changes there, the Qt modules only draw.

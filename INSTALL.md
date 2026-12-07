@@ -99,13 +99,13 @@ Each server process is one window (one model, one GPU worker, its own memory bud
 server on a free port, which needs its own tunnel. The Qt GUI (`python -m open_sol.gui`, `pip install -e ".[gui]"`)
 still works while it is being retired.
 
-Settings: the browser GUI keeps recent files, file-dialog folders, layout and plot styles in
+Settings: only the recent models list and the light / dark theme are kept between starts; layout, plot styles and
+file-dialog folders start from their defaults every time. A start without a model file reopens the last opened model
+(an example as an untitled copy); File > New window starts from a template. The browser GUI keeps them (and its list of open windows) in
 `~/.config/open_sol/open_sol.json` (Linux; `%APPDATA%\open_sol\open_sol.json` on Windows,
 `~/Library/Application Support/open_sol/open_sol.json` on macOS; `OPEN_SOL_WEB_SETTINGS` names another file). The Qt
-GUI's settings are QSettings: `~/.config/open_sol/open_sol.conf` on Linux, the registry key
-`HKEY_CURRENT_USER\Software\open_sol\open_sol` on Windows, a plist on macOS. On its first start the browser GUI
-imports the Qt GUI's recent files, last folder and plot styles from the Linux file (keys it already holds are kept;
-the window layout is not imported); on Windows and macOS nothing is imported.
+GUI keeps its own list in QSettings: `~/.config/open_sol/open_sol.conf` on Linux, the registry key
+`HKEY_CURRENT_USER\Software\open_sol\open_sol` on Windows, a plist on macOS.
 
 Without cupy the GUI's Solvers 'Run on' Automatic picks the CPU, and physics types that have no CPU backend are
 greyed out / refused by validation. Add `--backend cpu` to `check` / `run` to force the CPU on the CLI.

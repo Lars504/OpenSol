@@ -560,13 +560,18 @@ SELECTIONS_INTRO = ('A selection is a named group of areas, edges, points or lin
 PARAMETER_COLUMNS = ('Name', 'Expression', 'Value', 'Description')
 
 
-def model_counts_text(spec) -> str:
-    """'3 parameters, 1 geometry object, ...' of the Model form."""
+def model_counts(spec) -> list:
+    """[(count, noun)] of the Model form, the noun in the count's number ('3', 'parameters')."""
     counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),
               (len(spec.selections), 'selection'), (len(spec.materials), 'material'),
               (len(spec.physics), 'physics'), (len(spec.couplings), 'coupling'),
               (len(spec.derived_values), 'derived value'))
-    return ', '.join(f"{count} {noun}{'' if count == 1 or noun == 'physics' else 's'}" for count, noun in counts)
+    return [(count, f"{noun}{'' if count == 1 or noun == 'physics' else 's'}") for count, noun in counts]
+
+
+def model_counts_text(spec) -> str:
+    """'3 parameters, 1 geometry object, ...' of the Model form."""
+    return ', '.join(f'{count} {noun}' for count, noun in model_counts(spec))
 
 
 def expression_help_text() -> str:

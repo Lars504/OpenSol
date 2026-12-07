@@ -1,12 +1,14 @@
-"""Qt-free settings of the browser GUI (the QSettings of gui/ in a JSON file).
+"""Qt-free settings of the browser GUI: the recent models, the theme and the window registry kept in a JSON file, the
+rest for this process only.
 
-AppSettings: one JSON object in the user config directory (<config>/<SETTINGS_ORGANIZATION>/<SETTINGS_APPLICATION>.json,
-<config> = %APPDATA% / ~/Library/Application Support / $XDG_CONFIG_HOME or ~/.config). Several processes (one per
-window, as the Qt GUI) share the file: every write takes an inter-process lock (<file>.lock), re-reads the file,
-changes only its own key and replaces the file atomically (temp file + os.replace), so concurrent windows never drop
-each other's keys. Keys and their rules: SETTINGS (unknown keys raise; keys of a newer version found in the file are
-kept, not shown). Dict-valued keys (directories, plot styles, layout, front tabs) merge per entry; a None entry /
-value resets it.
+AppSettings: the `saved` keys of SETTINGS (recent_files, theme, web_windows) are one JSON object in the user config directory
+(<config>/<SETTINGS_ORGANIZATION>/<SETTINGS_APPLICATION>.json, <config> = %APPDATA% / ~/Library/Application Support /
+$XDG_CONFIG_HOME or ~/.config). Several processes (one per window, as the Qt GUI) share the file: every write takes an
+inter-process lock (<file>.lock), re-reads the file, changes only its own key and replaces the file atomically (temp
+file + os.replace), so concurrent windows never drop each other's keys. Every other key (layout, front tabs, plot
+styles, file-dialog folders, auto-play) lives in memory for this process (one window) and starts from its
+default at every start. Unknown keys raise; keys the file holds that SETTINGS does not save are kept, not shown.
+Dict-valued keys (directories, plot styles, layout, front tabs) merge per entry; a None entry / value resets it.
 
 The Examples menu catalog (ExampleCatalog, examples_menu_tree) lives in app_state.examples (shared with the Qt GUI);
 it and EXAMPLES_DIR are re-exported here (settings_api, model_view)."""
@@ -23,22 +25,22 @@ from pathlib import Path
 
 from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
 from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
+from ..app_state.examples import is_example_file
 from ..model.expressions import error_message
 from ..viz.curve_figure import PlotStyle
 
 SETTINGS_PATH_ENV = 'OPEN_SOL_WEB_SETTINGS'   # optional override of the settings file path (tests, portable setups)
 
-RECENT_FILES = 'recent_files'                 # [absolute model paths], newest first (gui.main_window key)
-MAX_RECENT_FILES = 10                         # gui.main_window._MAX_RECENT_FILES
-LAST_DIRECTORY = 'last_directory'             # last folder used for any file (gui.helpers._LAST_DIRECTORY_KEY)
+RECENT_FILES = 'recent_files'                 # [absolute model paths], newest first (gui.helpers key; saved)
+MAX_RECENT_FILES = 10                         # gui.helpers.MAX_RECENT_FILES
+WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running servers (saved)
+LAST_DIRECTORY = 'last_directory'             # last folder used for any file (gui.helpers last folder)
 DIRECTORIES = 'directories'                   # {kind: last folder used for that kind of file}
 DIRECTORY_KINDS = ('model', 'run', 'export', 'import')
-PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel settings keys: ONE PlotStyle each
+PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel style keys: ONE PlotStyle each
 LAYOUT = 'layout'                             # {panel or splitter name: size or [sizes]} (front-end units)
-THEME = 'theme'
+THEME = 'theme'                               # 'system' | 'light' | 'dark' (saved: the user asked it be kept)
 FRONT_TABS = 'front_tabs'                     # {area: id of the panel last brought to the front there}
-WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running browser-GUI servers
-QT_SETTINGS_IMPORTED = 'qt_settings_imported'  # True once qt_settings.import_qt_settings ran for this file
 CANVAS_PLAY_AFTER_RUN = 'canvas_play_after_run'  # the model canvas plays its field's animation once after a run
 THEMES = ('system', 'light', 'dark')
 _MAX_LAYOUT_SIZES = 16
@@ -162,23 +164,23 @@ def _check_style_entries(key, value):
 @dataclass(frozen=True)
 class Setting:
     """One known key: default (a fresh copy per read), check (key, value) -> normalised value, merge: dict entries
-    of a set() merge into the stored dict instead of replacing it."""
+    of a set() merge into the stored dict instead of replacing it, saved: kept in the file (else this process only)."""
     default: object
     check: object
     merge: bool = False
+    saved: bool = False
 
     def default_value(self):
         return json.loads(json.dumps(self.default))
 
 
-SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
+SETTINGS = {RECENT_FILES: Setting([], _check_recent_files, saved=True),
+            WINDOWS: Setting({}, _check_windows, merge=True, saved=True),
             LAST_DIRECTORY: Setting('', _check_str),
             DIRECTORIES: Setting({}, _check_directories, merge=True),
             LAYOUT: Setting({}, _check_layout, merge=True),
-            THEME: Setting('system', _check_theme),
+            THEME: Setting('system', _check_theme, saved=True),
             FRONT_TABS: Setting({}, _check_front_tabs, merge=True),
-            WINDOWS: Setting({}, _check_windows, merge=True),
-            QT_SETTINGS_IMPORTED: Setting(False, _check_bool),
             CANVAS_PLAY_AFTER_RUN: Setting(True, _check_bool),
             **{key: Setting({}, _check_style_entries, merge=True) for key in PLOT_STYLE_KEYS}}
 
@@ -228,14 +230,17 @@ def _retry_on_windows_sharing(operation):
 
 
 class AppSettings:
-    """The settings file of this user (thread-safe; shared by every browser-GUI process). Reads use the parsed file
-    while its (mtime, size, inode) is unchanged, so another window's write shows up on the next read."""
+    """The settings of this process (thread-safe): saved keys in the file shared by every browser-GUI process, the
+    others in memory. File reads use the parsed file while its (mtime, size, inode) is unchanged, so another window's
+    write shows up on the next read."""
 
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else default_settings_path()
         self._lock_path = self.path.with_name(self.path.name + '.lock')
         self._thread_lock = threading.RLock()
         self._cached = (None, {})          # (file version, parsed object)
+        self._process_values = {}          # keys not saved: {key: value} of this process, absent = default
+        self._process_lock = threading.RLock()   # their own lock: never waits for file I/O (callable under doc_lock)
 
     # ---- raw file ----
     def _read_file(self) -> dict:
@@ -291,9 +296,9 @@ class AppSettings:
 
     # ---- typed access ----
     def _stored(self, data, key):
-        """Value of key from the parsed file: the default when absent; plot styles as complete PlotStyle dicts through
-        PlotStyle.from_dict (a stale field keeps its default, as the Qt GUI's _load_style); any other stored value
-        must pass its check (a hand-edited file fails loudly)."""
+        """Value of key from the parsed file or the process values: the default when absent; plot styles as complete
+        PlotStyle dicts through PlotStyle.from_dict; any other stored value must pass its check (a hand-edited file
+        fails loudly)."""
         setting = _check_key(key)
         if key in PLOT_STYLE_KEYS:
             stored = data.get(key)
@@ -306,20 +311,26 @@ class AppSettings:
             raise ValueError(f'settings file {self.path}: {error_message(exc)} (fix or delete it)') from exc
 
     def get(self, key):
+        if not _check_key(key).saved:
+            with self._process_lock:
+                return self._stored(self._process_values, key)
         return self._stored(self._read_file(), key)
 
-    def stored_keys(self) -> set:
-        """Keys the file holds a value for (absent ones read as their defaults)."""
-        return {key for key, value in self._read_file().items() if value is not None}
-
     def get_all(self) -> dict:
-        data = self._read_file()
-        return {key: self._stored(data, key) for key in SETTINGS}
+        return {key: self.get(key) for key in SETTINGS}
 
     def update(self, key, change):
-        """Under the lock: re-read the file, new = change(current value of key), check it, write; returns the stored
-        value. The other keys stay as the file holds them (another window's writes survive)."""
+        """new = change(current value of key), checked and stored; returns the stored value. A saved key is written
+        under the file lock after re-reading the file (another window's writes to other keys survive)."""
         setting = _check_key(key)
+        if not setting.saved:
+            with self._process_lock:
+                new = change(self._stored(self._process_values, key))
+                if new is None:
+                    self._process_values.pop(key, None)
+                else:
+                    self._process_values[key] = setting.check(key, new)
+                return self._stored(self._process_values, key)
         with self._locked():
             data = dict(self._read_file())
             new = change(self._stored(data, key))
@@ -365,25 +376,26 @@ class AppSettings:
 
     # ---- file dialog folders (gui.helpers.start_directory / remember_directory) ----
     def start_directory(self, kind='model', document_path=None) -> tuple:
-        """(folder, source): the open model file's folder ('model'), else the last folder used for this kind of file
-        ('kind'), else the last folder used for any file ('last'), else the home folder ('home'). Remembered folders
-        that no longer exist are skipped (a browser file picker cannot open them; the Qt dialog falls back itself)."""
+        """(folder, source): the open model file's folder ('model'), else the folder this process last used for this
+        kind of file ('kind') or any file ('last'), else the newest recent model's folder ('recent'; examples skipped),
+        else the home folder ('home'). Folders that no longer exist are skipped (a browser file picker cannot open
+        them)."""
         _check_kind(kind)
         if document_path:
             return os.path.dirname(os.path.abspath(document_path)), 'model'
-        data = self._read_file()
-        for folder, source in ((self._stored(data, DIRECTORIES).get(kind, ''), 'kind'),
-                               (self._stored(data, LAST_DIRECTORY), 'last')):
+        candidates = [(self.get(DIRECTORIES).get(kind, ''), 'kind'), (self.get(LAST_DIRECTORY), 'last')]
+        candidates += [(os.path.dirname(path), 'recent') for path in self.recent_files() if not is_example_file(path)]
+        for folder, source in candidates:
             if folder and os.path.isdir(folder):
                 return folder, source
         return os.path.expanduser('~'), 'home'
 
     def remember_directory(self, path, kind='model') -> str:
-        """Remember the folder holding `path` (a file, or a run directory: its parent) for `kind` and as the last
-        folder used; returns the folder."""
+        """Remember (this process) the folder holding `path` (a file, or a run directory: its parent) for `kind` and
+        as the last folder used; returns the folder. Memory only: callable on any thread, also under doc_lock."""
         _check_kind(kind)
         folder = os.path.dirname(os.path.abspath(path))
-        with self._thread_lock:            # RLock: both writes in one go for this process
+        with self._process_lock:           # RLock: both writes in one go
             self.set(DIRECTORIES, {kind: folder})
             self.set(LAST_DIRECTORY, folder)
         return folder

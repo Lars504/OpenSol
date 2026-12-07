@@ -11,10 +11,11 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
-from ..app_state.canvas_edit import CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds
+from ..app_state.canvas_edit import (CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds,
+                                     tool_view)
 from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_LEGEND, MEMORY_STARTING,
                                      PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, QUIT_WAIT_TEXT, RunStatus)
-from ..app_state.defaults import ABOUT_TITLE, SETTINGS_APPLICATION, SETTINGS_ORGANIZATION, WHATS_THIS_TIP, about_html
+from ..app_state.defaults import ABOUT_TITLE, WHATS_THIS_TIP, about_html
 from ..app_state.file_rules import (NO_RUN_TO_SAVE, WINDOW_TIP, copy_arguments, default_run_name, run_saved_text,
                                      write_window_copy)
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
@@ -25,17 +26,17 @@ from ..model.schema import ISSUE_LEVELS, Issue, with_gui_run_features
 from ..model.templates import template_entries
 from .canvas import ModelCanvas
 from .document import COMPUTED_RESULTS_NODE, issue_node_path
+from ..app_state.examples import is_example_file
 from .examples import EXAMPLE_SPACES, MULTIPHYSICS_FOLDER, MULTIPHYSICS_LABEL, ExampleCatalog
 from .forms import NO_VALUE, markdown_plain_text, rich_tooltip
-from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, remember_directory, run_user_operation,
-                      start_directory)
+from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, recent_files, remember_directory,
+                      run_user_operation, set_recent_files, start_directory)
 from .mesh_preview import ElementMeshStore
 from .model_tree import ISSUE_LEVEL_PIXMAPS, ModelTree, decode_node_path, encode_node_path
 from .preview_3d import Preview3DPanel
 from .results import ResultsPanel
 from .settings_panel import SettingsPanel
 
-_MAX_RECENT_FILES = 10
 _WORKER_POLL_MS = 250
 _STATUS_TIMEOUT_MS = 6000
 _JOB_LOG_MAX_LINES = 100_000      # Messages lines kept for a saved run's log.txt (the view itself keeps 5000)
@@ -152,7 +153,7 @@ def _ask_mode_page_fields(parent, sizes):
 
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]   # folder holding the open_sol package (launch_window)
-_CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the saved place
+_CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the default place
 
 
 def launch_window(arguments):
@@ -183,7 +184,6 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__(parent)
         self.document = document
         self.bridge = bridge
-        self._settings = QtCore.QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
         self._validation_refresh_pending = False
         self._shown_issue_keys = None         # (level, path, message) of the issues the Validation tab shows
         self._build_issues = []               # Issues of the last build (failure issues or summary warnings)
@@ -195,7 +195,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._job_model_file = None           # document path at that request
         self._worker_stopped = False
         self._example_catalog = ExampleCatalog(registry)
-        self._saves_geometry = True           # False in a window started by another one (cascade)
 
         self.canvas = ModelCanvas(document, registry)
         self.model_tree = ModelTree(document, registry)
@@ -214,8 +213,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._create_menus(registry)
         self._create_status_bar()
         self._connect_signals()
-        self.resize(1500, 950)
-        self._restore_settings()
+        self.resize(1500, 950)                # every start opens at the default size and dock layout (nothing saved)
         self._update_title()
         self._update_undo_actions()
         self._update_run_actions()
@@ -399,6 +397,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tool_group.addAction(action)
             self._tool_actions[tool] = action
         self._tool_actions['select'].setChecked(True)
+        self.canvas.mode_changed.connect(self._show_view_tools)
+        self._show_view_tools(self.canvas.mode)
 
         self.build_action = self._make_action('&Build', self._build, 'F7',
                                               'Set up the model on the graphics card without running the study, and '
@@ -867,11 +867,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.memory_bar.setToolTip(tooltip)
         self.memory_label.setToolTip(tooltip)
 
+    def _show_view_tools(self, mode):
+        """Tool actions (toolbar, Geometry / Study menus) of the shown canvas view only (canvas_edit.tool_view)."""
+        for tool, action in self._tool_actions.items():
+            wanted_view = tool_view(tool)
+            action.setVisible(wanted_view is None or wanted_view == mode)
+
     def _show_results(self):
-        """Select the tree's Results node and re-show the displayed field; before the first one, fetch the Results
-        panel's selected field."""
-        if self.results_panel.has_results:
-            self.document.select(COMPUTED_RESULTS_NODE)
+        """Select the tree's Results node (the field view follows) and re-show the displayed field; before the first
+        one, fetch the Results panel's selected field."""
+        self.canvas.show_view('field')
         if self.canvas.current_field is None and self.bridge.results_spec is not None:
             self.results_panel.show_selected_field()
         else:
@@ -922,7 +927,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError, KeyError) as exc:
             self._report_file_failure('Open failed', f'Could not open {path}:\n{error_message(exc)}')
             if not os.path.exists(path):
-                self._set_recent_files([recent for recent in self._recent_files() if recent != path])
+                set_recent_files([recent for recent in recent_files() if recent != path])
             return
         self._add_recent_file(path)
         remember_directory(path)
@@ -968,13 +973,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 os.remove(copy_path)
 
     def cascade(self):
-        """Window started by another one (`app.main --cascade`): sit _CASCADE_OFFSET_PX right and down of the saved
-        place, and keep only the dock layout on close (never this offset geometry, which would drift the saved one)."""
-        self._saves_geometry = False
+        """Window started by another one (`app.main --cascade`): sit _CASCADE_OFFSET_PX right and down of the default
+        place (not on top of the first window)."""
         self.move(self.pos() + QtCore.QPoint(_CASCADE_OFFSET_PX, _CASCADE_OFFSET_PX))
 
+    def open_last_model(self):
+        """A start without a model file (gui.app): the newest recent model, as Open recent; a failure keeps the
+        template and shows Open recent's dialog."""
+        recent_paths = recent_files()
+        if recent_paths:
+            self._open_recent(recent_paths[0])
+
     def _open_recent(self, path):
-        if self._confirm_discard_changes():
+        """An examples/ file reopens as an untitled copy (as the Examples menu), any other as Open."""
+        if not self._confirm_discard_changes():
+            return
+        if is_example_file(path):
+            self._open_example_copy(path)
+        else:
             self._open_path(path)
 
     def _save(self) -> bool:
@@ -1173,63 +1189,45 @@ class MainWindow(QtWidgets.QMainWindow):
             action.triggered.connect(lambda _checked=False, path=example.path: self._open_example(path))
 
     def _open_example(self, path):
-        if not self._confirm_discard_changes():
-            return
+        if self._confirm_discard_changes():
+            self._open_example_copy(path)
+
+    def _open_example_copy(self, path):
+        """Untitled copy of an example (Save asks for a name, never overwrites it); a recent file, reopened the same
+        way (_open_recent)."""
         try:
             self.document.new_from_file(path)
         except (OSError, ValueError, KeyError) as exc:
             self._report_file_failure('Open example failed', f'Could not open {path}:\n{error_message(exc)}')
+            if not os.path.exists(path):
+                set_recent_files([recent for recent in recent_files() if recent != str(path)])
             return
+        self._add_recent_file(path)
         self.show_status(f'Opened example {path} as an untitled model (Save As keeps your changes)')
 
-    # ---- recent files ----
-    def _recent_files(self) -> list:
-        value = self._settings.value('recent_files', [])
-        if not value:
-            return []
-        if isinstance(value, str):
-            return [value]
-        return [str(path) for path in value]
-
-    def _set_recent_files(self, paths):
-        self._settings.setValue('recent_files', list(paths[:_MAX_RECENT_FILES]))
-
+    # ---- recent files (helpers.recent_files: the only setting kept between starts) ----
     def _add_recent_file(self, path):
         path = os.path.abspath(path)
-        others = [recent for recent in self._recent_files() if os.path.normcase(recent) != os.path.normcase(path)]
-        self._set_recent_files([path] + others)
+        others = [recent for recent in recent_files() if os.path.normcase(recent) != os.path.normcase(path)]
+        set_recent_files([path] + others)
 
     def _populate_recent_menu(self):
         self.recent_menu.clear()
-        recent_files = self._recent_files()
-        for index, path in enumerate(recent_files, start=1):
+        recent_paths = recent_files()
+        for index, path in enumerate(recent_paths, start=1):
             shown_path = path.replace('&', '&&')       # a literal '&', not a mnemonic marker
             action = self.recent_menu.addAction(f'&{index} {shown_path}' if index < 10 else shown_path)
             action.triggered.connect(lambda _checked=False, path=path: self._open_recent(path))
-        if not recent_files:
+        if not recent_paths:
             self.recent_menu.addAction('(no recent files)').setEnabled(False)
             return
         self.recent_menu.addSeparator()
         clear_action = self.recent_menu.addAction('Clear list')
-        clear_action.triggered.connect(lambda _checked=False: self._set_recent_files([]))
+        clear_action.triggered.connect(lambda _checked=False: set_recent_files([]))
 
-    # ---- settings / shutdown ----
-    def _restore_settings(self):
-        geometry = self._settings.value('main_window/geometry')
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-        state = self._settings.value('main_window/state')
-        if state is not None:
-            self.restoreState(state)
-
-    def _save_settings(self):
-        if self._saves_geometry:
-            self._settings.setValue('main_window/geometry', self.saveGeometry())
-        self._settings.setValue('main_window/state', self.saveState())
-        self._settings.sync()
-
+    # ---- shutdown ----
     def _force_quit(self):
-        self._save_settings()
+        QtCore.QSettings().sync()             # the recent files list
         os._exit(0)
 
     def closeEvent(self, event):
@@ -1242,5 +1240,4 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self.bridge.shutdown(timeout=0.1):   # short join: a busy worker gets the dialog, not a frozen GUI
                 _WorkerWaitDialog(self, partial(self.bridge.shutdown, timeout=0.05), self._force_quit).exec()
             self._worker_stopped = True
-        self._save_settings()
         event.accept()

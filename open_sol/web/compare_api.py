@@ -299,9 +299,7 @@ class _CompareRoutes:
             with os.scandir(path) as entries:
                 paths = sorted(entry.path for entry in entries
                                if entry.is_dir() and os.path.isfile(os.path.join(entry.path, _SUMMARY_FILE)))
-        threading.Thread(target=app.app_settings.remember_directory,
-                         args=(paths[0] if paths else os.path.join(path, '.'), 'run'),
-                         name='open_sol-web-remember-compare', daemon=True).start()
+        app.app_settings.remember_directory(paths[0] if paths else os.path.join(path, '.'), 'run')
         problem = '' if paths else (f'{path} holds no saved run: a run folder has a summary.json (written by Save '
                                     'run or python -m open_sol run).')
         known = set(known)

@@ -21,8 +21,9 @@ from .canvas_scene import GRID_LINE_RGBA, CellFrame, absent_from_layer, layer_bo
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
 from .mesh_texts import several_meshes
 
-# tree node (first path element) -> the view selecting it shows; ('mesh',) matches every ('mesh', name) node
-NODE_VIEWS = {MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
+# tree node (first path element) -> the view selecting it shows; ('geometry',) / ('mesh',) match their objects /
+# ('mesh', name) nodes too. Only these switch the canvas view (both GUIs); every other node keeps the shown view.
+NODE_VIEWS = {('geometry',): 'geometry', MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
 MODES = ('geometry', 'mesh', 'field')
 
 # 3D views: Top = the xy layers, Front / Side = vertical cuts at y = const / x = const (scene axes (u, v))
@@ -48,8 +49,27 @@ SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y s
 
 
 def node_view(node_path):
-    """'mesh' | 'field' for the tree nodes that switch the canvas view (NODE_VIEWS), else None."""
+    """'geometry' | 'mesh' | 'field' for the tree nodes that switch the canvas view (NODE_VIEWS), else None."""
     return NODE_VIEWS.get(tuple(node_path[:1])) if node_path else None
+
+
+def selection_view(document):
+    """The view the document's current node asks the canvas for: node_view, None when a canvas click selected it
+    (the canvas keeps its view: an object picked in the field view) or for a node without a view. The field view
+    needs a field: until one is shown, the canvas keeps its view and switches when it arrives."""
+    return None if document.selected_on_canvas else node_view(document.current_node)
+
+
+def view_node(mode, mesh_name=None):
+    """Tree node whose selection shows view `mode` (the canvas view buttons, Study > Show geometry / mesh / results):
+    Geometry, the mesh `mesh_name` (None: the Meshes group), Results."""
+    if mode == 'geometry':
+        return ('geometry',)
+    if mode == 'mesh':
+        return ('mesh', mesh_name) if mesh_name else MESHES_NODE
+    if mode == 'field':
+        return COMPUTED_RESULTS_NODE
+    raise ValueError(f'unknown canvas view {mode!r}; valid: {", ".join(MODES)}')
 
 
 def field_view(field_data):

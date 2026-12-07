@@ -17,6 +17,13 @@ from ..model.expressions import error_message
 from ..model.schema import instance_spaces, type_spaces
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # beside the package (examples/README.md)
+
+
+def is_example_file(path) -> bool:
+    """True for a file inside EXAMPLES_DIR: a recent entry of it reopens as an untitled copy (as the Examples menu
+    opens it), so Save never overwrites an example."""
+    return Path(path).resolve().is_relative_to(EXAMPLES_DIR.resolve())
+
 _RUN_DIR_SUFFIX = '_out'          # CLI default run directory '<model stem>_out' (holds a model.json copy)
 MULTIPHYSICS_FOLDER = 'multiphysics'   # listed last, after a separator
 MULTIPHYSICS_LABEL = 'Multiphysics'   # an area folder's submenu of its models with several physics types

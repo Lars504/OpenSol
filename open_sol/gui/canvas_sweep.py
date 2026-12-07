@@ -94,14 +94,14 @@ class SweepSlidersMixin:
             self._schedule_refresh()
 
     def _build_sweep_mesh(self):
-        """Build mesh at the shown sweep values (the mesh store's preview) and switch to the mesh view."""
+        """Build mesh at the shown sweep values (the mesh store's preview) and show it (selects the mesh's tree node)."""
         if self._mesh_store is None or self._model.mesh_name is None:
             return
         refusal = self._mesh_store.request_preview(self._model.mesh_name, log=True, estimates=self._value_estimates())
         if refusal:
             self._set_edit_message(refusal)
-        elif self.mode != 'mesh':
-            self._set_mode('mesh')
+        else:
+            self.show_view('mesh')
         self._update_sweep_status()
 
     def _update_sweep_status(self):

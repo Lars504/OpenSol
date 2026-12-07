@@ -9,7 +9,7 @@
    (.svg: the server's; .png: picture.svg rendered here at twice its size, written by the server) and marks the
    boxes and cards at work during a run, with a 'Now running' bar (memory gauge and elapsed time of the run status;
    a click jumps to the card).
-   Layout: wide, the cards beside the chart and details; narrow (NARROW_PX), the cards alone, the chart behind
+   Layout: wide, the chart and details on the left, the cards on the right; narrow (NARROW_PX), the cards alone, the chart behind
    'Show chart'. Focus gives the whole window to the panel (Esc returns); 'Open in its own tab' opens this page with
    ?view=flow, the same app in focus for good (same server, events and theme). Redrawn after document edits, estimate
    changes and every build / run end, only while visible (debounced as the Qt window). Panel id 'flow' (right area);
@@ -74,7 +74,7 @@
   scroll-behavior: smooth; outline: none; }
 .flow-panel .flow-story > .inner { max-width: 880px; margin: 0 auto; }
 .flow-panel .flow-side { flex: 2; min-width: 300px; max-width: 760px; display: flex; flex-direction: column;
-  border-left: 1px solid var(--rule); }
+  border-right: 1px solid var(--rule); }
 .flow-panel .flow-chart { flex: 3; min-height: 160px; overflow: hidden; position: relative; background: var(--fc-background);
   cursor: grab; touch-action: none; }
 .flow-panel .flow-chart.dragging { cursor: grabbing; }
@@ -86,8 +86,8 @@
 .flow-panel table.items th { background: var(--panel-2); color: var(--ink); }
 .flow-panel table.items td, .flow-panel td.grid { border-color: var(--rule); }
 .flow-panel.narrow .flow-body { flex-direction: column; }
-.flow-panel.narrow .flow-side { flex: none; height: 42%; min-height: 150px; min-width: 0; max-width: none; border-left: none;
-  border-bottom: 1px solid var(--rule); order: -1; }
+.flow-panel.narrow .flow-side { flex: none; height: 42%; min-height: 150px; min-width: 0; max-width: none; border-right: none;
+  border-bottom: 1px solid var(--rule); }
 .flow-panel.narrow .flow-details { display: none; }
 .flow-panel.chart-off .flow-side, .flow-panel.chart-off .chart-only { display: none; }
 .flow-panel .flow-error { color: var(--error); white-space: pre-wrap; }
@@ -191,7 +191,7 @@
       SOLO ? null : h('button', { text: 'Open in its own tab', title: 'Open the solve flow alone in a new browser tab (it follows this model and its runs).',
                                   onclick: () => window.open(`${location.pathname}?view=flow`, '_blank') }));
     F.root = h('div', { class: 'flow-panel' }, F.style, F.bar, F.live,
-               h('div', { class: 'flow-body' }, F.story, h('div', { class: 'flow-side' }, F.chart, F.details)));
+               h('div', { class: 'flow-body' }, h('div', { class: 'flow-side' }, F.chart, F.details), F.story));
     host.append(F.root);
     wireChart();
     wireStory();

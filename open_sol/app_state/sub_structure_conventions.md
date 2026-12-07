@@ -28,6 +28,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot), `COMPUTED_RESULTS_NODE` = the tree's 'Results',
   `MESHES_NODE`, `ESTIMATION_NODE`) are not spec items: no rename / delete / move (renaming a derived_plot sets the
   plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
+- Canvas view rule (both GUIs): the view follows the tree selection only, `canvas_model.selection_view` (NODE_VIEWS:
+  Geometry, Meshes / mesh, Results); a canvas pick selects with `on_canvas=True` (`selected_on_canvas`, cleared by
+  any other selection change) so it never switches the view; `view_node` is the node a "show this view" request
+  selects. Tools work in their own view only (`canvas_edit.tool_view` / `tool_refusal`).
 - Node tables: a new node kind is an entry in every table at the top of document.py (SECTIONS, _ROOT_NODES,
   _NAMED_NODES, _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` /
   `delete_node`, then in `tree.tree_nodes` / `node_actions` (both front ends draw them).
@@ -45,9 +49,18 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   materials lines are rich text), `canvas_field` (colour scale, view window / image, field title / readout, colour bar
   ticks; field moments: "Field moments" below), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `canvas_edit` (canvas tools, Add object
   kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line, Edit > Delete node
-  target `delete_target`: scene units, `pixel` = one screen pixel in scene units), `mesh_store` (`ElementMeshStore`: built
-  meshes and previews) and `result_pages` (View in browser
-  target, page folder / path, `MODE_PAGE_ASK_BYTES`, `file_stem`). The data side of the result views (snapshot reads,
+  target `delete_target`: scene units, `pixel` = one screen pixel in scene units), `canvas_draw_shapes` (CAD-style
+  shape tools of the web draw palette: SHAPE_TOOLS with groups / stages / typed fields, `drawing` = preview + objects,
+  `typed_point`, snap candidates `snap_points` / `snap_pick` / `grid_step` (mirrored in web draw_tools.js: change
+  both), `add_drawing` -> `Document.add_geometry_objects`, one undoable edit; Qt does not use it yet),
+  `canvas_transform` (edits of existing geometry: EDIT_OPS move / rotate / scale / mirror / duplicate / clipboard /
+  linear + polar arrays / booleans / align / distribute / convert to polygon, `run_edit` = one undoable edit in the x-y
+  plane (heights never change), `edit_menu` = ops, palette, menu, readout; values in metres; expressions survive
+  offsets / factors / quarter turns by folding (`fold_offset`, `fold_factor`), anything else is refused
+  (`TransformRefused`) with a reason; copies join their original's materials, booleans / arrays take over their
+  inputs' entity lists (`_hand_over`: consumed objects cannot be selected); Qt does not use it yet), `mesh_store` (`ElementMeshStore`: built
+  meshes and previews) and `result_pages` (the field page of Qt's View in browser and the web Viewer panel:
+  target, page folder / path, `MODE_PAGE_ASK_BYTES`, `file_stem`, button texts). The data side of the result views (snapshot reads,
   sweep plots, derived-value texts and checks) is not front-end state: it lives in model (`session.read_snapshot_field`,
   `model.result_views`). canvas_scene functions take a duck-typed `model` (the attributes each
   docstring names: `canvas_model.EvaluatedModel`) and hit tolerances as metres per screen pixel
@@ -65,8 +78,7 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `ProfileRefused.error` says whether a refusal is an error (plot error line) or an info text.
   `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, with the decimals the step
   needs: `tick_places`; web plot.js mirrors it and plot_export refuses a differing label; the Qt axes still draw
-  pyqtgraph's own tickStrings, which differ only for user steps like 2.5). `results_field.field_element_edges` takes the
-  tetrahedron cut as a callable so each front end keeps its own `canvas_model.TetrahedronCutCache`.
+  pyqtgraph's own tickStrings, which differ only for user steps like 2.5).
 - Field moments: ONE time text (`canvas_field.time_text`, zero '0 fs' as main's Qt GUI; `moment_text` rewrites a
   solver's own 't = ...' label with it) for titles, snapshot labels, replay rates and the probes' iteration axis. A
   session state / snapshot / replay frame the Field tab shows goes through `results_field.labelled_field` (its

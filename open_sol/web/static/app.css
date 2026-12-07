@@ -22,7 +22,7 @@
   --dg-4: #8a4fbf;
   --tree-w: 260px;
   --settings-w: 440px;
-  --bottom-h: 180px;
+  --bottom-h: calc(25vh - 24px);   /* about the lower quarter of the Settings column (a dragged size replaces it) */
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -109,11 +109,6 @@ button[data-icon]::before { content: ""; width: 15px; height: 15px; flex: none; 
                             mask: var(--icon) center / contain no-repeat; }
 button.icon-only { font-size: 0; gap: 0; padding: 4px 7px; }
 button.icon-only::before { width: 16px; height: 16px; }
-/* narrower windows: the canvas tools show their glyphs only (names in their tooltips), so the toolbar stays one row */
-@media (max-width: 1320px) {
-  #toolButtons button { font-size: 0; gap: 0; padding: 4px 8px; }
-  #toolButtons button::before { width: 16px; height: 16px; }
-}
 input[type="text"], input[type="number"], textarea {
   background: var(--panel-2); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 7px; width: 100%;
   min-width: 0;
@@ -123,8 +118,9 @@ input.edited { border-color: var(--warning); }
 input.bad, textarea.bad { border-color: var(--error); }
 input[type="checkbox"] { accent-color: var(--accent); }
 
-/* ---- application grid: menu bar + toolbar / panes / bottom / status (rows and columns of hidden panes: applyLayout
-   in app.js) ---- */
+/* ---- application grid: menu bar + toolbar / panes / status; the bottom (output) area sits under the Settings column
+   only, the tree and View columns run down to the status bar (rows, columns and spans of hidden / collapsed panes:
+   applyLayout in app.js) ---- */
 .app { display: grid; height: 100vh;
        grid-template-rows: auto auto minmax(0, 1fr) 5px var(--bottom-h) auto;
        grid-template-columns: var(--tree-w) 5px var(--settings-w) 5px minmax(0, 1fr); }
@@ -164,10 +160,16 @@ button.danger { color: var(--error); border-color: var(--error); }
              margin: 0; padding: 7px 10px; border-bottom: 1px solid var(--rule); display: flex; align-items: center;
              gap: 8px; }
 .pane > .body { flex: 1; overflow: auto; min-height: 0; }
-#treePane { grid-row: 3; grid-column: 1; }
+#treePane { grid-row: 3 / 6; grid-column: 1; }
 #area-middle { grid-row: 3; grid-column: 3; }
-#area-right { grid-row: 3; grid-column: 5; }
-#area-bottom { grid-row: 5; grid-column: 1 / -1; }
+#area-right { grid-row: 3 / 6; grid-column: 5; }
+#area-bottom { grid-row: 5; grid-column: 3; border-top: 1px solid var(--rule); }
+/* Collapse / Expand of the bottom area (end of its tab strip); collapsed: the tab strip alone */
+.tabs .tabs-tool { margin: 0 0 3px auto; padding: 0 7px; border: 1px solid transparent; background: none;
+                   color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.tabs .tabs-tool:hover { border-color: var(--rule); color: var(--ink); }
+#area-bottom.collapsed > .areabody { display: none; }
+#area-bottom.collapsed > .tabs { border-bottom: 0; }
 /* tabbed areas: one .panel per OS.registerPanel, only the selected one shown */
 .areabody { flex: 1; min-height: 0; position: relative; }
 .panel { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -179,8 +181,8 @@ button.danger { color: var(--error); border-color: var(--error); }
 .split { background: linear-gradient(var(--rule), var(--rule)) center / 1px 100% no-repeat, var(--bg);
          transition: background-color 0.12s; }
 .split.h { background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat, var(--bg); }
-.split.v { cursor: col-resize; grid-row: 3; }
-.split.h { cursor: row-resize; grid-row: 4; grid-column: 1 / -1; }
+.split.v { cursor: col-resize; grid-row: 3 / 6; }
+.split.h { cursor: row-resize; grid-row: 4; grid-column: 3; }
 #splitTree { grid-column: 2; }
 #splitSettings { grid-column: 4; }
 .split:hover, .split.dragging { background: color-mix(in srgb, var(--accent) 55%, transparent); }
@@ -300,8 +302,6 @@ fieldset legend { color: var(--ink-3); font-size: 11px; font-weight: 650; text-t
 .issuetable tbody tr:nth-child(even) { background: var(--panel-2); }
 .issuetable tr.sel td { background: var(--accent); color: var(--accent-ink); }
 .dialog .msg.alert { white-space: pre-wrap; max-width: 640px; }
-.toolbar .tools { display: inline-flex; gap: 6px; }
-.toolbar .tools[hidden], .toolbar .sep[hidden] { display: none; }
 .tree:focus { outline: none; }
 .tree .row:focus { outline: none; }
 .tree .row:focus-visible { outline: 1px dotted var(--accent-ink); outline-offset: -2px; }
@@ -373,6 +373,20 @@ body.whats-this, body.whats-this * { cursor: help !important; }
 
 /* ---- panel spacing: the settings form and the Results pages keep off the pane edges ---- */
 .settings-host { padding: 10px 12px 18px; }
+/* Geometry's draw tools (app.js renderDrawTools): a drawing-program palette on the right edge of the Settings column,
+   next to the canvas: glyphs only (names in tooltips), in view while the form scrolls (zero-height sticky float, the
+   form keeps clear of it with its right padding) */
+.drawtools { position: sticky; top: 8px; float: right; height: 0; margin-right: 6px; z-index: 2; }
+.drawtools[hidden] { display: none; }
+.drawtools:not([hidden]) + .settings-host { padding-right: 52px; }
+.drawtools .palette { display: flex; flex-direction: column; gap: 4px; padding: 4px; background: var(--panel);
+                      border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--shadow); }
+.drawtools .palette button { padding: 6px; }
+.drawtools .palette[hidden] { display: none; }
+.drawtools .palette + .palette { margin-top: 6px; }   /* edit_tools.js' Edit palette under the draw tools */
+.drawtools .palette button.off { opacity: 0.4; }
+.edit-readout { color: var(--ink-2); padding: 2px 0; }
+.drawtools .palette button::before { width: 18px; height: 18px; }
 /* canvas info box: its sweep buttons keep their label on one line */
 .scene-bar ~ [data-role="area"] button { white-space: nowrap; }
 /* the Messages Clear button floats at the top right of the log (no row of its own over the newest lines) */
@@ -396,11 +410,21 @@ body.whats-this, body.whats-this * { cursor: help !important; }
 [data-icon="circle"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%278%27/%3E%3C/svg%3E"); }
 [data-icon="polygon"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27m12 3 9 7-3.5 10h-11L3 10z%27/%3E%3C/svg%3E"); }
 [data-icon="line"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M5 19 19 5%27/%3E%3Ccircle cx=%275%27 cy=%2719%27 r=%271.6%27 fill=%27black%27/%3E%3Ccircle cx=%2719%27 cy=%275%27 r=%271.6%27 fill=%27black%27/%3E%3C/svg%3E"); }
+[data-icon="ellipse"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cellipse cx=%2712%27 cy=%2712%27 rx=%279%27 ry=%275.5%27/%3E%3C/svg%3E"); }
 [data-icon="point"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%273.5%27 fill=%27black%27/%3E%3Cpath d=%27M12 3v3M12 18v3M3 12h3M18 12h3%27/%3E%3C/svg%3E"); }
 [data-icon="system"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%278%27/%3E%3Cpath d=%27M12 4a8 8 0 0 1 0 16z%27 fill=%27black%27/%3E%3C/svg%3E"); }
 [data-icon="light"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%274%27/%3E%3Cpath d=%27M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4%27/%3E%3C/svg%3E"); }
 [data-icon="dark"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z%27/%3E%3C/svg%3E"); }
 [data-icon="clear"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3%27/%3E%3C/svg%3E"); }
+/* Edit palette glyphs (edit_tools.js; canvas_transform.EDIT_PALETTE icons) */
+[data-icon="e-move"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3%27/%3E%3C/svg%3E"); }
+[data-icon="e-rotate"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5%27/%3E%3C/svg%3E"); }
+[data-icon="e-scale"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%273%27 y=%2711%27 width=%2710%27 height=%2710%27 rx=%271%27/%3E%3Cpath d=%27M13 11l8-8M15 3h6v6%27/%3E%3C/svg%3E"); }
+[data-icon="e-mirror"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 2v20M9 6 3 18h6zM15 6l6 12h-6z%27/%3E%3C/svg%3E"); }
+[data-icon="e-duplicate"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%279%27 y=%279%27 width=%2712%27 height=%2712%27 rx=%271%27/%3E%3Cpath d=%27M15 9V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h5%27/%3E%3C/svg%3E"); }
+[data-icon="e-array"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%273%27 y=%275%27 width=%274%27 height=%274%27/%3E%3Crect x=%2710%27 y=%275%27 width=%274%27 height=%274%27/%3E%3Crect x=%2717%27 y=%275%27 width=%274%27 height=%274%27/%3E%3Crect x=%273%27 y=%2715%27 width=%274%27 height=%274%27/%3E%3Crect x=%2710%27 y=%2715%27 width=%274%27 height=%274%27/%3E%3Crect x=%2717%27 y=%2715%27 width=%274%27 height=%274%27/%3E%3C/svg%3E"); }
+[data-icon="e-union"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%279%27 cy=%2712%27 r=%276%27/%3E%3Ccircle cx=%2715%27 cy=%2712%27 r=%276%27/%3E%3C/svg%3E"); }
+[data-icon="e-align"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M4 3v18%27/%3E%3Crect x=%277%27 y=%276%27 width=%2712%27 height=%274%27 rx=%271%27/%3E%3Crect x=%277%27 y=%2714%27 width=%277%27 height=%274%27 rx=%271%27/%3E%3C/svg%3E"); }
 /* model tree glyphs (app.js TREE_ICONS: the first part of a node's path) */
 [data-icon="t-model"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 3 4 7.5v9L12 21l8-4.5v-9z%27/%3E%3Cpath d=%27M4 7.5 12 12l8-4.5M12 12v9%27/%3E%3C/svg%3E"); }
 [data-icon="t-parameters"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0%27/%3E%3Ccircle cx=%2716%27 cy=%276%27 r=%272%27/%3E%3Ccircle cx=%2710%27 cy=%2712%27 r=%272%27/%3E%3Ccircle cx=%2718%27 cy=%2718%27 r=%272%27/%3E%3C/svg%3E"); }
@@ -416,3 +440,37 @@ body.whats-this, body.whats-this * { cursor: help !important; }
 [data-icon="t-results"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M4 20h16M7 16v-5M12 16V6M17 16v-8%27/%3E%3C/svg%3E"); }
 [data-icon="t-derived"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M18 5H6l6 7-6 7h12%27/%3E%3C/svg%3E"); }
 [data-icon="t-curve"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 20h18M3 20V4%27/%3E%3Cpath d=%27M6 16c3-8 6-9 9-5s4 1 5-3%27/%3E%3C/svg%3E"); }
+
+/* ---- shape tools (draw_tools.js): a glyph per tool name, the group mark, the snap toggles, the typed-value box ---- */
+[data-icon="rectangle_centre"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%274%27 y=%276%27 width=%2716%27 height=%2712%27 rx=%271%27/%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%271.6%27 fill=%27black%27/%3E%3Cpath d=%27M12 12l8-6%27 stroke-dasharray=%272 2.5%27/%3E%3C/svg%3E"); }
+[data-icon="rotated_rectangle"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 13 12 4l8 8-9 9z%27/%3E%3C/svg%3E"); }
+[data-icon="rounded_rectangle"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%273%27 y=%276%27 width=%2718%27 height=%2712%27 rx=%274%27/%3E%3C/svg%3E"); }
+[data-icon="slot"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Crect x=%272%27 y=%278%27 width=%2720%27 height=%278%27 rx=%274%27/%3E%3Cpath d=%27M6 12h12%27 stroke-dasharray=%272 2.5%27/%3E%3C/svg%3E"); }
+[data-icon="circle_diameter"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%278%27/%3E%3Cpath d=%27M4 12h16%27/%3E%3C/svg%3E"); }
+[data-icon="circle_3pt"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%278%27/%3E%3Ccircle cx=%2712%27 cy=%274%27 r=%271.8%27 fill=%27black%27/%3E%3Ccircle cx=%275.1%27 cy=%2716%27 r=%271.8%27 fill=%27black%27/%3E%3Ccircle cx=%2718.9%27 cy=%2716%27 r=%271.8%27 fill=%27black%27/%3E%3C/svg%3E"); }
+[data-icon="ring"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%279%27/%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%274%27/%3E%3C/svg%3E"); }
+[data-icon="sector"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 12V3a9 9 0 1 1-9 9z%27/%3E%3C/svg%3E"); }
+[data-icon="ellipse_centre"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cellipse cx=%2712%27 cy=%2712%27 rx=%279%27 ry=%275.5%27/%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%271.6%27 fill=%27black%27/%3E%3C/svg%3E"); }
+[data-icon="ellipse_axes"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cellipse cx=%2712%27 cy=%2712%27 rx=%279.5%27 ry=%275%27 transform=%27rotate(-35 12 12)%27/%3E%3Cpath d=%27M12 12l6.5-4.5%27/%3E%3C/svg%3E"); }
+[data-icon="regular_polygon"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z%27/%3E%3C/svg%3E"); }
+[data-icon="spline"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M5 13c-1-5 4-9 8-8s7 4 6 8-5 7-9 6-4-2-5-6z%27/%3E%3C/svg%3E"); }
+[data-icon="polyline"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 18 9 8l6 8 6-11%27/%3E%3C/svg%3E"); }
+[data-icon="box"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M4 9h11v11H4z%27/%3E%3Cpath d=%27M4 9l5-5h11v11l-5 5M15 9l5-5%27/%3E%3C/svg%3E"); }
+[data-icon="cylinder_z"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cellipse cx=%2712%27 cy=%276%27 rx=%277%27 ry=%273%27/%3E%3Cpath d=%27M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6%27/%3E%3C/svg%3E"); }
+[data-icon="sphere"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Ccircle cx=%2712%27 cy=%2712%27 r=%279%27/%3E%3Cellipse cx=%2712%27 cy=%2712%27 rx=%279%27 ry=%273.5%27/%3E%3C/svg%3E"); }
+[data-icon="sheet"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 16 8 8h13l-5 8z%27/%3E%3C/svg%3E"); }
+[data-icon="sheet_polygon"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 17 7 9l7-2 7 4-6 6z%27/%3E%3C/svg%3E"); }
+[data-icon="snap"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4z%27/%3E%3Cpath d=%27M6 8h4M14 8h4%27/%3E%3C/svg%3E"); }
+[data-icon="grid"] { --icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27black%27 stroke-width=%273%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01%27/%3E%3C/svg%3E"); }
+.drawtools .palette button.has-variants { position: relative; }
+.drawtools .palette button.has-variants::after { content: ""; position: absolute; right: 2px; bottom: 2px;
+  border: 3px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: 0.6; }
+.drawtools .palette-rule { height: 1px; margin: 2px; background: var(--rule); }
+.typed-box { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px;
+             background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--shadow);
+             font-size: 12px; max-width: 280px; }
+.typed-box label { display: flex; justify-content: space-between; align-items: center; gap: 6px; white-space: nowrap; }
+.typed-box .typed-title { font-weight: 600; }
+.typed-box .typed-note { color: var(--ink-2); }
+.typed-box .typed-error { color: var(--error); }
+.typed-box .typed-error:empty { display: none; }

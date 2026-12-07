@@ -103,7 +103,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='python -m open_sol.gui',
                                      description='open_sol model editor and GPU solver')
     parser.add_argument('model', nargs='?', default=None,
-                        help=f'model file (.json) to open; default: the {DEFAULT_TEMPLATE} template')
+                        help=f'model file (.json) to open; default: the last opened model (File > Open recent), else '
+                             f'the {DEFAULT_TEMPLATE} template')
     # internal, from MainWindow.launch_window: Duplicate in new window's copy (read as untitled, then deleted) and its
     # display name; --cascade = started by another window
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
@@ -160,6 +161,8 @@ def main(argv=None) -> int:
             if open_error is not None:
                 window.log_message('error', open_error)
                 QtWidgets.QMessageBox.warning(window, 'Open failed', open_error)
+            elif arguments.copy is None and not arguments.model and not arguments.cascade:
+                window.open_last_model()     # New window (--cascade) starts from the template
             return app.exec()
         finally:
             bridge.shutdown()

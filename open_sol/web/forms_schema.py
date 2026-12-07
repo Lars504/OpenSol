@@ -30,7 +30,7 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUP
                                     SELECTIONS_INTRO, SOLVE_FLOW_TIP, SOLVER_COMBO_TIP, SOLVER_DEFAULT_PARAMS,
                                     SOLVER_ROLE_TIP, SOLVER_USED_BY_TIP, SOLVERS_INTRO, assigned_solver,
                                     axis_params, coupling_params, couplings_empty_hint, domain_edit, domain_values,
-                                    expression_help_text, feature_params, geometry_object_hint, model_counts_text,
+                                    expression_help_text, feature_params, geometry_object_hint, model_counts,
                                     parameter_edit, parameter_value_text, physics_mesh_entries, physics_mesh_value,
                                     physics_studies_text, remove_parameters_edit, selection_hint,
                                     selection_kind_edit, shown_physics_settings, solver_default_edit,
@@ -159,14 +159,14 @@ def _build_model(form):
     spec = form.spec
     fields = form.section()
     form.add(fields, {'key': 'title', 'label': 'Title', 'kind': 'text', 'value': spec.title,
-                      'text': str(spec.title or ''), 'tip': MODEL_TITLE_TIP},
+                      'text': str(spec.title or ''), 'tip': MODEL_TITLE_TIP, 'stacked': True},
              form.set_key('title'))
     form.add(fields, {'key': 'description', 'label': 'Description', 'kind': 'markdown',
                       'value': spec.description or '', 'text': spec.description or '',
                       'html': markdown_html(spec.description or ''), 'placeholder': MODEL_DESCRIPTION_PLACEHOLDER,
                       'tip': MODEL_DESCRIPTION_TIP},
              form.set_key('description'))
-    form.summary = model_counts_text(spec)
+    form.counts = [{'count': count, 'noun': noun} for count, noun in model_counts(spec)]
 
 
 def _build_parameters(form):

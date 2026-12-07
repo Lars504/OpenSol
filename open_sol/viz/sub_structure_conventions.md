@@ -45,6 +45,12 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   The web GUI serves page_common.js too, wrapped in a function as /static/video.js (web.animation_api: its MP4
   recorder for canvas movies; `recordVideo` awaits `step`, which may return a Promise): its top-level rule holds there.
   CSS (theme variables, `.empty[hidden]`) is still per page: change both.
+- Embedded: the web GUI shows both pages in an iframe of its Viewer panel (same origin). Each page takes the
+  app theme from a `message` {open_sol_theme: 'light' | 'dark'} of its parent (same origin only; not stored, so a page
+  opened on its own keeps its own choice); a new theme-dependent drawing redraws there as in its Theme button.
+- Page choices (`store`: colormap, plot settings, part offsets, 3D, flow, contours) are sessionStorage: they last
+  for the browser tab (a page the Viewer panel rewrites keeps them), never across browser sessions. The one exception
+  is the page's own theme (store key 'theme': localStorage), as the user asked the light / dark choice be kept.
 - Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'
   (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit
@@ -75,6 +81,9 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - Everything a picture must hold is drawn on the overlay canvas (`drawOverlay`), never as DOM over the view (PNG and
   recordings take the canvases only); a new overlay part also reserves its room in `viewInsets`, a new movable part
   is a `MOVABLE` entry plus a `placePart` call in its draw function.
+- No help text over the view: the mouse help is the tooltip of the [A] corner button (lower left, both pages; a click
+  resets the view as a double-click does). field_viewer's colour bar text is `BAR_FONT_SCALE` x the Plot settings font
+  size; its default place is 'right' (upright).
 - Key bindings live in each block's own keydown listener; taken: V flow, Shift+V arrows / particles (2D flow pages)
   and view cycling (3D volume pages; never on the same page), C contours, R 3D (revolution pages), D deform animation,
   G objects, M mirror.
@@ -82,7 +91,7 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   deformed shape (motion: Deform amplitude, an out-of-plane membrane lit by `uShade`). The 3D button exists only on
   revolution pages and is the revolve turn. A revolution page opens on the drawn half (Mirror off), then mirrors and
   revolves (`REVOLVE_AT_OPEN`, `runRevolveIntro`; skipped with a page view, after any user input, or when this browser
-  last turned 3D off: store key 'revolve'). Flow opens as arrows; its browser memory is `FLOW_STORE` (renamed when the
+  tab last turned 3D off: store key 'revolve'). Flow opens as arrows; its tab memory is `FLOW_STORE` (renamed when the
   defaults change, so stored untouched defaults do not pin the old ones).
 - Revolution (field_viewer `// ---- revolution ----`, api `_viewer_revolution`): the page's mirror faces are
   `unfold_faces` (api `_page_mirror_faces`, also the `_hide_void` crop), so an axisymmetric map's far half is the x_lo

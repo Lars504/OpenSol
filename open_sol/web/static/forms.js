@@ -81,10 +81,16 @@
     if (document.getElementById('formsSchemaStyles')) return;
     document.head.append(h('style', { id: 'formsSchemaStyles', text: `
 .fs-form { display: flex; flex-direction: column; gap: 10px; }
-.fs-summary, .fs-note { color: var(--ink-2); font-size: 0.92em; }
-.fs-summary p, .fs-note p, .fs-md p { margin: 0 0 6px; }
+.fs-summary, .fs-note { color: var(--ink-2); font-size: 0.92em; line-height: 1.5; }
+.fs-summary p, .fs-note p { margin: 0 0 6px; }
 .fs-summary p:last-child, .fs-note p:last-child { margin-bottom: 0; }
-.fs-summary ul, .fs-note ul, .fs-md ul, .fs-md ol { margin: 0 0 6px; padding-left: 18px; }
+.fs-summary ul, .fs-note ul { margin: 0 0 6px; padding-left: 18px; }
+.fs-counts { display: flex; flex-wrap: wrap; gap: 5px; }
+.fs-count { display: inline-flex; align-items: baseline; gap: 4px; padding: 1px 9px; border-radius: 999px;
+  border: 1px solid var(--rule); background: var(--panel-2); color: var(--ink-2); font-size: 0.88em; white-space: nowrap; }
+.fs-count b { color: var(--ink); font-weight: 650; }
+.fs-count.zero { color: var(--ink-3); background: none; border-style: dashed; }
+.fs-count.zero b { color: var(--ink-3); font-weight: 500; }
 .fs-details > summary { cursor: pointer; color: var(--ink-3); font-size: 0.9em; }
 .fs-issues { display: flex; flex-direction: column; gap: 3px; }
 .fs-issue-row { font-size: 0.9em; padding: 3px 6px; border-radius: 4px; background: var(--panel-2); user-select: text; }
@@ -101,6 +107,9 @@
 .fs-body { display: flex; flex-direction: column; gap: 6px; }
 .fs-row { display: grid; grid-template-columns: minmax(90px, 38%) 1fr; gap: 2px 8px; align-items: start; }
 .fs-row.wide { grid-template-columns: 1fr; }
+.fs-row.stacked { grid-template-columns: 1fr; gap: 3px; }
+.fs-row.stacked > .fs-label { padding-top: 0; font-size: 0.92em; font-weight: 600; }
+.fs-row.stacked + .fs-row.stacked { margin-top: 4px; }
 .fs-label { padding-top: 4px; color: var(--ink-2); overflow-wrap: anywhere; display: flex; gap: 5px; align-items: center; }
 .fs-label[title] { cursor: help; }
 .fs-label[title]:hover { text-decoration: underline dotted var(--ink-3); }
@@ -132,15 +141,36 @@
 .fs-notefield.title { color: var(--ink); font-weight: 600; margin-top: 4px; }
 .fs-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .fs-buttons button[disabled] { cursor: not-allowed; }
-.fs-md { border: 1px solid var(--rule); border-radius: 4px; padding: 6px 8px; min-height: 2.5em; cursor: text;
-  overflow-wrap: anywhere; }
-.fs-md.placeholder { color: var(--ink-3); }
-.fs-md code { background: rgba(127,127,127,0.18); padding: 0 3px; border-radius: 3px; }
-.fs-md pre { background: rgba(127,127,127,0.18); padding: 6px; overflow: auto; }
-.fs-md table { border-collapse: collapse; margin: 4px 0; }
-.fs-md th, .fs-md td { border: 1px solid rgba(127,127,127,0.45); padding: 2px 6px; }
-.fs-md th { background: rgba(127,127,127,0.15); }
-.fs-md h1, .fs-md h2, .fs-md h3, .fs-md h4 { margin: 6px 0 4px; font-size: 1.05em; }
+.fs-md { border: 1px solid var(--rule); border-radius: 8px; padding: 10px 14px; min-height: 2.75em; cursor: text;
+  background: var(--panel-2); line-height: 1.55; overflow-wrap: break-word; transition: border-color 0.12s; }
+.fs-md:hover { border-color: color-mix(in srgb, var(--ink-3) 60%, var(--rule)); }
+.fs-md:focus-visible { outline: none; border-color: var(--accent); }
+.fs-md > * { max-width: 75ch; }
+.fs-md > :first-child { margin-top: 0; }
+.fs-md > :last-child { margin-bottom: 0; }
+.fs-md.placeholder { color: var(--ink-3); font-style: italic; }
+.fs-md p { margin: 0 0 0.65em; }
+.fs-md h2, .fs-md h3, .fs-md h4 { line-height: 1.3; color: var(--ink); }
+.fs-md h2 { font-size: 1.22em; font-weight: 650; margin: 1.1em 0 0.45em; padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--rule); }
+.fs-md h3 { font-size: 1.08em; font-weight: 650; margin: 1em 0 0.35em; }
+.fs-md h4 { font-size: 0.92em; font-weight: 650; margin: 0.9em 0 0.3em; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--ink-2); }
+.fs-md ul, .fs-md ol { margin: 0 0 0.65em; padding-left: 1.35em; }
+.fs-md li { margin: 0.2em 0; padding-left: 0.15em; }
+.fs-md li::marker { color: var(--ink-3); }
+.fs-md strong { font-weight: 650; color: var(--ink); }
+.fs-md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.fs-md code { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 0.88em;
+  background: color-mix(in srgb, var(--ink) 7%, transparent); padding: 0.1em 0.35em; border-radius: 4px;
+  overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.fs-md pre { background: color-mix(in srgb, var(--ink) 6%, transparent); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 8px 10px; margin: 0 0 0.65em; overflow: auto; line-height: 1.45; }
+.fs-md pre code { background: none; padding: 0; overflow-wrap: normal; }
+.fs-md table { display: block; overflow-x: auto; border-collapse: collapse; margin: 0 0 0.65em; font-size: 0.94em; }
+.fs-md th, .fs-md td { border: 1px solid var(--rule); padding: 3px 8px; text-align: left; vertical-align: top; }
+.fs-md th { background: color-mix(in srgb, var(--ink) 5%, transparent); font-weight: 600; }
+.fs-mdwrap textarea { min-height: 8em; line-height: 1.5; padding: 10px 14px; border-radius: 8px; }
 .fs-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .fs-grid th { text-align: left; font-weight: normal; color: var(--ink-2); font-size: 0.9em; padding: 2px 3px; }
 .fs-grid th[title] { cursor: help; }
@@ -314,7 +344,13 @@
     setView(field.html, field.text || '');
     area.value = field.text || '';
     if (field.placeholder) area.placeholder = field.placeholder;
-    const open = () => { if (fieldDisabled(field)) return; view.hidden = true; area.hidden = false; area.focus(); };
+    const open = () => {
+      if (fieldDisabled(field)) return;
+      const height = view.offsetHeight;   // the editor opens at the text's height: the form below does not jump
+      view.hidden = true; area.hidden = false;
+      area.style.height = `${Math.max(height, area.scrollHeight)}px`;
+      area.focus();
+    };
     const close = async () => {
       if (S.swapping) return;
       if (area.value !== (S.committed.get(field.key) ?? '')) await commit(field, { text: area.value });
@@ -329,7 +365,7 @@
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); area.blur(); }
       else if (e.key === 'Escape') { area.value = S.committed.get(field.key) ?? ''; area.blur(); }
     });
-    const wrap = h('div', null, view, area);
+    const wrap = h('div', { class: 'fs-mdwrap' }, view, area);
     wrap._setField = (next) => { if (area.hidden) { area.value = next.text || ''; setView(next.html, next.text || ''); } };
     return wrap;
   }
@@ -542,10 +578,13 @@
     if (field.kind === 'note') return noteNode(field);
     const editor = editorOf(field);
     const wide = field.kind === 'grid' || !field.label;
+    // long texts get the whole row under their label, never the value column (forms_core: `stacked`)
+    const stacked = !wide && (field.stacked || field.kind === 'markdown' || field.kind === 'table');
     const label = wide ? null : h('div', { class: 'fs-label', title: field.tip || null,
                                            dataset: field.help ? { whatsthis: field.help } : null },
                                   field.kind === 'choice' ? null : swatch(field.swatch), labelText(field));
-    const row = h('div', { class: `fs-row${wide ? ' wide' : ''}`, dataset: { key: field.key } },
+    const rowClass = wide ? ' wide' : (stacked ? ' stacked' : '');
+    const row = h('div', { class: `fs-row${rowClass}`, dataset: { key: field.key } },
                   label, h('div', { class: 'fs-cell' }, editor, h('div', { class: 'fs-error', hidden: true })));
     row._field = field;
     return row;
@@ -584,10 +623,10 @@
   // fields' identity and shape: equal -> the DOM can be patched in place
   function structureOf(desc) {
     const fieldShape = (f) => [f.key, f.kind, f.label, f.unit, f.enabled, f.tip, f.placeholder, f.swatch, f.reason,
-      f.text && f.kind === 'button' ? f.text : null, f.action, f.level,
+      f.text && f.kind === 'button' ? f.text : null, f.action, f.level, Boolean(f.stacked),
       (f.choices || []).map((c) => [c.value, c.label, c.disabled, c.missing, c.tip]),
       (f.rows || []).map((r) => [r.id, r.cells.map(fieldShape)]), (f.suggestions || []).map((s) => s.value)];
-    return JSON.stringify([desc.title, desc.summary, desc.details, (desc.sections || []).map((s) => [s.key, s.title,
+    return JSON.stringify([desc.title, desc.summary, desc.counts || [], desc.details, (desc.sections || []).map((s) => [s.key, s.title,
       s.note, s.level, s.collapsible, s.disabled, s.check ? fieldShape(s.check) : null, s.fields.map(fieldShape)])]);
   }
 
@@ -629,6 +668,11 @@
 
   function build(desc) {
     const parts = [];
+    if (desc.counts && desc.counts.length) {
+      parts.push(h('div', { class: 'fs-counts' }, desc.counts.map((c) =>
+        h('span', { class: `fs-count${c.count ? '' : ' zero'}` }, h('b', { class: 'num', text: String(c.count) }),
+          ` ${c.noun}`))));
+    }
     if (desc.summary) parts.push(h('div', { class: 'fs-summary' }, plainBlocks(desc.summary)));
     parts.push(h('div', { class: 'fs-issues' }));
     for (const section of desc.sections || []) {
@@ -694,7 +738,7 @@
         const text = field.text ?? '';
         S.committed.set(field.key, text);
         if (field.kind === 'markdown') {
-          const wrap = row.querySelector('.fs-cell > div');
+          const wrap = row.querySelector('.fs-mdwrap');
           if (!keep && wrap._setField) wrap._setField(field);
         } else {
           const input = row.querySelector('input[type=text], textarea');

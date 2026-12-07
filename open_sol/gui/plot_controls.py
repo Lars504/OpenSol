@@ -3,7 +3,6 @@ ticks, grid), 'Curves' (per curve show, legend text, colour, line, line width, m
 'Labels' (fonts, texts, colours) and 'Exports' (Export plot, export file, resolution); the shared settings are a
 viz.curve_figure.PlotStyle. The screen shows the style; the export redraws the plot as shown (size, fonts, ticks,
 labels) with matplotlib (pdf / svg / eps / png). On the GUI canvas a scale bar can replace the axes."""
-import json
 import math
 import os
 import weakref
@@ -357,17 +356,16 @@ class PlotStyleForm(QtWidgets.QWidget):
 
 
 class _SharedPlotStyle(QtCore.QObject):
-    """The one PlotStyle of a QSettings key, edited in place by every PlotPanel using that key; changed() after an
-    edit (saved first)."""
+    """The one PlotStyle of a settings key for this process (defaults at every start, not saved), edited in place by
+    every PlotPanel using that key; changed() after an edit."""
     changed = QtCore.Signal()
 
     def __init__(self, settings_key):
         super().__init__()
         self.settings_key = settings_key
-        self.style = _load_style(settings_key)
+        self.style = PlotStyle()
 
     def commit(self):
-        _save_style(self.settings_key, self.style)
         self.changed.emit()
 
 
@@ -666,7 +664,7 @@ class PlotPanel(QtWidgets.QGroupBox):
     """Box around a result plot: the plot over the tabs 'Axes' (PlotAxisControls + axis style), 'Curves' (per curve
     looks per apply() context, legend style), 'Labels' (text, colours) and 'Exports' (Export plot button ->
     export_requested, export_path() / Choose… -> export_path_requested, export style); the style forms edit one
-    PlotStyle kept in QSettings under settings_key, shared by every panel of that key. apply() after every redraw;
+    PlotStyle of settings_key (this process only, not saved), shared by every panel of that key. apply() after every redraw;
     export(path) writes the plot as shown with matplotlib.
     The GUI canvas: plot = its GraphicsLayoutWidget, plot_item = its PlotItem, embed_plot False (the tabs only),
     curves_tab / log_axes False, colorbar = its ColorBarItem (styled; exported while opaque), scene_export True (images,
@@ -1358,17 +1356,3 @@ def _mpl_color(color):
 def _pen_width_pt(pen, px_per_pt):
     """Width of a cosmetic pen in pt (width 0 = one pixel)."""
     return (pen.widthF() or 1.0) / px_per_pt
-
-
-def _load_style(settings_key):
-    """PlotStyle stored as JSON under settings_key (defaults when missing or unreadable)."""
-    text = QtCore.QSettings().value(settings_key, '')
-    try:
-        data = json.loads(text) if text else {}
-    except (TypeError, ValueError):
-        data = {}
-    return PlotStyle.from_dict(data if isinstance(data, dict) else {})
-
-
-def _save_style(settings_key, style):
-    QtCore.QSettings().setValue(settings_key, json.dumps(style.to_dict()))
