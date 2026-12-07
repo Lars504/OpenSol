@@ -1,0 +1,65 @@
+{
+  "title": "Radiation between concentric cylinders across a vacuum gap (analytic)",
+  "description": "Steady heat with surface-to-surface radiation in a closed enclosure: a heated rod inside a held shield, the gap between them a vacuum (k = 0), checked against the grey two-surface enclosure formula.\n\n### Model\n- `core`: rod of radius `r_1` (k `k_metal`, heat source `Q_core`), emissivity `eps_1`.\n- the gap r_1 < r < r_2 (everything but the rod and the shield): vacuum, k = 0 (nothing conducts across it).\n- `shield`: the box minus `gap_disc`, held at `T_2` (fixed_temperature_domain), emissivity `eps_2` on its inner wall.\n- Both surfaces are surface_to_surface_radiation features of one closed enclosure (with shadowing: the rod hides parts of the shield wall from each other).\n- P2 triangles of `dx_mesh`; the circles are polygons of their mesh edges (view factors of the chords).\n\n### Analytic\n- net power per unit length q' = sigma (T_1^4 - T_2^4) 2 pi r_1 / (1/eps_1 + (r_1/r_2) (1/eps_2 - 1)) = `Q_core` pi r_1^2\n- the rod is nearly isothermal (k `k_metal`), so T_1 = (T_2^4 + `Q_core` r_1 (1/eps_1 + (r_1/r_2)(1/eps_2 - 1)) / (2 sigma))^(1/4)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `rise_core` | T - `T_2` at the rod centre (probe) vs T_1 - T_2 | ~0.1 % (polygonal circles, view factors of the chords) |\n| `power_core` | integral of Q_ext over the rod vs q' | exact up to the polygon area |",
+  "version": 1,
+  "parameters": [
+    {"name": "r_1", "expression": "1*mm", "description": "rod radius [m]"},
+    {"name": "r_2", "expression": "2*mm", "description": "inner radius of the shield [m]"},
+    {"name": "L_box", "expression": "6*mm", "description": "side of the square shield [m]"},
+    {"name": "eps_1", "expression": 0.8, "description": "rod emissivity"},
+    {"name": "eps_2", "expression": 0.5, "description": "shield emissivity"},
+    {"name": "T_2", "expression": 300.0, "description": "shield temperature [K]; also T0"},
+    {"name": "Q_core", "expression": 8e6, "description": "heat source in the rod [W/m^3]: T_1 near 600 K"},
+    {"name": "k_metal", "expression": 1e3, "description": "conductivity of rod and shield [W/(m K)]"},
+    {"name": "sigma_SB", "expression": 5.670374419e-8, "description": "Stefan-Boltzmann constant [W/(m^2 K^4)]"},
+    {"name": "R_rad", "expression": "1/eps_1 + (r_1/r_2)*(1/eps_2 - 1)",
+     "description": "radiative resistance factor of the two-surface enclosure"},
+    {"name": "T_1", "expression": "(T_2**4 + Q_core*r_1*R_rad/(2*sigma_SB))**0.25",
+     "description": "analytic rod temperature [K]"},
+    {"name": "dx_mesh", "expression": "0.1*mm", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box"},
+  "geometry": [
+    {"name": "core", "kind": "circle", "params": {"cx": "L_box/2", "cy": "L_box/2", "r": "r_1"}},
+    {"name": "gap_disc", "kind": "circle", "params": {"cx": "L_box/2", "cy": "L_box/2", "r": "r_2"}},
+    {"name": "box", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "L_box", "y1": "L_box"}},
+    {"name": "shield", "kind": "difference", "params": {"base": "box", "subtract": ["gap_disc"]}},
+    {"name": "centre_point", "kind": "point", "params": {"x": "L_box/2", "y": "L_box/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"k": 0.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "metal", "library": null, "properties": {"k": "k_metal"}, "dispersion": null, "selection": ["shield"]},
+    {"name": "rod", "library": null, "properties": {"k": "k_metal"}, "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_2", "discretization": "quadratic"},
+      "features": [
+        {"name": "heating", "type": "heat_source", "selection": ["core"], "params": {"Q": "Q_core"}, "enabled": true},
+        {"name": "held_shield", "type": "fixed_temperature_domain", "selection": ["shield"],
+         "params": {"temperature": "T_2"}, "enabled": true},
+        {"name": "rod_surface", "type": "surface_to_surface_radiation", "selection": ["core"],
+         "params": {"emissivity": "eps_1", "T_amb": "T_2", "side": "outside", "enclosure": "closed",
+                    "shadowing": true}, "enabled": true},
+        {"name": "shield_surface", "type": "surface_to_surface_radiation", "selection": ["shield"],
+         "params": {"emissivity": "eps_2", "T_amb": "T_2", "side": "outside", "enclosure": "closed",
+                    "shadowing": true}, "enabled": true},
+        {"name": "centre", "type": "temperature_probe", "selection": ["centre_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["heat.T"], "sweep": null},
+  "derived_values": [
+    {"name": "rise_core", "expression": "values - T_2", "selection": [], "operation": "last",
+     "source": "heat.centre", "reference": "T_1 - T_2", "tolerance": 0.005},
+    {"name": "power_core", "expression": "Q_ext", "selection": ["core"], "operation": "integral",
+     "reference": "Q_core*pi*r_1**2", "tolerance": 0.01}
+  ],
+  "analytic_curves": []
+}

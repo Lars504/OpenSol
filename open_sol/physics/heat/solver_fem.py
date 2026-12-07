@@ -51,6 +51,12 @@ class FEMHeatMixin:
         self._radiation = []
         self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
         self.runtime_warnings = []      # append-only study log (an unconverged radiation loop)
+        # surface-to-surface radiation (as HeatPhysics): per feature (host element bool union, eps, T_amb), the shared
+        # (side, enclosure, shadowing), the built {'term', 'entities', 'handle'}
+        self._s2s_sets = []
+        self._s2s_settings = None
+        self._s2s = None
+        self.s2s_patches = 0
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -68,8 +74,11 @@ class FEMHeatMixin:
         self._T0_device = xp.asarray(self.T0, dtype=DTYPE)
 
     def finalize(self) -> None:
-        """Re-record the thermo-optic reference indices and assemble (fails early on unanchored regions)."""
+        """Re-record the thermo-optic reference indices, build and linearise a surface-to-surface enclosure and
+        assemble (fails early on unanchored regions)."""
         record_reference_index(self.domain.materials)
+        if self._s2s_sets and self._s2s is None:
+            self._linearise_radiation()
         self.rebuild_operator()
 
     def materials_changed(self, names) -> None:
@@ -89,10 +98,11 @@ class FEMHeatMixin:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
         # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
         # re-solved until the radiating entities' T settles (each re-linearisation re-assembles: h changes)
-        iterations = RADIATION_MAX_ITERATIONS if (self._radiation and not transient) else 1
+        radiating = bool(self._radiation or self._s2s_sets)
+        iterations = RADIATION_MAX_ITERATIONS if (radiating and not transient) else 1
         for iteration in range(iterations):
-            if self._radiation:
-                change, coldest = self._linearise_radiation(keep_settled=iteration > 0)
+            if radiating:
+                change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
                 settled = iteration > 0 and change <= RADIATION_TOLERANCE
                 if transient or settled:   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'boundaries')
@@ -223,12 +233,20 @@ class FEMHeatMixin:
                                 None])
         self._linearise_radiation()
 
-    def _linearise_radiation(self, keep_settled: bool = False) -> tuple:
+    def _linearise_radiation(self, keep_settled: bool = False, accelerate: bool = False) -> tuple:
         """Every radiation term's Robin condition at the current T: loss c (T^4 - T_amb^4) ~ q_k + g (T - T_k)
-        (radiation_linearisation), h = g, external = T_k - q_k / g (per entity, in the rise); returns (largest change
+        (radiation_linearisation), h = g, external = T_k - q_k / g (per entity, in the rise), and the same for the
+        surface-to-surface patches (their self slope; accelerate: Anderson on the patch T); returns (largest change
         of a radiating entity's T since its previous linearisation over max(largest T, T_amb), inf at the first;
         coldest radiating T [K]). keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
         change, coldest, temperatures = 0.0, math.inf, []
+        patch_temperature = None
+        if self._s2s_sets:
+            if self._s2s is None:
+                self._build_s2s()
+            patch_temperature = self.T0 + self._entity_rise(self._s2s['entities'])
+            coldest = float(np.min(patch_temperature))
+            change = self._s2s['term'].change(patch_temperature)
         for entities, _, _, ambient, linearised_at in self._radiation:
             temperature = self.T0 + self._entity_rise(entities)
             temperatures.append(temperature)
@@ -248,8 +266,53 @@ class FEMHeatMixin:
                                           - self.T0, 0.0)
             self._set_entity_condition(handle, EdgeCondition('robin', h=h, external=external))
             term[4] = temperature
+        if patch_temperature is not None:
+            s2s = self._s2s
+            point, slope, loss = s2s['term'].linearise(patch_temperature, accelerate, restart=not keep_settled)
+            h, external = np.zeros(count), np.zeros(count)
+            h[s2s['entities']] = slope
+            external[s2s['entities']] = np.where(slope > 0.0, point - loss / np.where(slope > 0.0, slope, 1.0)
+                                                 - self.T0, 0.0)
+            self._set_entity_condition(s2s['handle'], EdgeCondition('robin', h=h, external=external))
         self._rhs_changed()
         return change, coldest
+
+    def add_surface_to_surface(self, mask, emissivity, ambient_temperature, side='outside', enclosure='open',
+                               shadowing=True) -> None:
+        """HeatPhysics.add_surface_to_surface on the mesh: mask = per-element bool union of the feature's objects; the
+        patches are the edges (triangles) / faces (tetrahedra) between owner and medium elements
+        (surface_radiation.mesh_patches), each a Robin condition of its self slope. Planar only."""
+        check_radiation(self.name, emissivity, ambient_temperature)
+        if getattr(self.system, 'axisymmetric', False):
+            raise ValueError(f"heat '{self.name}': surface-to-surface radiation needs a planar model (no axisymmetric "
+                             'view factors)')
+        if side not in ('outside', 'inside') or enclosure not in ('open', 'closed'):
+            raise ValueError(f"heat '{self.name}': side must be 'outside' / 'inside' and enclosure 'open' / 'closed', "
+                             f'got {side!r}, {enclosure!r}')
+        settings = (side, enclosure, bool(shadowing))
+        if self._s2s_settings is not None and settings != self._s2s_settings:
+            raise ValueError(f"heat '{self.name}': every surface_to_surface_radiation feature of one physics forms one "
+                             f'enclosure and needs the same side, enclosure and shadowing ({self._s2s_settings} vs '
+                             f'{settings})')
+        if self._s2s is not None:
+            raise ValueError(f"heat '{self.name}': surface_to_surface_radiation features must all apply before the "
+                             'first solve')
+        self._s2s_settings = settings
+        union = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        self._s2s_sets.append((union, float(emissivity), float(ambient_temperature)))
+
+    def _build_s2s(self) -> None:
+        """Patches, view factors and radiosity of the registered surfaces (host, once), their Robin condition."""
+        from .surface_radiation import Enclosure, SurfaceRadiation, mesh_patches
+        side, enclosure, shadowing = self._s2s_settings
+        unions, emissivity, ambient = zip(*self._s2s_sets)
+        conducting = np.asarray(to_host(self.domain.materials.k_xx), dtype=np.float64).reshape(-1) > 0.0
+        patches, entities = mesh_patches(self.domain.mesh, list(unions), conducting, side, emissivity, ambient)
+        label = f"heat '{self.name}' surface_to_surface_radiation"
+        term = SurfaceRadiation(Enclosure(patches, enclosure == 'closed', shadowing, label), entities)
+        handle = self._add_entity_condition(entities, EdgeCondition('robin'))
+        self._s2s = {'term': term, 'entities': entities, 'handle': handle}
+        self.s2s_patches = patches.count
 
     # --- internals ------------------------------------------------------------
     def _source(self):

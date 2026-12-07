@@ -30,6 +30,13 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
+- Surface-to-surface radiation (`surface_radiation.py`; one enclosure per solver, built at finalize from every feature):
+  patches are host faces (tensor: owner = the solid window cell, `tensor_patches`; FEM: interface edges / faces as a
+  Robin condition, `mesh_patches`, which needs a non-conducting medium since entity conditions act on both conducting
+  sides). `Enclosure` reduces the radiosity to q = K sigma T^4 - b (dense, `MAX_PATCHES`); only K_ii 4 sigma T^3 goes
+  in the operator (the exchange is lagged), so a steady solve iterates in the radiation loop (Anderson on the patch
+  T, `SurfaceRadiation.linearise`) and a transient step linearises once at its start. A closed enclosure exchanges
+  only: it anchors nothing (`definition._has_anchor`). Mirror planes are refused (no image patches).
 - Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
   temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
   the interval at large steps). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via

@@ -46,6 +46,7 @@ from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_
 from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
+from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, WEIGHTINGS,
                             ThermalNoiseMonitor, thermal_noise_result)
 
@@ -55,13 +56,14 @@ _ILLUMINATION_PHYSICS_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')
 
 # Features that pin the temperature level of a steady solve (convection-type ones only when h > 0).
 _ANCHOR_FEATURES = frozenset({'temperature', 'convection', 'fixed_temperature_domain', 'out_of_plane_convection',
-                              'radiation'})
+                              'radiation', 'surface_to_surface_radiation'})   # s2s: an open enclosure only
 _CONVECTIVE_FEATURES = frozenset({'convection', 'out_of_plane_convection'})
 _BOUNDARY_FEATURES = frozenset({'temperature', 'heat_flux', 'convection'})
 _HELD_FEATURES = frozenset({'temperature', 'fixed_temperature_domain'})   # pin cells (object perimeters / interiors)
 _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # act on object perimeter cells, ignored
 # where held
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
+_RADIATING_FEATURES = frozenset({'radiation', 'surface_to_surface_radiation'})   # T^4 losses: re-linearised per solve
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
 _PHASE_SOLVES_GUESS = 3.0         # transient solves per step with a phase_change (time estimate)
@@ -367,6 +369,16 @@ def _apply_radiation(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_surface_to_surface(ctx, solver, feature_spec, values, selection):
+    """Register the selected objects' union as radiating surfaces of the physics' one enclosure (patches, view
+    factors and radiosity are built at finalize, with every such feature)."""
+    if not selection.objects:
+        raise ValueError(f"surface_to_surface_radiation '{feature_spec.name}' needs domain objects")
+    solver.add_surface_to_surface(ctx.domain_mask(selection.objects), values['emissivity'], values['T_amb'],
+                                  values['side'], values['enclosure'], values['shadowing'])
+    return None
+
+
 def _apply_heat_source(ctx, solver, feature_spec, values, selection):
     """Q (finite under the selection only) added to Q_ext on the selected cells; a value of t changes it before every
     step by the difference to the last value."""
@@ -532,6 +544,40 @@ def _validate_initial_temperature(vctx, physics_spec, feature_spec, values):
     return []
 
 
+_S2S_SHARED = ('side', 'enclosure', 'shadowing')   # one enclosure per physics: every feature agrees on these
+
+
+def _validate_surface_to_surface(vctx, physics_spec, feature_spec, values):
+    """Errors: axisymmetric / polar / spherical / 1D models and 3D sectors (no view factors there), mirror planes (the
+    view factors do not see the image), side / enclosure / shadowing differing from an earlier enabled feature."""
+    issues = []
+    path = feature_path(physics_spec, feature_spec)
+    settings_values = vctx.values(_SETTINGS, physics_spec.settings) or {}
+    if (is_axisymmetric(settings_values) or vctx.spec.dimensions == 1
+            or vctx.spec.domain.coordinates != 'cartesian'):
+        issues.append(Issue('error', path, 'surface-to-surface radiation needs a planar Cartesian 2D or a Cartesian '
+                                           '3D model (no axisymmetric, polar, spherical or 1D view factors)'))
+    if mirror_faces(vctx.spec) or any(feature.enabled and feature.type == _SYMMETRY_FEATURE
+                                      for feature in physics_spec.features):
+        issues.append(Issue('error', path, 'surface-to-surface radiation does not see mirror images: model the whole '
+                                           'enclosure (remove the symmetry / mirror planes)'))
+    if values is not None:
+        for other in physics_spec.features:
+            if other is feature_spec:
+                break
+            if not (other.enabled and other.type == feature_spec.type):
+                continue
+            other_values = vctx.values(HEAT_PHYSICS.feature_type(other.type).params, other.params)
+            if other_values is None:
+                continue
+            differing = [name for name in _S2S_SHARED if other_values[name] != values[name]]
+            if differing:
+                issues.append(Issue('error', path, f"every surface_to_surface_radiation of a physics forms one "
+                                                   f"enclosure: {', '.join(differing)} must equal those of "
+                                                   f"'{other.name}'"))
+    return issues
+
+
 def _validate_phase_change(vctx, physics_spec, feature_spec, values):
     """Info in a steady solve (latent heat only acts in transient steps); error for two enabled phase_change features
     whose selections may overlap (one transition per cell)."""
@@ -558,10 +604,13 @@ def _has_anchor(vctx, physics_spec):
     for feature in physics_spec.features:
         if not feature.enabled or feature.type not in _ANCHOR_FEATURES:
             continue
-        if feature.type in _CONVECTIVE_FEATURES or feature.type == 'radiation':
+        if feature.type in _CONVECTIVE_FEATURES or feature.type in ('radiation', 'surface_to_surface_radiation'):
             values = vctx.values(HEAT_PHYSICS.feature_type(feature.type).params, feature.params)
-            strength = 'emissivity' if feature.type == 'radiation' else 'h'
+            strength = 'h' if feature.type in _CONVECTIVE_FEATURES else 'emissivity'
             if values is not None and not values[strength] > 0.0:
+                continue
+            if (feature.type == 'surface_to_surface_radiation' and values is not None
+                    and values['enclosure'] == 'closed'):   # exchange only: no level
                 continue
         return True
     return False
@@ -838,6 +887,18 @@ def _phase_change_memory(values, n_selected_cells, mesh):
         run_items=(('phase change step work', cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
 
 
+def _surface_to_surface_memory(values, n_selected_cells, mesh):
+    """Host: the dense view factor, radiosity system and response matrices (three n x n float64 at the reduction) of
+    the patch count n, guessed as the surface of a compact selection (2D: 4 sqrt(cells), 3D: 6 cells^(2/3)) capped at
+    the enclosure limit. Shared by every feature of the enclosure, so each one prices the whole guess (conservative)."""
+    selected = max(int(n_selected_cells), 1)
+    three_d = mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
+    guess = 6.0 * selected ** (2.0 / 3.0) if three_d else 4.0 * math.sqrt(selected)
+    patches = min(int(math.ceil(guess)), S2S_MAX_PATCHES)
+    return MemoryEstimate.from_items(host_items=(
+        ('surface-to-surface view factors and radiosity (host)', 3 * patches * patches * FLOAT64_BYTES),))
+
+
 def _triangle_issues(vctx, settings_values, path):
     """Rules of heat on a triangle mesh (FEMHeatPhysics): no azimuthal order m != 0, no thermal_noise
     study (its operator is the finite-volume one)."""
@@ -930,7 +991,7 @@ def _operator_follows_state(context, transient) -> bool:
     """Whether the run re-assembles or refactorises the heat operator: k (transient: rho, cp) follows a state or t, or a
     radiation feature re-linearises its loss (transient: per step; steady: per re-linearisation), which refreshes the
     diagonal and sets the linear solver up again (multigrid re-setup / direct refactorisation) inside the run."""
-    if any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features):
+    if any(feature.enabled and feature.type in _RADIATING_FEATURES for feature in context.physics_spec.features):
         return True
     return material_follows_state(context, ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy') + (('rho', 'cp') if transient else ()))
 
@@ -1026,7 +1087,8 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
-    radiation = any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features)
+    radiation = any(feature.enabled and feature.type in _RADIATING_FEATURES
+                    for feature in context.physics_spec.features)
     steady_radiation = radiation and not transient
     words = _HEAT_WORDS
     if transient:
@@ -1542,9 +1604,57 @@ _FEATURES = (
                             'eps sigma T^3 ~ 5 W/(m^2 K) at 300 K). Adds to the face condition (with convection both '
                             'act). Linearised: a steady solve re-solves until the radiating temperatures change by < '
                             '1e-7 relative (at most 50 solves, then a run warning), a transient step uses its start '
-                            'temperature. Anchors a steady solve when eps > 0. No view factors or surface-to-surface '
-                            'exchange.',
+                            'temperature. Anchors a steady solve when eps > 0. Every surface sees only the ambient; '
+                            'radiation exchanged between surfaces that see each other: surface_to_surface_radiation.',
                 apply=_apply_radiation, grids=_FEM_GRIDS),
+    FeatureType('surface_to_surface_radiation', 'Surface-to-surface radiation', 'boundary_condition', 'boundary',
+                allow_outer_faces=False,
+                params=(Param('emissivity', 'float', 0.9, label='Surface emissivity', unit='1', min=0.0, max=1.0,
+                              help='Hemispherical grey-body eps of the selected surfaces (diffuse, 1 - eps reflected); '
+                                   'other surfaces of the enclosure take their own feature.',
+                              tip='How strongly these surfaces emit and absorb compared with a black body: 1 = black, '
+                                  'polished metal about 0.05.'),
+                        Param('T_amb', 'float', 293.15, label='Ambient temperature', unit='K', min=0.0,
+                              min_exclusive=True,
+                              help="Temperature of the surroundings seen through the ambient view factor 1 - sum_j "
+                                   "F_ij (enclosure 'open'; unused when 'closed').",
+                              tip='Temperature of whatever the surfaces see that is not another selected surface.'),
+                        Param('side', 'choice', 'outside', label='Radiating side', choices=('outside', 'inside'),
+                              choice_labels=(('outside', 'Outside the objects'), ('inside', 'Inside the objects')),
+                              help="outside: the selected objects are solid and radiate into the space around them; "
+                                   'inside: the selected objects are cavities (e.g. a k = 0 gap) whose walls radiate '
+                                   'into them. The same for every such feature of the physics.',
+                              tip='Whether the radiation travels around the selected objects or inside them (a '
+                                  'cavity or gap).'),
+                        Param('enclosure', 'choice', 'open', label='Enclosure', choices=('open', 'closed'),
+                              choice_labels=(('open', 'Open to the ambient'), ('closed', 'Closed')),
+                              help="open: what a surface does not see of the others it sees of the ambient at T_amb "
+                                   "(anchors a steady solve); closed: the view factors are rescaled to sum to 1 (the "
+                                   'selected surfaces enclose the medium completely; anchor the solve otherwise).',
+                              tip='Open when the surfaces also see the surroundings; closed when they fully enclose '
+                                  'the radiating space.'),
+                        Param('shadowing', 'bool', True, label='Shadowing',
+                              help='Test obstruction of every pair by the selected surfaces (ray tests); off for '
+                                   'convex enclosures without obstacles (faster).',
+                              tip='Whether surfaces may hide each other. Turn off only when nothing blocks the view '
+                                  'between any two surfaces.')),
+                summary='Radiation exchanged between surfaces that see each other (and with the surroundings), as '
+                        'between a heater and its shield or across a vacuum gap.',
+                description='Diffuse grey surface-to-surface radiation by the radiosity method. Patches: the faces '
+                            'between the selected objects and the radiating medium (tensor meshes: cell / voxel faces, '
+                            'each owned by its solid cell; triangles / tetrahedra: the interface edges / faces, the '
+                            'medium must not conduct). View factors: 2D Hottel crossed strings of the mutually facing '
+                            'parts (pairs partly obstructed: 4 x 4 sub-pairs by their centre rays), 3D the contour '
+                            'integral from 2 x 2 Gauss points (point kernel for pairs straddling a plane, Gauss-point '
+                            'rays for obstruction); A F symmetrised, rows capped at 1 (open) or scaled to 1 (closed). '
+                            'Net loss per patch q = K sigma T^4 - b; linearised per solve like radiation (self slope '
+                            'in the operator, the exchange lagged), a steady solve iterates with Anderson(5) on the '
+                            'patch temperatures until they change by < 1e-7 relative (at most 50 solves, then a run '
+                            'warning). Only the selected surfaces radiate and shadow; one enclosure per physics (side, '
+                            f'enclosure and shadowing shared); at most {S2S_MAX_PATCHES} patches (dense matrices). '
+                            'Planar Cartesian 2D or Cartesian 3D (no axisymmetric, polar or mirror planes).',
+                apply=_apply_surface_to_surface, validate=_validate_surface_to_surface, grids=_FEM_GRIDS,
+                memory_estimate=_surface_to_surface_memory),
     FeatureType(_SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
                         'that is the same on both sides of them needs to be drawn.',
@@ -1680,7 +1790,7 @@ _FEATURES = (
                 validate=_validate_particle_noise, memory_estimate=_thermorefractive_noise_memory),
     *diffusion_design_features('Thermal conductivity', _CONDUCTIVITY_UNIT, 0.1, 100.0, 'temperature', 'K',
                                refusal=lambda feature: 'radiation makes the steady solve nonlinear'
-                               if feature.type == 'radiation' else None),
+                               if feature.type in _RADIATING_FEATURES else None),
 )
 
 HEAT_PHYSICS = PhysicsType(
@@ -1700,7 +1810,8 @@ HEAT_PHYSICS = PhysicsType(
                 'radiation weighted by the smoothed normal, no k_xy, no out_of_plane_convection): '
                 'steady state or implicit-Euler transient (time_mode), on the physical window (T edge-extended into '
                 'an EM PML ring). Unreferenced outer faces are insulated (a later boundary feature on a face wins). A '
-                'steady solve needs an anchor: a temperature, h > 0 convection, radiation, a fixed-temperature domain '
+                'steady solve needs an anchor: a temperature, h > 0 convection, radiation '
+                '(surface_to_surface_radiation: an open enclosure), a fixed-temperature domain '
                 'or out-of-plane convection. With EM in a time-dependent study set every to a few hundred EM steps '
                 f'(validation warns below {MIN_EM_STEPS_PER_SOLVE}). Triangle meshes (planar or axisymmetric): '
                 'elements of the discretization order on the conducting window elements; object perimeters are '
@@ -1752,6 +1863,7 @@ def _selftest_cases():
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
     from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
     from .selftests_radiation import RADIATION_SELFTEST_CASES
+    from .selftests_s2s import S2S_SELFTEST_CASES
     from .selftests_surfaces_3d import SURFACE_3D_SELFTEST_CASES
     from .selftests_thermal_noise import THERMAL_NOISE_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
@@ -1760,7 +1872,7 @@ def _selftest_cases():
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
-            + PHASE_CHANGE_SELFTEST_CASES)
+            + PHASE_CHANGE_SELFTEST_CASES + S2S_SELFTEST_CASES)
 
 
 def register(registry):

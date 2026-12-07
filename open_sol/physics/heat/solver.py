@@ -187,6 +187,12 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         self._phase_capacity = None   # (cells, rho V L d alpha / dT [J/K]) of the last phase iteration (C / dt part)
         self._phase_drive = None      # (cells, -rho V dH / dt [W]) the last phase iteration left in extra_rhs
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
+        # surface-to-surface radiation (add_surface_to_surface): per feature (host window bool union, eps, T_amb), the
+        # shared (side, enclosure, shadowing); the built surface_radiation.SurfaceRadiation and its owner-cell map
+        self._s2s_sets = []
+        self._s2s_settings = None
+        self._s2s = None
+        self.s2s_patches = 0          # radiating patches of the enclosure (work counter)
         self._init_design()
 
         self.prepare(domain)
@@ -221,8 +227,11 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def finalize(self) -> None:
         """Re-record the thermo-optic reference indices (n0_zz, plus n0_xx / n0_yy when eps_xx / eps_yy exist) from
-        the current (unheated) permittivity and assemble (fails early on singular setups)."""
+        the current (unheated) permittivity, build and linearise a surface-to-surface enclosure (its losses may anchor)
+        and assemble (fails early on singular setups)."""
         record_reference_index(self.domain.materials)
+        if self._s2s_sets and self._s2s is None:
+            self._linearise_radiation()
         self.rebuild_operator()
 
     def materials_changed(self, names) -> None:
@@ -258,10 +267,11 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
         # re-solved until the radiating cells' T settles (the settled linearisation is not written: the system stays
         # the solved one, so heat_balance can judge it)
-        iterations = RADIATION_MAX_ITERATIONS if (self._radiation and not transient) else 1
+        radiating = bool(self._radiation or self._s2s_sets)
+        iterations = RADIATION_MAX_ITERATIONS if (radiating and not transient) else 1
         for iteration in range(iterations):
-            if self._radiation:
-                change, coldest = self._linearise_radiation(keep_settled=iteration > 0)
+            if radiating:
+                change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
                 settled = iteration > 0 and change <= RADIATION_TOLERANCE
                 if transient or settled:   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'cells')
@@ -269,7 +279,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                     break
                 if iteration:
                     self.radiation_iterations += 1
-            if (self._radiation and system.operator_dirty and solve_time_step == self._assembled_time_step
+            if (radiating and system.operator_dirty and solve_time_step == self._assembled_time_step
                     and not (transient and self._capacity_stale)):
                 system.refresh_diagonal()   # only the losses changed: no re-assembly when it succeeds
             if (system.operator_dirty or solve_time_step != self._assembled_time_step
@@ -343,7 +353,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         return self.T0   # mean objectives report T, the system solves T - T0
 
     def _design_refusal(self):
-        if self._radiation:
+        if self._radiation or self._s2s_sets:
             return 'radiation makes the steady solve nonlinear, which the adjoint does not cover'
         if self.time_mode == 'transient':
             return 'the adjoint covers the steady solve only (time_mode stationary)'
@@ -464,15 +474,25 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                                 zeros, zeros.copy(), None])
         self._linearise_radiation()
 
-    def _linearise_radiation(self, keep_settled: bool = False) -> tuple:
+    def _linearise_radiation(self, keep_settled: bool = False, accelerate: bool = False) -> tuple:
         """Linearisation of every radiation term at the current T (loss A c (T^4 - T_amb^4) ~ A (q_k + g (T - T_k)),
-        radiation_linearisation) written as a cell loss on the rise; returns (largest change of a radiating cell's T
-        since its previous linearisation over max(largest T, T_amb), inf at the first; coldest radiating T [K]).
-        keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
+        radiation_linearisation) written as a cell loss on the rise, and of the surface-to-surface enclosure
+        (_linearise_s2s; accelerate: Anderson on its patch temperatures, a steady loop); returns (largest change of a
+        radiating cell's / patch's T since its previous linearisation over max(largest T, T_amb), inf at the first;
+        coldest radiating T [K]). keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
         xp = self.xp
         system = self.system
         rise = self._current_rise().reshape(-1)
         temperatures, change, coldest = [], 0.0, math.inf
+        patch_temperature = None
+        if self._s2s_sets:
+            if self._s2s is None:
+                self._build_s2s()
+            term = self._s2s['term']
+            patch_temperature = (np.asarray(to_host(rise[self._s2s['cells']]), dtype=np.float64)[self._s2s['inverse']]
+                                 + self.T0)
+            coldest = float(np.min(patch_temperature))
+            change = term.change(patch_temperature)
         for cells, _, _, ambient, _, _, linearised_at in self._radiation:
             temperature = rise[cells].astype(np.float64) + self.T0
             temperatures.append(temperature)
@@ -491,7 +511,76 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             drive = (area * (slope * (temperature - self.T0) - loss)).astype(system.dtype)
             system.add_cell_loss(cells, conductance - conductance_old, drive - drive_old)
             term[4], term[5], term[6] = conductance, drive, temperature
+        if patch_temperature is not None:
+            self._linearise_s2s(patch_temperature, accelerate, restart=not keep_settled)
         return change, coldest
+
+    def add_surface_to_surface(self, mask, emissivity, ambient_temperature, side='outside', enclosure='open',
+                               shadowing=True) -> None:
+        """Register the object union `mask` (full-grid bool) as radiating surfaces of the surface-to-surface enclosure
+        (one per physics: every feature shares side / enclosure / shadowing): diffuse grey eps, T_amb seen through the
+        ambient view factor; built and first linearised by finalize (surface_radiation.tensor_patches: the faces
+        between the owner and medium cells). Cartesian planar 2D and Cartesian 3D only."""
+        check_radiation(self.name, emissivity, ambient_temperature)
+        system = self.system
+        if system.dimensions == 2 and not system.metric.cartesian_planar:
+            raise ValueError(f"heat '{self.name}': surface-to-surface radiation needs a planar Cartesian 2D or a "
+                             'Cartesian 3D model (no axisymmetric or polar view factors)')
+        if system.dimensions == 3 and system.metric_3d.coordinates.polar:
+            raise ValueError(f"heat '{self.name}': surface-to-surface radiation needs Cartesian 3D coordinates, not a "
+                             'cylindrical sector')
+        if side not in ('outside', 'inside') or enclosure not in ('open', 'closed'):
+            raise ValueError(f"heat '{self.name}': side must be 'outside' / 'inside' and enclosure 'open' / 'closed', "
+                             f'got {side!r}, {enclosure!r}')
+        settings = (side, enclosure, bool(shadowing))
+        if self._s2s_settings is not None and settings != self._s2s_settings:
+            raise ValueError(f"heat '{self.name}': every surface_to_surface_radiation feature of one physics forms one "
+                             f'enclosure and needs the same side, enclosure and shadowing ({self._s2s_settings} vs '
+                             f'{settings})')
+        self._s2s_settings = settings
+        union = np.asarray(to_host(self.xp.asarray(mask)[system.window]), dtype=bool)
+        self._s2s_sets.append((union, float(emissivity), float(ambient_temperature)))
+        if self._s2s is not None:   # rebuilt (with every feature) at the next linearisation: drop its losses
+            old = self._s2s
+            system.add_cell_loss(old['cells'], -old['conductance'], -old['drive'])
+            self._s2s = None
+
+    def _build_s2s(self) -> None:
+        """Patches, view factors and radiosity of the registered surfaces (host, once per build), the owner-cell map
+        and zero applied losses; ValueError when an owner cell does not conduct."""
+        from .surface_radiation import Enclosure, SurfaceRadiation, tensor_patches
+        system = self.system
+        side, enclosure, shadowing = self._s2s_settings
+        edges = [np.asarray(axis_edges, dtype=np.float64)[window.start:window.stop + 1]
+                 for axis_edges, window in zip(self.domain.cell_edges(), system.window)]
+        unions, emissivity, ambient = zip(*self._s2s_sets)
+        patches, owners = tensor_patches(list(unions), side, edges, emissivity, ambient)
+        conductivity = np.asarray(to_host(self.domain.materials.k_xx[system.window]), dtype=np.float64).reshape(-1)
+        if not np.all(conductivity[owners] > 0.0):
+            raise ValueError(f"heat '{self.name}': {int(np.sum(conductivity[owners] <= 0.0))} radiating faces of "
+                             'surface_to_surface_radiation lie on non-conducting cells (k = 0) on their solid side: '
+                             "set k > 0 there or check the feature's side")
+        label = f"heat '{self.name}' surface_to_surface_radiation"
+        radiation = SurfaceRadiation(Enclosure(patches, enclosure == 'closed', shadowing, label), owners)
+        cells, inverse = np.unique(owners, return_inverse=True)
+        zeros = self.xp.zeros(cells.size, dtype=system.dtype)
+        self._s2s = {'term': radiation, 'cells': self.xp.asarray(cells), 'inverse': inverse, 'count': cells.size,
+                     'conductance': zeros, 'drive': zeros.copy()}
+        self.s2s_patches = patches.count
+
+    def _linearise_s2s(self, temperature, accelerate, restart) -> None:
+        """Write the enclosure's linearisation at the patch T (or its Anderson point) as owner-cell losses:
+        conductance A slope, drive A (slope (T_k - T0) - q_k) summed per owner cell."""
+        s2s = self._s2s
+        system = self.system
+        point, slope, loss = s2s['term'].linearise(temperature, accelerate, restart)
+        areas = s2s['term'].areas
+        conductance = np.bincount(s2s['inverse'], areas * slope, minlength=s2s['count'])
+        drive = np.bincount(s2s['inverse'], areas * (slope * (point - self.T0) - loss), minlength=s2s['count'])
+        conductance = self.xp.asarray(conductance, dtype=system.dtype)
+        drive = self.xp.asarray(drive, dtype=system.dtype)
+        system.add_cell_loss(s2s['cells'], conductance - s2s['conductance'], drive - s2s['drive'])
+        s2s['conductance'], s2s['drive'] = conductance, drive
 
     def add_heat_source(self, mask, Q) -> None:
         """Add Q [W/m^3] (scalar or full-grid array) to Q_ext on window cells under mask; 3D: also an (nx, ny, 1)
