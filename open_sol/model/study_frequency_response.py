@@ -3,14 +3,13 @@ the driven time-harmonic response of every solver with solve_frequency_response 
 frequency of a list in Hz, one labelled snapshot per frequency (setting snapshots: all, last or none)."""
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
-import time
 
 from .definition_helpers import study_frequencies
 from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import FrequencyResponseSolver, PhysicsDriveSolver, ReducedSweepSolver
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _frequency_range_issues, _physics_text, _scipy_issues, _selected_physics,
-                    _solve_static_states, _solver_roles, _study_solved_types, _with_parity_sectors)
+                    _solve_static_states, _solver_roles, _study_solved_types, _with_parity_sectors, run_clock)
 
 STUDY_NAME = FREQUENCY_RESPONSE_STUDY
 _FREQUENCY_STAGE = 'Frequency solves'
@@ -57,7 +56,7 @@ def _run_frequency_response(session, values, emit, control, service):
             solver.reset_frequency_response()
         emit_stage = stage.stages.stage_emit(_FREQUENCY_STAGE)
         frequency_sweep = _plan_reduced_sweeps(solvers, frequencies, values, emit, emit_stage, runner)
-        wall_start = time.perf_counter()
+        wall_start = run_clock()
         for index, frequency in enumerate(frequencies):
             if control.checkpoint_cancelled(service):
                 status = 'cancelled'
@@ -73,9 +72,9 @@ def _run_frequency_response(session, values, emit, control, service):
             stage.live.update()
             n_solved = index + 1
             if index == 0:
-                first_seconds = time.perf_counter() - wall_start
+                first_seconds = run_clock() - wall_start
             elif index == 1:   # E7: the first frequency also pays the assembly / factor plan, so extrapolate the second
-                second_seconds = time.perf_counter() - wall_start - first_seconds
+                second_seconds = run_clock() - wall_start - first_seconds
                 emit(LogEvent('info', f'first frequency {first_seconds:.3g} s, second {second_seconds:.3g} s; all '
                                       f'{len(frequencies)} about '
                                       f'{first_seconds + second_seconds * (len(frequencies) - 1):.3g} s'))
@@ -97,7 +96,7 @@ def _bind_physics_drives(session, drivers, emit_stage, emit, control, service) -
     progress(done, total) per bound column set: one optical solve each), its log lines emitted; cancel checks between
     physics and inside progress -> 'completed' / 'cancelled' (a cancelled bind keeps the previous bound state)."""
     runner = session.runner
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     done = [0]
     for index, name in enumerate(drivers):
         if control.checkpoint_cancelled(service):
@@ -138,7 +137,7 @@ def _plan_reduced_sweeps(solvers, frequencies, values, emit, emit_stage, runner)
                'max_points': int(values['rom_max_points']), 'modal_count': int(values['modal_count']),
                'fields': fields}
     records = {}
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, (name, solver) in enumerate(solvers.items()):
         if not isinstance(solver, ReducedSweepSolver):
             raise ValueError(f"sweep_method '{method}': physics '{name}' ({type(solver).__name__}) has no reduced "

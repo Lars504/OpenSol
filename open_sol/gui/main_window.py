@@ -2,74 +2,51 @@
 Progress tabs, menus and a toolbar with progress + ETA; every GPU job goes through the WorkerBridge."""
 import collections
 import contextlib
-import math
-import numbers
 import os
 import sys
 import time
-import tempfile
 from functools import partial
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
-from ..core.gpu_memory import format_bytes
-from ..io.model_io import save_model
+from ..app_state.canvas_edit import (CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds,
+                                     tool_view)
+from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_LEGEND, MEMORY_STARTING,
+                                     PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, QUIT_WAIT_TEXT, RunStatus)
+from ..app_state.defaults import ABOUT_TITLE, WHATS_THIS_TIP, about_html
+from ..app_state.file_rules import (NO_RUN_TO_SAVE, WINDOW_TIP, copy_arguments, default_run_name, run_saved_text,
+                                     write_window_copy)
+from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
+                                      MODE_PAGE_TITLE, mode_page_groups, mode_page_total_text, mode_shape_keys,
+                                      page_path, page_target)
 from ..model.expressions import error_message
-from ..model.geometry import GEOMETRY_KINDS
 from ..model.schema import ISSUE_LEVELS, Issue, with_gui_run_features
 from ..model.templates import template_entries
 from .canvas import ModelCanvas
 from .document import COMPUTED_RESULTS_NODE, issue_node_path
+from ..app_state.examples import is_example_file
 from .examples import EXAMPLE_SPACES, MULTIPHYSICS_FOLDER, MULTIPHYSICS_LABEL, ExampleCatalog
-from .forms import NO_VALUE, format_quantity, markdown_plain_text, rich_tooltip
-from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, format_duration, remember_directory,
-                      run_user_operation, start_directory, study_summary_text)
+from .forms import NO_VALUE, markdown_plain_text, rich_tooltip
+from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, recent_files, remember_directory,
+                      run_user_operation, set_recent_files, start_directory)
 from .mesh_preview import ElementMeshStore
 from .model_tree import ISSUE_LEVEL_PIXMAPS, ModelTree, decode_node_path, encode_node_path
-from .plot_view import file_stem
 from .preview_3d import Preview3DPanel
 from .results import ResultsPanel
 from .settings_panel import SettingsPanel
 
-SETTINGS_ORGANIZATION = 'open_sol'
-SETTINGS_APPLICATION = 'open_sol'
-_MAX_RECENT_FILES = 10
 _WORKER_POLL_MS = 250
 _STATUS_TIMEOUT_MS = 6000
 _JOB_LOG_MAX_LINES = 100_000      # Messages lines kept for a saved run's log.txt (the view itself keeps 5000)
-_PROGRESS_STEPS = 1000            # progress bar resolution
-_MEMORY_STEPS = 1000              # GPU memory gauge resolution
-_MEMORY_WARNING_FRACTION = 0.9    # gauge turns red above this fraction of the budget
 _MEMORY_WARNING_STYLE = 'QProgressBar::chunk { background-color: #e53935; }'
-_MEMORY_LEGEND = ('In use: simulation data of this program. Reserved: memory it keeps for reuse.\n\n'
-                  'Limit: the most it may reserve, set before each job. Other: graphics driver, libraries and other '
-                  'programs.\n\nAvailable processor memory: free main memory (RAM), the limit of the processor-side '
-                  'solvers.')
-_CANVAS_TOOLS = (('select', 'Select'), ('rectangle', 'Draw rectangle'), ('circle', 'Draw circle'),
-                 ('ellipse', 'Draw ellipse'), ('polygon', 'Draw polygon'), ('point', 'Add point'),
-                 ('line', 'Draw line'), ('profile', 'Line profile'))
-_TOOLBAR_TOOLS = ('select', 'rectangle', 'circle', 'polygon', 'line', 'point')
 _LEVEL_COLORS = {'error': '#c62828', 'warning': '#a15c00', 'info': '#202020'}
 _MESSAGES_MIN_WRAP_COLUMNS = 80   # Messages lines wrap at the view width, never narrower (then scroll sideways)
 _MESSAGES_HANGING_INDENT_COLUMNS = 9   # wrapped / continuation lines start below the text after 'HH:MM:SS '
 _MESSAGES_GAP_PX = 4                   # space between two messages
 _COMPUTE_ICON_COLOR = '#2e9d44'
-# View in browser of a mode animation: above this much mode data a dialog asks which kept groups the page takes
-_MODE_PAGE_ASK_BYTES = 50e6
-_MODE_GROUP_LABELS = {'stress': 'Stress: von Mises, principal stresses, pressure, components',
-                      'strain': 'Strain: components, volumetric strain, strain energy density (with stress)'}
 _STOP_ICON_COLOR = '#d32f2f'
-_PROGRESS_FIELDS = (('status', 'Status'), ('stage', 'Current stage'), ('stages', 'Stages'),
-                    ('time', 'Simulated time'), ('tick', 'Step / iteration / wavelength'),
-                    ('speed', 'Speed'), ('elapsed', 'Elapsed time'), ('eta', 'Time remaining'), ('sweep', 'Sweep'),
-                    ('build', 'Last build'), ('gpu', 'Graphics card memory'))
-_BUILD_MEMORY_TIP = ('Graphics card memory each step of the last build added. "Build temporaries freed" is the '
-                     'memory the build needed only while it ran (masks, coordinate grids), returned at its end.\n\n'
-                     'The peak is the most the build held at once. The estimate is computed before building; a '
-                     'large difference is reported as a warning.')
-_WHATS_THIS_TIP = "Click a setting's label to read its full technical description (Shift+F1)."
 
 
 class _MessagesView(QtWidgets.QTextEdit):
@@ -88,35 +65,6 @@ class _MessagesView(QtWidgets.QTextEdit):
         if self.lineWrapColumnOrWidth() != min_wrap_width:   # each set relayouts the whole document
             self.setLineWrapColumnOrWidth(min_wrap_width)
         self.setLineWrapMode(QtWidgets.QTextEdit.LineWrapMode.FixedPixelWidth)
-
-
-def _finite(value) -> bool:
-    """True for a finite real number (numpy scalars included, bools excluded)."""
-    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
-
-
-def _unit_interval(value) -> float:
-    return min(1.0, max(0.0, float(value))) if _finite(value) else 0.0
-
-
-def _eta_text(fraction, elapsed) -> str:
-    """Remaining wall time extrapolated linearly from the completed fraction."""
-    if not _finite(elapsed) or fraction <= 0.0:
-        return NO_VALUE
-    return format_duration(elapsed * (1.0 - fraction) / fraction)
-
-
-def _stages_text(stages, stage_index, stage_fraction) -> str:
-    """'Background solve ✓ → Wavelength solves (45 %) → ...': done, current and waiting stages of a run."""
-    parts = []
-    for position, name in enumerate(stages):
-        if position < stage_index:
-            parts.append(f'{name} ✓')
-        elif position == stage_index:
-            parts.append(f'{name} ({100.0 * stage_fraction:.0f} %)')
-        else:
-            parts.append(name)
-    return ' → '.join(parts)
 
 
 def _media_icon(shape, color) -> QtGui.QIcon:
@@ -153,9 +101,7 @@ class _WorkerWaitDialog(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowType.WindowCloseButtonHint, False)
         self._worker_stopped = worker_stopped
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel('Waiting for the running solve…\nThe current calculation (on the graphics '
-                                          'card or the processor) has to finish before open_sol can exit cleanly.\n'
-                                          'Force quit ends the process now; unsaved changes are lost.'))
+        layout.addWidget(QtWidgets.QLabel(QUIT_WAIT_TEXT))
         buttons = QtWidgets.QDialogButtonBox()
         force_button = buttons.addButton('Force quit', QtWidgets.QDialogButtonBox.ButtonRole.DestructiveRole)
         force_button.clicked.connect(lambda _checked=False: force_quit())
@@ -175,29 +121,24 @@ class _WorkerWaitDialog(QtWidgets.QDialog):
 
 
 def _ask_mode_page_fields(parent, sizes):
-    """Modal choice of the kept groups a large mode page takes (viz.mode_player.ModePageTooLarge.sizes: bytes per
-    group; the potential travels with the stress); the chosen PAGE_FIELDS list, or None when cancelled."""
+    """Modal choice of the kept groups a large mode page takes (app_state.result_pages.mode_page_groups); the chosen
+    PAGE_FIELDS list, or None when cancelled."""
     dialog = QtWidgets.QDialog(parent)
-    dialog.setWindowTitle('Mode page size')
+    dialog.setWindowTitle(MODE_PAGE_TITLE)
     layout = QtWidgets.QVBoxLayout(dialog)
-    layout.addWidget(QtWidgets.QLabel(
-        f"The web page with every kept field would hold about {format_bytes(sum(sizes.values()))} of mode data, slow "
-        'to open in a browser.\nChoose what to colour by besides the displacement '
-        f"({format_bytes(sizes['displacement'])}):"))
-    group_sizes = {group: sizes[group] + (sizes.get('potential', 0) if group == 'stress' else 0)
-                   for group in _MODE_GROUP_LABELS if group in sizes}
+    intro, groups = mode_page_groups(sizes)
+    layout.addWidget(QtWidgets.QLabel(intro))
     boxes = {}
-    for group, size in group_sizes.items():
-        box = QtWidgets.QCheckBox(f'{_MODE_GROUP_LABELS[group]}  ({format_bytes(size)})')
-        box.setChecked(group == 'stress')
+    for group, text, _size in groups:
+        box = QtWidgets.QCheckBox(text)
+        box.setChecked(group in MODE_DEFAULT_GROUPS)
         layout.addWidget(box)
         boxes[group] = box
     total = QtWidgets.QLabel()
     layout.addWidget(total)
 
     def update_total():
-        chosen = sizes['displacement'] + sum(size for group, size in group_sizes.items() if boxes[group].isChecked())
-        total.setText(f'Page mode data: about {format_bytes(chosen)}')
+        total.setText(mode_page_total_text(sizes, [group for group, box in boxes.items() if box.isChecked()]))
     for box in boxes.values():
         box.toggled.connect(lambda _checked: update_total())
     update_total()
@@ -212,19 +153,7 @@ def _ask_mode_page_fields(parent, sizes):
 
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]   # folder holding the open_sol package (launch_window)
-_CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the saved place
-
-
-def web_page_directory():
-    """Folder of the pages Open in browser writes (temporary: the OS may clear it; one file per model and target,
-    rewritten on each open)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_pages')
-
-
-def window_copy_directory():
-    """Folder of the model copies Duplicate in new window hands to the new process (`app.main --copy`, which deletes
-    its copy once read and refuses a file anywhere else)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_window_copies')
+_CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the default place
 
 
 def launch_window(arguments):
@@ -255,24 +184,17 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__(parent)
         self.document = document
         self.bridge = bridge
-        self._settings = QtCore.QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
         self._validation_refresh_pending = False
         self._shown_issue_keys = None         # (level, path, message) of the issues the Validation tab shows
         self._build_issues = []               # Issues of the last build (failure issues or summary warnings)
         self._build_issue_revision = None     # document revision those issues belong to
         self._requested_revision = None       # document revision of the last Build / Compute request
-        self._build_failed_in_job = False
-        self._job_kind = None                 # 'build' | 'run' of the last request
-        self._run_started_at = None           # time.monotonic() of the last Build / Compute request
+        self.run_status = RunStatus()         # progress / memory texts of the last Build / Compute request
         # (clock, level, message) since that request: log.txt of Save run (the last _JOB_LOG_MAX_LINES)
         self._job_log = collections.deque(maxlen=_JOB_LOG_MAX_LINES)
         self._job_model_file = None           # document path at that request
-        self._sweep_position = None           # (index, count) of the running sweep step
-        self._sweep_text = ''
         self._worker_stopped = False
-        self._gpu_device_text = ''            # memory gauge tooltip header from the worker's DeviceInfo
         self._example_catalog = ExampleCatalog(registry)
-        self._saves_geometry = True           # False in a window started by another one (cascade)
 
         self.canvas = ModelCanvas(document, registry)
         self.model_tree = ModelTree(document, registry)
@@ -291,8 +213,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._create_menus(registry)
         self._create_status_bar()
         self._connect_signals()
-        self.resize(1500, 950)
-        self._restore_settings()
+        self.resize(1500, 950)                # every start opens at the default size and dock layout (nothing saved)
         self._update_title()
         self._update_undo_actions()
         self._update_run_actions()
@@ -380,9 +301,9 @@ class MainWindow(QtWidgets.QMainWindow):
         progress_layout = QtWidgets.QFormLayout(progress_form)
         self._progress_fields = {}
         self.stage_bar = QtWidgets.QProgressBar()   # fraction of the current stage of the run
-        self.stage_bar.setRange(0, _PROGRESS_STEPS)
+        self.stage_bar.setRange(0, PROGRESS_STEPS)
         self.stage_bar.setFixedWidth(120)
-        for key, label in _PROGRESS_FIELDS:
+        for key, label in PROGRESS_FIELDS:
             value_label = QtWidgets.QLabel(NO_VALUE)
             value_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
             if key == 'stage':
@@ -398,11 +319,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._progress_fields['stages'].setWordWrap(True)
         self.build_memory_view = QtWidgets.QTreeWidget()   # graphics card memory per build stage (build ledger)
         self.build_memory_view.setColumnCount(2)
-        self.build_memory_view.setHeaderLabels(['Build stage', 'Graphics card memory'])
+        self.build_memory_view.setHeaderLabels(list(BUILD_MEMORY_HEADERS))
         self.build_memory_view.setRootIsDecorated(False)
         self.build_memory_view.setUniformRowHeights(True)
         self.build_memory_view.setColumnWidth(0, 260)
-        self.build_memory_view.setToolTip(rich_tooltip(_BUILD_MEMORY_TIP))
+        self.build_memory_view.setToolTip(rich_tooltip(BUILD_MEMORY_TIP))
         progress_columns.addWidget(progress_form, 1)
         progress_columns.addWidget(self.build_memory_view, 1)
 
@@ -446,8 +367,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                                  tip='Save the last computed run (summary.json, log, model, result '
                                                      'arrays) into a folder, as the command-line run does')
         self.quit_action = self._make_action('&Quit', self.close, 'Ctrl+Q', 'Close open_sol')
-        window_tip = ('; it computes on its own, with its own graphics card memory budget, so computing in both '
-                      'windows at once shares the card')
+        window_tip = WINDOW_TIP
         self.new_window_action = self._make_action('New &window', self._new_window, 'Ctrl+Shift+N',
                                                    f'Open another open_sol window on the default template{window_tip}')
         self.open_in_new_window_action = self._make_action(
@@ -477,6 +397,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tool_group.addAction(action)
             self._tool_actions[tool] = action
         self._tool_actions['select'].setChecked(True)
+        self.canvas.mode_changed.connect(self._show_view_tools)
+        self._show_view_tools(self.canvas.mode)
 
         self.build_action = self._make_action('&Build', self._build, 'F7',
                                               'Set up the model on the graphics card without running the study, and '
@@ -497,8 +419,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                                      tip='Show the last result field on the canvas')
         self.about_action = self._make_action('&About open_sol', self._show_about)
         self.whats_this_action = QtWidgets.QWhatsThis.createAction(self)
-        self.whats_this_action.setStatusTip(_WHATS_THIS_TIP)
-        self.whats_this_action.setToolTip(_WHATS_THIS_TIP)
+        self.whats_this_action.setStatusTip(WHATS_THIS_TIP)
+        self.whats_this_action.setToolTip(WHATS_THIS_TIP)
 
     def _create_toolbar(self):
         toolbar = self.addToolBar('Main toolbar')
@@ -513,12 +435,10 @@ class MainWindow(QtWidgets.QMainWindow):
         toolbar.addActions([self.build_action, self.compute_action, self.pause_action, self.stop_action])
         toolbar.addSeparator()
         self.progress_bar = QtWidgets.QProgressBar()
-        self.progress_bar.setRange(0, _PROGRESS_STEPS)
+        self.progress_bar.setRange(0, PROGRESS_STEPS)
         self.progress_bar.setValue(0)
         self.progress_bar.setFixedWidth(200)
-        self.progress_bar.setToolTip(rich_tooltip('Progress of the whole run: every stage (background solve, '
-                                                  'wavelength solves, ...) and every sweep value.\n\n'
-                                                  'The Progress tab shows the current stage on its own.'))
+        self.progress_bar.setToolTip(rich_tooltip(PROGRESS_BAR_TIP))
         self.progress_label = QtWidgets.QLabel('Idle')
         self.progress_label.setMinimumWidth(240)
         progress_widget = QtWidgets.QWidget()
@@ -598,13 +518,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def _create_status_bar(self):
         """Permanent widgets, left to right: GPU memory gauge + its text, canvas cursor position."""
         self.memory_bar = QtWidgets.QProgressBar()
-        self.memory_bar.setRange(0, _MEMORY_STEPS)
+        self.memory_bar.setRange(0, PROGRESS_STEPS)
         self.memory_bar.setValue(0)
         self.memory_bar.setFixedWidth(110)
         self.memory_bar.setTextVisible(True)
         self.memory_bar.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.memory_bar.setFormat(NO_VALUE)
-        self.memory_label = QtWidgets.QLabel('GPU: starting up…')
+        self.memory_label = QtWidgets.QLabel(MEMORY_STARTING)
         self.cursor_label = QtWidgets.QLabel('')
         self.cursor_label.setMinimumWidth(280)
         status_bar = self.statusBar()
@@ -765,51 +685,38 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ---- build / compute ----
     def _start_job(self, job_kind, label):
-        self._job_kind = job_kind
         self._requested_revision = self.document.revision
-        self._run_started_at = time.monotonic()
         self._job_log = collections.deque(maxlen=_JOB_LOG_MAX_LINES)
         self._job_model_file = self.document.path   # the file the job's model came from (Save run summary)
-        self._build_failed_in_job = False
-        self._sweep_position = None
-        self._sweep_text = ''
-        self._reset_progress(label)
+        self.run_status.start_job(job_kind, label)
+        self._show_run_status()
 
     def _reset_progress(self, label):
         """Empty bars and blank Progress rows (the device memory row is kept); label becomes the status text."""
-        self.progress_bar.setValue(0)
-        self.progress_bar.setFormat('%p%')
-        self.stage_bar.setValue(0)
-        for key, value_label in self._progress_fields.items():
-            if key != 'gpu':                  # device memory row: kept until the next MemoryStatus
-                value_label.setText(NO_VALUE)
-        self.build_memory_view.clear()
-        self._set_progress_text(label)
+        self.run_status.reset(label)
+        self._show_run_status()
 
-    def _show_build_memory(self, record):
-        """Fill the build-memory table from a build ledger record (Session.build_memory layout); None clears it."""
+    def _show_run_status(self):
+        """Toolbar bar and text, stage bar, Progress rows and build-memory table from self.run_status."""
+        status = self.run_status
+        self.progress_bar.setValue(int(round(PROGRESS_STEPS * status.overall)))
+        self.progress_bar.setFormat(status.bar_format)
+        self.stage_bar.setValue(int(round(PROGRESS_STEPS * status.stage_fraction)))
+        self.progress_label.setText(status.label)
+        self.progress_label.setToolTip(status.label_tip)
+        for key, value_label in self._progress_fields.items():
+            value_label.setText(status.fields[key])
+        rows = [tuple(row) for row in status.build_memory]
         view = self.build_memory_view
-        view.clear()
-        if not record:
-            return
-        failed_owner = record.get('failed_owner')
-        rows = [(f'{owner} (ran out / failed here)' if owner == failed_owner else owner, format_bytes(size))
-                for owner, size in record.get('breakdown') or ()]
-        rows.append(('Kept by the model' if failed_owner is None else 'Held at the failure',
-                     format_bytes(record.get('total_bytes'))))
-        rows.append(('Build peak', format_bytes(record.get('peak_bytes'))))
-        rows.append(('Limit', format_bytes(record.get('budget'))))
-        estimate = record.get('estimate')
-        if estimate:
-            for label, key, deviation_key in (('Estimate: kept', 'gpu_steady', 'steady_deviation'),
-                                              ('Estimate: build peak', 'gpu_build_peak', 'peak_deviation')):
-                deviation = estimate.get(deviation_key)
-                deviation_text = '' if deviation is None else f' (measured {deviation:+.0%})'
-                rows.append((label, format_bytes(estimate.get(key)) + deviation_text))
-            if estimate.get('host'):
-                rows.append(('Estimate: processor memory', format_bytes(estimate.get('host'))))
-        for stage_text, size_text in rows:
-            view.addTopLevelItem(QtWidgets.QTreeWidgetItem([stage_text, size_text]))
+        shown = [(view.topLevelItem(i).text(0), view.topLevelItem(i).text(1)) for i in range(view.topLevelItemCount())]
+        if rows != shown:
+            view.clear()
+            for stage_text, size_text in rows:
+                view.addTopLevelItem(QtWidgets.QTreeWidgetItem([stage_text, size_text]))
+
+    def _log_lines(self, lines):
+        for level, text in lines:
+            self.log_message(level, text)
 
     def _on_document_replaced(self):
         """New / opened model: the finished job's progress belongs to the old one (a running job keeps updating)."""
@@ -845,13 +752,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if (bridge.busy or bridge.results_spec is None or bridge.last_study_summary is None
                 or build_summary is None or field is None):
             return None
-        modes = [f'{physics}.{feature}' for physics, feature, kind in build_summary.feature_results
-                 if kind == 'mode_shapes' and physics == field.physics]
-        if len(modes) == 1:   # a mode of this physics: the animation shows it in motion
-            return modes[0]
-        if field.component.startswith('dft_'):   # results_spectra._dft_field_data: a DFT intensity map, not a field
-            return self.results_panel.shown_dft_key
-        return f'{field.physics}.{field.component}'
+        # a DFT map (results_spectra._dft_field_data) is shown as a 'dft_*' field: its monitor is the page
+        return page_target(build_summary.feature_results, field.physics, field.component,
+                           self.results_panel.shown_dft_key)
 
     def _toggle_pause(self):
         if self.bridge.paused:
@@ -862,7 +765,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_run_actions(self):
         busy = bool(self.bridge.busy)
         paused = bool(self.bridge.paused)
-        controllable = busy and self._job_kind != 'build'   # a build can be neither paused nor cancelled
+        controllable = busy and self.run_status.job_kind != 'build'   # a build can be neither paused nor cancelled
         self.build_action.setEnabled(not busy)
         self.compute_action.setEnabled(not busy)
         self.save_run_action.setEnabled(not busy and self.bridge.results_spec is not None
@@ -875,226 +778,105 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_paused_changed(self, paused):
         self._update_run_actions()
-        if paused:
-            self._set_progress_text('Paused')
-        elif self.bridge.busy:
-            self._set_progress_text('Running')
-
-    def _set_progress_text(self, text):
-        self.progress_label.setText(text)
-        self.progress_label.setToolTip(text)
-        self._progress_fields['status'].setText(text)
+        self.run_status.paused_changed(paused, self.bridge.busy)
+        self._show_run_status()
 
     def _on_progress(self, progress):
-        """Toolbar bar = the whole run (stages and sweep values); its text names the stage and what is solved now.
-        Time remaining: whole sweep, else the current stage of a run with several (later stages are unknown)."""
-        fraction = _unit_interval(progress.fraction)
-        stages = tuple(progress.stages or ())
-        stage_index = progress.stage_index if 0 <= progress.stage_index < len(stages) else None
-        stage_name = stages[stage_index] if stage_index is not None else ''
-        stage_fraction = fraction if progress.stage_fraction is None else _unit_interval(progress.stage_fraction)
-        stage_elapsed = progress.wall_elapsed if progress.stage_elapsed is None else progress.stage_elapsed
-        several_stages = len(stages) > 1 and stage_index is not None   # 'Stage i/n' texts need a valid index
-        if self._sweep_position is not None:
-            index, count = self._sweep_position
-            overall = _unit_interval((index + fraction) / max(count, 1))
-            elapsed = time.monotonic() - self._run_started_at if self._run_started_at is not None else None
-            eta = _eta_text(overall, elapsed)
-            eta_text = f'Time remaining {eta}'
-        elif several_stages:
-            overall = fraction
-            eta = _eta_text(stage_fraction, stage_elapsed)
-            eta_text = f'{eta} left in this stage'
-        else:
-            overall = fraction
-            eta = _eta_text(fraction, progress.wall_elapsed)
-            eta_text = f'Time remaining {eta}'
-        message = 'Paused' if self.bridge.paused else (progress.message or stage_name or 'Running')
-        stage_text = f'Stage {stage_index + 1}/{len(stages)} {stage_name}' if several_stages else stage_name
-        self.progress_bar.setValue(int(round(_PROGRESS_STEPS * overall)))
-        self.progress_bar.setFormat(f'Stage {stage_index + 1}/{len(stages)}: %p%' if several_stages else '%p%')
-        self.stage_bar.setValue(int(round(_PROGRESS_STEPS * stage_fraction)))
-        headline = f'{stage_text}: {message}' if stage_text and message != stage_name else message
-        label_parts = [headline, eta_text] + ([self._sweep_text] if self._sweep_text else [])
-        self.progress_label.setText(' | '.join(label_parts))
-        self.progress_label.setToolTip('\n'.join(label_parts))
-        fields = self._progress_fields
-        fields['status'].setText(message)
-        fields['stage'].setText(f'{stage_text}, {format_duration(stage_elapsed)} so far, '
-                                f'{_eta_text(stage_fraction, stage_elapsed)} left' if stage_text else NO_VALUE)
-        fields['stages'].setText(NO_VALUE if stage_index is None
-                                 else _stages_text(stages, stage_index, stage_fraction))
-        if _finite(progress.t_end) and progress.t_end > 0:
-            fields['time'].setText(f'{format_quantity(progress.t, "s")} / {format_quantity(progress.t_end, "s")}')
-        else:
-            fields['time'].setText(format_quantity(progress.t, 's'))
-        fields['tick'].setText(NO_VALUE if progress.tick is None else f'{progress.tick:,}')
-        fields['speed'].setText(f'{progress.ticks_per_second:.4g} {progress.tick_unit}s/s'
-                                if _finite(progress.ticks_per_second) else NO_VALUE)
-        fields['elapsed'].setText(format_duration(progress.wall_elapsed))
-        fields['eta'].setText(f'{eta} (this stage)' if several_stages and self._sweep_position is None else eta)
+        self.run_status.progress(progress, self.bridge.paused)
+        self._show_run_status()
 
     def _on_sweep_step(self, step):
-        """SweepStep.index is 0-based; the bar and ETA then cover the whole sweep."""
-        self._sweep_position = (int(step.index), int(step.count))
-        value_text = f'{step.value:g}' if _finite(step.value) else str(step.value)
-        self._sweep_text = f'sweep {step.index + 1}/{step.count}: {step.parameter} = {value_text}'
-        self._progress_fields['sweep'].setText(self._sweep_text)
-        self.log_message('info', self._sweep_text)
+        lines = self.run_status.sweep_step(step)
+        self._show_run_status()
+        self._log_lines(lines)
 
     def _on_study_started(self):
         """Select the tree's Results node (field view on the canvas) and raise the Results panel."""
-        self._set_progress_text('Running')
+        self.run_status.study_started()
+        self._show_run_status()
         if self.results_panel.has_results:   # False for a job of a replaced model
             self.document.select(COMPUTED_RESULTS_NODE)
         self._raise_dock(self.results_dock)
 
     def _on_study_finished(self, event):
-        summary = event.summary or {}
-        status = summary.get('status', 'completed')
-        duration = format_duration(summary.get('wall_time'))
-        self.progress_bar.setFormat('%p%')
-        if status == 'completed':
-            self.progress_bar.setValue(_PROGRESS_STEPS)
-            self.stage_bar.setValue(_PROGRESS_STEPS)
-            text = f'Completed in {duration}'
-        else:
-            text = f'{str(status).capitalize()} after {duration}'
-        self._sweep_position = None
-        self._set_progress_text(text)
-        self.log_message('info', study_summary_text(summary, duration))
-        derived = summary.get('derived') or {}
-        references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
-        if derived:
-            self.log_message('info', 'Derived values: ' + ', '.join(
-                f'{name} = {value:.6g}' + (f' (reference {references[name]:.6g}, relative error {errors[name]:.6g})'
-                                           if name in references else '')
-                for name, value in derived.items()))
-        self.show_status(f'Study {text.lower()}')
+        status_text, lines = self.run_status.study_finished(event.summary)
+        self._show_run_status()
+        self._log_lines(lines)
+        self.show_status(status_text)
 
     def _on_study_failed(self, message, traceback_text):
-        in_sweep = self._sweep_position is not None
-        self._sweep_position = None
-        self.progress_bar.setFormat('%p%')   # drop the 'Stage i/n' of the failed run
-        if self._build_failed_in_job and not in_sweep:
+        lines = self.run_status.study_failed(message, traceback_text)
+        self._show_run_status()
+        if not lines:
             return                        # the single build failure was already reported by _on_build_failed
-        self._set_progress_text('Failed')
-        self.log_message('error', f'Study failed: {message}')
-        if traceback_text:
-            self.log_message('info', traceback_text)
+        self._log_lines(lines)
         self._show_bottom_tab(self.messages_view)
         self.show_status('Study failed: see the Messages tab')
 
     def _on_built(self, summary):
-        self._build_failed_in_job = False     # a sweep value built after a failed one: later failures are new
-        z_count = f' × {summary.nz}' if summary.nz > 1 else ''
-        parts = [f'{summary.nx} × {summary.ny}{z_count} cells ({int(summary.n_cells):,})']
-        if summary.dx_min == summary.dx_max:
-            parts.append(f'dx {format_quantity(summary.dx_min, "m")}')
-        else:
-            parts.append(f'dx {format_quantity(summary.dx_min, "m")} - {format_quantity(summary.dx_max, "m")}')
-        if summary.dt is not None:
-            parts.append(f'dt {format_quantity(summary.dt, "s")}')
-        session_gpu_bytes = summary.session_gpu_bytes   # this build's share of the pool, None without a baseline
-        parts.append(f'GPU {format_bytes(summary.gpu_bytes if session_gpu_bytes is None else session_gpu_bytes)}')
-        if summary.gpu_peak_bytes is not None:
-            parts.append(f'build peak {format_bytes(summary.gpu_peak_bytes)}')
-        parts.append(f'built in {summary.build_seconds:.2f} s')
-        text = ', '.join(parts)
-        self._progress_fields['build'].setText(text)
-        self._show_build_memory(None if summary.gpu_peak_bytes is None else {
-            'breakdown': summary.gpu_breakdown, 'total_bytes': sum(size for _, size in summary.gpu_breakdown),
-            'peak_bytes': summary.gpu_peak_bytes, 'budget': summary.gpu_budget, 'failed_owner': None,
-            'estimate': summary.gpu_estimate})
-        self.log_message('info', f'Built {summary.title!r}: {text}')
+        lines = self.run_status.built(summary)
+        self._show_run_status()
+        self._log_lines(lines)
         if self.bridge.event_is_current:   # a replaced document's build: its warnings are not this model's
             self._build_issues = [Issue('warning', ('model',), f'build: {warning}') for warning in summary.warnings]
             self._build_issue_revision = self._requested_revision
             self._schedule_validation_refresh()
-        if self._job_kind == 'build':
-            self.progress_bar.setValue(_PROGRESS_STEPS)
-            self._set_progress_text('Built')
         self.show_status('Build complete')
 
     def _on_build_failed(self, event):
-        self._build_failed_in_job = True
-        self._set_progress_text('Build failed')
-        self._show_build_memory(event.build_memory)
-        self.log_message('error', f'Build failed: {event.message}')
         issues = list(event.issues or []) if self.bridge.event_is_current else []   # stale: node paths of another model
+        lines = self.run_status.build_failed(event.message, event.traceback, event.build_memory, bool(issues))
+        self._show_run_status()
+        self._log_lines(lines)
         if issues:
             self._build_issues = issues
             self._build_issue_revision = self._requested_revision
             self._schedule_validation_refresh()
             self._show_bottom_tab(self.validation_view)
         else:
-            if event.traceback:
-                self.log_message('info', event.traceback)
             self._show_bottom_tab(self.messages_view)
         self.show_status('Build failed')
 
     # ---- GPU memory ----
     def _on_device_info(self, device):
-        """Gauge tooltip header from the worker's start-up DeviceInfo (the worker itself logs device and budget); kind
-        'cpu': no usable graphics card, the gauge shows the computer's memory."""
-        if getattr(device, 'kind', 'gpu') == 'cpu':
-            self._gpu_device_text = (f'{device.name}: no usable graphics card, models run on the processor; '
-                                     f'{format_bytes(device.total_bytes)} memory, {format_bytes(device.free_bytes)} '
-                                     'available at start-up')
-        else:
-            self._gpu_device_text = (f'{device.name} (graphics card {device.device_id}): '
-                                     f'{format_bytes(device.total_bytes)} total, {format_bytes(device.free_bytes)} '
-                                     'free at start-up')
-        self._update_memory_tooltip(self.bridge.last_memory_status)
+        """Gauge tooltip header from the worker's start-up DeviceInfo (the worker itself logs device and budget)."""
+        self.run_status.device(device)
+        self._show_memory()
 
     def _on_memory_status(self, status):
-        """Status-bar gauge and Progress row: pool used against the budget (the device total before one is set); the
-        budget and the available host RAM also go to the document for the validation memory checks."""
+        """Status-bar gauge and Progress row; the budget and the available host RAM also go to the document for the
+        validation memory checks."""
         self.document.set_memory_budget(status.budget, status.host_available)
-        on_cpu = getattr(status, 'kind', 'gpu') == 'cpu'   # host RAM in use (all programs) against the installed RAM
-        used = status.device_total - status.device_free if on_cpu else status.pool_used
-        limit = status.device_total if on_cpu or not status.budget else status.budget
-        fraction = (used / limit if _finite(used) and _finite(limit) and limit > 0
-                    else 0.0)
-        self.memory_bar.setValue(int(round(_MEMORY_STEPS * _unit_interval(fraction))))
-        self.memory_bar.setFormat(f'{100 * fraction:.0f}%')
-        style = _MEMORY_WARNING_STYLE if fraction > _MEMORY_WARNING_FRACTION else ''
-        if self.memory_bar.styleSheet() != style:
-            self.memory_bar.setStyleSheet(style)
-        if on_cpu:
-            text = (f'CPU memory {format_bytes(used)} / {format_bytes(limit)} '
-                    f'(available {format_bytes(status.device_free)})')
-        else:
-            text = (f'GPU {format_bytes(status.pool_used)} / {format_bytes(limit)} '
-                    f'(card {format_bytes(status.device_total)}; other {format_bytes(status.other)})')
-        self.memory_label.setText(text)
-        self._progress_fields['gpu'].setText(text)
-        self._update_memory_tooltip(status)
+        self.run_status.memory_changed(status)
+        self._progress_fields['gpu'].setText(self.run_status.fields['gpu'])
+        self._show_memory()
 
-    def _update_memory_tooltip(self, status):
-        """Gauge tooltip: the device header, then the counters of `status` (None before the first MemoryStatus)."""
-        lines = [self._gpu_device_text] if self._gpu_device_text else []
-        if status is not None and getattr(status, 'kind', 'gpu') == 'cpu':
-            lines += [f'In use by all programs: {format_bytes(status.device_total - status.device_free)}',
-                      f'Available: {format_bytes(status.device_free)} of {format_bytes(status.device_total)}']
-        elif status is not None:
-            budget_text = 'not set' if status.budget is None else format_bytes(status.budget)
-            lines += [f'In use: {format_bytes(status.pool_used)}',
-                      f'Reserved: {format_bytes(status.pool_reserved)}',
-                      f'Free on the card: {format_bytes(status.device_free)} of {format_bytes(status.device_total)}',
-                      f'Limit: {budget_text}',
-                      f'Other: {format_bytes(status.other)}']
-            if status.host_available is not None:
-                lines.append(f'Available processor memory: {format_bytes(status.host_available)}')
-        tooltip = rich_tooltip('\n'.join(lines), _MEMORY_LEGEND if status is not None else '')
+    def _show_memory(self):
+        """Gauge, its text and tooltip from self.run_status (the bar and text stay 'starting up' before a status)."""
+        status = self.run_status
+        gauge = status.memory
+        if gauge is not None:
+            self.memory_bar.setValue(int(round(PROGRESS_STEPS * gauge['fraction'])))
+            self.memory_bar.setFormat(gauge['percent'])
+            style = _MEMORY_WARNING_STYLE if gauge['warning'] else ''
+            if self.memory_bar.styleSheet() != style:
+                self.memory_bar.setStyleSheet(style)
+            self.memory_label.setText(gauge['text'])
+        legend = MEMORY_LEGEND if status.memory_status is not None else ''
+        tooltip = rich_tooltip('\n'.join(status.tooltip_lines), legend)
         self.memory_bar.setToolTip(tooltip)
         self.memory_label.setToolTip(tooltip)
 
+    def _show_view_tools(self, mode):
+        """Tool actions (toolbar, Geometry / Study menus) of the shown canvas view only (canvas_edit.tool_view)."""
+        for tool, action in self._tool_actions.items():
+            wanted_view = tool_view(tool)
+            action.setVisible(wanted_view is None or wanted_view == mode)
+
     def _show_results(self):
-        """Select the tree's Results node and re-show the displayed field; before the first one, fetch the Results
-        panel's selected field."""
-        if self.results_panel.has_results:
-            self.document.select(COMPUTED_RESULTS_NODE)
+        """Select the tree's Results node (the field view follows) and re-show the displayed field; before the first
+        one, fetch the Results panel's selected field."""
+        self.canvas.show_view('field')
         if self.canvas.current_field is None and self.bridge.results_spec is not None:
             self.results_panel.show_selected_field()
         else:
@@ -1102,12 +884,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._raise_dock(self.results_dock)
 
     def _show_about(self):
-        QtWidgets.QMessageBox.about(
-            self, 'About open_sol',
-            f'<b>open_sol {__version__}</b><p>GPU-accelerated 2D and 3D multiphysics (electromagnetics, heat '
-            'transfer, electric currents, mechanics, acoustics, fluid flow and more), set up as a model of settings '
-            'rather than code; models run on the graphics card or on the processor.</p>'
-            '<p>Results are not saved with the model file.</p>')
+        QtWidgets.QMessageBox.about(self, ABOUT_TITLE, about_html(__version__))
 
     # ---- files ----
     def _confirm_discard_changes(self) -> bool:
@@ -1150,7 +927,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError, KeyError) as exc:
             self._report_file_failure('Open failed', f'Could not open {path}:\n{error_message(exc)}')
             if not os.path.exists(path):
-                self._set_recent_files([recent for recent in self._recent_files() if recent != path])
+                set_recent_files([recent for recent in recent_files() if recent != path])
             return
         self._add_recent_file(path)
         remember_directory(path)
@@ -1185,33 +962,35 @@ class MainWindow(QtWidgets.QMainWindow):
         self._commit_pending_edit()
         name = os.path.basename(self.document.path) if self.document.path else 'Untitled'
         try:
-            os.makedirs(window_copy_directory(), exist_ok=True)
-            prefix = f"{file_stem(os.path.splitext(name)[0], 'model')}_"
-            handle, copy_path = tempfile.mkstemp(prefix=prefix, suffix='.json', dir=window_copy_directory())
-            os.close(handle)
-        except OSError as exc:
-            self._report_file_failure('Duplicate failed', f'Could not write the model copy: {error_message(exc)}')
-            return
-        try:
-            save_model(self.document.spec, copy_path)
+            copy_path = write_window_copy(self.document.spec, name)
         except (OSError, ValueError) as exc:
-            os.remove(copy_path)
             self._report_file_failure('Duplicate failed', f'Could not write the model copy: {error_message(exc)}')
             return
-        copy_folder = f'--copy-folder={self.document.spec.source_folder}'   # relative cad_solid files keep their folder
-        if not self._start_window(['--copy', copy_path, f'--copy-name={name}', copy_folder], 'Duplicate failed',
+        if not self._start_window(copy_arguments(copy_path, name, self.document.spec.source_folder),
+                                  'Duplicate failed',
                                   f'Opening a copy of {name} in a new window'):
             with contextlib.suppress(OSError):
                 os.remove(copy_path)
 
     def cascade(self):
-        """Window started by another one (`app.main --cascade`): sit _CASCADE_OFFSET_PX right and down of the saved
-        place, and keep only the dock layout on close (never this offset geometry, which would drift the saved one)."""
-        self._saves_geometry = False
+        """Window started by another one (`app.main --cascade`): sit _CASCADE_OFFSET_PX right and down of the default
+        place (not on top of the first window)."""
         self.move(self.pos() + QtCore.QPoint(_CASCADE_OFFSET_PX, _CASCADE_OFFSET_PX))
 
+    def open_last_model(self):
+        """A start without a model file (gui.app): the newest recent model, as Open recent; a failure keeps the
+        template and shows Open recent's dialog."""
+        recent_paths = recent_files()
+        if recent_paths:
+            self._open_recent(recent_paths[0])
+
     def _open_recent(self, path):
-        if self._confirm_discard_changes():
+        """An examples/ file reopens as an untitled copy (as the Examples menu), any other as Open."""
+        if not self._confirm_discard_changes():
+            return
+        if is_example_file(path):
+            self._open_example_copy(path)
+        else:
             self._open_path(path)
 
     def _save(self) -> bool:
@@ -1242,11 +1021,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bridge = self.bridge
         spec, build_summary, study_summary = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         if bridge.busy or spec is None or study_summary is None:
-            self.show_status('No finished run to save: compute first')
+            self.show_status(NO_RUN_TO_SAVE)
             return
         model_file = self._job_model_file   # the run's model file, not the document opened since
-        stem = os.path.splitext(os.path.basename(model_file or 'model.json'))[0]
-        directory = ask_run_directory(self, self.document, f'{stem}_out')
+        directory = ask_run_directory(self, self.document, default_run_name(model_file))
         if not directory:
             return
         log_entries = list(self._job_log)
@@ -1258,7 +1036,7 @@ class MainWindow(QtWidgets.QMainWindow):
         def saved(path):
             remember_directory(path)
             self.show_status(f'Saved the run to {path}')
-            self.log_message('info', f'Run saved to {path} (summary.json, log.txt, model.json, results.npz)')
+            self.log_message('info', run_saved_text(path))
 
         def failed(message):
             self._report_file_failure('Save run failed', f'Could not save the run to {directory}:\n{message}')
@@ -1279,14 +1057,11 @@ class MainWindow(QtWidgets.QMainWindow):
         bridge = self.bridge
         spec, build_summary, study_summary = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         model_file = self._job_model_file
-        stem = os.path.splitext(os.path.basename(model_file or 'model.json'))[0]
-        suffix = file_stem(what)
-        path = os.path.join(web_page_directory(), f'{stem}_{suffix}.html')
+        path = page_path(model_file, what)
         log_entries = list(self._job_log)
         # fields= / max_bytes= exist only for a mode animation (export_html raises on a field or DFT page); no planes=:
         # a live 3D page gets api's default x, y and z cuts through the structure (the one shown cut often misses it)
-        mode_page = what in {f'{physics}.{feature}' for physics, feature, kind in build_summary.feature_results
-                             if kind == 'mode_shapes'}
+        mode_page = what in mode_shape_keys(build_summary.feature_results)
         size_cap = _MODE_PAGE_ASK_BYTES if mode_page and fields is None else None
 
         def export(session):
@@ -1325,9 +1100,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Geometry > Add object: the kinds of the model's dimension (box / cylinder_z / sphere only in 3D), as the
         model tree (composite shapes after a separator)."""
         self.add_object_menu.clear()
-        model_dimensions = 3 if self.document.spec.is_3d else 2
-        kinds = [kind for kind in GEOMETRY_KINDS.values() if model_dimensions in kind.dimensions]
-        ordered_kinds = [kind for kind in kinds if not kind.composite] + [kind for kind in kinds if kind.composite]
+        ordered_kinds = add_object_kinds(self.document.spec)
         for index, kind in enumerate(ordered_kinds):
             if kind.composite and index > 0 and not ordered_kinds[index - 1].composite:
                 self.add_object_menu.addSeparator()
@@ -1416,63 +1189,45 @@ class MainWindow(QtWidgets.QMainWindow):
             action.triggered.connect(lambda _checked=False, path=example.path: self._open_example(path))
 
     def _open_example(self, path):
-        if not self._confirm_discard_changes():
-            return
+        if self._confirm_discard_changes():
+            self._open_example_copy(path)
+
+    def _open_example_copy(self, path):
+        """Untitled copy of an example (Save asks for a name, never overwrites it); a recent file, reopened the same
+        way (_open_recent)."""
         try:
             self.document.new_from_file(path)
         except (OSError, ValueError, KeyError) as exc:
             self._report_file_failure('Open example failed', f'Could not open {path}:\n{error_message(exc)}')
+            if not os.path.exists(path):
+                set_recent_files([recent for recent in recent_files() if recent != str(path)])
             return
+        self._add_recent_file(path)
         self.show_status(f'Opened example {path} as an untitled model (Save As keeps your changes)')
 
-    # ---- recent files ----
-    def _recent_files(self) -> list:
-        value = self._settings.value('recent_files', [])
-        if not value:
-            return []
-        if isinstance(value, str):
-            return [value]
-        return [str(path) for path in value]
-
-    def _set_recent_files(self, paths):
-        self._settings.setValue('recent_files', list(paths[:_MAX_RECENT_FILES]))
-
+    # ---- recent files (helpers.recent_files: the only setting kept between starts) ----
     def _add_recent_file(self, path):
         path = os.path.abspath(path)
-        others = [recent for recent in self._recent_files() if os.path.normcase(recent) != os.path.normcase(path)]
-        self._set_recent_files([path] + others)
+        others = [recent for recent in recent_files() if os.path.normcase(recent) != os.path.normcase(path)]
+        set_recent_files([path] + others)
 
     def _populate_recent_menu(self):
         self.recent_menu.clear()
-        recent_files = self._recent_files()
-        for index, path in enumerate(recent_files, start=1):
+        recent_paths = recent_files()
+        for index, path in enumerate(recent_paths, start=1):
             shown_path = path.replace('&', '&&')       # a literal '&', not a mnemonic marker
             action = self.recent_menu.addAction(f'&{index} {shown_path}' if index < 10 else shown_path)
             action.triggered.connect(lambda _checked=False, path=path: self._open_recent(path))
-        if not recent_files:
+        if not recent_paths:
             self.recent_menu.addAction('(no recent files)').setEnabled(False)
             return
         self.recent_menu.addSeparator()
         clear_action = self.recent_menu.addAction('Clear list')
-        clear_action.triggered.connect(lambda _checked=False: self._set_recent_files([]))
+        clear_action.triggered.connect(lambda _checked=False: set_recent_files([]))
 
-    # ---- settings / shutdown ----
-    def _restore_settings(self):
-        geometry = self._settings.value('main_window/geometry')
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-        state = self._settings.value('main_window/state')
-        if state is not None:
-            self.restoreState(state)
-
-    def _save_settings(self):
-        if self._saves_geometry:
-            self._settings.setValue('main_window/geometry', self.saveGeometry())
-        self._settings.setValue('main_window/state', self.saveState())
-        self._settings.sync()
-
+    # ---- shutdown ----
     def _force_quit(self):
-        self._save_settings()
+        QtCore.QSettings().sync()             # the recent files list
         os._exit(0)
 
     def closeEvent(self, event):
@@ -1485,5 +1240,4 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self.bridge.shutdown(timeout=0.1):   # short join: a busy worker gets the dialog, not a frozen GUI
                 _WorkerWaitDialog(self, partial(self.bridge.shutdown, timeout=0.05), self._force_quit).exec()
             self._worker_stopped = True
-        self._save_settings()
         event.accept()

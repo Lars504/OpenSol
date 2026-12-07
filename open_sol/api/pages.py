@@ -9,10 +9,11 @@ from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, image_sign, mirror_faces, unfold_faces
 from ..core.wavelengths import wavelength_label
 from ..model.definition_helpers import is_axisymmetric
+from ..model.field_data import display_data, phase_animates, phasor_partner
 from ..model.geometry import domain_map
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
-from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, OPTOMECHANICS_STUDY,
+from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, OPTOMECHANICAL_STUDIES,
                             get_registry)
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
@@ -26,9 +27,9 @@ from ..viz.mode_player import mode_player_from_results
 # oscillate (modes, harmonic responses: the page animates them)
 _MOTION_FIELDS = {'solid_mechanics': (('u', 'v'), ('u_x', 'u_y'), ('u_x_im', 'u_y_im'), 'youngs_modulus'),
                   'membrane': (('n',), ('w_re',), ('w_im',), '')}
-_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)
+_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
 # their displacements have an arbitrary amplitude
-_MODE_STUDIES = (EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY, LINEAR_BUCKLING_STUDY)
+_MODE_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
 _NEGLIGIBLE_IMAGINARY = 1e-6   # imaginary displacement parts below this x the real maximum: a real (standing) mode
 # web page flow particles (2D Cartesian field pages of these physics types; their vectors are steady flows, not waves or
 # displacements): the vector a field's page animates, by base name: a field '<base>_abs' / '<base>_x' / '<base>_y' its
@@ -73,9 +74,16 @@ def _gradient_flow(potential, magnitude):
     return ViewerVectors(x=-grad_x, y=-grad_y, u_centres=u_centres, v_centres=v_centres)
 
 
+def _shown(field_data, partner):
+    """The FieldData a page layer draws: its display image (model.field_data.display_data) unless a phasor partner
+    animates it with its own samples (Re / Im combine linearly on the same cell samples only)."""
+    return field_data if partner is not None else display_data(field_data)
+
+
 def _samples_like(layer, field_data):
     """float64 values of field_data on the samples of a 2D ViewerLayer (its display triangulation nodes, else its
-    raster), None when they are not the same samples."""
+    raster: the field's cell samples or its display image, whichever the layer shows), None when they are not the
+    same samples."""
     if layer.triangulation is not None:
         if getattr(field_data, 'triangulation', None) is None:
             return None
@@ -83,8 +91,11 @@ def _samples_like(layer, field_data):
         if len(companion.triangulation[0]) != len(layer.triangulation[0]):
             return None
         return np.asarray(companion.values, dtype=np.float64)
-    values = np.asarray(field_data.values, dtype=np.float64)
-    return values if values.shape == np.shape(layer.values) else None
+    for candidate in (field_data, display_data(field_data)):
+        values = np.asarray(candidate.values, dtype=np.float64)
+        if values.shape == np.shape(layer.values):
+            return values
+    return None
 
 
 def _hide_void(frames, stiffness, mirror_sides=()):
@@ -295,7 +306,7 @@ class ResultsPages:
                                  'those planes need live Results')
             if missing:   # live: the current state is there on any plane
                 stored, note = [], f", the snapshots hold no {' / '.join(missing)} cut"
-        partner, partner_sign = self._phasor_partner(key)
+        partner, partner_sign = phasor_partner(key, self.field_names())   # the canvas animation's rule too
         if len(stored) > 1:
             frames = []
             three_d = self.spec is not None and self.spec.domain.size_z is not None
@@ -314,7 +325,7 @@ class ResultsPages:
                                      'their planes cannot be placed in 3D')
                 partners = [None] * len(fields) if partner_fields is None else partner_fields[index]
                 label = snapshot.label or fields[0].time_label or time_label(snapshot.time)
-                frames.append(ViewerFrame([layer_from_field(field_data, other, partner_sign)
+                frames.append(ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
                                            for field_data, other in zip(fields, partners, strict=True)], label,
                                           float(snapshot.time)))
             sources = [snapshot.fields for snapshot in stored]
@@ -324,7 +335,7 @@ class ResultsPages:
         else:
             fields = self._state_fields(key, planes)
             partners = [None] * len(fields) if partner is None else self._state_fields(partner, planes)
-            frames = [ViewerFrame([layer_from_field(field_data, other, partner_sign)
+            frames = [ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
                                    for field_data, other in zip(fields, partners, strict=True)],
                                   fields[0].time_label or '', float(fields[0].time))]
             frame_kind = 'labelled'
@@ -334,7 +345,7 @@ class ResultsPages:
             source = ('current state' if self.is_live else 'saved state') + note
         quantity = ViewerQuantity(label=info.label, unit=info.unit, signed=bool(info.signed),
                                   phase=str(info.parity or '').startswith('phase_'))
-        if not quantity.signed or quantity.phase:   # a '_re' / '_im' name on a field the phase cannot animate
+        if not phase_animates(info):   # a '_re' / '_im' name on a field the phase cannot animate
             for frame in frames:
                 for layer in frame.layers:
                     layer.quadrature = None
@@ -525,19 +536,6 @@ class ResultsPages:
                 return None
             out.append(others)
         return out
-
-    def _phasor_partner(self, key):
-        """(partner key, sign) of a phasor field '<physics>.<base>_re' / '_im' whose partner is a field too: the Im
-        part with sign -1, the Re part with +1 (the page animates Re / Im[(re + j im) exp(j wt)], time exp(+j wt));
-        (None, 1.0) for any other field."""
-        physics, _, component = key.partition('.')
-        base, _, part = component.rpartition('_')
-        if not base or part not in ('re', 'im'):
-            return None, 1.0
-        partner = f"{physics}.{base}_{'im' if part == 're' else 're'}"
-        if partner not in self.field_names():
-            return None, 1.0
-        return partner, (-1.0 if part == 're' else 1.0)
 
     def _viewer_volumes(self, key, snapshots=None):
         """ViewerVolumes (reduced to the page's lattice) of the 3D field key for the page's frames: the live state

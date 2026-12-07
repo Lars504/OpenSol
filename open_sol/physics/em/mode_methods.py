@@ -8,6 +8,7 @@ from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...solvers.arpack_shift_invert import MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import FACTORISATIONS_ITEM as LINE_BLOCK_FACTORISATIONS_ITEM
 from ...solvers.solve_steps import direct_solve_steps, shift_invert_steps
+from .solve_methods_fdfd import DUAL_AREAS, curl_curl_formulation, symmetrized_factorise, with_teaching
 
 # run-time item labels of the recipes (definition_modes, definition_conical) the solve methods name
 MODE_ASSEMBLY_ITEM = 'cross-section assemblies'
@@ -15,6 +16,51 @@ FEM_MODE_ASSEMBLY_ITEM = 'FEM cross-section assemblies'
 CONICAL_ASSEMBLY_ITEM = 'conical assembly'
 FEM_CONICAL_ASSEMBLY_ITEM = 'FEM conical assembly'
 DETACHED_FACTORISATIONS_ITEM = 'detached SuperLU factorisations'   # line_block em_modes: shg / bend overlap solves
+
+# ---- teaching fields (TeX subset: core.solve_method module docstring) ------------------------------------------------
+# cross_section_modes header (tensor: transverse H, Fallahkhair et al.) and fem_modes header (triangles: Nedelec E_t,
+# Lagrange E_z); a change of either operator changes these texts.
+MODE_EQUATION = (r'\mathbf{E}, \mathbf{H} &\propto e^{j (\omega t - \beta z)}, \qquad \frac{\partial}{\partial z} \to '
+                 r'-j \beta \\ \nabla \times \mathbf{E} &= -j \omega \mu_{0} \mu \mathbf{H}, \qquad \nabla \times '
+                 r'\mathbf{H} = j \omega \varepsilon_{0} \varepsilon \mathbf{E} \\ n_{\mathrm{eff}} &= '
+                 r'\frac{\beta}{k_{0}}, \qquad k_{0} = \frac{\omega}{c_{0}}')
+MODE_SYMBOLS = (
+    (r'\beta', 'propagation constant of a mode along the guide [rad/m]: the unknown'),
+    (r'n_{\mathrm{eff}}', 'effective index: how much slower than in vacuum the mode travels'),
+    (r'\varepsilon, \mu', 'relative permittivity and permeability of the cross-section (complex with loss and in the '
+                          'absorbing layers)'),
+    (r'j', 'imaginary unit; the fields vary as e^(j omega t)'))
+MODE_MATRIX = (r'A \mathbf{h} &= \beta^{2} B \mathbf{h}, \qquad \mathbf{h} = \eta_{0} \left( H_{x}, H_{y} \right), '
+                r'\qquad B = \mathrm{diag}\left( \varepsilon_{yy}^{-1}, \varepsilon_{xx}^{-1} \right) \\ A_{xx} &= '
+                r'k_{0}^{2} \mu_{xx} + D_{y}^{h} \varepsilon_{zz}^{-1} D_{y}^{e} + \varepsilon_{yy}^{-1} D_{x}^{e} '
+                r'\mu_{zz}^{-1} D_{x}^{h} \mu_{xx} \quad \text{(three more blocks alike)}')
+MODE_MATRIX_SYMBOLS = (
+    (r'\mathbf{h}', 'H_x and H_y on the cell faces: two unknowns per cell'),
+    (r'D^{h}, D^{e}', 'differences between neighbouring cells, forward and backward'),
+    (r'\eta_{0}', 'impedance of vacuum, 377 Ohm (keeps E and H numbers alike)'))
+_FEM_MODE_MATRIX = (r'\left( S - k_{0}^{2} T_{\varepsilon} \right) \mathbf{e}_{t} &= -\beta^{2} \left( T_{\nu} '
+                    r'\mathbf{e}_{t} - G \, \mathbf{e}_{z} \right) \\ 0 &= -\beta^{2} \left( -G^{T} \mathbf{e}_{t} + '
+                    r'\left( K_{\nu} - k_{0}^{2} M_{zz} \right) \mathbf{e}_{z} \right)')
+_FEM_MODE_MATRIX_SYMBOLS = (
+    (r'\mathbf{e}_{t}', 'beta times the field across the guide, one number per triangle edge'),
+    (r'\mathbf{e}_{z}', 'j times the field along the guide, one number per node'),
+    (r'S, T, K, M, G', 'integrals over the triangles of the curl, of the materials and of the gradients of the '
+                       'element functions'),
+    (r'\nu', '1 / mu'))
+MODE_ITERATION = {False: (r'\left( A - \sigma B \right)^{-1} B \, \mathbf{h} &= \theta \, \mathbf{h}, \qquad '
+                           r'\theta = \frac{1}{\beta^{2} - \sigma}, \qquad \sigma = '
+                           r'\left( k_{0} n_{\mathrm{guess}} \right)^{2}'),
+                   True: (r'\left( A + \sigma B \right)^{-1} B \, \mathbf{x} &= \theta \, \mathbf{x}, \qquad \beta^{2} '
+                          r'= \sigma - \frac{1}{\theta}, \qquad \sigma = \left( k_{0} n_{\mathrm{guess}} \right)^{2}')}
+MODE_ITERATION_SYMBOLS = (
+    (r'\sigma', 'the shift: beta^2 of the guess, the highest index of the materials unless set'),
+    (r'\theta', 'what the iteration sees: largest for the modes with beta^2 nearest the shift'))
+_GROUP_EQUATION = (r'n_{g} &= c_{0} \frac{d \beta}{d \omega} \approx c_{0} \frac{\beta(\omega_{+}) - \beta(\omega_{-})}'
+                   r'{\omega_{+} - \omega_{-}}')
+_FEM_GROUP_EQUATION = (r"\frac{d \beta^{2}}{d \omega} &= -\frac{\mathbf{x}^{T} \left( A' + \beta^{2} B' \right) "
+                       r"\mathbf{x}}{\mathbf{x}^{T} B \mathbf{x}}, \qquad n_{g} = \frac{c_{0}}{2 \beta} "
+                       r"\frac{d \beta^{2}}{d \omega}, \qquad A' \approx \frac{A(\omega_{+}) - A(\omega_{-})}"
+                       r"{\omega_{+} - \omega_{-}}")
 
 
 def study_wavelengths(settings_values, context) -> tuple:
@@ -75,9 +121,9 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     tolerance of the main solves (0 = machine precision), the eigen factorization, symmetric (an LDL^T pencil),
     krylov_schur / basis_on_device (where the basis lives), and the labels
     the estimate books: assembled (assembly_work: its run-time labels), the factor, the basis, one application's
-    vectors, the mode candidates and the shown fields. group_index: two more solves at omega (1 +- group_step)
-    (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per batch) of a 'shifted'
-    line-block node (its factor labels in `factor`); detached: shg / bend overlap solves on SuperLU beside it."""
+    vectors, the mode candidates and the shown fields. group_index: targeted solves at omega (1 +- group_step), full
+    ones under line_block (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per
+    batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside it."""
     per_wavelength = 3 if group_index and not triangles else 1
     wavelength = wavelength_text(wavelengths)
     polished = triangles and eigen_back_end(factorization, unknowns) in MIXED_FACTORIZATIONS and symmetric
@@ -86,7 +132,9 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
         f"Maxwell's equations for light travelling along z link each of the {int(unknowns):,} unknowns to its "
         f'neighbours: one large, mostly empty matrix (about {row_entries} entries per row), filled with the material '
         f'values at {wavelength}.' + repeated_text(wavelengths, 'It is built anew'),
-        creates=_held(assembled, 'select'), work=tuple(assembly_work))
+        creates=_held(assembled, 'select'), work=tuple(assembly_work),
+        equation=_FEM_MODE_MATRIX if triangles else MODE_MATRIX,
+        symbols=_FEM_MODE_MATRIX_SYMBOLS if triangles else MODE_MATRIX_SYMBOLS)
     target = ('the highest refractive index of the materials' if n_eff_guess is None
               else f'the effective index guess {float(n_eff_guess):.6g}')
     factorise, iterate = shift_invert_steps(
@@ -96,6 +144,8 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
         applied=applied, basis=(basis,), until='select')
     iterate = replace(iterate, title=iterate.title.replace('the eigenvalues', 'the modes'),
                       terms=('shift_invert',) + iterate.terms)
+    iterate = with_teaching(iterate, equation=MODE_ITERATION[bool(triangles)], symbols=MODE_ITERATION_SYMBOLS,
+                            diagram='eigen_spectrum')
     if not triangles and len(wavelengths) > 1:   # ModePhysics._solve_once: the last solve's modes start the next
         iterate = replace(iterate, text=iterate.text.replace(
             'Start from a random field', 'Start from the modes of the last wavelength (a random field at the first)'))
@@ -116,7 +166,13 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
             + f'. The {n_modes} with the highest effective index are kept, with all six field components.')
     select = MethodStep('select', 'Keep the guided modes',
                         ('Each effective index is recomputed accurately from its field. ' if polished else '') + kept,
-                        terms=('pml',) + (('rayleigh_quotient',) if polished else ()), creates=tuple(candidates))
+                        terms=('pml',) + (('rayleigh_quotient',) if polished else ()), creates=tuple(candidates),
+                        equation=(r'n_{\mathrm{eff}} &= \frac{\beta}{k_{0}}, \qquad \frac{\sum_{\mathrm{layers}} '
+                                  r'|\mathbf{F}|^{2}}{\sum |\mathbf{F}|^{2}} \le \frac{1}{2}'),
+                        symbols=((r'n_{\mathrm{eff}}', 'effective index; the modes are ranked by its real part'),
+                                 (r'|\mathbf{F}|^{2}', 'the mode field squared in each cell; a mode living mostly in '
+                                                       'the absorbing layers is an artefact of the layers')),
+                        diagram=f'mode_profile:modes={int(n_modes)}')
     steps = [assemble, factorise, iterate, select]
     if group_index:
         steps.append(MethodStep(
@@ -124,7 +180,18 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
             (f'The matrices are built again at frequencies {group_step:.1%} above and below; how they change gives '
              'the group index of each mode, without a new search.') if triangles else
             (f'The search repeats at frequencies {group_step:.1%} above and below, starting from the modes just found, '
-             'and follows each mode by its overlap. The group index comes from how its effective index changes.')))
+             'and follows each mode by its overlap. The group index comes from how its effective index changes.')
+            if line_block is not None else
+            (f'At frequencies {group_step:.1%} above and below, a short search centred on each mode finds it again '
+             '(close modes share one), followed by its overlap; a mode lost there, or a main search cheaper than '
+             'these, takes the full search. The group index comes from how its effective index changes.'),
+        equation=_FEM_GROUP_EQUATION if triangles else _GROUP_EQUATION,
+        symbols=((r'n_{g}', 'group index: how much slower than light in vacuum a pulse travels in the mode'),
+                 (r'\omega_{\pm}', f'the angular frequencies {group_step:.1%} above and below')) + (
+                    ((r"A', B'", 'how the two matrices change with frequency, from their values at omega_+ and '
+                                 'omega_-'),
+                     (r'\mathbf{x}', 'the mode found at omega (used without complex conjugation)'))
+                    if triangles else ())))
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         f'Mode {int(mode_index)} becomes the field on the mesh: the result you plot. Choosing another mode repeats '
@@ -133,7 +200,8 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
                 (('eigen', 'subspace_size', f'{n_basis} vectors for the {n_wanted} eigenpairs asked for'),))
     set_up = (f'The field is {unknowns_text}: up to {int(unknowns):,} unknowns. No matrix is built yet: every solve '
               'of the study builds its own.')
-    return SolveMethod(tuple(steps), resolved=resolved, set_up=set_up)
+    return SolveMethod(tuple(steps), resolved=resolved, set_up=set_up, equation=MODE_EQUATION, symbols=MODE_SYMBOLS,
+                       diagram='mode_profile')
 
 
 def resonance_search_sizes(context, n_resonances, unknowns, basis_per_wanted=0) -> tuple:
@@ -148,11 +216,11 @@ def resonance_search_sizes(context, n_resonances, unknowns, basis_per_wanted=0) 
 
 def conical_resonance_method(settings_values, context, *, unknowns, unknowns_text, row_entries, n_resonances,
                              tolerance_floor, general, assembly_work, factorization, n_wanted, n_basis, search,
-                             assembled, factor, kept_vectors, shown=()) -> SolveMethod:
+                             assembled, factor, kept_vectors, shown=(), element_order=0) -> SolveMethod:
     """SolveMethod of em_fdfd_conical's eigen search (conical.solve_conical_resonances on tensor meshes,
     fem_conical.solve_fem_conical_resonances on triangles: eigenfrequency.solve_resonances on the squared Cayley map
     at the wavelength setting) through memory_estimates.resonance_search_method, the labels as the estimate books
-    them; general: an LU (a Bloch phase)."""
+    them; general: an LU (a Bloch phase); element_order: the triangles of fem_conical (0: Yee cells)."""
     from ...model.definition_helpers import eigen_subspace_size
     from .memory_estimates import resonance_search_method   # memory_estimates imports this module
     eigen = (context.solvers or {}).get('eigen')
@@ -163,7 +231,9 @@ def conical_resonance_method(settings_values, context, *, unknowns, unknowns_tex
         tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
         tolerance_floor=tolerance_floor, factorization=factorization, general=general, spectral_map='squared_cayley',
         search=search, assembled=assembled, assembly_work=assembly_work, factor=factor, applied=(),
-        kept_vectors=kept_vectors, shown=shown)
+        kept_vectors=kept_vectors, shown=shown,
+        formulation=_conical_formulation(settings_values['k_z'], True, element_order),
+        symmetrizer='' if element_order else DUAL_AREAS)
     return replace(method, set_up=f"{method.set_up} The field varies along z as k_z = "
                                   f"{float(settings_values['k_z']):.6g} rad/m in every solve.")
 
@@ -174,19 +244,50 @@ def conical_driven_method(*, unknowns, row_entries, wavelengths, k_z, back_end, 
     wavelength, the factor (back_end as the recipe resolves it; symmetric: an LDL^T of D A, no Bloch phase), one solve
     per source set, the fields; the labels the estimate books for each."""
     wavelength = wavelength_text(wavelengths)
+    formulation = _conical_formulation(k_z, False, 0)
     assemble = MethodStep(
         'assemble', 'Turn the equations into one matrix',
         f"Maxwell's equations at k_z = {float(k_z):.6g} rad/m link each of the {int(unknowns):,} unknowns (E_x, E_y, "
         f'E_z) to its neighbours: one large, mostly empty matrix (about {row_entries} entries per row), filled with '
         f'the material values at {wavelength}.' + repeated_text(wavelengths, 'It is built anew'),
-        terms=('curl_curl',), creates=tuple(assembled), work=tuple(assembly_work))
+        terms=('curl_curl',), creates=tuple(assembled), work=tuple(assembly_work), equation=formulation.matrix,
+        symbols=formulation.matrix_symbols, diagram=formulation.matrix_diagram)
     factorise, solved = direct_solve_steps(
         'linear', back_end, symmetric=symmetric,
         solution='One solve gives the electric field of the sources in every cell.', factor=factor, solve=solve,
         factorised=_how_often(len(wavelengths), 1))
     fields = MethodStep('fields', 'Write the fields back to the mesh',
                         'The solution becomes the six field components at the cell centres, with the absorbed power '
-                        'and the monitors: the result you plot.', creates=tuple(shown))
+                        'and the monitors: the result you plot.', creates=tuple(shown), equation=formulation.fields,
+                        symbols=formulation.fields_symbols)
     set_up = (f'The electric field is three numbers per cell (E_x, E_y, E_z): {int(unknowns):,} unknowns. No matrix '
               'is built yet: that is the first step of the study.')
-    return SolveMethod((assemble, factorise, solved, fields), set_up=set_up)
+    return SolveMethod((assemble, symmetrized_factorise(factorise, DUAL_AREAS), solved, fields), set_up=set_up,
+                       equation=formulation.equation,
+                       symbols=formulation.symbols, diagram=formulation.diagram)
+
+
+# fem_conical header: K(k_z), M on the Nedelec (E_x, E_y) and Lagrange w = -j E_z spaces
+_FEM_CONICAL_MATRIX = (r'K &= \int \left( \nu_{zz} \left( \frac{\partial E_{y}}{\partial x} - \frac{\partial E_{x}}'
+                       r'{\partial y} \right)^{2} + \mathbf{G} \cdot \nu_{t} \mathbf{G} \right) dA, \qquad '
+                       r'\mathbf{G} = \nabla w + k_{z} \mathbf{e} \\ M &= \int \left( \mathbf{e} \cdot \varepsilon_{t} '
+                       r'\mathbf{e} + \varepsilon_{zz} w^{2} \right) dA, \qquad K \mathbf{x} = k^{2} M \mathbf{x}')
+_FEM_CONICAL_SYMBOLS = (
+    (r'\mathbf{e}', '(E_x, E_y): numbers on the triangle edges (and inside the triangles when quadratic)'),
+    (r'w', '-j E_z: numbers on the nodes'),
+    (r'\nu', '1 / mu; the squares are written for real fields, the code multiplies trial and test functions without '
+             'complex conjugation'),
+    (r'k', 'the unknown complex wavenumber of a resonance'))
+
+
+def _conical_formulation(k_z, eigen, element_order):
+    """curl_curl_formulation of em_fdfd_conical at k_z [rad/m]; element_order 1 / 2: the fem_conical matrix (its
+    header) on triangles of that degree, 0: Yee cells."""
+    formulation = curl_curl_formulation(eigen=eigen, k_z=float(k_z))
+    if not element_order:
+        return formulation
+    if element_order not in (1, 2):
+        raise ValueError(f'conical element_order {element_order!r}: 0 (Yee cells), 1 or 2')
+    diagram = f'fem_p{int(element_order)}'
+    return replace(formulation, matrix=_FEM_CONICAL_MATRIX, matrix_symbols=_FEM_CONICAL_SYMBOLS,
+                   matrix_diagram=diagram, diagram=diagram)

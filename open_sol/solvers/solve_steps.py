@@ -1,9 +1,45 @@
 """Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory
 estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every
 solve flow. Pure Python (CPU, GUI-thread safe); core is imported inside the functions, as every solvers module does."""
+from dataclasses import dataclass
+
 from .direct_estimates import time_item_labels
 from .host_direct import factor_label
 from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
+
+
+# teaching fields (core.solve_method docstring): the factorisation and its substitutions per kind
+_FACTOR_EQUATIONS = {
+    'LU': (r'\mathbf{A} = \mathbf{L}\,\mathbf{U}',
+           r'\mathbf{L}\,\mathbf{y} = \mathbf{b}, \quad \mathbf{U}\,\mathbf{x} = \mathbf{y}', 'lu'),
+    'LDL^T': (r'\mathbf{A} = \mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}',
+              r'\mathbf{L}\,\mathbf{z} = \mathbf{b}, \quad \mathbf{D}\,\mathbf{y} = \mathbf{z}, \quad '
+              r'\mathbf{L}^{T}\mathbf{x} = \mathbf{y}', 'ldlt'),
+    'QR': (r'\mathbf{A} = \mathbf{Q}\,\mathbf{R}', r'\mathbf{R}\,\mathbf{x} = \mathbf{Q}^{T}\mathbf{b}', 'qr'),
+    'Cholesky': (r'\mathbf{A} = \mathbf{L}\,\mathbf{L}^{T}',
+                 r'\mathbf{L}\,\mathbf{y} = \mathbf{b}, \quad \mathbf{L}^{T}\mathbf{x} = \mathbf{y}', 'cholesky'),
+}
+_MATRIX_SYMBOL = (r'\mathbf{A}', 'the matrix of the model: one row and one column per unknown, mostly zeros')
+_FACTOR_SYMBOLS = {
+    'LU': ((r'\mathbf{L}, \mathbf{U}', 'triangular factors: L has zeros above its diagonal, U below'),),
+    'LDL^T': ((r'\mathbf{L}', 'a triangular factor (zeros above its diagonal); its transpose is the upper one'),
+              (r'\mathbf{D}', 'a diagonal matrix')),
+    'QR': ((r'\mathbf{Q}', 'a matrix whose columns are at right angles: its transpose is its inverse'),
+           (r'\mathbf{R}', 'a triangular factor (zeros below its diagonal)')),
+    'Cholesky': ((r'\mathbf{L}', 'a triangular factor (zeros above its diagonal); its transpose is the upper one'),),
+}
+_SOLVE_SYMBOLS = ((r'\mathbf{b}', 'the right-hand side: the sources and the boundary values'),
+                  (r'\mathbf{x}', 'the solution: every unknown'),
+                  (r'\mathbf{y}', 'an intermediate result of the first substitution'))
+
+
+def _factor_teaching(kind) -> tuple:
+    """(factorise fields, solve fields) as MethodStep keyword arguments of a factorisation kind ('LU', 'LDL^T',
+    'QR', 'Cholesky')."""
+    factor_equation, solve_equation, diagram = _FACTOR_EQUATIONS[kind]
+    return ({'equation': factor_equation, 'symbols': (_MATRIX_SYMBOL,) + _FACTOR_SYMBOLS[kind],
+             'diagram': f'factorisation:kind={diagram}'},
+            {'equation': solve_equation, 'symbols': _SOLVE_SYMBOLS})
 
 
 def _held(labels, until) -> tuple:
@@ -32,6 +68,7 @@ def direct_solve_steps(role, back_end, *, symmetric, solution, factor=(), solve=
         kind, term = 'LU', 'lu'
     labels = time_item_labels(back_end)
     where = 'on the graphics card' if on_device else 'on the processor'
+    factor_teaching, solve_teaching = _factor_teaching(kind)
     factorise = MethodStep(
         keys[0], f'Factorise the matrix {factorised} ({kind}, {library})',
         f'The matrix is split into triangular factors {where}, so that every later solve is quick. The factors are '
@@ -41,12 +78,12 @@ def direct_solve_steps(role, back_end, *, symmetric, solution, factor=(), solve=
         + (('mixed_precision',) if mixed else ()),
         creates=_held(factor, until),
         work=(labels['factorisations'],) if factor_work is None else tuple(factor_work),
-        also_work=labels['factor_extras'] if factor_work is None else ())
+        also_work=labels['factor_extras'] if factor_work is None else (), **factor_teaching)
     solved = MethodStep(
         keys[1], 'Solve with the factors',
         str(solution) + (' Each solve is corrected with the double-precision matrix.' if mixed else ''),
         role=role, creates=_held(solve, until),
-        work=(labels['solves'],) if solve_work is None else tuple(solve_work))
+        work=(labels['solves'],) if solve_work is None else tuple(solve_work), **solve_teaching)
     return factorise, solved
 
 
@@ -93,7 +130,10 @@ def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(
             f'The vibration modes of the model without damping nearest {where} are found: one factorisation '
             'there, then repeated solves with it. Modes living in the absorbing layers are dropped.',
             role=modes_role, terms=('eigenvector', 'shift_invert', 'arnoldi'), creates=_held(modes, 'modes'),
-            work=tuple(modes_work))
+            work=tuple(modes_work), equation=r'\mathbf{K}\,\mathbf{x} = \omega^{2}\,\mathbf{M}\,\mathbf{x}',
+            symbols=((r'\mathbf{K}', 'the stiffness matrix'), (r'\mathbf{M}', 'the mass matrix'),
+                     (r'\mathbf{x}', 'the shape of a vibration mode'), (r'\omega', 'its angular frequency, 2π f')),
+            diagram=f'eigen_spectrum:count={modal_count}')
         found = (search,) + direct_solve_steps(
             role, back_end, symmetric=symmetric, factor=factor, solve=solve, factorised=f'once, at {where}',
             solution='One solve per load there adds the part of the response the modes leave out.')
@@ -101,23 +141,57 @@ def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(
                  'them.')
     reduce = MethodStep('reduce', 'Build a small model of the sweep (reduced model)',
                         built + ' One more full solve, at the worst frequency, checks it.', terms=('reduced_model',),
-                        creates=_held(reduced, ''), work=(REDUCED_BASIS_ITEM,))
+                        creates=_held(reduced, ''), work=(REDUCED_BASIS_ITEM,),
+                        equation=r'\mathbf{u}(\omega) \approx \mathbf{V}\,\mathbf{y}(\omega)',
+                        symbols=((r'\mathbf{V}', 'the basis: the fields found so far, one per column'),
+                                 (r'\mathbf{y}(\omega)', 'the few weights of the mix at the frequency ω')))
     evaluate = MethodStep('evaluate', 'Evaluate the small model at every frequency',
                           f'Each of the {count} frequencies is now a small dense solve, with no factorisation; fields '
-                          'are formed only for the frequencies shown.', work=(REDUCED_FIELDS_ITEM,))
+                          'are formed only for the frequencies shown.', work=(REDUCED_FIELDS_ITEM,),
+                          equation=r'(\mathbf{V}^{T}\mathbf{A}(\omega)\,\mathbf{V})\,\mathbf{y} = '
+                                   r'\mathbf{V}^{T}\mathbf{b}(\omega)',
+                          symbols=((r'\mathbf{A}(\omega)', 'the full matrix at the frequency ω'),
+                                   (r'\mathbf{V}^{T}\mathbf{A}\mathbf{V}', 'the small matrix: as many rows as the '
+                                                                        'basis has fields')))
     return found + (reduce, evaluate)
+
+
+@dataclass(frozen=True)
+class PencilNotation:
+    """How shift_invert_steps writes its eigenproblem, so it reads like the physics' own steps around it: TeX of the
+    two matrices (a, b; matrices: them in words), of the shift and of the eigenvalue (with their words), and the
+    eigen_spectrum diagram's symbols= choice."""
+    a: str
+    b: str
+    matrices: str
+    shift: str
+    shift_text: str
+    eigenvalue: str
+    eigenvalue_text: str
+    spectrum: str
+
+
+GENERAL_PENCIL = PencilNotation(r'\mathbf{A}', r'\mathbf{B}', 'the two matrices of the eigenproblem A x = λ B x',
+                                r'\sigma', 'the target: the eigenvalues nearest it are wanted', r'\lambda',
+                                'the eigenvalue of the model it gives', 'sigma')
+# vibrations: K u = ω² M u with the shift s, as mechanics and membrane write their pencil
+STIFFNESS_MASS_PENCIL = PencilNotation(r'\mathbf{K}', r'\mathbf{M}', 'the stiffness and mass matrices',
+                                       's', 'the shift: the modes nearest it are wanted', r'\omega^{2}',
+                                       'the squared angular frequency of the mode it gives', 'stiffness_mass')
 
 
 def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wanted, n_basis, lanczos,
                        basis_on_device=False, krylov_schur=False, tolerance=0.0, shifts=1, factor=(), applied=(),
-                       basis=(), until='', keys=('factorise', 'iterate')) -> tuple:
+                       basis=(), until='', keys=('factorise', 'iterate'), notation=GENERAL_PENCIL,
+                       lowest=False) -> tuple:
     """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
     on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
     or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
     near 2.5 MHz'), n_wanted eigenpairs on n_basis basis vectors; lanczos = eigsh (ARPACK's symmetric iteration), else
     eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or host ARPACK; tolerance 0 = machine precision;
     shifts: one factorisation per target; factor / applied / basis = labels of the memory items of the factor, of one
-    operator application and of the basis, held through step `until`."""
+    operator application and of the basis, held through step `until`; notation: how the equations write the pencil
+    (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture)."""
     from ..core.solve_method import MethodStep
     from .arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
                                       LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
@@ -128,6 +202,7 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     on_device = factorization in CUDSS_FACTORIZATIONS
     where = 'on the graphics card' if on_device else 'on the processor'
     shifts = max(int(shifts), 1)
+    pencil = notation.a + ' - ' + notation.shift + r'\,' + notation.b
     factorise = MethodStep(
         keys[0], f"Factorise the matrix {'once' if shifts == 1 else f'at each of the {shifts} targets'} "
                  f"({'LDL^T' if ldlt else 'LU'}, {library})",
@@ -135,21 +210,39 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
         'the largest object of the solve.',
         role=role, terms=('ldlt' if ldlt else 'lu',) + (('nested_dissection',) if on_device else ())
         + (('mixed_precision',) if mixed else ()),
-        creates=_held(factor, until), work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM, PENCIL_SETUP_ITEM))
+        creates=_held(factor, until), work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM, PENCIL_SETUP_ITEM),
+        equation=f'{pencil} = ' + (r'\mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
+                                   else r'\mathbf{L}\,\mathbf{U}'),
+        symbols=((f'{notation.a}, {notation.b}', notation.matrices),
+                 (notation.shift, notation.shift_text),
+                 (r'\mathbf{L}, \mathbf{D}' if ldlt else r'\mathbf{L}, \mathbf{U}',
+                  'its triangular (and diagonal) factors')),
+        diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}")
     if lanczos:
         method, term = 'Lanczos, ARPACK', 'lanczos'
     elif krylov_schur:
         method, term = 'Krylov-Schur', 'krylov_schur'
     else:
         method, term = 'Arnoldi, ARPACK', 'arnoldi'
-    accuracy = float(tolerance) or 2.220446049250313e-16
+    if float(tolerance) > 0.0:
+        stops = (f'It stops when the {int(n_wanted)} candidates pass the residual test at the relative tolerance '
+                 f'{float(tolerance):.3g}.')
+    else:
+        stops = f'It stops when the {int(n_wanted)} candidates pass the residual test at machine precision.'
     iterate = MethodStep(
         keys[1], f'Iterate towards the eigenvalues ({method})',
         f'Start from a random field and solve with the factors, again and again (one solve per round): each round '
         f"brings {wanted} out more clearly. Up to {int(n_basis)} fields are kept "
-        f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. It stops when the "
-        f'{int(n_wanted)} candidates are accurate to {accuracy:.3g}.',
-        role=role, terms=(term,), creates=_held(tuple(applied) + tuple(basis), until), work=(APPLICATIONS_ITEM,))
+        f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. " + stops,
+        role=role, terms=(term,), creates=_held(tuple(applied) + tuple(basis), until), work=(APPLICATIONS_ITEM,),
+        equation=(r'\mathbf{v}_{k+1} &= (' + pencil + r')^{-1}\,' + notation.b + r'\,\mathbf{v}_{k} \\ '
+                  + notation.eigenvalue + r' &\approx ' + notation.shift + r' + \frac{1}{\theta}'),
+        symbols=((r'\mathbf{v}_{k}', 'the latest field of the basis'),
+                 (r'\mathbf{v}_{k+1}', 'the next one: one solve with the factors'),
+                 (r'\theta', 'an eigenvalue of the small problem on the basis (largest first)'),
+                 (notation.eigenvalue, notation.eigenvalue_text)),
+        diagram=(f'eigen_spectrum:count={int(n_wanted)},symbols={notation.spectrum}'
+                 + (',target=lowest' if lowest else '')))
     return factorise, iterate
 
 
@@ -189,6 +282,7 @@ def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), p
     prepare = MethodStep(
         keys[0], f'Prepare the solver {prepared} ({name})', prepare_text, role=role,
         terms=(preconditioner_term,) + (('mixed_precision_cg',) if mixed else ()), creates=_held(setup, until),
+        **(_MULTIGRID_SETUP if multigrid else _jacobi_setup(unknowns)),
         work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_work),
         also_work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_also))
     measured = 'of the sources' if reference == 'rhs' else "of the step's change"
@@ -199,8 +293,31 @@ def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), p
         role=role, terms=('cg', preconditioner_term) + (('mixed_precision_cg',) if mixed else ()),
         creates=_held(iterate, until),
         work=tuple(_prefixed(prefix, label) for label in (ITERATIONS_ITEM, SOLVES_ITEM)
-                   + ((REFINEMENTS_ITEM,) if mixed else ())))
+                   + ((REFINEMENTS_ITEM,) if mixed else ())),
+        equation=(r'\mathbf{x}_{k+1} &= \mathbf{x}_k + \alpha_k\,\mathbf{p}_k \\ '
+                  r'|\mathbf{b} - \mathbf{A}\,\mathbf{x}_k| &\le \varepsilon\,'
+                  + (r'|\mathbf{b}|' if reference == 'rhs' else r'|\mathbf{b} - \mathbf{A}\,\mathbf{x}_0|')),
+        symbols=((r'\mathbf{x}_k', 'every unknown after round k'),
+                 (r'\mathbf{p}_k', 'the direction of round k: from the remaining error, after the preconditioner'),
+                 (r'\alpha_k', 'the step length along it that lowers the error most'),
+                 (r'\varepsilon', f'the tolerance, {tolerance:.3g}')),
+        diagram=f"iteration:method={'multigrid' if multigrid else 'cg'},tol={tolerance:.3g}")
     return prepare, rounds
+
+
+_MULTIGRID_SETUP = {
+    'equation': r'\mathbf{A}_{c} = \mathbf{P}^{T}\mathbf{A}\,\mathbf{P}',
+    'symbols': ((r'\mathbf{P}', 'how a coarse field spreads to the fine unknowns (groups of neighbours)'),
+                (r'\mathbf{A}_{c}', 'the matrix of the coarser copy; repeated for every level')),
+    'diagram': 'multigrid'}
+
+
+def _jacobi_setup(unknowns) -> dict:
+    """Teaching fields of the Jacobi set-up on `unknowns` (the sparsity picture labelled with them)."""
+    return {'equation': r'\mathbf{D} = \text{the diagonal of } \mathbf{A}',
+            'symbols': ((r'\mathbf{A}', 'the matrix of the model: one row per unknown, mostly zeros'),
+                        (r'\mathbf{D}', 'its diagonal entries (black in the picture): one number per unknown')),
+            'diagram': f'sparsity:unknowns={max(int(unknowns), 1)}'}
 
 
 def banded_solve_steps(role, *, unknowns, solution, factor=(), solve=(), factorised='once', until='', prefix='',
@@ -209,14 +326,15 @@ def banded_solve_steps(role, *, unknowns, solution, factor=(), solve=(), factori
     on `unknowns` along the line; arguments as direct_solve_steps (prefix: the caller's labelled() prefix)."""
     from ..core.solve_method import MethodStep
     from .banded import FACTORISATIONS_ITEM, SOLVES_ITEM
+    factor_teaching, solve_teaching = _factor_teaching('Cholesky')
     factorise = MethodStep(
         keys[0], f'Factorise the matrix {factorised} (banded Cholesky)',
         f'The {int(unknowns):,} unknowns lie on one line, so the matrix has only a few diagonals: it is split into '
         'narrow triangular factors on the processor, which takes a moment.',
         role=role, terms=('banded_cholesky',), creates=_held(factor, until),
-        work=(_prefixed(prefix, FACTORISATIONS_ITEM),))
+        work=(_prefixed(prefix, FACTORISATIONS_ITEM),), **factor_teaching)
     solved = MethodStep(keys[1], 'Solve with the factors', str(solution), role=role, creates=_held(solve, until),
-                        work=(_prefixed(prefix, SOLVES_ITEM),))
+                        work=(_prefixed(prefix, SOLVES_ITEM),), **solve_teaching)
     return factorise, solved
 
 
@@ -232,14 +350,23 @@ def line_block_solve_steps(role, *, shifts, unknowns, lines, line_cells, solutio
         keys[0], 'Cut the matrix into lines (line-block)',
         f'The {int(unknowns):,} unknowns are taken line by line: {int(lines):,} lines of {int(line_cells):,} cells, '
         'each line one dense block coupled only to its two neighbour lines.',
-        role=role, terms=('line_block',), creates=_held(operator, until))
+        role=role, terms=('line_block',), creates=_held(operator, until),
+        equation=(r'\mathbf{A}_{i,i-1}\mathbf{u}_{i-1} + \mathbf{A}_{i,i}\mathbf{u}_{i} + '
+                  r'\mathbf{A}_{i,i+1}\mathbf{u}_{i+1} = \mathbf{b}_{i}'),
+        symbols=((r'\mathbf{u}_{i}', f'the {int(line_cells):,} unknowns of line i'),
+                 (r'\mathbf{A}_{i,i}', 'the dense block of line i'),
+                 (r'\mathbf{A}_{i,i-1}, \mathbf{A}_{i,i+1}', 'its coupling to the two neighbour lines')))
     solved = MethodStep(
         keys[1], f'Solve all {int(shifts):,} {what} in batches (line-block)',
         'Per shift the blocks are factorised line after line and solved in two sweeps, then corrected against the '
         f'exact matrix; up to {MAX_CHUNK_SHIFTS} run together on the graphics card, as many as fit in its memory. '
         + str(solution),
         role=role, terms=('line_block',), creates=_held(chunk, until),
-        work=(_prefixed(prefix, FACTORISATIONS_ITEM), _prefixed(prefix, SWEEPS_ITEM)))
+        work=(_prefixed(prefix, FACTORISATIONS_ITEM), _prefixed(prefix, SWEEPS_ITEM)),
+        equation=r'\left(\mathbf{K} + \sum_{j} s_{m,j}\,\mathbf{T}_{j}\right)\mathbf{u}_{m} = \mathbf{b}',
+        symbols=((r'\mathbf{K}', 'the part of the matrix that is the same for every shift'),
+                 (r'\mathbf{T}_{j}, s_{m,j}', f'the parts that change with the shift m ({what}), and their '
+                                               'weights')))
     return cut, solved
 
 
@@ -266,7 +393,11 @@ def nedelec_krylov_steps(role, values, *, backend, coarse_unknowns, columns, sol
         'full one, which guides every round of the iteration.',
         role=role, terms=('p_multigrid', 'ldlt' if ldlt else 'lu') + (('nested_dissection',) if on_device else ())
         + (('mixed_precision',) if back_end in MIXED_BACK_ENDS else ()),
-        creates=_held(prepare, until), work=(labels['factorisations'],), also_work=labels['factor_extras'])
+        creates=_held(prepare, until), work=(labels['factorisations'],), also_work=labels['factor_extras'],
+        equation=(r'\mathbf{A}_{1} = \mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
+                  else r'\mathbf{A}_{1} = \mathbf{L}\,\mathbf{U}'),
+        symbols=((r'\mathbf{A}_{1}', 'the matrix of the same equations on linear elements (one unknown per edge)'),),
+        diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}")
     count = int(columns)
     which = f'Each of the {count} right-hand sides is' if count > 1 else 'The right-hand side is'
     rounds = MethodStep(
@@ -275,5 +406,11 @@ def nedelec_krylov_steps(role, values, *, backend, coarse_unknowns, columns, sol
         f"again, until the remaining error is {float(values.get('tolerance', 1e-8)):.3g} of the sources. "
         + str(solution),
         role=role, terms=('flexible_gmres', 'p_multigrid'), creates=_held(iterate, until),
-        work=(ITERATIONS_ITEM, labels['solves']))
+        work=(ITERATIONS_ITEM, labels['solves']),
+        equation=(r'\mathbf{x} \leftarrow \mathbf{x} + \mathbf{P}\,\mathbf{A}_{1}^{-1}\,\mathbf{P}^{T}'
+                  r'(\mathbf{b} - \mathbf{A}\,\mathbf{x})'),
+        symbols=((r'\mathbf{A}', 'the full matrix (quadratic elements)'),
+                 (r'\mathbf{P}', 'how a linear-element field becomes a quadratic one'),
+                 (r'\mathbf{b} - \mathbf{A}\,\mathbf{x}', 'the remaining error (residual) of the latest result')),
+        diagram=f"iteration:method=gmres,tol={float(values.get('tolerance', 1e-8)):.3g}")
     return prepare_step, rounds

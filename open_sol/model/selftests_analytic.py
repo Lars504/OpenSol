@@ -1,7 +1,8 @@
 """Self-tests of the post-processing calculus of model.analytic on synthetic 1D results (CPU, no model run): derived-curve
 gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record;
 plus derived values of operation 'expression' over earlier ones (a 1D heat slab sweep on the CPU). Also the complex
-intermediates and complex Bessel functions of model.expressions (expressions_complex)."""
+intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
+the quantum package (quantum_*, run from quantum.selftests)."""
 import copy
 import math
 
@@ -281,6 +282,17 @@ def _check_probe_rows_parking(results_by_name):
     checks = SubChecks()
     check_probe_rows_parking(checks.add)
     return checks.result()
+
+
+def _quantum_check(name):
+    """Case check running quantum.selftests.<name> (the checks live in quantum, which imports no model)."""
+    def check(results_by_name):
+        from ..quantum import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
 
 
 _COMPLEX_RTOL = 1e-12   # complex intermediates against Python / scipy on the same numbers: round-off only
@@ -576,4 +588,64 @@ ANALYTIC_SELFTEST_CASES = (
         specs=_global_expression_specs,
         check=_check_global_expression,
         max_wall_time=30.0),
+    SelfTestCase(
+        name='quantum_gaussian',
+        label='Quantum noise: linear open systems, spectra, FDT weights and Gaussian measures',
+        description='CPU checks of quantum.gaussian / measures against closed forms (no model run): a detuned two-port '
+                    'cavity keeps vacuum in the cavity and at the outputs, thermal inputs give n_th (one hot port n '
+                    'kappa_2 / kappa), commutator identities (drift vs inputs, J-unitary outputs) and refusals '
+                    '(unphysical covariance, negative kappa, undamped mode); a squeezed input through an empty '
+                    'resonant cavity unchanged; unsymmetrised spectra of a rotating-wave thermal and a Brownian oscillator '
+                    '(Brownian equilibrium (n + 1/2) I); eigen path vs batched solve on a hybridised three-mode system '
+                    '(1e-8) and the solve fallback of a defective (critically damped) drift; the FDT classical limit '
+                    '(x/2) coth(x/2) on both branches, sideband weights, zero temperature; squeezed-state extremes, '
+                    'purity and the log negativity 2 r of a two-mode squeezed vacuum. Exact identities 1e-12, solves '
+                    '1e-9. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_check('check_quantum_gaussian'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_optomechanics',
+        label='Quantum noise: sideband cooling, ponderomotive squeezing, noise budget, bistable drive',
+        description='CPU checks of quantum.optomechanics (no model run): resolved-sideband cooling (kappa / Omega = '
+                    '0.1, g / kappa = 3e-3, C ~ 1) against the weak-coupling n_f, optical damping and self-energy '
+                    '(1e-3: corrections 4 g^2 / kappa^2, Gamma / kappa ~ 2e-4), the red-sideband backaction limit '
+                    '(kappa / 4 Omega)^2, the blue-detuned instability raised; ponderomotive squeezing at zero '
+                    'detuning against the exact 1 + sin 2t Re K + sin^2 t (|K|^2 + T) and its optimum over the '
+                    'angle, the noise budget imprecision x backaction = (SQL / 2)^2 with no cross term; displacement '
+                    'sideband series of an uncoupled Brownian mode; the three roots of a bistable bare drive and the '
+                    'effective-detuning round trip. Exact forms 1e-9. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_check('check_quantum_optomechanics'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_squeezing',
+        label='Quantum noise: parametric, two-mode and Kerr squeezing, loss, quantum-limited sensing',
+        description='CPU checks of quantum.parametric / sensing (no model run): DPO output spectra (escape and '
+                    'detection efficiency 0.9) against 1 -+ eta 4 sigma / ((1 +- sigma)^2 + (2 f / linewidth)^2), its '
+                    'optimal angle, thresholds raised (sigma_th = sqrt(1 + (2 Delta / kappa)^2)); a resonant two-port '
+                    'cavity as a beam splitter of a squeezed input, losses in series; two-mode squeezing (X_s - X_i, '
+                    'P_s + P_i, Duan, log negativity ln(1 + sigma)); a detuned Kerr mode and a four-wave-mixing pair '
+                    'equal to the DPO / two-mode forms; the Fisher rate of a Gaussian beam displacement (4 N / w^2), '
+                    'a split detector at 2 / pi (1e-3, 400 pixels), homodyne and squeezed gains. Exact forms 1e-9. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_check('check_quantum_squeezing'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_feedback',
+        label='Quantum noise: conditional states, feedback cooling, levitated-particle closed forms',
+        description='CPU checks of quantum.feedback / levitated (no model run): Riccati conditional covariances of a '
+                    'homodyned cavity and of a free oscillator with an unmonitored force (closed forms, 1e-7), static '
+                    'P feedback (exact Lyapunov form, 1e-9), cold damping through the derivative filter vs the '
+                    'rotating-wave n at the optimum (1e-2 on n + 1/2) reaching (1 / sqrt(eta) - 1) / 2 with its '
+                    'realised damping (3e-3), the levitated conditional state (exact and rotating-wave), the '
+                    'equilibrium n_th + Gamma_rec / Gamma_gas, dipole detection hemispheres summing to 1, the total '
+                    'recoil heating, and optomechanical cold damping through the cavity (damping Gamma_m + Gamma_fb '
+                    '(cos phi - e sin phi), readout phase atan(2 Omega / kappa); feedback cools, conditional below). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_check('check_quantum_feedback'),
+        max_wall_time=10.0),
 )

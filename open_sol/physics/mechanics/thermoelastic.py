@@ -80,7 +80,7 @@ def _capacity(solid, density, cp, label):
 
 
 # ---- 2D tensor mesh (Q1 on the cell corners) ----
-def _q1_tables():
+def q1_tables():
     """(N (4 points, 4 nodes), dN / dxi, dN / deta, (xi, eta) points) of the 2 x 2 Gauss rule; local nodes (i, j),
     (i + 1, j), (i, j + 1), (i + 1, j + 1)."""
     points = [(xi, eta) for xi in _GAUSS for eta in _GAUSS]
@@ -110,7 +110,7 @@ def _tensor_problem(solver):
     beta_x, beta_y, beta_z, beta_xy = (_host(values) for values in solver._thermal_coefficients(
         plane_stress=plane_stress))
     axisymmetric = solver.axisymmetric
-    shape, d_xi, d_eta, points = _q1_tables()
+    shape, d_xi, d_eta, points = q1_tables()
     i_index, j_index = np.nonzero(solid)
     nodes = np.stack([i_index * ny_nodes + j_index, (i_index + 1) * ny_nodes + j_index,
                       i_index * ny_nodes + j_index + 1, (i_index + 1) * ny_nodes + j_index + 1], axis=1)   # (m, 4)
@@ -292,7 +292,7 @@ class ThermoelasticDamping:
             from ...solvers.sparse_direct import SparseDirectSolver
             self.linear_solver = SparseDirectSolver(back_end='scipy_splu', backend='cpu',
                                                     label=lambda: f'thermoelastic damping {self.name}')
-        gas = _gas_inverse(solver, len(solve.resonances))
+        gas = gas_inverses(solver, len(solve.resonances))
         rows = []
         for number, resonance in enumerate(solve.resonances, start=1):
             ted_inverse, shift, loss_inverse = mode_damping(problem, resonance, self.temperature, self.linear_solver)
@@ -308,7 +308,7 @@ class ThermoelasticDamping:
                 'T0': self.temperature, 'selected_resonance': getattr(solver, 'selected_resonance', None)}
 
 
-def _gas_inverse(solver, count) -> list:
+def gas_inverses(solver, count) -> list:
     """1 / Q_gas per resonance summed over the evaluated squeeze films of a tetrahedra solid (0 without)."""
     films = [film for film in getattr(solver, 'squeeze_films', ()) if getattr(film, 'rows', None) is not None]
     totals = [0.0] * count

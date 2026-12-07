@@ -88,6 +88,20 @@ Root rules: structure_conventions.md "Solver roles".
   `arpack_shift_invert.*_ITEM`, `direct_estimates.time_item_labels`; a reduced sweep's `REDUCED_*_ITEM` live in
   `solve_steps.py` itself, the model's recipe imports them): a recipe item is never a bare literal, and a renamed or
   new item changes its builder in the same edit (else the solve flow notes a missing item).
+- `shift_invert_steps` writes the pencil in the caller's notation (`notation=`: `GENERAL_PENCIL` A, B, σ, λ;
+  `STIFFNESS_MASS_PENCIL` K, M, s, ω² for mechanics and membrane, whose own steps write it so; σ is stress there)
+  and `lowest=True` draws the shift at 0 in its spectrum picture: a caller whose steps use other symbols passes
+  them rather than mixing two notations in one solve.
+
+## Iteration log streams (core sub file "Iteration log")
+- `definition.py` creates set `iteration_owner = (physics, role)` on pcg, nedelec_krylov and block_eigen runtimes: the
+  stream key `'<physics>/<role>'` and the plot title come from it; a runtime made outside the registry (selftests,
+  profilers) records under its `label()`. Their streams are `nested=True` (listed after the loops that call them).
+- Recorded: every pcg path (each residual check; 'mixed' its float64-equivalent estimate), nedelec_krylov GMRES
+  (the per-iteration history it keeps anyway), block_eigen LOBPCG (the worst unconverged residual per iteration).
+  Not recorded: arpack_shift_invert (scipy ARPACK has no per-iteration callback), sparse_direct / cudss / host_direct
+  iterative refinement (core.time_profile hashes those files: an edit outdates every stored profile), line_block's
+  few refinement sweeps.
 
 ## pcg (`PCGSolver`)
 - `factorize` options after (operator, preconditioner, n_unknowns) exist only on PCGSolver (sparse_direct, banded and
@@ -209,7 +223,10 @@ PARDISO: section "host_direct". Rules across files:
   factorising must hint first, or it gets the SuperLU branch. Measured 2026-12-01 (crossover script, 24 examples + the
   Brillouin operators, each run's own factor / solve counts): SuperLU 2 - 7x faster below 1e4, even at 1e4 - 5e4,
   PARDISO 2 - 30x from 1.2e5 when factor-dominated; ARPACK / modes (400 - 2400 solves per factor) SuperLU 0.6 - 0.94x
-  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu. Residuals equal. Size and memory rules keep SuperLU's
+  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu on the cpu (the 2D profile curves agree: PARDISO's
+  solve 2.4x / 1.7x SuperLU's at 4e3 / 1.6e4 unknowns, 0.77x at 6.5e4; analysis + factor 2x / 1.4x / 0.7x its LU);
+  on the gpu the roles with `auto_factorizations` take cuDSS (2D solve 3.0 ms vs SuperLU 6.2 / PARDISO 4.8 ms at
+  6.5e4). Residuals equal. Size and memory rules keep SuperLU's
   for 'auto' (conservative); the time recipe prices it as PARDISO (Time recipe below). PARDISO runs on at most `host_direct.PARDISO_MAX_THREADS` (8) unless
   MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set: 8 = 16 idle, 1.5 - 4x faster than 16 with 12 busy processes at
   1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
@@ -308,6 +325,9 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - Tolerance floors (`tolerance_floor=`; grep `ARPACK_TOLERANCE_FLOOR`, each with its reason at the constant) only
   where nothing needs round-off eigenvalues: PML / CPML problems whose PML-mode clusters run into MAX_RESTARTS at
   machine precision, Rayleigh-polished solves. Everything else passes 0 (machine precision).
+- A search that may continue with more eigenpairs (em_modes' CPML widening) calls `eigs_resumable(wider_basis=)`:
+  its route is decided for the wider basis and the device rows reserved for it, so `resume=` the returned state is
+  valid; off that route it calls `self.eigs` (subclass overrides included) and returns no state (a restart).
 - `eigs_device(single_basis=True)` / `eigs(single_basis=True)` (complex64 basis on the device Krylov-Schur; host
   ARPACK ignores it) only on a tolerance >= SINGLE_BASIS_MIN_TOLERANCE (ValueError below, on every path, so a misuse
   fails at any size): its Arnoldi relation holds to fp32 x |theta_max| (SINGLE_BASIS_RELATION), while the Ritz test
@@ -344,8 +364,12 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   eigen record needs joins that table, never a second count here.
 - cuDSS memory items (this role and sparse_direct): only through the direct_estimates helpers: per plan
   `operator_copy_bytes` + `solve_buffer_bytes` (kept), `solve_peak_bytes` as a transient (CUDSS_SOLVE_PHASE, or inside
-  the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), the
-  factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). A mixed
+  the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), or,
+  a symmetric host operator refactorised with symmetric_known on a host-route plan (the fused K2 refresh: no rows /
+  columns / transpose maps, only the uploaded values through the probe), `fused_index_map_bytes` +
+  `fused_refresh_peak_bytes`; the factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever
+  the mesh gives one). A frequency-sweep caller books the solve items beside its DevicePencil too (pressure_acoustics
+  had left them out: mixed GMRES vectors ~40 % of its pool). A mixed
   plan's factor-dtype copy shares the value-dtype copy's index arrays (`operator_copy_bytes` counts one index set; an
   estimator subtracting index arrays shared with its own maps subtracts one set, `fem.diffusion`). Refit the
   factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from *_factor_device_bytes

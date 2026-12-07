@@ -1,0 +1,59 @@
+{
+  "title": "Loss budget of a leaky, absorbing Fabry-Perot slab resonance (FDFD eigenfrequency, analytic)",
+  "description": "Where the light of a slab resonance goes: absorbed, through each port or radiated; the linewidth parts against the loss tangent and Fabry-Perot formulas.\n\n### Model\n- A 6.64 um slab of index 3.5 in air at normal incidence (y-periodic strip, 6 cells high), CPML (absorbing layers) on x, uniform 20 nm cells; `em_fdfd_ez`, eigenfrequency study, 3 resonances nearest 1.55 um (order 30 at 1549.3 nm).\n- Loss tangent `rho_loss` in every material: sigma_e = rho omega_t eps0 eps_r (omega_t the target), so eps -> eps (1 - j rho) at the target. Swept over 0 (no absorption), 1e-3 and 3e-3.\n- Two ports `port_left` / `port_right` (`mode_monitor`, the plane wave) one cell inside the absorbing layers.\n- `budget` (`loss_budget`): from the solved eigenmode, the decay rate kappa (energy decay rate; linewidth = kappa / 2 pi, the full width at half maximum of the resonance) split into absorption, each port and the rest (radiation), with Q = f / linewidth for each part.\n\n### Analytic\n- Fabry-Perot slab: every order decays at kappa = (2 c / (n d)) ln((n + 1) / (n - 1)), linewidth ~2.4 THz, Q ~ 80. The discrete grid lowers it by ~1.7 % (the slab is 22 cells per wavelength).\n- Absorption of a uniform loss tangent: linewidth_absorption = rho (f - linewidth^2 / (4 f)), exact for the discrete eigenmode; it leaves the out-flow part linewidth_out (light leaving the window: ports + radiation) at the Fabry-Perot value to O(rho / Q).\n- The ports see everything that is not absorbed, less ~1e-3 lost in the one cell between the port and the layer: escape_efficiency + absorption share = 1, and the radiation part (out-flow not caught by a port) is only that ~1e-3 of the linewidth.\n\n### Derived values tab\nResonance 1 (row 0 of `em.budget`, the one nearest 1.55 um).\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `lw_out` | out-flow linewidth (ports + radiation) [Hz] against the continuum Fabry-Perot formula | ~-1.7 % (discrete grid; < 5e-3 against the grid's own Fabry-Perot condition) |\n| `abs_error` | (linewidth_absorption - rho (f - linewidth^2 / (4 f))) / linewidth | < 1e-7: sigma_e is stored in single precision, ~3e-8 of the absorption |\n| `escape_sum_error` | escape_efficiency + absorbed share - 1 | ~-1e-3 (one cell of the outgoing wave) |\n| `residual` | budget_residual: sum of the parts against the solved decay rate | < 1e-6 |\n\n### Sweep tab\nThe derived values against `rho_loss`: `lw` grows by rho f, `lw_out` stays, `escape` falls by the absorbed share; `lw_rad` (no reference) stays at ~1e-3 of `lw`.\n\n### Curves & tables tab\n`em.budget`: per resonance frequency, linewidth and its parts, the Q of each part, `escape:<port>` (half each), `absorption:<material>` (mostly the slab) and photons stored per watt sent into the ports.\n\n### Notes\nAbout a second per sweep point on the cpu. The selftests check the ports on the lossless slab and the loss tangent without ports; here both at once.",
+  "version": 2,
+  "parameters": [
+    {"name": "dx_cell", "expression": "20*nm", "description": "cell size [m]"},
+    {"name": "n_slab", "expression": 3.5, "description": "refractive index of the slab"},
+    {"name": "d_slab", "expression": "332*dx_cell", "description": "slab thickness [m]; 6.64 um"},
+    {"name": "L_air", "expression": "40*dx_cell", "description": "air on each side of the slab [m]"},
+    {"name": "Ly", "expression": "6*dx_cell", "description": "strip height [m]; y-periodic, normal incidence"},
+    {"name": "lambda_t", "expression": "1.55*um", "description": "target vacuum wavelength of the eigen-solve [m]"},
+    {"name": "rho_loss", "expression": 0.001, "description": "loss tangent of every material at the target; swept"},
+    {"name": "sigma_air", "expression": "rho_loss*2*pi*c_const/lambda_t*eps0_const", "description": "conductivity of the air [S/m]; derived: rho omega_t eps0"},
+    {"name": "lw_fp", "expression": "2*c_const/(n_slab*d_slab)*log((n_slab + 1)/(n_slab - 1))/(2*pi)", "description": "continuum Fabry-Perot linewidth kappa / 2 pi [Hz]"}
+  ],
+  "domain": {"size_x": "2*L_air + d_slab", "size_y": "Ly"},
+  "geometry": [
+    {"name": "slab", "kind": "rectangle", "params": {"x0": "L_air", "y0": 0.0, "x1": "L_air + d_slab", "y1": "Ly"}},
+    {"name": "port_left_line", "kind": "line", "params": {"x0": "1.5*dx_cell", "y0": 0.0, "x1": "1.5*dx_cell", "y1": "Ly"}},
+    {"name": "port_right_line", "kind": "line", "params": {"x0": "2*L_air + d_slab - 2.5*dx_cell", "y0": 0.0, "x1": "2*L_air + d_slab - 2.5*dx_cell", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"eps_r": 1.0, "sigma_e": "sigma_air"}, "dispersion": null, "selection": ["all"]},
+    {"name": "slab", "library": null, "properties": {"eps_r": "n_slab**2", "sigma_e": "n_slab**2*sigma_air"}, "dispersion": null, "selection": ["slab"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "wavelength": "lambda_t"},
+      "features": [
+        {"name": "budget", "type": "loss_budget", "selection": [], "params": {}, "enabled": true},
+        {"name": "port_left", "type": "mode_monitor", "selection": ["port_left_line"], "params": {"mode_number": 1}, "enabled": true},
+        {"name": "port_right", "type": "mode_monitor", "selection": ["port_right_line"], "params": {"mode_number": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 3}, "stored_fields": [],
+            "sweep": {"parameter": "rho_loss", "values": [0.0, 0.001, 0.003]}},
+  "derived_values": [
+    {"name": "f_res", "expression": "frequency", "selection": [], "operation": "at", "source": "em.budget", "at": 0},
+    {"name": "lw", "expression": "linewidth", "selection": [], "operation": "at", "source": "em.budget", "at": 0},
+    {"name": "Q_total", "expression": "q_factor", "selection": [], "operation": "at", "source": "em.budget", "at": 0},
+    {"name": "lw_out", "expression": "linewidth_out", "selection": [], "operation": "at", "source": "em.budget", "at": 0, "reference": "lw_fp", "tolerance": 0.025},
+    {"name": "lw_rad", "expression": "linewidth_radiation", "selection": [], "operation": "at", "source": "em.budget", "at": 0},
+    {"name": "abs_error", "expression": "(linewidth_absorption - rho_loss*(frequency - linewidth**2/(4*frequency)))/linewidth", "selection": [], "operation": "at", "source": "em.budget", "at": 0, "reference": 0.0, "tolerance": 1e-07},
+    {"name": "escape","expression": "escape_efficiency", "selection": [], "operation": "at", "source": "em.budget", "at": 0},
+    {"name": "escape_sum_error", "expression": "escape_efficiency + linewidth_absorption/linewidth - 1", "selection": [], "operation": "at", "source": "em.budget", "at": 0, "reference": 0.0, "tolerance": 0.005},
+    {"name": "residual", "expression": "budget_residual", "selection": [], "operation": "at", "source": "em.budget", "at": 0, "reference": 0.0, "tolerance": 1e-06},
+    {"name": "photons_per_W", "expression": "photons_per_watt", "selection": [], "operation": "at", "source": "em.budget", "at": 0}
+  ],
+  "analytic_curves": [],
+  "derived_curves": []
+}

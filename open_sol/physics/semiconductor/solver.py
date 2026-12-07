@@ -183,6 +183,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
             self.system = DriftDiffusionSystem(*widths, label=label, tolerance=tolerance,
                                                max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
                                                axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
+        self.system.iteration_physics = lambda: self.name
         solved = SOLVED_FIELDS_3D if self.dimensions == 3 else SOLVED_FIELDS
         self._pml_copies = [pair for name in solved for pair in edge_extension_views_3d(self.fields[name], self.window)]
         self._dirty = True

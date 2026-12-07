@@ -79,6 +79,12 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - A 'line_block' shifted solver in mixed precision rejects very ill-conditioned shifts (low f on an insulated region:
   the static null mode); rejected shifts go through `spectral_densities` on a private SparseDirectSolver and are
   counted as rejected_shifts.
+- statistics 'quantum' (thermorefractive_noise only; particle_noise is number statistics and the monitor refuses it):
+  x coth x per frequency on the assembled psd in `solve_noise_monitor`, never in the operator (shared by the monitors;
+  its shifts mix frequencies and axial samples). Every psd series takes it; variance, contribution / static variances
+  and band_fraction (and the study's band warning) stay classical, since the zero-point part diverges in the f
+  integral. The weight comes from `model.quantum_seam` imported inside `quantum_statistics_weight`, so classical runs
+  never load open_sol.quantum.
 - The elastic counterpart is the solid feature brillouin_scattering (mechanics sub file "Spontaneous Brillouin"): the
   same FDT route (the readout weight as the drive, one solve per frequency), but its psd is per sideband (two-sided;
   2 psd = the one-sided spectrum), thermal_noise's one-sided. They run in different studies on different physics and

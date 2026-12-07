@@ -3,6 +3,10 @@ viz.scene_figure), redrawn 300 ms after an edit and only while visible; drag to 
 optionally the Results field on x, y and z cut planes (fetched through the ResultsPanel)."""
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import PREVIEW_SCENE_ERRORS, preview_z_stretch
+from ..app_state.canvas_texts import (PREVIEW_2D_TEXT, PREVIEW_EXPORT_TIP, PREVIEW_EXPORT_TYPES, PREVIEW_NOTHING_TEXT, PREVIEW_PLANES_TIP,
+                                      PREVIEW_RESET_TIP, PREVIEW_STRETCH_TIP, PREVIEW_TIP, cut_planes_failed_text,
+                                      preview_note)
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
@@ -11,11 +15,7 @@ from .forms import rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory
 
 _REDRAW_DELAY_MS = 300
-_SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # ExpressionError is a ValueError
 _EXPORT_ERRORS = (OSError, ValueError, RuntimeError)
-_EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))
-_STRETCH_HEIGHT_FRACTION = 0.5   # 'Stretch z': the box height becomes at least this fraction of its width
-_PROBLEMS_SHOWN = 3
 
 
 class Preview3DPanel(QtWidgets.QWidget):
@@ -31,6 +31,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._highlight_request = highlight_request   # () -> (entities, fill): ModelCanvas._highlight_request
         self._field_source = field_source   # ResultsPanel (fetch_cut_planes, cut_plane_colors, field_view_changed)
         self._planes = []                   # FieldData cut planes drawn while 'Field cut planes' is on
+        self._planes_title = ''             # their title (canvas_texts.cut_planes_title)
         self._planes_stale = True           # the Results field / cut / session changed since the last fetch
         self._planes_pending = False        # a fetch_cut_planes call is on its way
         self._planes_note = ''              # why no planes are drawn ('' when they are or the box is off)
@@ -45,23 +46,17 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._timer.timeout.connect(self._redraw_if_visible)
 
         self._stretch_check = QtWidgets.QCheckBox('Stretch z')
-        self._stretch_check.setToolTip(rich_tooltip('Draw the height larger, so thin layers become visible. The '
-                                                    'height is then not to scale with the width.'))
+        self._stretch_check.setToolTip(rich_tooltip(PREVIEW_STRETCH_TIP))
         self._stretch_check.toggled.connect(lambda _checked: self._schedule(0))
         self._planes_check = QtWidgets.QCheckBox('Field cut planes')
-        self._planes_check.setToolTip(rich_tooltip(
-            'Show the field chosen in Results on three cuts through the model in one colour scale: the cut plane '
-            'chosen there, and the middle of the model across the other two directions.\n\n'
-            '- The objects are then drawn as outlines only.\n'
-            '- Colours follow the colormap and symmetric-limits choice of Results.\n'
-            '- The planes show the current results (after a build or a computation), not the edited model.'))
+        self._planes_check.setToolTip(rich_tooltip(PREVIEW_PLANES_TIP))
         self._planes_check.toggled.connect(self._on_planes_toggled)
         self._planes_check.setVisible(field_source is not None)
         reset_button = QtWidgets.QPushButton('Reset view')
-        reset_button.setToolTip('Back to the starting viewing direction and zoom.')
+        reset_button.setToolTip(PREVIEW_RESET_TIP)
         reset_button.clicked.connect(self._reset_view)
         export_button = QtWidgets.QPushButton('Export image…')
-        export_button.setToolTip('Save the picture as shown (PNG, PDF or SVG).')
+        export_button.setToolTip(PREVIEW_EXPORT_TIP)
         export_button.clicked.connect(self._export_image)
         controls = QtWidgets.QHBoxLayout()
         controls.setContentsMargins(4, 2, 4, 0)
@@ -75,10 +70,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._layout.setSpacing(2)
         self._layout.addLayout(controls)
         self._layout.addWidget(self._note)
-        self.setToolTip(rich_tooltip('Perspective picture of the model: drag with the left mouse button to turn it, '
-                                     'with the right one to zoom.\n\nView only: objects are drawn and edited on the '
-                                     'canvas. Dashed outlines are objects cut out of (or intersected with) another '
-                                     'in a combination.'))
+        self.setToolTip(rich_tooltip(PREVIEW_TIP))
 
         document.changed.connect(self._on_document_changed)
         document.replaced.connect(self._on_document_replaced)
@@ -128,30 +120,29 @@ class Preview3DPanel(QtWidgets.QWidget):
     def _redraw(self):
         spec = self._document.spec
         if spec.domain.size_z is None:
-            self._show_note("The 3D preview shows 3D models: set 'Depth (z, 3D only)' in the domain settings.",
-                            canvas=False)
+            self._show_note(PREVIEW_2D_TEXT, canvas=False)
             return
         self._last_highlight = self._current_highlight()
         try:
             scene = build_scene(spec, self._document.parameters(), self._registry, highlight=self._last_highlight)
-        except _SCENE_ERRORS as exc:
+        except PREVIEW_SCENE_ERRORS as exc:
             self._show_note(f'Cannot draw the model: {error_message(exc)}', canvas=False)
             return
         self._ensure_canvas()
         if self._axes is not None:
             self._view = (self._axes.elev, self._axes.azim)
-        field_planes = self._field_planes()
+        field_planes, title = self._field_planes()
         cmap, symmetric = self._field_source.cut_plane_colors() if field_planes else (None, None)
         self._figure.clear()
         self._axes = new_scene_axes(self._figure)
         draw_scene_3d(scene, self._axes, material_colors=MATERIAL_COLORS, category_colors=CATEGORY_COLORS,
                       highlight_color=HIGHLIGHT_COLOR, z_stretch=self._z_stretch(scene.size), view=self._view,
                       field_planes=field_planes, cmap=cmap, symmetric=symmetric)
+        if field_planes and title:   # the canvas field title rule (canvas_texts.cut_planes_title), not draw_scene_3d's
+            self._axes.set_title(title, fontsize='medium')
         self._canvas.draw_idle()
-        problems = scene.problems[:_PROBLEMS_SHOWN] + (['…'] if len(scene.problems) > _PROBLEMS_SHOWN else [])
-        notes = (['Not drawn: ' + '; '.join(problems)] if problems else []) + (
-            [self._planes_note] if self._planes_check.isChecked() and self._planes_note else [])
-        self._show_note('\n'.join(notes), canvas=True)
+        self._show_note(preview_note(scene.problems, self._planes_note if self._planes_check.isChecked() else ''),
+                        canvas=True)
 
     # ---- field cut planes ----
     def _on_planes_toggled(self, checked):
@@ -165,36 +156,34 @@ class Preview3DPanel(QtWidgets.QWidget):
         if self._planes_check.isChecked():
             self._schedule(0)
 
-    def _field_planes(self) -> list:
-        """Cut planes to draw: [] unless 'Field cut planes' is on; a stale set is refetched (redrawn on arrival)."""
+    def _field_planes(self) -> tuple:
+        """(cut planes, title) to draw: ([], '') unless 'Field cut planes' is on; a stale set is refetched (redrawn on
+        arrival)."""
         if self._field_source is None or not self._planes_check.isChecked():
-            return []
+            return [], ''
         if self._planes_stale and not self._planes_pending:
             self._planes_stale = False
             reason = self._field_source.fetch_cut_planes(self._on_planes_fetched, self._on_planes_failed,
                                                          PLANE_CELLS)
             self._planes_pending = not reason
             if reason:
-                self._planes, self._planes_note = [], reason
-        return self._planes
+                self._planes, self._planes_title, self._planes_note = [], '', reason
+        return self._planes, self._planes_title
 
-    def _on_planes_fetched(self, field_planes):
+    def _on_planes_fetched(self, titled):
         self._planes_pending = False
+        field_planes, self._planes_title = titled
         self._planes, self._planes_note = list(field_planes), ''
         self._schedule(0)
 
     def _on_planes_failed(self, message):
         self._planes_pending = False
-        first_line = str(message).strip().splitlines()[0] if str(message).strip() else 'unknown error'
-        self._planes, self._planes_note = [], f'Field cut planes not drawn: {first_line}'
+        self._planes, self._planes_note = [], cut_planes_failed_text(message)
         self._schedule(0)
 
     def _z_stretch(self, size) -> float:
-        """Height scale of the box: 1, or with 'Stretch z' enough to make it _STRETCH_HEIGHT_FRACTION of its width."""
-        if not self._stretch_check.isChecked():
-            return 1.0
-        size_x, size_y, size_z = size
-        return max(1.0, _STRETCH_HEIGHT_FRACTION * max(size_x, size_y) / size_z)
+        """Height scale of the box (canvas_model.preview_z_stretch)."""
+        return preview_z_stretch(size, self._stretch_check.isChecked())
 
     def _ensure_canvas(self):
         """Create matplotlib's Qt canvas on first use (matplotlib picks PySide6, imported first by gui/__init__)."""
@@ -221,9 +210,9 @@ class Preview3DPanel(QtWidgets.QWidget):
 
     def _export_image(self):
         if self._figure is None or self._canvas is None or not self._canvas.isVisible():
-            self.message.emit('Nothing to export: the 3D preview shows no model')
+            self.message.emit(PREVIEW_NOTHING_TEXT)
             return
-        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', _EXPORT_TYPES)
+        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', PREVIEW_EXPORT_TYPES)
         if not path:
             return
         remember_directory(path)

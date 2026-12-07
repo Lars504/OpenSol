@@ -16,7 +16,8 @@ from .field_access import DISPLAY_MAX_PIXELS
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
 from .field_access_triangles import TriangleAccess
-from .field_data import PLANE_AXES, FieldData, LineProfile, VolumeData   # noqa: F401 (re-exported)
+from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa: F401 (re-exported)
+                         analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
 
@@ -110,6 +111,29 @@ def stored_snapshot_field(snapshot, key, plane=None):
     return None
 
 
+def nearest_snapshot_cut(snapshot, key, plane=None):
+    """FieldData of 'physics.component' key in a snapshot: the default cut (plane None), else (3D) the cut it holds on
+    plane's axis nearest plane's position (the mid-height z cut or a stored cut, so each sweep value's own positions);
+    KeyError when none. Host snapshots too (the GUIs' kept sweep values)."""
+    if plane is None:
+        return snapshot.fields[key]
+    held = [fields[key] for fields in [snapshot.fields, *snapshot.cuts]
+            if key in fields and fields[key].plane is not None and fields[key].plane[0] == plane[0]]
+    if not held:
+        raise KeyError(f'{key} on a {plane[0]} cut (not among the stored cut planes)')
+    return min(held, key=lambda field_data: abs(float(field_data.plane[1]) - plane[1]))
+
+
+def read_snapshot_field(session, index, key, plane=None):
+    """Worker read of snapshot `index` of a session for both GUIs: Session.snapshot_field (the stored field, else
+    rendered at exactly `plane` from the snapshot's kept solution) when it has either, else nearest_snapshot_cut."""
+    physics, component = split_key(key, 'physics.component')
+    snapshot = session.snapshots[index]
+    if physics in snapshot.solutions or stored_snapshot_field(snapshot, key, plane) is not None:
+        return session.snapshot_field(index, component, physics, plane)
+    return nearest_snapshot_cut(snapshot, key, plane)
+
+
 def live_snapshot_index(snapshots):
     """Index of the last snapshot flagged live (summary live_snapshot), None = the last snapshot is the live state."""
     return next((index for index in range(len(snapshots) - 1, -1, -1) if snapshots[index].live), None)
@@ -182,6 +206,7 @@ class Session:
         self.phase_memory = {}              # physics -> run phase -> its measured record (study.measured_phase)
         self.build_memory = None            # builder memory record: MemoryLedger.as_record() + 'estimate' (or None)
         self.time_estimate = None           # core.time_estimate.TimeEstimate of one study run (None: no profile)
+        self.reruns = 0                     # reset_run_records calls: a rerun's solver counters start at the last run's
         self.closed = False
         self._parent = None                 # a mesh view: the Session it acts for (None: this is the Session)
         self._mesh_views = {}               # mesh name -> mesh view (other meshes than the first)
@@ -240,9 +265,11 @@ class Session:
 
     def reset_run_records(self):
         """Before a rerun of this kept build: drop the snapshots, set the runner clock to 0 and call every physics'
-        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first)."""
+        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first). Solver work counters stay cumulative:
+        the rerun's time_check subtracts its start counters (reruns > 0)."""
         self._require_open()
         root = self._parent or self
+        root.reruns += 1
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
         root.runner.t, root.runner.tick = 0.0, 0
@@ -385,27 +412,52 @@ class Session:
                 if info.available_in(study_type)]
 
     # ---- fields ----
-    def display_field(self, component, physics=None, max_pixels=DISPLAY_MAX_PIXELS, plane=None) -> FieldData:
-        """Field on a uniform display grid over physical_extent(); nearest-cell GPU resampling (native_shape set) when
-        the mesh is non-uniform or the window has more than max_pixels cells. physics=None -> unique owner; plane as
-        in field(). The physics' own mesh; a triangle mesh: a raster of max_pixels over the window (+ triangulation)."""
+    def display_field(self, component, physics=None, max_pixels=DISPLAY_MAX_PIXELS, plane=None,
+                      reduction=None) -> FieldData:
+        """Field on a uniform display grid over physical_extent(): when the mesh is non-uniform or the window has more
+        than max_pixels cells, the cells reduced per pixel on the run backend before the host copy (native_shape and
+        FieldData.reduction set; reduction: a viz.display_reduce mode 'peak' | 'mean' | 'nearest', None = the
+        field's default_reduction). physics=None -> unique owner; plane as in field(). The physics' own mesh; a
+        triangle mesh: a raster of max_pixels over the window (FE values at the pixel centres combined with the
+        display nodes inside each pixel by the same mode, + triangulation); a polar / spherical window: the
+        containing-cell image with the cells whose drawing-plane centres lie in each pixel reduced into it by the
+        same mode (host). Display data only: analysis reads take field() or stored_field()."""
         self._require_open()
         physics = self._owner(component, physics)
         view = self._physics_view(physics)
         if view is not self:
-            return view.display_field(component, physics, max_pixels, plane)
-        return self.access.display_field(physics, component, max_pixels, plane)
+            return view.display_field(component, physics, max_pixels, plane, reduction)
+        return self.access.display_field(physics, component, max_pixels, plane, reduction)
 
-    def canvas_field(self, component, physics=None, plane=None, max_cells=CANVAS_NATIVE_CELLS) -> FieldData:
+    def canvas_field(self, component, physics=None, plane=None, max_cells=CANVAS_NATIVE_CELLS,
+                     samples=False) -> FieldData:
         """Field for the GUI canvas: on a graded Cartesian tensor mesh the native window cells with their centres
         (field(); the canvas resamples them to the zoomed range) when the plane has at most max_cells cells, else
-        display_field()."""
+        display_field(); samples: stored_field(max_pixels=DISPLAY_MAX_PIXELS) in place of display_field (cell
+        samples with their display image, what snapshot_field renders from a kept solution)."""
         self._require_open()
         physics = self._owner(component, physics)
         view = self._physics_view(physics)
         if view is not self:
-            return view.canvas_field(component, physics, plane, max_cells)
-        return self.access.canvas_field(physics, component, plane, max_cells)
+            return view.canvas_field(component, physics, plane, max_cells, samples)
+        return self.access.canvas_field(physics, component, plane, max_cells, samples)
+
+    def stored_field(self, component, physics=None, plane=None, max_pixels=DISPLAY_MAX_PIXELS,
+                     cells=False) -> FieldData:
+        """The FieldData a snapshot stores: values for analysis reads (profiles, curve errors, exports), with
+        FieldData.display = the display_field image of the same state (the default reduction; one plane read) when
+        what is shown differs from them. cells: the field() values (window cells; polar / spherical: the
+        containing-cell image, triangles: the raster); else cell samples on a uniform grid of at most max_pixels
+        pixels: on tensor cells the window cell containing each pixel centre (square pixels of at least the finest
+        cell; the same samples as every earlier save), on triangles the raster at max_pixels, polar / spherical the
+        containing-cell image at max_pixels; native_shape set and reduction 'nearest' when a pixel spans several
+        cells. Never a peak / mean image (analysis_data accepts it)."""
+        self._require_open()
+        physics = self._owner(component, physics)
+        view = self._physics_view(physics)
+        if view is not self:
+            return view.stored_field(component, physics, plane, max_pixels, cells)
+        return self.access.stored_field(physics, component, plane, int(max_pixels), cells)
 
     def field(self, component, physics=None, plane=None, native=False) -> FieldData:
         """Field on the native window cells, with the centres of those cells (as Results.field). 3D models: plane
@@ -424,8 +476,9 @@ class Session:
         return self.access.field(physics, component, plane, native)
 
     def snapshot_field(self, index, component, physics=None, plane=None) -> FieldData:
-        """FieldData of snapshot `index`: the stored one (stored_snapshot_field), else canvas_field rendered from the
-        snapshot's kept solution of the physics (any field, any 3D plane); KeyError when it has neither."""
+        """FieldData of snapshot `index`: the stored one (stored_snapshot_field), else canvas_field(samples=True)
+        rendered from the snapshot's kept solution of the physics (any field, any 3D plane; values for analysis reads,
+        FieldData.display for display paths, as stored); KeyError when it has neither."""
         self._require_open()
         physics = self._owner(component, physics)
         snapshot = (self._parent or self).snapshots[index]
@@ -438,7 +491,7 @@ class Session:
                            f"'{physics}' to render it from (snapshot solutions: GUI runs, within a quarter of the free "
                            'host memory)')
         with self.restored_snapshot(index, [physics]):
-            return self.canvas_field(component, physics, plane=plane)
+            return self.canvas_field(component, physics, plane=plane, samples=True)
 
     @contextmanager
     def restored_snapshot(self, index, names):
@@ -529,6 +582,25 @@ class Session:
             return ()
         return self.access.cut_centers(axis)
 
+    def values_at(self, physics, field_name, points) -> np.ndarray:
+        """float64 (n,) values of output field `field_name` of a physics at (n, d) model points [m] on its own mesh
+        (FieldAccess.values_at of its kind: a Cartesian 2D tensor window clamped bilinear between the window centres,
+        triangles FE evaluation, tetrahedra renderer samples, NaN outside the mesh); ValueError where the mesh cannot
+        read points or for a result of another shape."""
+        self._require_open()
+        self._solver(physics)
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] not in (2, 3):
+            raise ValueError(f"values_at '{physics}.{field_name}': points must be (n, 2) or (n, 3), got "
+                             f'{points.shape}')
+        values = self._physics_view(physics).access.values_at(physics, field_name, points, None, {})
+        values = np.asarray(values, dtype=np.float64)
+        if values.ndim == 0:   # a uniform state value
+            values = np.full(len(points), float(values))
+        if values.shape != (len(points),):
+            raise ValueError(f"values_at '{physics}.{field_name}': {values.shape} values for {len(points)} points")
+        return values
+
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature (options passed through as a dict); the callback gets the
         mesh view of the physics (session.domain = its mesh's)."""
@@ -552,9 +624,10 @@ class Session:
         point object `point`); 3D models: over the window volume; a model with an axisymmetric solver: over ring
         volumes ring_angle r_c dx dy (2 pi, pi at an azimuthal order m != 0: the angle of the physics whose fields it
         reads, ValueError for orders that weigh differently, _ring_angle); polar / spherical: over the core.metric
-        sector areas / shell volumes. An integral is doubled per mirror face the selection reaches (the unfolded total
-        of a mirror-even integrand); max / min (and the mode_volume maximum) include the mirror images there (field
-        parities). An 'interface' selection reduces one-sided outline samples instead (no images). Several meshes
+        sector areas / shell volumes. Every operation but 'at' covers the unfolded selection: the drawn part plus its
+        signed images over the mirror faces it reaches (field parities, coordinates reflected), so an odd integrand
+        integrates to 0 (FieldAccess._mirror_images). An 'interface' selection reduces one-sided outline samples
+        instead (with their images, normal / tangent reflected). Several meshes
         (D3): on the mesh of the first physics (model order) whose fields the expression names, the other fields
         interpolated onto it; a triangle mesh reduces degree-4 quadrature samples, a tetrahedron mesh renderer samples
         at quadrature points (FieldAccess.evaluate of the mesh's kind)."""

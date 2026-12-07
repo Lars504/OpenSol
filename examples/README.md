@@ -7,9 +7,9 @@ top-level `README.md`.
 
 Each script prepends the repo root to `sys.path` (redundant after `pip install -e .`) then runs from the repo root via
 `python examples/<folder>/<name>.py` (scripts exist in `em` and `multiphysics` and as `headless_run.py`; the other
-folders hold model files only). The scripts run on the GPU (cupy) and
-write their PNG figures to the current working directory. `thin_film.py`, `plasmonic_gold.py` and
-`tfln_ring_resonator.py` run a second, empty-domain or bus-only reference simulation. `ring_thermo_optic_sharkfin.py`
+folders hold model files only). The scripts run on the GPU (cupy), except `multiphysics/quantum_lumped_modes.py`
+(CPU, numpy and scipy only, no field solve), and write their PNG figures to the current working directory.
+`thin_film.py`, `plasmonic_gold.py` and `tfln_ring_resonator.py` run a second, empty-domain or bus-only reference simulation. `ring_thermo_optic_sharkfin.py`
 steps the coupled FDTD + heat model at every wavelength of an up and a down sweep, and `tfln_ring_thermo_optic.py` needs scipy and runs
 the longest: several FDFD + heat solves per wavelength at each input power (the log gives each wavelength's iteration
 count).
@@ -135,6 +135,24 @@ model description says what to look at and the expected agreement.
 | `magnetic/` | `bh_curve_table_core` (magnetostatics, Anderson saturation loop: tabulated bh_curve core vs closed-form saturation core at the same H, interpolation chord error), `strip_skin_effect_impedance` (magnetic_fields_ac coil as a solid conductor: R_ac / R_dc and internal inductance of a wide strip vs f), `induction_heating_slab` (magnetic_heat_induction into heat: eddy loss of a thick slab under a surface field, q(s) and T rise vs f); axisymmetric (r, z): `prolate_spheroid_flux_concentrator` (permeable spheroid in an external_field: uniform interior gain mu / (1 + N (mu - 1)) saturating at 1 / N, spheroidal-harmonic axis field above the tip, sweep over mu_r; the paper needle itself is in experiments/Ben_flux); 3D tetrahedra: `coil_over_plate_3d` (magnetic_fields_ac_3d square coil over an aluminium plate: reflected resistance, inductance drop and eddy loss vs f, coil power = eddy loss identity); transient: `hysteretic_core_inductor_transient` (magnetic_fields_transient Jiles-Atherton frame core on a sine voltage through an external circuit: B-H loop, peaked magnetising current, hysteresis energy), `pm_rotor_two_phase_machine_transient` (moving band: NdFeB rotor in a slotless stator, torque against rotor angle with phase A at DC, back-EMF of the open phase B) |
 | `membrane/` | `analytic_membrane_lossy_guide_mode_power` (lossy strip guide between two ports: mode_projection result_axis 'frequency' window-averaged mode power at an input and an output window, their ratio as a derived curve vs exp(-2 alpha D) of the lossy mode, averaging window average_start / average_end) |
 | `pde/` | coefficient_form_pde (equations written as coefficients): `poisson_manufactured_square` (-div(c grad u) = f manufactured from sin sin: centre probe, area mean 4 / pi^2, midline profile), `square_dirichlet_eigenvalues` (eigenfrequency study, d_a = 1: the six lowest (pi / L)^2 (m^2 + n^2) from the eigenvalue table) |
+| quantum noise (several folders; "Quantum noise" below) | `em/analytic_fdfd_loss_budget_leaky_slab` (loss_budget on an eigenfrequency study: escape + absorption shares, linewidth vs the continuum Fabry-Perot slab, sweep over the loss tangent), `em/analytic_quantum_noise_slab_parametric_squeezer` (parametric_source + quantum_readout: degenerate parametric oscillator squeezed / antisqueezed spectra vs the closed form, escape 1/2), `em/analytic_quantum_noise_chi2_box_threshold` (nonlinear_mode_coupling chi2_degenerate in a pec box: oscillation threshold, second-harmonic identity, parametric_source driven by pump_power), `em/analytic_fdfd_squeezing_transfer_lossy_section` (squeezing_transfer through an absorbing section vs the Airy transmission and the loss formula), `em/analytic_sphere_levitated_bead_vacuum` (levitated_bead: zero-point motion, Epstein gas damping, n_eq = n_th + Gamma_rec / Gamma_gas, imprecision x backaction = hbar^2 / eta), `heat/analytic_thermal_noise_quantum_statistics` (thermorefractive_noise, statistics 'quantum' over 'classical' = x coth x), `mechanics/analytic_mechanical_bath_heated_bar` (mechanical_bath: mode-weighted bath temperature rise 1/3 +- 1/(4 pi^2) of a parabolic profile), `multiphysics/analytic_quantum_noise_disk_sideband_cooling` (cavity_drive + mechanical_bath on the silicon disk: photon number, cooperativity, occupation vs the rate equations, (kappa / 4 Omega_m)^2), `multiphysics/analytic_quantum_noise_disk_readout_feedback` (bad-cavity quantum_readout: imprecision x backaction at the SQL, measurement-limited occupation (1 / sqrt(eta) - 1) / 2, feedback_cooling) |
+
+## Quantum noise
+
+The `quantum_noise` study solves the optical (and mechanical) modes of a model, then treats their small fluctuations
+as Gaussian quantum noise (linearised about the classical operating point: no single-photon or non-Gaussian states)
+with the host numpy package `open_sol.quantum`: laser cooling (`cavity_drive` + `mechanical_bath`), homodyne readout
+and the standard quantum limit (`quantum_readout`), `feedback_cooling`, squeezed light (`parametric_source`, fed by
+`nonlinear_mode_coupling`) and the loss budget of a resonance (`loss_budget`, also on an eigenfrequency study). The
+`squeezing_transfer` (frequency domain), `levitated_bead` (em_fdfd_sphere), `thermorefractive_noise` (thermal_noise
+study) and `mechanical_bath` (eigenfrequency) features carry the same physics on other studies. The benchmarks are
+the 'quantum noise' row above; templates `silicon_disk_sideband_cooling`, `slab_parametric_squeezer` and
+`levitated_silica_bead` start a model. On the silicon disk the mechanical mode the features use is the one nearest the
+solid's target frequency, not necessarily the one the light couples to: read the g0 table and set the target
+frequency (or the features' `mechanical_mode`) to the mode with the largest |g0|. Feedback cooling through a cavity
+needs a bad cavity (linewidth well above the mechanical frequency): a resolved-sideband cavity delays the readout by
+more than 60 degrees and the run refuses it. `multiphysics/quantum_lumped_modes.py` runs the same formulas on
+hand-entered numbers, without a field solve.
 
 ## EM cross-section modes (`em_modes`, GUI model files, need scipy)
 
@@ -161,3 +179,4 @@ values and how far to trust them.
 |---|---|
 | [multiphysics/ring_thermo_optic_sharkfin.py](multiphysics/ring_thermo_optic_sharkfin.py) | Si ring in SiO2 cladding with ~50% per-round-trip ohmic loss, side-coupled to a Si bus driven by a CW bus-mode source; absorbed power heats the ring; thermo-optic dn/dT red-shifts the resonance. Up- and down-wavelength sweeps expose the bistable "shark fin" lineshape. |
 | [multiphysics/tfln_ring_thermo_optic.py](multiphysics/tfln_ring_thermo_optic.py) | The FDFD TFLN ring with heat (Joule + thermo-optic, substrate heat sink), headless through `api.run`: the model's coupled `frequency_domain` scan (blue to red, each wavelength a relaxed FDFD + heat fixed point continued from the previous one) swept over `P_in` = 1 and 4000 W/m, after a cold run that locates the resonance. Prints the dip shift and ring temperature per power; saves the through-port overlay (thermal triangle), ring temperature rise and absorbed fraction vs wavelength per power (`Results.sweep_figure`), and T and \|Ez\| maps at the hottest wavelength. Model: [multiphysics/tfln_ring_thermo_optic.json](multiphysics/tfln_ring_thermo_optic.json). |
+| [multiphysics/quantum_lumped_modes.py](multiphysics/quantum_lumped_modes.py) | Quantum noise of hand-entered modes with `open_sol.quantum` (CPU, numpy, seconds; no field solve, no GPU): resolved-sideband cooling vs detuning and the displacement noise budget against the standard quantum limit, a membrane-in-the-middle cavity from a beam-spot effective mass, degenerate parametric oscillator squeezing with loss, feedback cooling of a levitated silica sphere, and the quantum Cramer-Rao bound of a beam position (split detector, homodyne, squeezed light). Prints each closed-form check and raises when one is off. |

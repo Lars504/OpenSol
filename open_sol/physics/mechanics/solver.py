@@ -18,6 +18,7 @@ from ...fem.dofs import bloch_prolongation
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import ELECTRIC_OUTPUT_ARRAYS, INPUT_ARRAYS, OUTPUT_ARRAYS, SOURCE_SLOTS, MechanicsFields2D
+from .bath import tensor_mode_weights, tensor_resonance_quality
 from .guided_modes import GUIDED_COMPONENTS, check_antiplane_supports, guided_free_dofs, guided_operators
 from .brillouin_drive import BrillouinDrive, CellDriveInputs
 from .frequency_response import FrequencyPoint, HarmonicSystem
@@ -129,7 +130,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                  eigen_solver=None, axial_wavenumber=None, guided_by_study=False, piezoelectric: bool = False,
                  geometry: str = 'planar', out_of_plane: str = PLANE_STRAIN, axial_force: float = 0.0,
                  thickness=None, bending: str = 'xy', bending_moment_x: float = 0.0, bending_moment_y: float = 0.0,
-                 periodic=(False, False), bloch_k=(0.0, 0.0)):
+                 periodic=(False, False), bloch_k=(0.0, 0.0), optomechanics_study: bool = True):
         if geometry not in GEOMETRIES:
             raise ValueError(f"geometry must be one of {', '.join(GEOMETRIES)}, got {geometry!r}")
         if out_of_plane not in OUT_OF_PLANE_CONDITIONS:
@@ -189,7 +190,11 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self.modal_mass = None           # host scipy CSR consistent mass [kg/m] of that solve (all dofs)
         self.selected_resonance = None   # 1-based mode shown in the outputs, None = the static solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
+        # False: the study the solid runs in never evaluates those couplings (a study outside OPTOMECHANICAL_STUDIES, or
+        # a background solid of StudySpec.solved_physics), so it has no om_integrand (optomechanics.integrand_refusal)
+        self.optomechanics_study = bool(optomechanics_study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
         # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: eigenfrequency modes on P^H K P (bloch2d)
         self.periodic = tuple(bool(value) for value in periodic)
         self.bloch_k = tuple(float(value) for value in bloch_k)
@@ -630,6 +635,16 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                 'p12': to_host(materials.photoelastic_p12[system.window]).astype(np.float64),
                 'p44': to_host(materials.photoelastic_p44[system.window]).astype(np.float64),
                 'mass': self.modal_mass, 'axial_wavenumber': self.axial_wavenumber if self.guided else None}
+
+    def mode_weights(self, number, weighting):
+        """MechanicalBathSolver hook: (points (n, 2) [m], weights (n,)) of vibration mode `number` on the solid cells
+        (bath.tensor_mode_weights; guided and piezoelectric modes refused)."""
+        return tensor_mode_weights(self, number, weighting, self.out_of_plane == PLANE_STRESS)
+
+    def resonance_quality(self, number):
+        """MechanicalBathSolver hook: Q of vibration mode `number`, the loss factor perturbatively
+        (bath.tensor_resonance_quality; inf undamped)."""
+        return tensor_resonance_quality(self, number)
 
     def select_resonance(self, number):
         """Show mode `number` (1-based) of the last eigenfrequency solve in the outputs: displacement, strain and the

@@ -47,7 +47,7 @@ from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes
                                    own_cudss_search_items, real_cross_section_operator, resonance_search_items,
                                    resonance_search_method, resonance_search_parts)
 from ..em.mode_methods import study_wavelengths
-from ..em.solve_methods_fdfd import driven_direct_method, factorised_when
+from ..em.solve_methods_fdfd import DUAL_VOLUMES, curl_curl_formulation, driven_direct_method, factorised_when
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
                          _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _allocated_arrays, _apply_pec,
@@ -671,12 +671,13 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _resonance_method(settings_values, context, unknowns, discretisation, sizes, factorization, general, open_model,
-                      search, assembled_items, factor_items, cudss_items, external_items, vectors_item, shown=()):
+                      search, assembled_items, factor_items, cudss_items, external_items, vectors_item, shown=(),
+                      order=0):
     """The SolveMethod of the eigen solve (em.memory_estimates.resonance_search_method on the squared Cayley map, as
     FDFDPhysics3D / FEMResonancePhysics3D call solve_resonances) over the estimate's items: discretisation = (where
     the field's numbers sit, matrix entries per row), sizes = _arnoldi_sizes, open_model = a cpml model (the ARPACK
     tolerance floor), cudss_items / external_items of _cudss_eigen_items (its last item: one application's B vectors,
-    the others the factor's copies)."""
+    the others the factor's copies); order: the Nedelec element order on tetrahedra (0: Yee cells)."""
     n_resonances, n_wanted, n_basis = sizes
     eigen = (context.solvers or {}).get('eigen')
     return resonance_search_method(
@@ -691,7 +692,9 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
         # the factor itself (host, or cuDSS outside the pool) and cuDSS's operator copies; one application's vectors
         factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:-1]]
         + [label for label, _ in external_items],
-        applied=[label for _, label, _ in cudss_items[-1:]], kept_vectors=vectors_item[0], shown=shown)
+        applied=[label for _, label, _ in cudss_items[-1:]], kept_vectors=vectors_item[0], shown=shown,
+        formulation=curl_curl_formulation(eigen=True, element_order=order),
+        symmetrizer='' if order else DUAL_VOLUMES)
 
 
 def live_unknowns_estimate(mesh, config) -> int:
@@ -882,8 +885,9 @@ def _driven_memory_estimate(settings_values, mesh, context):
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factor)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
+        # fem3d factorises with symmetric_known=symmetric: its refreshes take the fused route
         kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
-                         role='linear')
+                         role='linear', symmetric_known=symmetric)
         if columns > 1 and not mixed:   # cudss_factor "Batched solves": the block on the device
             transient_items.append((CUDSS_SOLVE_PHASE, solver_item('linear', f'cuDSS batched solve buffers ({columns} '
                                                                              'columns: upload, equilibrated, solution, '
@@ -946,8 +950,9 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
         solution = ('The dipoles and currents together give one right-hand side: one solve gives the electric field '
                     'everywhere.')
     boundary_terms = {feature.name for feature in WAVE_PORT_FEATURES + SURFACE_FEATURES}
-    lead = ("Maxwell's equations, with the terms of the ports and walls on the boundary, link"
-            if any(name in boundary_terms for name in enabled) else "Maxwell's equations link")
+    on_boundary = any(name in boundary_terms for name in enabled)
+    lead = ("Maxwell's equations, with the terms of the ports and walls on the boundary, link" if on_boundary
+            else "Maxwell's equations link")
     unknowns_text = ('a few numbers on the edges and faces of every tetrahedron' if element_order(settings_values) == 2
                      else 'one number on every edge of the tetrahedra')
     factorised = factorised_when(context, len(wavelengths), bool(items['reduced']))
@@ -961,7 +966,8 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
         reduced_basis=int(_study_values(context).get('rom_max_basis') or 20), solve_text=solution,
         fields_text='The first right-hand side (the sources, else the first port excitation) becomes the electric '
                     'and magnetic field you plot; the S matrix and the power each source delivers are recorded at '
-                    'every wavelength.')
+                    'every wavelength.',
+        formulation=curl_curl_formulation(element_order=element_order(settings_values), boundary_terms=on_boundary))
     if krylov is None:
         linear = (context.solvers or {}).get('linear')
         back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'), backend,
@@ -1068,7 +1074,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                filter_entries=row_entries * unknowns, scaled_block=False,
                                sparse_mass_entries=row_entries * unknowns, symmetric_mass=symmetric,
                                symmetric_operator=symmetric, single_basis=fem_single_basis, real_values=fem_real),
-        assembled_items, factor_items, cudss_items, external_items, vectors_item)
+        assembled_items, factor_items, cudss_items, external_items, vectors_item, order=order)
     return MemoryEstimate.from_items((), host_items=host_items, transient_items=cudss_items + tuple(search_transient),
                                      external_items=external_items, external_extra=external_extra, methods=(method,))
 

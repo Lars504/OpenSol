@@ -51,7 +51,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES,
                                 STRESS_STIFFENING_PARAM, SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
-                                apply_temperature_change, background_context, displacement_param, eigen_search_issues,
+                                apply_temperature_change, background_context, displacement_param,
+                                duffing_features, duffing_static_solves, eigen_search_issues,
                                 electrode_result, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
@@ -70,8 +71,9 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
                                  PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
                                  STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, cg_steps, coupled_solid, direct_static_steps,
-                                 drive_step, item_labels, linear_back_end, modal_method, newton_steps, prestress_steps,
-                                 private_static_steps, response_method, static_method, unpriced, with_method)
+                                 drive_step, formulation_of, item_labels, linear_back_end, modal_method,
+                                 newton_factorizations, newton_steps, prestress_steps, private_static_steps,
+                                 response_method, static_method, unpriced, with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
@@ -85,8 +87,9 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
                         SHEAR_PHOTOELASTIC_SCHEMA, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS)
 from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
-from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY,
+from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
+from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
@@ -114,7 +117,7 @@ _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, LINEAR_BUCKLING_STUDY)
+                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -176,7 +179,7 @@ _AXIAL_WAVENUMBER_PARAM = Param(
          'motion, supports optional. k_z = 0: plane-strain plus antiplane (pure u_z) modes, which need u_z held on '
          'every solid region (Fixed and Fixed (domain) hold it, Roller and Displacement do not). Backward Brillouin: '
          'k_z = 2 beta = 4 pi n_eff / lambda (~2.5e7 rad/m, silicon wire at 1550 nm). Sweep it for a dispersion '
-         'f(k_z). The optomechanics study refuses it (scattering backward sets k_z itself).',
+         'f(k_z). The optomechanics and quantum_noise studies refuse it (scattering backward sets k_z itself).',
     tip="Used only by an 'Eigenfrequency' study. Empty finds the vibrations within the cross-section. A value finds "
         'the vibrations travelling along the structure with this wavenumber (2 pi divided by their wavelength), '
         'including motion along the structure.\n\nWith a value, the structure may be left without supports.')
@@ -193,7 +196,7 @@ _PIEZOELECTRIC_PARAM = Param(
          'as amplitudes (losses mechanical_loss_factor, dielectric_loss_tangent), the admittance feature fits Y(f). '
          'Outputs electric_potential, electric_field_x / _y; stress includes -e^T E (stress_zz with piezo_e13 / _e23). '
          "A {'model': 'crystal'} entry sets c_ij, piezo_e*, eps_dc*. Not with axial_wavenumber or the optomechanics "
-         'study.',
+         '/ quantum_noise studies.',
     tip='Turns on the piezoelectric effect: the electric potential is solved together with the deformation, and '
         'electrodes apply voltages or measure charges.\n\nNeeds at least one Electrode with a fixed voltage (the '
         'ground). In an eigenfrequency study, fixed-voltage electrodes are shorted and floating ones open.')
@@ -204,8 +207,8 @@ _GEOMETRY_PARAM = geometry_param(
     "forces and reactions are in N (a support's F_y = the axial force on its ring area, F_x = the integral of its "
     'radial traction, not a net force). _zz outputs are hoop components (stress_zz = sigma_theta theta, '
     'elastic_strain_zz = u_r / r - alpha_zz dT), _yy axial. Only u_z needs a support per solid region (the one rigid '
-    'motion). out_of_plane unused; not with piezoelectric or axial_wavenumber; optomechanics only on triangles with '
-    'em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: azimuthal_order)',
+    'motion). out_of_plane unused; not with piezoelectric or axial_wavenumber; optomechanics / quantum_noise only on '
+    'triangles with em_fdfd_bor optics; eigenfrequency gives the torsion-free modes (m >= 1: azimuthal_order)',
     'forces are per metre of depth.',
     'Forces and support reactions are those of the whole ring, in newtons.',
     axis_text='u_r = 0 is held there automatically; a support or load selecting x_lo acts on a line without area: '
@@ -224,7 +227,8 @@ _OUT_OF_PLANE_PARAM = Param(
          'axial_force (0 = free ends), e1 / e2 (setting bending) by bending_moment_x / _y: thermal stress of a long '
          'waveguide or fibre with free ends; superposition (one extra solve per free term and assembly), force and '
          'moment conditions exact; outputs stress_zz, elastic_strain_zz = eps_zz - alpha_zz dT. Piezoelectric, '
-         'axial_wavenumber and optomechanics need plane_strain; eigenfrequency plane_strain or plane_stress.',
+         'axial_wavenumber, optomechanics and quantum_noise need plane_strain; eigenfrequency plane_strain or '
+         'plane_stress.',
     tip='What happens along the depth of the drawing.\n\n'
         '- Plane strain: a long structure held at its ends (a waveguide cross-section).\n'
         '- Plane stress: a thin plate lying in the drawing (seen from the top).\n'
@@ -753,9 +757,10 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
                                            'are ignored: the piezoelectric setting is off')]
         return []
     issues = []
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, 'piezoelectric: the optomechanics study is not modelled for a piezoelectric '
-                                           'solid (its modes carry the potential); turn piezoelectric off'))
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
+                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
+                                           'off'))
     if vctx.study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None:
         issues.append(Issue('error', path, 'piezoelectric has no guided (2.5D) modes: leave axial_wavenumber empty'))
     # a Bloch phase != 1 excludes a constant potential: no ground electrode needed there
@@ -792,9 +797,9 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
     if axial_wavenumber is not None:
         issues.append(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) need planar plane strain, not '
                                            f'{text}: leave axial_wavenumber empty'))
-    if vctx.study_type == OPTOMECHANICS_STUDY and not axisymmetric:   # axisymmetric: em_fdfd_bor pairing (feature)
-        issues.append(Issue('error', path, f'the optomechanics study needs planar plane strain, not {text} (the overlap '
-                                           'assumes eps_zz = 0)'))
+    if vctx.study_type in OPTOMECHANICAL_STUDIES and not axisymmetric:   # axisymmetric: em_fdfd_bor pairing (feature)
+        issues.append(Issue('error', path, f'the {vctx.study_type} study needs planar plane strain, not {text} (the '
+                                           'overlap assumes eps_zz = 0)'))
     if vctx.study_type == EIGENFREQUENCY_STUDY and condition == GENERALIZED_PLANE_STRAIN and not axisymmetric:
         issues.append(Issue('error', path, 'generalized plane strain has no vibration modes (the uniform eps_zz carries '
                                            'no mass): use plane_strain or plane_stress in an eigenfrequency study'))
@@ -824,8 +829,8 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if vctx.study_type not in _FEM_STUDIES:
         issues.append(Issue('error', path, f'the {vctx.study_type} study of solid_mechanics {refused}; a triangle mesh '
                                            f"runs {', '.join(_FEM_STUDIES)}"))
-    if vctx.study_type == OPTOMECHANICS_STUDY and not is_axisymmetric(settings_values):
-        issues.append(Issue('error', path, 'the optomechanics study of a planar solid on a triangle mesh is not '
+    if vctx.study_type in OPTOMECHANICAL_STUDIES and not is_axisymmetric(settings_values):
+        issues.append(Issue('error', path, f'the {vctx.study_type} study of a planar solid on a triangle mesh is not '
                                            'available (the triangle solid pairs with em_fdfd_bor optics in geometry '
                                            'axisymmetric): use a tensor mesh or geometry axisymmetric'))
     for coupling in vctx.spec.couplings:
@@ -1022,6 +1027,30 @@ def _nonlinear_issues(vctx, physics_spec, settings_values, path, triangles, stat
     return issues
 
 
+def _stored_integrand_issues(vctx, physics_spec, path):
+    """Error for a stored field '<solid>.om_integrand' in an optomechanics / quantum_noise study that the solid will not
+    list (SolidRenderer: optomechanics.integrand_refusal; the run would refuse it): on a triangle mesh, without an
+    enabled optomechanical_coupling, or left out of StudySpec.solved_physics. vctx: the model's study (before
+    background_context); another study is the generic stored-field error."""
+    name = physics_spec.name
+    if (vctx.study_type not in OPTOMECHANICAL_STUDIES
+            or f'{name}.om_integrand' not in (vctx.spec.study.stored_fields or [])):
+        return []
+    entry = f"stored field '{name}.om_integrand'"
+    if on_triangles(vctx, physics_spec):
+        reason = 'exists on a tensor mesh only (the triangle solid computes no moving-boundary density field)'
+    elif not any(feature.enabled and feature.type == OPTOMECHANICAL_COUPLING_FEATURE.name
+                 for feature in physics_spec.features):
+        reason = (f"needs an enabled {OPTOMECHANICAL_COUPLING_FEATURE.name} feature on '{name}': the "
+                  f'{vctx.study_type} study computes the moving-boundary density only for a coupled solid')
+    elif not vctx.spec.study.solves(name):
+        reason = (f"needs '{name}' solved by the {vctx.study_type} study: StudySpec.solved_physics leaves it out (a "
+                  'stationary background physics, its coupling not evaluated)')
+    else:
+        return []
+    return [Issue('error', path, f'{entry} {reason}; remove it from the stored fields')]
+
+
 def _validate_solid(vctx, physics_spec, settings_values):
     """Physics-level rules (in the study the solid takes: a background physics of StudySpec.solved_physics sees
     'stationary'): supports, CG iteration limit (tensor) or the triangle-mesh rules, materials, eigenfrequency
@@ -1029,12 +1058,13 @@ def _validate_solid(vctx, physics_spec, settings_values):
     backward scattering), prestress, the elastic PML (triangles, eigenfrequency / frequency_response), the azimuthal
     order (triangles, eigenfrequency), geometric
     nonlinearity (triangles), mirror planes (face features and normal segment loads on its own symmetry faces, model
-    mirror planes no roller holds)."""
-    vctx = background_context(vctx, physics_spec)
+    mirror planes no roller holds), a stored om_integrand the solid will not have."""
     path = ('physics', physics_spec.name)
+    integrand_issues = _stored_integrand_issues(vctx, physics_spec, path)   # the model's study: background or not
+    vctx = background_context(vctx, physics_spec)
     triangles = on_triangles(vctx, physics_spec)
     axial_wavenumber = settings_values.get('axial_wavenumber')
-    issues = []
+    issues = integrand_issues
     free_body = triangles and free_body_allowed(vctx.study_type, settings_values)
     condition = settings_values.get('out_of_plane', PLANE_STRAIN)
     refused_zz = None
@@ -1068,15 +1098,15 @@ def _validate_solid(vctx, physics_spec, settings_values):
                       for name in HARMONIC_IMAG_FIELDS + AZIMUTHAL_IMAG_FIELDS + PRESSURE_FIELDS
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
     if axial_wavenumber is not None and vctx.study_type != EIGENFREQUENCY_STUDY:
-        if vctx.study_type == OPTOMECHANICS_STUDY:
-            issues.append(Issue('error', path, 'axial_wavenumber is set: the optomechanics study solves plane-strain '
-                                               'modes, or with an optomechanical_coupling of scattering backward sets '
-                                               'k_z = 2 Re beta itself; leave axial_wavenumber empty'))
+        if vctx.study_type in OPTOMECHANICAL_STUDIES:
+            issues.append(Issue('error', path, f'axial_wavenumber is set: the {vctx.study_type} study solves '
+                                               'plane-strain modes, or with an optomechanical_coupling of scattering '
+                                               'backward sets k_z = 2 Re beta itself; leave axial_wavenumber empty'))
         else:
             issues.append(Issue('info', path, f'axial_wavenumber is read only by an {EIGENFREQUENCY_STUDY} study: '
                                               f'the {vctx.study_type} study ignores it'))
         axial_wavenumber = None
-    guided_by_study = vctx.study_type == OPTOMECHANICS_STUDY and backward_scattering(physics_spec)
+    guided_by_study = vctx.study_type in OPTOMECHANICAL_STUDIES and backward_scattering(physics_spec)
     issues.extend(_formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenumber))
     # azimuthal order 1: the sideways translation and tilt need the planar u_x / u_y rule; m >= 2 and a clamped PML ring
     # leave no rigid motion
@@ -1119,7 +1149,8 @@ def _validate_solid(vctx, physics_spec, settings_values):
 def _create_solid(ctx, physics_spec, values):
     """SolidMechanicsPhysics on ctx.domain with the build's linear (pcg) solver (solid_linear_solver), the 'eigen'
     (arpack_shift_invert) runtime in a modal study and, in an eigenfrequency study, the guided axial_wavenumber (an
-    optomechanics study with backward scattering: guided, k_z set by the study). A triangle mesh:
+    optomechanics study with backward scattering: guided, k_z set by the study; optomechanics_study: its own study
+    evaluates its optomechanical couplings, else no om_integrand). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
     PML faces and the geometric nonlinearity settings."""
     if ctx.domain.grid_kind == TRIANGLE_MESH:
@@ -1146,12 +1177,14 @@ def _create_solid(ctx, physics_spec, values):
     return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                  target_frequency=values['target_frequency'],
                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
-                                 guided_by_study=study == OPTOMECHANICS_STUDY
+                                 guided_by_study=study in OPTOMECHANICAL_STUDIES
                                  and backward_scattering(physics_spec), piezoelectric=values['piezoelectric'],
                                  geometry=values['geometry'], out_of_plane=values['out_of_plane'],
                                  axial_force=values['axial_force'], thickness=values['thickness'],
                                  bending=values['bending'], bending_moment_x=values['bending_moment_x'],
-                                 bending_moment_y=values['bending_moment_y'], **solver_periodic_arguments(values))
+                                 bending_moment_y=values['bending_moment_y'],
+                                 optomechanics_study=study in OPTOMECHANICAL_STUDIES,
+                                 **solver_periodic_arguments(values))
 
 
 _INT64_BYTES = 8
@@ -1425,6 +1458,9 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     (eigen: its pencil facts), or the frequency response on the 'linear' job."""
     study = context.spec.study.type
     order = settings_values.get('discretization', 'quadratic')
+    element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
+    ring = _azimuthal_order(settings_values) if is_axisymmetric(settings_values) else -1
+    formulation = formulation_of(ring=ring)
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
@@ -1437,7 +1473,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
                                  static=item_labels(parts['static']),
                                  static_work=(STATIC_UPLOAD_ITEM, STATIC_OUTPUTS_ITEM, TANGENT_ITEM),
                                  stiffened=item_labels(parts['stiffened']),
-                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM))
+                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring)
     if study == EIGENFREQUENCY_STUDY and eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
@@ -1460,7 +1496,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             + ((LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM) if loss else ()),
             before=before, factor=item_labels(host['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
-            mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where)
+            mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where,
+            element=element, formulation=formulation)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1478,13 +1515,15 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             solve_also=(HARMONIC_RHS_ITEM,), reduced=item_labels(parts['reduced'][:3]),
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
+            formulation=formulation_of(ring=ring, viscoelastic=viscoelastic))
     follows = stiffness_follows_state(context)
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
                                    tangent=item_labels(parts['newton']), tangent_work=(TANGENT_ITEM,),
-                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']))
+                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
+                                   tangent_update=settings_values['tangent_update'])
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=follows)
@@ -1493,7 +1532,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     return static_method(unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1), solve_steps=solve_steps,
                          assembled=assembled, assembly_work=(STIFFNESS_ASSEMBLY_ITEM,),
                          coupled=coupled_solid(context), unit_solves=item_labels(parts['unit_solves']),
-                         unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where)
+                         unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where,
+                         element=element, formulation=formulation)
 
 
 def _window_elements(mesh):
@@ -1571,7 +1611,7 @@ def _memory_estimate(settings_values, mesh, context):
                                 3 * value_bytes * entries))
     host_items = ()
     guided = ((study == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None)
-              or (study == OPTOMECHANICS_STUDY and backward_scattering(context.physics_spec)))
+              or (study in OPTOMECHANICAL_STUDIES and backward_scattering(context.physics_spec)))
     piezoelectric = bool(settings_values.get('piezoelectric'))
     # the item tuples of each solve step (definition_methods builds the SolveMethod from them)
     parts = {'assembled': [item for item in transient_items if item[0] == 'stiffness re-assembly'],
@@ -1699,6 +1739,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
     response; piezoelectric solves are not priced by the run-time estimate."""
     study = context.spec.study.type
     piezoelectric = bool(settings_values.get('piezoelectric'))
+    ring = 0 if is_axisymmetric(settings_values) else -1   # azimuthal orders m >= 1 need triangles
+    formulation = formulation_of(piezoelectric=piezoelectric, ring=ring)
     nodes = dofs // 2
     where = (f'The displacements sit on the {nodes:,} nodes of the rectangular cells: {dofs:,} unknowns, two per node'
              + (', plus the electric potential of every node' if piezoelectric else '') + '.')
@@ -1727,7 +1769,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
             mode_shapes=item_labels(host['modes'], parts['outputs']),
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
-                           'double-precision stiffness and mass on the processor.')
+                           'double-precision stiffness and mass on the processor.', element='q1',
+            formulation=formulation_of(piezoelectric=piezoelectric and not guided, guided=guided, ring=ring))
         return unpriced(method) if piezoelectric else method
     if study == FREQUENCY_RESPONSE_STUDY:
         method = response_method(
@@ -1745,7 +1788,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
             outputs_work=(OUTPUTS_ITEM,), symmetric=False,
             what='the displacement and the potential' if piezoelectric else 'the displacement',
             set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
-                           'double-precision matrices on the processor, kept for the whole sweep.')
+                           'double-precision matrices on the processor, kept for the whole sweep.',
+            element='q1', formulation=formulation)
         return unpriced(method) if piezoelectric else method
     follows = stiffness_follows_state(context)
     if piezoelectric:
@@ -1772,7 +1816,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
         unit_terms=unit_terms, outputs=item_labels(parts['outputs']),
         outputs_work=() if piezoelectric else (LOAD_OUTPUTS_ITEM,),
         set_up=where + ' The build assembles the stiffness matrix'
-               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'))
+               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'), element='q1',
+        formulation=formulation)
     return unpriced(method) if piezoelectric else method
 
 
@@ -1872,7 +1917,7 @@ def _modal_time_estimate(settings_values, context, nodes, dofs, entries, assembl
     study = context.study.type
     eigenpairs = modal_resonance_count(context) + EXTRA_EIGENVALUES
     guided = ((study == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None)
-              or (study == OPTOMECHANICS_STUDY and backward_scattering(context.physics_spec)))
+              or (study in OPTOMECHANICAL_STUDIES and backward_scattering(context.physics_spec)))
     if guided:
         unknowns = 3 * nodes
         nnz = _GUIDED_ENTRIES_PER_DOF * unknowns
@@ -2034,7 +2079,9 @@ def _fem_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once; its tangent replaces K + K_sigma), then the linear recipe
         linear = _fem_time_estimate(dict(settings_values, geometric_nonlinearity=False, stress_stiffening=False), mesh,
                                     context)
-        return te.combine((linear, newton(1.0, 'exact', False)))
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        load_steps = settings_values.get('load_steps')
+        return te.combine((linear, newton(1.0 + duffing_static_solves(context, load_steps), 'exact', False)))
     prestress = partial(_fem_prestress_time, settings_values, context, unknowns, entries, assembly_ops, io_ops)
     if study in MODAL_STUDIES:   # optomechanics: the same solve_eigenfrequencies (its overlap tables not estimated)
         n_resonances = modal_resonance_count(context)
@@ -2050,7 +2097,7 @@ def _fem_time_estimate(settings_values, mesh, context):
                  te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                  *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
                  te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', resonances, 'bounded', io_ops))
-        overlaps = ('optomechanical overlap tables',) if study == OPTOMECHANICS_STUDY else ()
+        overlaps = ('optomechanical overlap tables',) if study in OPTOMECHANICAL_STUDIES else ()
         # ModalPencil._n_wanted: a PML shell asks n_resonances more (its PML modes are filtered out)
         eigenpairs = (n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES
                       + _estimated_rigid_motions(settings_values, context))
@@ -2197,19 +2244,22 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
 
 
 def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, solves, kind, per_step):
-    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host tangent +
-    internal-force assemblies and 'linear' tangent factorisations with one back substitution each (count 'guess'; with
-    tangent_update when_slow the full-Newton count is an upper bound of the factorisations: more, force-only iterations
-    instead)."""
+    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force
+    assemblies (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure),
+    one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations
+    (count 'guess')."""
     discretization = settings_values.get('discretization', 'quadratic')
-    iterations = float(solves) * int(settings_values.get('load_steps') or 1) * _NEWTON_ITERATIONS_PER_STEP
+    load_steps = int(settings_values.get('load_steps') or 1)
+    iterations = float(solves) * load_steps * _NEWTON_ITERATIONS_PER_STEP
+    factorizations = newton_factorizations(solves, load_steps, iterations,
+                                           settings_values.get('tangent_update', 'when_slow'))
     count_kind = 'guess' if kind == 'exact' else kind
     assembly = te.TimeItem(TANGENT_ITEM, 'iteration', iterations, count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
                             te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=2, solves=iterations,
-        solves_kind=count_kind, factorizations=iterations, factorizations_kind=count_kind, per_step=per_step,
+        solves_kind=count_kind, factorizations=factorizations, factorizations_kind=count_kind, per_step=per_step,
         factorizations_per_step=per_step, factor_scale=_FEM_FILL_FACTOR, solve_scale=_FEM_FILL_FACTOR,
         device_values=True)))
 
@@ -2320,7 +2370,10 @@ _FEATURES = (
                             'of guided modes and U_phi of an azimuthal order free), the mirror image of a body '
                             'deforming symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
-                                own_results='; inputs are those of the drawn part too (thickness, the generalized '
+                                own_results=', the duffing_coefficients table (modal_mass, modal_stiffness, the '
+                                            'quadratic / cubic coefficients and samples; x 2 per plane unfolded, '
+                                            'kappa and critical_amplitude are unfolded) and the duffing_response '
+                                            'drive_force; inputs are those of the drawn part too (thickness, the generalized '
                                             'plane strain axial_force and bending moments). Optomechanics: m_eff '
                                             '(and so g0) of the unfolded body, x 2 per mirror plane (planar optics '
                                             'mirror the face themselves; em_fdfd_bor optics need a pec / pmc wall '
@@ -2443,6 +2496,11 @@ _FEATURES = (
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
     buckling_table_feature((TRIANGLE_MESH,)),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
+    mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
+                                         'piezoelectric modes with temperature_physics)'),
+    feedback_cooling_feature(_BOTH_GRIDS),
+    *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
+                                         '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
     BRILLOUIN_SCATTERING_FEATURE,
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', allow_interior=False,
@@ -2552,7 +2610,7 @@ SOLID_MECHANICS = PhysicsType(
     state_fields=_STATE_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY,
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES,
                        FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
@@ -2640,6 +2698,7 @@ def _selftest_cases(registry):
     from .selftests_guided_modes import GUIDED_MODES_CASES
     from .selftests_azimuthal import AZIMUTHAL_CASES
     from .selftests_bloch2d import BLOCH_2D_CASES
+    from .selftests_duffing import DUFFING_CASES
     from .selftests_nonlinear import NONLINEAR_CASES
     from .selftests_piezo import PIEZO_CASES
     from .selftests_pml2d import PML_2D_CASES
@@ -2647,6 +2706,7 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_quantum import QUANTUM_BATH_CASES
     from .selftests_thermoelastic import THERMOELASTIC_CASES
     from .selftests_viscoelastic import VISCOELASTIC_CASES
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
@@ -2657,8 +2717,9 @@ def _selftest_cases(registry):
                             if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
-            + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
-            + THERMOELASTIC_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
+            + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
+            + REDUCED_SWEEP_CASES
+            + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -42,7 +42,8 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, FACES
 from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
-from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, device_factor_matvec, guarded_start_vector
+from ...solvers.arpack_shift_invert import (ArpackShiftInvertSolver, arnoldi_basis_size, device_factor_matvec,
+                                            guarded_start_vector, pattern_combination)
 from ...solvers.direct_estimates import size_issue
 from .operators import bloch_wrap_phases, pml_stretch, yee_operators
 from .slab_modes import _transverse_wavenumber, peak_cell
@@ -62,6 +63,19 @@ ROUNDING_RESIDUE_RTOL = 1e-12   # assemble_cross_section: operator entries below
 _START_VECTOR_SEED = 4          # ARPACK start vector when the caller gives none
 _GROUP_MIN_OVERLAP = 0.9        # mode_group_indices: a tracked mode below this overlap gives n_group NaN
 GROUP_RELATIVE_STEP = 1e-3      # mode_group_indices: solves at omega (1 +- step)
+# Targeted group-index steps (mode_group_indices): shift-invert at the tracked modes themselves, sigma = (k0' n_eff)^2 at
+# omega' = omega (1 +- step), a few 1e-3 of |beta^2| from the moved mode and ~|beta^2 - beta_other^2| from every other
+# eigenvalue, so k = the shift's tracked modes converge in about one Arnoldi pass even at 1e-12 (silicon strip
+# benchmark, CPML: the full search took ~700 / ~300 applications per step at 4.4e4 / 1.6e5 unknowns, widened to 16
+# eigenpairs at the coarse mesh, where only TE0 is guided). Tracked modes within GROUP_SHIFT_CLUSTER relative |beta^2|
+# of a cluster's first share its shift (degenerate / near pairs: k = their count).
+GROUP_SHIFT_CLUSTER = 0.02
+# Cost rule of a targeted step, in operator applications: per shift one factorisation (~GROUP_FACTOR_APPLICATIONS:
+# SuperLU 11 - 16 on the strip benchmark, cuDSS ~12 on the 2D time-profile curves) plus ~GROUP_TARGETED_APPLICATIONS
+# (scipy's basis 20, one pass). It runs when its shifts cost less than the main solve's own applications (the full
+# search's predictor: it starts from the same modes), else the full search; the estimators follow group_targeted
+GROUP_FACTOR_APPLICATIONS = 20
+GROUP_TARGETED_APPLICATIONS = 25
 # ARPACK tolerance floor of a solve that drops PML modes on a cross-section with CPML: those clustered, non-normal
 # eigenvalues restart slowly at machine precision (em_modes_cpu_gpu: the 300-restart cap, 12 of 14 converged); a
 # wanted mode keeps |d beta^2| <= floor |beta^2 - shift| (n_eff ~1e-12, n_group by +-GROUP_RELATIVE_STEP ~1e-9)
@@ -84,7 +98,9 @@ KEPT_PML_EXTRA_EIGENPAIRS = 6
 KEPT_PML_CUT_FRACTION = 0.5
 # E3: ARPACK floor of em_modes' own solves (ModePhysics at the study wavelengths; no polish there): |d beta^2| <= floor
 # |beta^2 - shift| (n_eff ~1e-11; round-2 sweep: 1e-10 saved 20 % of eigs). Solves feeding the group-index difference
-# (mode_group_indices: error x 1 / (2 GROUP_RELATIVE_STEP)), detached, port, EME and CPU solves keep machine precision
+# (mode_group_indices: error x 1 / (2 GROUP_RELATIVE_STEP); 1e-10 would leave n_g ~6e-8, too close to the slab
+# self-test's tolerance; targeted steps take the PML floor on CPML), detached, port, EME and CPU solves keep machine
+# precision
 MODE_ARPACK_TOLERANCE_FLOOR = 1e-10
 # The device Krylov-Schur basis of these solves (gpu backend, a cuDSS or host factor) stays complex128, never
 # eigs(single_basis=True): a complex64 basis holds its Arnoldi relation only to ~1e-7, and every tolerance used here
@@ -794,13 +810,18 @@ def _kept_pml_near_cut(candidates, shift, n_modes, k0):
 
 
 def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None, drop_pml_modes=True,
-                         factorization=None, tolerance_floor=0.0, warm_guard=False):
+                         factorization=None, tolerance_floor=0.0, warm_guard=False, n_required=None, targeted=False):
     """CrossSectionSolve of a CrossSectionProblem (solve_cross_section_modes' ranking and PML rule) on `factorization`
-    of problem.operator (solve_host, host_bytes, description: e.g. a line-block factor; None = host SuperLU); ARPACK
-    at machine precision or tolerance_floor (E3: MODE_ARPACK_TOLERANCE_FLOOR), at least PML_ARPACK_TOLERANCE_FLOOR when
-    PML modes are dropped on a cross-section with CPML; warm_guard: a random share joins the start vector (E5)."""
+    of problem.operator (solve_host, host_bytes, description: e.g. a line-block factor; None = the eigen solver's own:
+    SuperLU, cuDSS, MUMPS / PARDISO); ARPACK at machine precision or tolerance_floor (E3: MODE_ARPACK_TOLERANCE_FLOOR),
+    at least PML_ARPACK_TOLERANCE_FLOOR on a cross-section with CPML when PML modes are dropped or targeted; warm_guard:
+    a random share joins the start vector (E5); n_required: non-PML candidates below which a narrow CPML solve widens
+    (None: n_modes; the widening resumes the narrow Krylov decomposition where the device Krylov-Schur ran it);
+    targeted: the shift sits at known modes (mode_group_indices): exactly n_modes eigenpairs, PML modes kept, no
+    widening."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
         raise ValueError(f"n_modes must be an integer >= 1, got {n_modes!r}")
+    drop_pml_modes = drop_pml_modes and not targeted   # targeted: overlap tracking judges the pairs, not the PML rule
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     system, layout, active_index, shape = problem.system, problem.layout, problem.active_index, problem.shape
@@ -830,14 +851,23 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     if real_operator:
         b_values = np.ascontiguousarray(b_values.real)   # B real when A - shift B is (shift real)
     device_matvec = device_factor_matvec(factorization, b_active)
-    floor = max(float(tolerance_floor), PML_ARPACK_TOLERANCE_FLOOR if pml_clusters else 0.0)
+    floor = max(float(tolerance_floor), PML_ARPACK_TOLERANCE_FLOOR if stretched and (pml_clusters or targeted) else 0.0)
 
-    def candidates_of(n_wanted):
-        """(candidates (beta^2, beta, hx, hy), PML modes dropped, applications, converged, eigenvalues found)."""
-        theta, vectors, applications, converged = eigen_solver.eigs(   # a gpu runtime: the device Krylov-Schur
-            lambda vector: factorization.solve_host(b_values * np.ravel(vector)), n_unknowns, n_wanted, initial,
-            tolerance_floor=floor, default_basis=mode_default_basis(n_wanted, pml_clusters),
-            device_matvec=device_matvec, real=real_operator)
+    def matvec(vector):
+        return factorization.solve_host(b_values * np.ravel(vector))
+
+    def candidates_of(n_wanted, resume=None, wider_basis=0):
+        """(candidates (beta^2, beta, hx, hy), PML modes dropped, applications, converged, eigenvalues found,
+        Krylov-Schur state or None); plain eigs unless a widening may follow (eigs_resumable)."""
+        options = dict(tolerance_floor=floor, default_basis=mode_default_basis(n_wanted, pml_clusters),
+                       device_matvec=device_matvec, real=real_operator)
+        if wider_basis:   # a gpu runtime: the device Krylov-Schur, its rows reserved for the wide basis
+            theta, vectors, applications, converged, state = eigen_solver.eigs_resumable(
+                matvec, n_unknowns, n_wanted, initial, resume=resume, wider_basis=wider_basis, **options)
+        else:   # a gpu runtime: the device Krylov-Schur
+            theta, vectors, applications, converged = eigen_solver.eigs(matvec, n_unknowns, n_wanted, initial,
+                                                                        **options)
+            state = None
         theta = np.asarray(theta, dtype=np.complex128)
         usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
         beta_squared = shift + 1.0 / theta[usable]
@@ -855,19 +885,31 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
                 n_dropped += 1
                 continue
             found.append((beta_squared[column], beta[column], hx, hy))
-        return found, n_dropped, applications, converged, int(theta.size)
+        return found, n_dropped, applications, converged, int(theta.size), state
 
-    # narrow: the default shift above the spectrum (em_modes n + 4, EME keeping its PML modes n + 6; estimators: wide)
-    narrow = problem.default_shift_above_spectrum
-    n_wanted = mode_eigen_count(n_modes, n_unknowns, narrow, keep_pml_modes=not drop_pml_modes)
-    candidates, n_pml_dropped, applications, converged, n_converged = candidates_of(n_wanted)
-    wide = mode_eigen_count(n_modes, n_unknowns)
-    if n_wanted < wide and stretched and (
-            len(candidates) < int(n_modes) if drop_pml_modes   # PML modes took the narrow slots
-            else _kept_pml_near_cut(candidates, shift, n_modes, system.k0)):   # S3: a PML mode may lie beyond the cut
-        n_wanted = wide
-        candidates, n_pml_dropped, wide_applications, converged, n_converged = candidates_of(n_wanted)
-        applications += wide_applications
+    if targeted:   # one pass of scipy's basis: the tracked modes dominate theta by ~|beta^2 - beta_other^2| / |d beta^2|
+        n_wanted = min(int(n_modes), n_unknowns - 2)
+        candidates, n_pml_dropped, applications, converged, n_converged, _ = candidates_of(n_wanted)
+    else:
+        # narrow: the default shift above the spectrum (em_modes n + 4, EME keeping its PML modes n + 6; estimators:
+        # wide); a CPML narrow solve may widen, so its route and basis rows are those of the wide basis (resumed)
+        narrow = problem.default_shift_above_spectrum
+        n_wanted = mode_eigen_count(n_modes, n_unknowns, narrow, keep_pml_modes=not drop_pml_modes)
+        wide = mode_eigen_count(n_modes, n_unknowns)
+        may_widen = n_wanted < wide and stretched
+        wide_basis = (arnoldi_basis_size(wide, n_unknowns, eigen_solver.subspace_size,
+                                         mode_default_basis(wide, pml_clusters)) if may_widen else 0)
+        candidates, n_pml_dropped, applications, converged, n_converged, state = candidates_of(n_wanted,
+                                                                                              wider_basis=wide_basis)
+        required = int(n_modes if n_required is None else n_required)
+        if may_widen and (
+                len(candidates) < required if drop_pml_modes   # PML modes took the narrow slots
+                else _kept_pml_near_cut(candidates, shift, n_modes, system.k0)):   # S3: a PML mode beyond the cut
+            n_wanted = wide
+            candidates, n_pml_dropped, wide_applications, converged, n_converged, _ = candidates_of(
+                n_wanted, resume=state, wider_basis=wide_basis)
+            applications += wide_applications
+        del state   # the narrow decomposition (device rows) before the modes are built
     if not converged:
         warnings.append(f'ARPACK converged {n_converged} of {n_wanted} eigenvalues near n_eff = {guess:.6g}; modes '
                         f'may be missing (set the effective index guess near the wanted mode)')
@@ -994,11 +1036,49 @@ def mode_overlap(mode_a, mode_b):
     return abs(cross(mode_a, mode_b) * cross(mode_b, mode_a)) / denominator
 
 
+def reshifted_problem(problem, n_eff_guess):
+    """The CrossSectionProblem shifted to (k0 n_eff_guess)^2 (1 + _SHIFT_RELATIVE_OFFSET) on the same assembly: A - shift
+    B + (old - new shift) B on the operator's pattern (B is diagonal; explicit zeros kept, so a kept ordering matches)."""
+    guess = complex(n_eff_guess)
+    if not (np.isfinite(guess) and guess != 0):
+        raise ValueError(f"n_eff_guess must be finite and non-zero, got {n_eff_guess!r}")
+    shift = (problem.system.k0 * guess) ** 2 * (1.0 + _SHIFT_RELATIVE_OFFSET)
+    operator = pattern_combination([problem.operator, problem.b_active], [1.0, problem.shift - shift])
+    return replace(problem, operator=operator, shift=shift, guess=guess, default_shift_above_spectrum=False)
+
+
+def group_shift_clusters(modes):
+    """Index lists of tracked modes sharing one targeted shift: in descending Re beta^2, a mode joins the current cluster
+    while |beta^2 - beta_first^2| <= GROUP_SHIFT_CLUSTER |beta_first^2| (CPU)."""
+    squared = [complex(mode.beta) ** 2 for mode in modes]
+    clusters = []
+    for index in sorted(range(len(modes)), key=lambda position: -squared[position].real):
+        if clusters and abs(squared[index] - squared[clusters[-1][0]]) <= GROUP_SHIFT_CLUSTER * abs(
+                squared[clusters[-1][0]]):
+            clusters[-1].append(index)
+        else:
+            clusters.append([index])
+    return clusters
+
+
+def group_targeted(n_shifts, main_applications):
+    """True when a targeted group-index step of n_shifts shifts (GROUP_FACTOR_APPLICATIONS + GROUP_TARGETED_APPLICATIONS
+    each) costs fewer applications than main_applications, the main solve's count (None: always); CPU, estimators."""
+    if main_applications is None:
+        return True
+    return int(n_shifts) * (GROUP_FACTOR_APPLICATIONS + GROUP_TARGETED_APPLICATIONS) < float(main_applications)
+
+
 def mode_group_indices(cell_widths, boundary_config, pml_dx, materials_at, omega, modes, n_eff_guess=None, bend=None,
-                       relative_step=GROUP_RELATIVE_STEP, n_modes=None, eigen_solver=None, solve_at=None):
-    """(copies of modes with n_group = C0 d beta / d omega, info): central difference over materials_at(omega (1 +-
-    step)) -> CrossSectionMaterials, modes as ARPACK v0 and tracked by mode_overlap (NaN below 0.9); solve_at(omega,
-    n_modes, start_vector) -> CrossSectionSolve replaces solve_cross_section_modes (ModePhysics line-block batches)."""
+                       relative_step=GROUP_RELATIVE_STEP, n_modes=None, eigen_solver=None, solve_at=None,
+                       prepare_at=None, targeted=True, main_applications=None):
+    """(copies of modes with n_group = C0 d beta / d omega, info): central difference over omega (1 +- step), every
+    mode tracked by mode_overlap (NaN below 0.9). Per step, when targeted and group_targeted(clusters,
+    main_applications): one targeted solve per group_shift_clusters cluster on prepare_at(omega) -> CrossSectionProblem
+    (default: prepare_cross_section_modes of materials_at(omega) -> CrossSectionMaterials), reshifted to the cluster's
+    first n_eff; modes it misses, or every mode otherwise, come from the full search solve_at(omega, n_modes,
+    start_vector, n_required) -> CrossSectionSolve (default solve_prepared_modes; ModePhysics: line-block batches) of
+    n_modes (None: len(modes) + 2) with the modes as v0, widened only below len(modes) non-PML candidates."""
     relative_step = float(relative_step)
     if not 0.0 < relative_step < 1.0:
         raise ValueError(f"relative_step must be in (0, 1), got {relative_step!r}")
@@ -1007,27 +1087,50 @@ def mode_group_indices(cell_widths, boundary_config, pml_dx, materials_at, omega
         return [], {'solves': [], 'warnings': []}
     omega = float(omega)
     n_solve = len(modes) + 2 if n_modes is None else int(n_modes)
+    if prepare_at is None:
+        def prepare_at(shifted_omega):
+            return prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials_at(shifted_omega),
+                                               shifted_omega, n_eff_guess=n_eff_guess, bend=bend)
+    if solve_at is None:
+        def solve_at(shifted_omega, count, start_vector, n_required):
+            return solve_prepared_modes(prepare_at(shifted_omega), count, start_vector=start_vector,
+                                        eigen_solver=eigen_solver, n_required=n_required)
+    clusters = group_shift_clusters(modes)
+    targeted = bool(targeted) and group_targeted(len(clusters), main_applications)
     tracked_betas, solve_infos, warnings = [], [], []
     for step in (relative_step, -relative_step):
         shifted_omega = omega * (1.0 + step)
-        if solve_at is not None:
-            solve = solve_at(shifted_omega, n_solve, modes)
-        else:
-            solve = solve_cross_section_modes(cell_widths, boundary_config, pml_dx, materials_at(shifted_omega),
-                                              shifted_omega, n_solve, n_eff_guess=n_eff_guess, bend=bend,
-                                              start_vector=modes, eigen_solver=eigen_solver)
-        solve_infos.append(solve.info)
-        betas = []
-        for number, mode in enumerate(modes):
-            overlaps = [mode_overlap(mode, candidate) for candidate in solve.modes]
-            best = int(np.argmax(overlaps)) if overlaps else -1
-            if best < 0 or overlaps[best] < _GROUP_MIN_OVERLAP:
-                warnings.append(f'mode {number + 1} (n_eff = {mode.n_eff:.6g}) not tracked at omega x {1 + step:g} '
-                                f'(best overlap {max(overlaps, default=0.0):.3g} < {_GROUP_MIN_OVERLAP}): n_group NaN')
-                betas.append(complex(float('nan'), float('nan')))
-            else:
-                betas.append(solve.modes[best].beta)
+        betas = [None] * len(modes)
+        best_overlaps = [0.0] * len(modes)
+
+        def track(indices, candidates):
+            for index in indices:
+                overlaps = [mode_overlap(modes[index], candidate) for candidate in candidates]
+                best = int(np.argmax(overlaps)) if overlaps else -1
+                if best >= 0 and overlaps[best] >= _GROUP_MIN_OVERLAP:
+                    betas[index] = candidates[best].beta
+                best_overlaps[index] = max(best_overlaps[index], max(overlaps, default=0.0))
+
+        if targeted:
+            problem = prepare_at(shifted_omega)
+            for cluster in clusters:
+                solve = solve_prepared_modes(reshifted_problem(problem, modes[cluster[0]].n_eff), len(cluster),
+                                             start_vector=[modes[index] for index in cluster],
+                                             eigen_solver=eigen_solver, targeted=True)
+                solve_infos.append(solve.info)
+                track(cluster, solve.modes)
+            del problem
+        missing = [index for index, beta in enumerate(betas) if beta is None]
+        if missing:   # not targeted, or a targeted shift missed a mode: the full search for the rest
+            solve = solve_at(shifted_omega, n_solve, modes, len(modes))
+            solve_infos.append(solve.info)
+            track(missing, solve.modes)
+        for index, mode in enumerate(modes):
+            if betas[index] is None:
+                warnings.append(f'mode {index + 1} (n_eff = {mode.n_eff:.6g}) not tracked at omega x {1 + step:g} '
+                                f'(best overlap {best_overlaps[index]:.3g} < {_GROUP_MIN_OVERLAP}): n_group NaN')
+                betas[index] = complex(float('nan'), float('nan'))
         tracked_betas.append(betas)
     with_group = [replace(mode, n_group=complex(C0 * (beta_plus - beta_minus) / (2.0 * relative_step * omega)))
                   for mode, beta_plus, beta_minus in zip(modes, *tracked_betas)]
-    return with_group, {'solves': solve_infos, 'warnings': warnings}
+    return with_group, {'solves': solve_infos, 'warnings': warnings, 'targeted': targeted}

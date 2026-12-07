@@ -14,10 +14,12 @@ from ..core.time_estimate import (HostStream, PythonCalls, SolverWork, TimeEstim
                                   format_seconds)
 from ..core.time_profile import load_profile, profile_from_dict, profile_path, with_host_curves
 from . import meshing
+from .definition_helpers import dynamic_material_values
+from .expressions import referenced_names
 from .geometry import (bounding_box, domain_entities, domain_extent, domain_size_z, expand_entities, resolve_geometry,
                        z_extent)
 from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
-                     get_registry, resolve_values, resolved_solvers, solver_backend)
+                     get_registry, resolve_values, resolved_solvers, solver_backend, state_field_names)
 from .spec import outer_faces
 
 # a coupled fixed point (stationary study, background stage) solves the physics on or downstream of a coupling cycle
@@ -62,7 +64,9 @@ DOMAIN_SETUP_HOST_BYTES_PER_ELEMENT = 150.0
 # bucket * n_elements + owner keys), per pixel the bucket lookup and the P2 basis (TriangleDomain.located keeps both:
 # once per mesh and run), per locate candidate the affine map, depths, gathers and the segmented argmax (two reduceat,
 # the max repeat, the index mask; no sort); per read the raster points, their hash, evaluate and the float32 copy per
-# pixel, the display triangulation per element
+# pixel, the display triangulation per element; above _SNAPSHOT_PIXELS elements (display_field) also the node
+# reduction of display_reduce: per display node (P2 ~2 per element) the sorted value gather (8-byte index, 4-byte
+# value), fmax / fmin.reduceat reads and the pixel scatter, per mesh once the node binning (an argsort)
 LOCATE_CANDIDATES_PER_PIXEL = 4.0     # bucket entries per bucket: an element's box covers ~(1 + 1.4)^2 mean buckets
 LOCATOR_BYTES_PER_ELEMENT = 300.0
 LOCATOR_BYTES_PER_BUCKET_ENTRY = 72.0
@@ -72,6 +76,8 @@ LOCATE_CALLS_PER_CHUNK = 40
 READ_BYTES_PER_PIXEL = 420.0
 TRIANGULATION_BYTES_PER_ELEMENT = 200.0
 READ_CALLS = 30
+DISPLAY_NODES_PER_ELEMENT = 2.0
+NODE_REDUCE_BYTES_PER_NODE = 40.0
 
 
 @dataclass(frozen=True)
@@ -501,7 +507,7 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
                                 plain_roles=plain_roles)
     study = study_counts(spec, parameters, registry)
     coupled = {name for coupling in spec.couplings if coupling.enabled for name in (coupling.source, coupling.target)}
-    fixed_point = fixed_point_physics(spec.couplings, registry)
+    fixed_point = fixed_point_physics(spec, registry)
     parts = []
     for mesh_name, mesh in meshes.items():
         for physics_spec in spec.physics_on(mesh_name):
@@ -552,16 +558,20 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     for name, count in fields.items():
         elements = float(meshes[name].n_elements)
         low, high = TRIANGLE_FIELD_PIXELS
-        pixels = min(high, max(low, 4.0 * elements)) if elements <= _SNAPSHOT_PIXELS else float(_SNAPSHOT_PIXELS)
+        reduced = elements > _SNAPSHOT_PIXELS   # display_field: the raster plus the node reduction
+        pixels = float(_SNAPSHOT_PIXELS) if reduced else min(high, max(low, 4.0 * elements))
+        nodes = DISPLAY_NODES_PER_ELEMENT * elements if reduced else 0.0
         entries = LOCATE_CANDIDATES_PER_PIXEL * elements   # bucket entries (buckets ~ elements)
         locate = (LOCATOR_BYTES_PER_ELEMENT * elements
                   + entries * (LOCATOR_BYTES_PER_BUCKET_ENTRY + SORT_PASS_BYTES * math.log2(max(entries, 2.0)))
-                  + LOCATE_BYTES_PER_PIXEL * pixels + LOCATE_CANDIDATES_PER_PIXEL * pixels * LOCATE_BYTES_PER_CANDIDATE)
+                  + LOCATE_BYTES_PER_PIXEL * pixels + LOCATE_CANDIDATES_PER_PIXEL * pixels * LOCATE_BYTES_PER_CANDIDATE
+                  + nodes * SORT_PASS_BYTES * math.log2(max(nodes, 2.0)))
         label = f"snapshots on mesh '{name}': "
         items += [TimeItem(f'{label}raster point location', 'mesh', 1.0, 'exact', (
                       HostStream(locate), (LOCATE_CALLS_PER_CHUNK * math.ceil(pixels / POINT_CHUNK), HostStream(1.0)))),
                   TimeItem(f'{label}field reads ({int(pixels):,} pixels)', 'read', snapshots * count, kind, (
-                      HostStream(READ_BYTES_PER_PIXEL * pixels + TRIANGULATION_BYTES_PER_ELEMENT * elements),
+                      HostStream(READ_BYTES_PER_PIXEL * pixels + TRIANGULATION_BYTES_PER_ELEMENT * elements
+                                 + NODE_REDUCE_BYTES_PER_NODE * nodes),
                       (READ_CALLS, HostStream(1.0))))]
     return tuple(items)
 
@@ -571,7 +581,8 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
     """{'build': TimeEstimate, 'output': TimeEstimate} of the work around the study, priced on `profile` (None: the
     stored machine profile; {} without one). Generic guesses from the memory estimate, one item per owner of its items
     (_build_owner_items), plus the mesh items (mesh_build_items): physics work at build (port mode solves, kernel
-    compiles) is not counted. A sweep builds once
+    compiles) is not counted; output adds every run's resonance fits (definition_resonance.resonance_fit_items: the
+    post-study results_seconds). A sweep builds once
     per value, once with reuse_build (on its own mesh; an unchanged element_mesh_key is meshed once: run_study keeps it) and
     writes once (the last value's arrays). per_run: the spec as one run (the builder's log); kept_mesh_keys: {mesh
     name: key} kept before the first run (meshing.kept_element_mesh_keys); shapes: the per_run spec's resolved geometry
@@ -589,6 +600,11 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         runs = [('', spec, parameters, mesh_estimate)]
     elif runs is None:
         runs = study_runs(spec, parameters, mesh_estimate)
+    # every run's post-study results (resonance fits: study.results_seconds, booked as output), reused build or not
+    from .definition_resonance import resonance_fit_items   # loaded with the registry already
+    fit_items = [item for run_label, run_spec, run_parameters, _ in runs
+                 for item in resonance_fit_items(run_spec, run_parameters, registry,
+                                                 f'{run_label}: ' if run_label else '')]
     if not per_run and spec.study.sweep is not None and getattr(spec.study.sweep, 'reuse_build', False):
         runs = runs[:1]   # reuse_build: the first value builds, later values only rerun
     for run_label, run_spec, run_parameters, run_meshes in runs:
@@ -609,7 +625,11 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
     if save_arrays:
         output_items.append(TimeItem('results.npz pass', 'pass', OUTPUT_HOST_PASSES_GUESS, 'guess',
                                      (HostStream(kept_bytes),)))
-    return {'build': build.priced(profile, backend), 'output': TimeEstimate(tuple(output_items)).priced(profile, backend)}
+    fits = TimeEstimate(tuple(fit_items))
+    if not per_run:   # every evaluation of a parameter estimation fits again
+        fits = _repeated(fits, estimation_runs(spec))
+    output = TimeEstimate(tuple(output_items) + fits.items)
+    return {'build': build.priced(profile, backend), 'output': output.priced(profile, backend)}
 
 
 def _build_owner_items(memory, prefix='') -> list:
@@ -720,16 +740,20 @@ def build_time_text(build_estimate, stage_seconds, domain_owners) -> str:
     return 'Build estimate: ' + '; '.join(parts)
 
 
-def fixed_point_physics(couplings, registry=None) -> set:
+def fixed_point_physics(spec, registry) -> set:
     """Names of the physics a coupled fixed point re-solves: those on a cycle of enabled couplings (source -> target, a
-    self-coupling and a type that reads its target, CouplingType.reads_target, included) and those downstream of one;
-    every other physics converges in one pass."""
+    self-coupling and a type that reads its target, CouplingType.reads_target, included) or of state-dependent material
+    values (a physics whose field a value reads -> every physics: study._stationary_roles' DynamicMaterialUpdate) and
+    those downstream of one; every other physics converges in one pass."""
     targets = {}
-    for coupling in couplings:
+    for coupling in spec.couplings:
         if coupling.enabled:
             targets.setdefault(coupling.source, set()).add(coupling.target)
-            if registry is not None and getattr(_coupling_type(registry, coupling.type), 'reads_target', False):
+            if getattr(_coupling_type(registry, coupling.type), 'reads_target', False):
                 targets.setdefault(coupling.target, set()).add(coupling.target)
+    every_physics = {physics_spec.name for physics_spec in spec.physics}
+    for source in _material_state_sources(spec, registry):
+        targets.setdefault(source, set()).update(every_physics)
 
     def downstream(start):
         reached, pending = set(), list(targets.get(start, ()))
@@ -743,6 +767,17 @@ def fixed_point_physics(couplings, registry=None) -> set:
     reach = {name: downstream(name) for name in targets}
     on_cycle = {name for name, reached in reach.items() if name in reached}
     return on_cycle | {target for name in on_cycle for target in reach[name]}
+
+
+def _material_state_sources(spec, registry) -> set:
+    """Physics whose state field a material value reads (definition_helpers.dynamic_material_values; time t alone
+    reads none)."""
+    field_physics = state_field_names(spec, registry)
+    sources = set()
+    for material, name in dynamic_material_values(spec, registry):
+        sources.update(field_physics[field][0] for field in referenced_names(material.properties[name])
+                       if field in field_physics)
+    return sources
 
 
 def _coupling_type(registry, name):

@@ -9,6 +9,7 @@ import numpy as np
 from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
+from ...core.iteration_log import active_log
 from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
@@ -18,7 +19,7 @@ from .materials import THERMAL_SCHEMA
 from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT,
                      check_radiating_temperature, check_radiation, check_time_settings, radiation_linearisation,
-                     radiation_unconverged)
+                     radiation_stream, radiation_unconverged)
 
 
 class FEMHeatMixin:
@@ -100,9 +101,12 @@ class FEMHeatMixin:
         # re-solved until the radiating entities' T settles (each re-linearisation re-assembles: h changes)
         radiating = bool(self._radiation or self._s2s_sets)
         iterations = RADIATION_MAX_ITERATIONS if (radiating and not transient) else 1
+        log = active_log() if iterations > 1 else None
         for iteration in range(iterations):
             if radiating:
                 change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
+                if log is not None and iteration:
+                    log.add(radiation_stream(self.name), iteration, change)
                 settled = iteration > 0 and change <= RADIATION_TOLERANCE
                 if transient or settled:   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'boundaries')

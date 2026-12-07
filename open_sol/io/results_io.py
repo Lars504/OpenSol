@@ -2,13 +2,14 @@
 import hashlib
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePath
 
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
+from ..viz.display_reduce import DisplayReduction
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
 from .model_io import _write_npz, _write_text_atomic, load_model, save_model
@@ -287,7 +288,13 @@ def load_summary(directory):
     summary_path = Path(directory) / SUMMARY_FILE
     if not summary_path.is_file():
         raise FileNotFoundError(f'{summary_path} not found: {directory} is not an open_sol results directory')
-    summary = read_json(summary_path)
+    return loaded_summary(read_json(summary_path))
+
+
+def loaded_summary(summary):
+    """The summary dict as load_summary returns it, of a parsed summary.json or of a live run's summary (a json_safe
+    copy first: lists, not arrays), so a run held in memory reads like a saved one."""
+    summary = json_safe(summary)
     for key in ('derived', 'derived_reference', 'derived_error'):
         if isinstance(summary.get(key), dict):
             summary[key] = {name: _nonfinite_float(value) for name, value in summary[key].items()}
@@ -326,7 +333,8 @@ def load_summary(directory):
 
 # summary.json slots whose every 'nan' / 'inf' / '-inf' string value is a non-finite float (their texts are labels,
 # units and names, never those words)
-_NUMERIC_SUMMARY_TREES = ('derived_curves', 'parity_sectors', 'estimation', 'optimization')
+_NUMERIC_SUMMARY_TREES = ('derived_curves', 'parity_sectors', 'estimation', 'optimization', 'iteration_history',
+                          'quantum')
 
 
 def _nonfinite_tree(value):
@@ -508,9 +516,26 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
                         'time_label': field_data.time_label, 'native_shape': field_data.native_shape,
                         'plane': field_data.plane, 'axes': list(field_data.axes), 'unfolded': field_data.unfolded,
                         'mesh': field_data.mesh,
+                        'reduction': None if field_data.reduction is None else field_data.reduction.record(),
+                        'display': _display_entry(field_data, f'{prefix}{key}/', arrays),
                         'triangulation': _triangulation_entry(field_data.triangulation, f'{prefix}{key}/', arrays,
                                                               digests)}
     return entries
+
+
+def _display_entry(field_data, field_prefix, arrays):
+    """Metadata {'reduction'} of a FieldData's display image (its values go to field_prefix + 'display'); None
+    without one. ValueError for a display image that is not uniform pixels over the field's own extent (the only
+    kind saved: the reader rebuilds it from the field)."""
+    display = field_data.display
+    if display is None:
+        return None
+    if (display.x_centers is not None or display.mapped_centres is not None or display.display is not None
+            or tuple(display.extent) != tuple(field_data.extent)):
+        raise ValueError(f'{field_data.physics}.{field_data.component}: a display image is saved only as uniform '
+                         "pixels over the field's own extent")
+    arrays[field_prefix + 'display'] = np.asarray(display.values)
+    return {'reduction': None if display.reduction is None else display.reduction.record()}
 
 
 def _triangulation_entry(triangulation, field_prefix, arrays, digests):
@@ -608,13 +633,7 @@ def _read_arrays(path, data):
             raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
                              f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
         for key, field_entries in metadata['fields'].items():
-            prefix = f'field/{key}/'
-            data.fields[key] = FieldRecord(
-                field_entries['physics'], field_entries['component'], npz[prefix + 'values'],
-                npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
-                float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
-                mesh=str(field_entries['mesh']),
-                triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz))
+            data.fields[key] = _field_record(key, field_entries, npz)
         buckets = _result_array_buckets(npz.files)
         data.results = {key: _restore_nonfinite(_join_result(entries, f'result/{key}/', buckets, npz))
                         for key, entries in metadata['results'].items()}
@@ -636,6 +655,58 @@ def _read_arrays(path, data):
                                 for value, value_entries in enumerate(metadata['sweep_snapshots'])]
 
 
+def _field_record(key, field_entries, npz):
+    """FieldRecord of one results.npz 'fields' metadata entry and its arrays."""
+    prefix = f'field/{key}/'
+    return FieldRecord(field_entries['physics'], field_entries['component'], npz[prefix + 'values'],
+                       npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
+                       float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
+                       mesh=str(field_entries['mesh']),
+                       triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz))
+
+
+class ResultsArchive:
+    """Lazy reads of one results.npz (the reader twin of _read_arrays for viewers that need a few entries, e.g. the
+    browser's Compare runs): the metadata is read once at construction, then each call opens the archive and
+    decompresses only the arrays of the field / result it returns. ValueError for another format or version."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        with np.load(self.path, allow_pickle=False) as npz:
+            metadata = json.loads(str(npz['metadata']))
+            self._buckets = _result_array_buckets(npz.files)
+        if metadata.get('format') != RESULTS_FORMAT or metadata.get('version') != RESULTS_FORMAT_VERSION:
+            raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
+                             f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
+        self._metadata = metadata
+
+    @property
+    def field_keys(self) -> list:
+        """'physics.component' keys of the saved fields."""
+        return list(self._metadata['fields'])
+
+    @property
+    def result_keys(self) -> list:
+        """'physics.feature' keys of the saved feature results."""
+        return list(self._metadata['results'])
+
+    def field(self, key) -> FieldRecord:
+        """FieldRecord of saved field `key`; KeyError when the archive holds none."""
+        entries = self._metadata['fields'].get(key)
+        if entries is None:
+            raise KeyError(f"{self.path} holds no field {key!r} (it has {', '.join(self.field_keys) or 'none'})")
+        with np.load(self.path, allow_pickle=False) as npz:
+            return _field_record(key, entries, npz)
+
+    def result(self, key) -> dict:
+        """Result dict of feature result `key` (as load_results' ResultsData.results); KeyError when absent."""
+        entries = self._metadata['results'].get(key)
+        if entries is None:
+            raise KeyError(f"{self.path} holds no result {key!r} (it has {', '.join(self.result_keys) or 'none'})")
+        with np.load(self.path, allow_pickle=False) as npz:
+            return _restore_nonfinite(_join_result(entries, f'result/{key}/', self._buckets, npz))
+
+
 def _read_snapshot(snapshot_entries, prefix, npz, array_names):
     """Snapshot of one _snapshot_entries record and its npz arrays under prefix."""
     snapshot_time = float(snapshot_entries['time'])
@@ -654,6 +725,11 @@ def _read_snapshot(snapshot_entries, prefix, npz, array_names):
                     label=snapshot_entries['label'])
 
 
+def _reduction(entry):
+    """DisplayReduction of a stored field's 'reduction' metadata (None: native values, or a save before it)."""
+    return None if entry is None else DisplayReduction(**entry)
+
+
 def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
     """{key: FieldData} of one snapshot cut from its metadata entries and the npz arrays under prefix + key."""
     fields = {}
@@ -665,7 +741,7 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
         has_mapped = field_prefix + 'mapped_x' in array_names     # native polar / spherical cells
         plane = _plane(field_entries)
         axes = field_entries['axes']
-        fields[key] = FieldData(
+        field_data = FieldData(
             physics, component, npz[field_prefix + 'values'],
             tuple(float(edge) for edge in field_entries['extent']), FieldInfo(**field_entries['info']),
             snapshot_time, field_entries['time_label'],
@@ -676,5 +752,11 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
             mapped_centres=((npz[field_prefix + 'mapped_x'], npz[field_prefix + 'mapped_y']) if has_mapped
                             else None),
             mesh=str(field_entries['mesh']),
-            triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz))
+            triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz),
+            reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
+        display = field_entries.get('display')   # older saves: none (values shown as they are)
+        if display is not None:
+            field_data.display = replace(field_data, values=npz[field_prefix + 'display'],
+                                         reduction=_reduction(display['reduction']))
+        fields[key] = field_data
     return fields

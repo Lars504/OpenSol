@@ -13,9 +13,10 @@ from ...core.error_indicators import compliance, face_jump_indicator
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
+from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
-from .nonlinear_start import solve_from_start
+from .nonlinear_start import LAST_START, solve_from_start
 from .tangent_update import newton_proposer
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
@@ -174,9 +175,9 @@ class FEMSolidCommon(HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
-    output moduli, the Newton static state, the frequency-response reset / plan / publish hooks); the subclass gives
-    system, fields, _solid, _window_elements, _elastic_elements, _stiffness, _assemble, _label and the per-dimension
-    hooks (section "dimension hooks" below)."""
+    output moduli, the Newton static state, the Duffing models of the modes, the frequency-response reset / plan /
+    publish hooks); the subclass gives system, fields, _solid, _window_elements, _elastic_elements, _stiffness,
+    _assemble, _label, duffing_features and the per-dimension hooks (section "dimension hooks" below)."""
 
     _output_groups = {}   # output group -> its field names (computed on first read)
     # a skipped frequency's direct solution the solver keeps itself (tetrahedra: piezoelectric; elastic ones stay in
@@ -472,20 +473,28 @@ class FEMSolidCommon(HostInputCache):
         return self._harmonic_pair(shear, bulk, eta, frequency)
 
     # --- geometric nonlinearity (total-Lagrangian Newton, both kinds) ----------
-    def _nonlinear_state(self, with_loads=True):
+    def _nonlinear_state(self, with_loads=True, extra_load=None, load_steps=None, cold_fallback=True):
         """(displacement (n_dofs, c), residual f_int - f_ext (c n_dofs,)) of the geometrically nonlinear static state
         over the Newton unknowns (_newton_layout; triangles: the solid map, tetrahedra: the full map): Newton on
         f_int(u) = int (B + B_NL)^T S dV = f_ext (S = C E(u) + sigma0 - beta dT) over load_steps increments of the dead
-        loads and held values (with_loads False: no loads, holds at 0, sigma0 - beta dT alone); each step the damped
-        loop of core.damped_iteration on the fixed pattern of the kind's tangent assembler (_newton_assembler;
-        tangent_update: a factorisation per iteration, or kept while the residual falls fast; newton_proposer). Start
+        loads and held values (with_loads False: no loads, holds at 0, sigma0 - beta dT alone; extra_load: a flat (c
+        n_dofs,) dead load added to the loads, with_loads only: the modal loads of solve_duffing_coefficients); each
+        step the damped loop of core.damped_iteration on the fixed pattern of the kind's tangent assembler
+        (_newton_assembler; tangent_update: a factorisation per iteration, or kept while the residual falls fast;
+        newton_proposer). Start
         (nonlinear_start): a sweep seed or the last converged state of this assembly, ramped from its load and held
-        values (the cold ramp from u = 0 when it fails), else u = 0."""
+        values (the cold ramp from u = 0 when it fails; cold_fallback False: none, the record unconverged), else u = 0.
+        load_steps None: the setting (duffing_coefficients passes 1: its increments are already small)."""
         system = self.system
         held, active = self._newton_layout()
         n_vector = held.size
         fixed_stress = self._fixed_stress(thermal=True)   # sigma0 and the thermal strain are static in both kinds
         external = self._external_load() if with_loads else np.zeros(n_vector)
+        if extra_load is not None:
+            if not with_loads or np.shape(extra_load) != (n_vector,):
+                raise ValueError(f'{self._label()}: an extra Newton load needs with_loads and shape ({n_vector},), got '
+                                 f'{np.shape(extra_load)}')
+            external = external + extra_load
         target = system.fixed_values() if with_loads else np.zeros(n_vector)
         assembler = self._newton_assembler()
         window = np.asarray(self.domain.mesh.window, dtype=np.float64)   # (low corner, high corner)
@@ -498,9 +507,11 @@ class FEMSolidCommon(HostInputCache):
         propose_for = newton_proposer(policy, assembler, system, fixed_stress, held.reshape(-1), system.free, scale,
                                       floor, latest)
         self._take_full_seed()
-        state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton,
-                                                         self.load_steps, propose_for, scale, external, target,
-                                                         on_cold_ramp=policy.reset, active=active)
+        steps = self.load_steps if load_steps is None else int(load_steps)
+        state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton, steps,
+                                                         propose_for, scale, external, target,
+                                                         on_cold_ramp=policy.reset, active=active,
+                                                         cold_fallback=cold_fallback)
         policy.reset()            # release the held tangent values
         if latest and np.array_equal(latest['state'], state):
             force = latest['force']
@@ -511,6 +522,119 @@ class FEMSolidCommon(HostInputCache):
     def _take_full_seed(self) -> None:
         """Hook: hand a pending sweep seed to the NonlinearStart (triangles map it onto the solid map here; tetrahedra
         seed it directly in seed_warm_start)."""
+
+    # --- reduced-order Duffing models of the modes (feature duffing_coefficients, both kinds) ---
+    def solve_duffing_coefficients(self, progress=None):
+        """ModalNonlinearitySolver hook (eigenfrequency study, after the resonance snapshots): per duffing_coefficients
+        runtime and listed mode (1-based, of eigen_solve) the implicit condensation of duffing.py: the modal force f M
+        phi / m on the free dofs added to the static loads, Newton solves warm-started from the nonlinear static state
+        u0 along duffing.sample_mode's forces (_nonlinear_state), q = phi^T M (u - u0) / m, the pinned fit (k = omega0^2
+        m) stored in the runtime (x the planar thickness: _duffing_depth). One factor at a time: the Newton tangents
+        refactorise the 'linear' runtime after the eigen pencil was released, released again here. The shown
+        resonance, the modes, the static state and its warm start / Newton record stay as they were (restored on
+        any exit). progress(done, total) per static solve (total a guess; may raise Cancelled) -> [(level, text)]."""
+        features = list(self.duffing_features)
+        if not features:
+            return []
+        label = self._label()
+        base, record = self._duffing_start(label)
+        newton, start = self._newton, self._nonlinear_start
+        eigen_solve, mass_matrix, system = self.eigen_solve, self.modal_mass, self.system
+        free = np.asarray(system.free, dtype=bool)
+        n_vector = free.size
+        static_state = base[1]
+        points = self._solid_dof_points()
+        extents = np.ptp(points, axis=0)
+        extents = extents[extents > 0.0]
+        if not extents.size:
+            raise ValueError(f'{label}: duffing_coefficients needs a solid of nonzero extent')
+        start_amplitude = START_FRACTION * float(np.min(extents))
+        depth, per_depth = self._duffing_depth()
+        total = sum(len(runtime.mode_numbers) * solves_per_mode(runtime.n_amplitudes) for runtime in features)
+        done = [0]
+        lines = []
+
+        def restart():
+            start.last = base
+
+        try:
+            for runtime in features:
+                fits = []
+                for number in runtime.mode_numbers:
+                    if number > len(eigen_solve.resonances):
+                        raise ValueError(f"{label}: duffing_coefficients '{runtime.name}' asks mode {number}, the "
+                                         f'eigenfrequency solve found {len(eigen_solve.resonances)}: raise n_resonances')
+                    resonance = eigen_solve.resonances[number - 1]
+                    mode = np.asarray(resonance.displacement)
+                    if np.iscomplexobj(mode) or mode.size < n_vector:
+                        raise ValueError(f'{label}: duffing_coefficients needs real (undamped) modes of the elastic '
+                                         f'unknowns; mode {number} is complex (a loss factor, PML or Bloch phase)')
+                    mode = np.array(mode[:n_vector], dtype=np.float64)
+                    mode /= float(np.max(np.linalg.norm(mode.reshape(-1, system.components), axis=1)))   # peak node |u| 1
+                    weighted = np.asarray(mass_matrix @ mode, dtype=np.float64).reshape(-1)
+                    modal_mass = float(mode @ weighted)
+                    if not modal_mass > 0.0:
+                        raise ValueError(f'{label}: mode {number} has no modal mass (rho unset on the solid?)')
+                    load_shape = np.where(free, weighted / modal_mass, 0.0)   # load of a unit modal force
+                    stiffness = float(resonance.omega) ** 2 * modal_mass
+
+                    def solve(force, weighted=weighted, modal_mass=modal_mass, load_shape=load_shape):
+                        # one load step from the warm start (the increments are already small), no cold ramp (it
+                        # may land on another equilibrium branch): a failed or raising solve is a failed sample (the
+                        # search retries smaller, a ramp raises with the advice), its unconverged count taken back
+                        unconverged = newton.n_unconverged
+                        try:
+                            state, _ = self._nonlinear_state(with_loads=True, extra_load=force * load_shape,
+                                                             load_steps=1, cold_fallback=False)
+                            converged, warning, _, origin = self._nonlinear_record
+                        except (ArithmeticError, RuntimeError) as error:   # non-finite update, singular factor
+                            state, converged, warning, origin = None, False, f'{type(error).__name__}: {error}', ''
+                        done[0] += 1
+                        if progress is not None:
+                            progress(min(done[0], total), max(total, done[0]))
+                        if not converged:
+                            newton.n_unconverged = unconverged
+                            return None, warning
+                        if origin != LAST_START:   # restart() always leaves a warm start: a cold start is a bug
+                            raise RuntimeError(f'{label}: a duffing_coefficients solve started from {origin!r}, not '
+                                               'the warm start')
+                        return float(weighted @ (state.reshape(-1) - static_state)) / modal_mass, ''
+
+                    samples = sample_mode(solve, restart, stiffness, start_amplitude, runtime.nonlinear_ratio,
+                                          runtime.n_amplitudes, f"{label}: duffing_coefficients '{runtime.name}' mode "
+                                                                f'{number}')
+                    fits.append(fit_mode(number, resonance.frequency, modal_mass, stiffness, samples, depth))
+                runtime.store(eigen_solve, fits, per_depth)
+                lines.append(('info', runtime.summary()))
+        finally:
+            start.last = base
+            self._nonlinear_record = record
+            system.release_factor()   # the last tangent factor (cuDSS: device memory)
+        return lines
+
+    def _duffing_start(self, label):
+        """(the NonlinearStart.last of the converged nonlinear static state u0 with every load, its Newton record);
+        ValueError where the modes are not linearised about such a state."""
+        if not self.geometric_nonlinearity:
+            raise ValueError(f'{label}: duffing_coefficients needs geometric_nonlinearity on')
+        refused = self._static_refused()
+        if refused or getattr(self.system, 'bloch', None) is not None or self.system.pml is not None:
+            raise ValueError(f"{label}: duffing_coefficients needs a nonlinear static state: "
+                             f"{refused or 'a Bloch cell or an elastic PML'} has none")
+        if getattr(self, 'piezoelectric', False):
+            raise ValueError(f'{label}: duffing_coefficients does not model a piezoelectric solid')
+        if self.eigen_solve is None or self.modal_mass is None:
+            raise ValueError(f'{label}: duffing_coefficients needs an eigenfrequency solve first')
+        prestress = self._prestress
+        if prestress is None or not prestress[0] or prestress[3] is None:
+            raise ValueError(f'{label}: duffing_coefficients needs the modes about the nonlinear static state of every '
+                             'load (the eigenfrequency study with geometric_nonlinearity)')
+        record = self._nonlinear_record
+        last = self._nonlinear_start.last
+        if record is None or not record[0] or last is None or not last[0]:
+            raise ValueError(f'{label}: duffing_coefficients needs a converged nonlinear static state '
+                             f'({self._nonlinear_text()})')
+        return last, record
 
     # --- frequency_response study hooks (both kinds) ---------------------------
     def reset_frequency_response(self):
@@ -574,7 +698,8 @@ class FEMSolidCommon(HostInputCache):
     # _newton_layout() -> (held (n_dofs, c), active or None), _newton_assembler() (the tangent assembler),
     # _harmonic_inputs() -> (load, operators), _harmonic_solve(omega, load, operators, fields=True) -> (x, A x),
     # _current_harmonic(), _plan_reduced(omegas, method, load, operators, reduced), _clear_harmonic_plans(),
-    # _show_frequency_response(solution, omega)
+    # _show_frequency_response(solution, omega), _solid_dof_points() -> (n, d) points of the solid's dofs,
+    # _duffing_depth() -> (planar depth factor, per m of depth)
     def _refuse_frequency_moduli(self) -> None:
         """Hook: ValueError where the formulation is not linear in the moduli (triangles: plane stress)."""
 

@@ -18,8 +18,11 @@ _TABLE = 'resonances'
 _EIGEN_STUDY = EIGENFREQUENCY_STUDY
 _CUDSS_TOLERANCE = 1e-9           # relative omega of a cuDSS solve to the SuperLU one
 # the lossy triangles box: double cudss without the Rayleigh polish reached 5.0e-9 on the 5th nearest resonance once
-# eigs ran the device Krylov-Schur (cudss_mixed polished 5.3e-10)
-_FEM_CUDSS_TOLERANCE = 1e-8
+# eigs ran the device Krylov-Schur (cudss_mixed polished 5.3e-10), 1.01e-8 on a later run with no change to the path:
+# the 2nd / 5th nearest (the less lossy TM^z pairs) spread ~1e-8 between all three factors, the unpolished SuperLU
+# reference included (cudss_mixed - cudss 2.5e-9 on the 5th), so 3x that spread; a wrong factor or a complex64 basis
+# is >= 1e-6 off (2.5e-2 measured)
+_FEM_CUDSS_TOLERANCE = 3e-8
 
 # ---- Yee symmetrizer: graded 14 x 10 cells, anisotropic lossy eps, lossy mu, a PEC block, complex k_z, four face sets
 _YEE_CELLS = (14, 10)
@@ -378,8 +381,9 @@ CONICAL_FEM_SELFTESTS = (
             f'{_BOX_LOSS:g}, complex symmetric) solved with superlu, cudss and cudss_mixed: the {_BOX_CHECKED} '
             f'SuperLU resonances nearest the target matched to {_FEM_CUDSS_TOLERANCE:g} relative (the farther ones '
             f'of the {_BOX_RESONANCES} only recorded: first run, all eight, cudss 1.4e-8 and cudss_mixed 9.2e-5 '
-            'worst, Rayleigh change up to 1e-2; device Krylov-Schur run: checked worst cudss 5.0e-9, cudss_mixed '
-            '5.3e-10), both cuDSS factors LDL^T (D = I), cudss_mixed polished. Skipped without nvmath-python.'),
+            'worst, Rayleigh change up to 1e-2; device Krylov-Schur runs: checked worst cudss 5.0e-9 / 1.0e-8, '
+            'cudss_mixed 5.3e-10 / 8.4e-9, the 2nd and 5th nearest spreading ~1e-8 between all three factors), both '
+            'cuDSS factors LDL^T (D = I), cudss_mixed polished. Skipped without nvmath-python.'),
         specs=lambda: {},
         check=_check_fem_cudss,
         backends=('gpu',)),

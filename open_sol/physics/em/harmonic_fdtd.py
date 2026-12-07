@@ -52,7 +52,8 @@ _FIELD_ENERGY_HZ = twin('em.harmonic_fdtd_energy_hz', cp.ReductionKernel(
     'wx * wy * (EPS0_SI * ((double)eps_xx * (double)ex * (double)ex + (double)eps_yy * (double)ey * (double)ey)'
     ' + MU0_SI * (double)mu * (double)hz * (double)hz)',
     'a + b', 'energy = 0.5 * a', '0', 'harmonic_fdtd_energy_hz', preamble=_CONSTANTS), _field_energy_hz_host)
-_SPECTRA = {'ez': ('ez',), 'hz': ('hz', 'ex', 'ey')}   # DFTMonitor spectra per polarisation (E at the cell centres)
+# DFTMonitor spectra per polarisation (hz E: the raw faces, face_samples; phasor collocates them on read)
+_SPECTRA = {'ez': ('ez',), 'hz': ('hz', 'ex', 'ey')}
 
 
 def harmonic_frequencies(frequencies):
@@ -162,10 +163,12 @@ class HarmonicAccumulator(HarmonicAccumulatorBase):
         dt = float(engine.dt)
         self._xp = xp = physics.domain.xp
         x_widths, y_widths = physics.domain.cell_widths()
+        # hz keeps the raw E faces (face_samples): absorbed_power needs |E_f|^2 per face, collocation is for display
         self.monitor = DFTMonitor(window_x, window_y, frequencies, dt, polarization=physics.polarization,
                                   periodic_x=config.periodic_x, periodic_y=config.periodic_y, xp=xp,
                                   wrap_angles=config.bloch_phase_angles(float(np.sum(x_widths)),
-                                                                        float(np.sum(y_widths))))
+                                                                        float(np.sum(y_widths))),
+                                  face_samples=physics.polarization == 'hz')
         self.monitor.sample_interval = dft_sample_interval(dt, physics.sources, [self.monitor.frequencies])
         self.frequencies = self.monitor.frequencies   # [Hz] float64, study order
         self._x_widths = xp.asarray(x_widths[window_x])[:, None]   # float64 (mx, 1)
@@ -204,11 +207,16 @@ class HarmonicAccumulator(HarmonicAccumulatorBase):
             spectra = getattr(self.monitor, f'{component}_dft')
             spectra *= scale   # in place: complex64 (n_freqs, mx, my)
 
-    def phasor(self, component):
-        """complex64 (mx, my) device view of the normalised phasor 'ez' | 'hz' | 'ex' | 'ey' (E at the cell centres)
-        at the selected frequency; ValueError before normalize()."""
+    def _require_normalized(self) -> None:
         if not self.normalized:
             raise ValueError('harmonic FDTD fields exist only after the pulse of a frequency_domain study')
+
+    def phasor(self, component):
+        """complex64 (mx, my) normalised phasor 'ez' | 'hz' (device view) | 'ex' | 'ey' (hz: a new array collocated to
+        the cell centres from the raw faces) at the selected frequency; ValueError before normalize()."""
+        self._require_normalized()
+        if component in ('ex', 'ey'):
+            return self.monitor.centre_spectrum(component, self.index)
         return getattr(self.monitor, f'{component}_dft')[self.index]
 
     def e_intensity(self):
@@ -226,18 +234,21 @@ class HarmonicAccumulator(HarmonicAccumulatorBase):
 
     def absorbed_power(self, physics):
         """float32 (mx, my) [W/m^3] 1/2 omega eps0 (-Im eps(omega)) |E|^2 at the selected frequency (continuous E7 chi
-        of the poles, sigma_e); hz per component with the centre-collocated E phasor and the cell eps_xx / eps_yy."""
+        of the poles, sigma_e); hz per component face-wise: each cell takes half of each of its two faces' loss with
+        its own eps_xx / eps_yy, i.e. (-Im eps_cell) x the face mean of |E_f|^2 (the FDTD face sigma / pole weights are
+        the width-weighted face means of the cells', so this is the face loss split as q_accum_hz splits it; a
+        centre-collocated |mean E|^2 misses the E_normal jump at metal interfaces)."""
         omega = self.omega
         materials = physics.domain.materials
         regions = physics.dispersive_regions
         if self.polarization == 'ez':
             cell_eps = cell_permittivity(materials, 'eps_r', regions, omega, xp=self._xp)[self.window]
             return absorbed_power_ez(omega, cell_eps.imag, self.phasor('ez'))
+        self._require_normalized()
         power_density = None
         for component, array_name in (('ex', 'eps_xx'), ('ey', 'eps_yy')):
-            modulus = self._xp.abs(self.phasor(component)).astype(np.float64)
-            term = modulus * modulus * cell_permittivity(materials, array_name, regions, omega,
-                                                         xp=self._xp)[self.window].imag
+            term = self.monitor.face_intensity_mean(component, self.index)
+            term *= cell_permittivity(materials, array_name, regions, omega, xp=self._xp)[self.window].imag
             power_density = term if power_density is None else power_density + term
         power_density *= -0.5 * omega * EPS0
         return power_density.astype(DTYPE)

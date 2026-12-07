@@ -7,11 +7,13 @@ from ...core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MES
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
-from .definition_common import OPTOMECHANICS_STUDY, TED_FEATURE, held_faces, plain_value
+from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, held_faces, plain_value
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
-from .selftests_optomechanics import (SILICON_DISK_G0_DESCRIPTION, SILICON_DISK_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
-                                      SILICON_RING_G0_LABEL, silicon_disk_wgm_g0_spec, silicon_ring_breathing_g0_spec)
+from .selftests_optomechanics import (SILICON_DISK_COOLING_DESCRIPTION, SILICON_DISK_COOLING_LABEL,
+                                      SILICON_DISK_G0_DESCRIPTION, SILICON_DISK_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
+                                      SILICON_RING_G0_LABEL, silicon_disk_sideband_cooling_spec,
+                                      silicon_disk_wgm_g0_spec, silicon_ring_breathing_g0_spec)
 
 OPTICAL_TYPES = ('em_modes', 'em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_bor')
 _FEATURE = 'optomechanical_coupling'
@@ -25,7 +27,7 @@ _PARAMS = (
     Param('optical_physics', 'ref', '', label='Optical physics', ref_kind='physics',
           help='The em_modes (cross-section mode, group_index on), em_fdfd_ez / em_fdfd_hz (in-plane resonance near its '
                'wavelength) or em_fdfd_bor (BOR resonance on triangles; solid axisymmetric on triangles or '
-               'solid_mechanics_3d on tetrahedra) physics; the optomechanics study solves it first.',
+               'solid_mechanics_3d on tetrahedra) physics; the optomechanics (or quantum_noise) study solves it first.',
           tip='The light physics whose mode is moved by the vibration.'),
     Param('optical_mode', 'int', 1, label='Optical mode', min=1,
           help='em_modes mode number (descending Re beta^2) or resonance number of the em_fdfd_ez / _hz / _bor '
@@ -129,8 +131,8 @@ _DESCRIPTION = (
     'forward), normalisation, reference_node. Lossy or open optical modes: |E|^2 forms, real part (no '
     'quasi-normal-mode correction). An EM mirror face needs a solid roller or symmetry feature on it (odd vibration '
     'modes do not couple; a solid symmetry face needs the optics to mirror it). '
-    'Field om_integrand (optomechanics study): the moving-boundary g_om density of the shown mode (first coupling) in '
-    'rad/s/m^3, summing to g_om_moving_boundary. em_fdfd_bor optics (resonance ~ exp(-j m phi) on triangles; solid '
+    'Field om_integrand (optomechanics and quantum_noise studies): the moving-boundary g_om density of the shown mode '
+    '(first coupling) in rad/s/m^3, summing to g_om_moving_boundary. em_fdfd_bor optics (resonance ~ exp(-j m phi) on triangles; solid '
     'axisymmetric on triangles or solid_mechanics_3d on tetrahedra): integrals carry 2 pi r over the window elements '
     '(PML ring, PEC and interfaces touching them left out); moving boundary on the curved element edges (isotropic '
     'eps_phiphi), q . n [eps0 Delta eps |E_par|^2 - Delta(1/eps) |D_n|^2 / eps0], |E_par|^2 = |E_phi|^2 + |E_t|^2 and '
@@ -453,9 +455,10 @@ def _validate(vctx, physics_spec, feature_spec, values):
     subpixel-smoothing note."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type != OPTOMECHANICS_STUDY:
-        issues.append(Issue('warning', path, f'optomechanical_coupling is filled only by an {OPTOMECHANICS_STUDY} study '
-                                             f'(this model runs {vctx.study_type}): its result will be missing'))
+    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('warning', path, 'optomechanical_coupling is filled only by an '
+                                             f"{' or '.join(OPTOMECHANICAL_STUDIES)} study (this model runs "
+                                             f'{vctx.study_type}): its result will be missing'))
     if values['normalisation'] == 'point':
         domain = vctx.spec.domain
         if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
@@ -530,7 +533,8 @@ OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
 
 
 def register_optomechanics_templates(registry, em_types):
-    """Templates silicon_ring_breathing_g0 (with em_modes) and silicon_disk_wgm_g0 (with em_fdfd_hz)."""
+    """Templates silicon_ring_breathing_g0 (with em_modes), silicon_disk_wgm_g0 and silicon_disk_sideband_cooling (with
+    em_fdfd_hz)."""
     if _MODES_TYPE in em_types:
         registry.register_template(
             'silicon_ring_breathing_g0', SILICON_RING_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
@@ -542,6 +546,11 @@ def register_optomechanics_templates(registry, em_types):
             'silicon_disk_wgm_g0', SILICON_DISK_G0_LABEL, SILICON_DISK_G0_DESCRIPTION, silicon_disk_wgm_g0_spec,
             summary='How strongly the vibrations of a small silicon disk shift the frequency of its whispering-gallery '
                     'light resonance: the vacuum optomechanical coupling rate of every vibration mode.')
+        registry.register_template(
+            'silicon_disk_sideband_cooling', SILICON_DISK_COOLING_LABEL, SILICON_DISK_COOLING_DESCRIPTION,
+            silicon_disk_sideband_cooling_spec,
+            summary='Laser cooling of a vibration of a small silicon disk: light tuned just below the optical '
+                    'resonance takes energy out of the motion. Phonon number left at each laser frequency.')
 
 
 def optomechanics_cases(em_types):

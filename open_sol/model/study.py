@@ -14,6 +14,7 @@ from ..core import gpu_memory
 from ..core.backend import array_module_of, cp, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
+from ..core.iteration_log import IterationStream, record as iteration_record, recording as iteration_recording
 from ..core.kernels import axis_first_reduce, twin
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
@@ -33,8 +34,9 @@ from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      Issue, Param, StudyType, get_registry, known_physics, resolve_values)
 from ..core import host_memory
-from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
+from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
+from .result_views import count_text
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
                            ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
@@ -80,7 +82,7 @@ class Progress:
     """Study progress: fraction of the whole run, simulated t / t_end [s], ticks done and their wall-clock rate;
     tick_unit names a tick ('step', 'iteration', 'wavelength', 'mode solve', 'eigen solve', 'factorisation', 'channel
     solve'). stages: the run's stage names in order, stages[stage_index] the current one with its own fraction and
-    wall time (None: fraction / wall_elapsed)."""
+    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count."""
     fraction: float
     t: float
     t_end: float
@@ -98,8 +100,7 @@ class Progress:
 def tick_count_text(summary) -> str:
     """'120 steps', '1 wavelength': a study summary's ticks counted in its tick_unit (GUI and run log share it)."""
     ticks = summary.get('ticks')
-    unit = summary.get('tick_unit') or 'step'
-    return f"{'?' if ticks is None else ticks} {unit}{'' if ticks == 1 else 's'}"
+    return count_text('?' if ticks is None else ticks, summary.get('tick_unit') or 'step')
 
 
 @dataclass
@@ -171,8 +172,11 @@ class StudyFinished:
     the live session renders from a kept solution: Session.snapshot_field), stored_fields, stored_cuts, derived,
     derived_reference / derived_error (derived values with a reference), derived_series (the source-free derived
     values at every time_dependent / frequency_domain snapshot as an 'xy' dict of lists, None below 2 points),
-    fixed_point (solve_stationary's record or None), study_seconds, solvers (_solver_records), solvers_at_study_start
-    (the same at the study's start: counter-timed work done at build), run_memory (builder.run_memory_record or None), external_memory
+    fixed_point (solve_stationary's record or None), study_seconds, results_seconds (the derived values and a sweep
+    value's feature results after its study: output time; a subset of wall_time), solvers (_solver_records),
+    solvers_at_study_start
+    (the same at the study's start: counter-timed work done at build, or on a rerun of a kept build the earlier runs'
+    work), rerun (a reused sweep build's later value: its counters are end - start), run_memory (builder.run_memory_record or None), external_memory
     (builder.external_memory_record: cuDSS outside the pool, or None), parameters
     (of the session these values come from), sweep, sweep_index (the value they belong to; None without a sweep), session_live
     (False when no session is left to query: a sweep whose last value failed); frequency_domain adds wavelengths,
@@ -194,6 +198,21 @@ class StudyFailed:
 
 class Cancelled(Exception):
     """Raised by RunControl.checkpoint once the study was cancelled."""
+
+
+_PAUSED_TIME = threading.local()   # seconds this thread waited paused in RunControl.checkpoint
+
+
+def paused_seconds() -> float:
+    """Seconds the calling thread has waited paused in RunControl.checkpoint (since the thread started)."""
+    return getattr(_PAUSED_TIME, 'seconds', 0.0)
+
+
+def run_clock() -> float:
+    """time.perf_counter() without the time this thread waited paused: the clock of Progress wall times, tick rates and
+    the time-remaining estimates built on them (a Pause / Resume does not count as run time). The reported wall-clock
+    totals (summary wall_time, study times) stay time.perf_counter()."""
+    return time.perf_counter() - paused_seconds()
 
 
 class RunControl:
@@ -234,6 +253,11 @@ class RunControl:
         with self._lock:
             self._live_field = (physics, component, int(max_pixels))
 
+    def clear_live_field(self):
+        """Back to the default live field (a new model: the old request names its physics)."""
+        with self._lock:
+            self._live_field = None
+
     @property
     def live_field(self):
         """(physics, component, max_pixels) requested for LiveFrames, or None (primary field of the first physics)."""
@@ -241,17 +265,25 @@ class RunControl:
             return self._live_field
 
     def checkpoint(self, service=None):
-        """service() on every call; raise Cancelled when cancelled; while paused keep calling service() every 20 ms."""
-        while True:
-            if service is not None:
-                service()
-            with self._lock:
-                cancelled, paused = self._cancelled, self._paused
-            if cancelled:
-                raise Cancelled('study cancelled')
-            if not paused:
-                return
-            time.sleep(_PAUSE_POLL_SECONDS)
+        """service() on every call; raise Cancelled when cancelled; while paused keep calling service() every 20 ms
+        (the time spent paused is taken off this thread's run_clock)."""
+        paused_since = None
+        try:
+            while True:
+                if service is not None:
+                    service()
+                with self._lock:
+                    cancelled, paused = self._cancelled, self._paused
+                if cancelled:
+                    raise Cancelled('study cancelled')
+                if not paused:
+                    return
+                if paused_since is None:
+                    paused_since = time.perf_counter()
+                time.sleep(_PAUSE_POLL_SECONDS)
+        finally:
+            if paused_since is not None:
+                _PAUSED_TIME.seconds = paused_seconds() + time.perf_counter() - paused_since
 
     def checkpoint_cancelled(self, service=None) -> bool:
         """checkpoint(service) as a flag: True when it raised Cancelled (the caller ends its loop)."""
@@ -287,8 +319,9 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     try:
         registry = get_registry()
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
-        # pattern analysed by an earlier session of the study refactors on that parked analysis
-        with cudss_orderings_kept(), host_analyses_kept():
+        # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
+        # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
+        with cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log:
             if spec.study.estimation is not None:   # parameter estimation; validation refuses sweeps / adaptation
                 from .study_estimation import run_estimation   # it imports this module's helpers
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)
@@ -324,6 +357,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         summary['build_stage_seconds_total'] = [[owner, seconds] for owner, seconds in build_stage_seconds_total.items()]
         summary['builds'] = builds
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
+        summary['iteration_history'] = iteration_log.saved()
         emit(StudyFinished(summary))
     return latest_session
 
@@ -515,7 +549,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             def finish(run_session, summary):   # -> (feature results, warm state for the next value)
                 if summary['status'] == 'cancelled':
                     return {}, warm_state
-                results = _feature_results(run_session, emit, unavailable_results)
+                results = _feature_results(run_session, emit, unavailable_results, summary)
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
             outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
@@ -641,19 +675,24 @@ def _append_derived_row(table, derived_names, reference_names, spec, value_spec,
 
 
 def summed_runs(labelled_summaries):
-    """{ticks, study_seconds, time_check} summed over the run summaries [(label, summary)] of one study (sweep values,
-    refinement levels, parity sectors); time_check merged with item labels '<label>: <item>'."""
+    """{ticks, study_seconds, results_seconds, time_check} summed over the run summaries [(label, summary)] of one
+    study (sweep values, refinement levels, parity sectors); time_check merged with item labels '<label>: <item>'."""
     pairs = list(labelled_summaries)
     return {'ticks': sum(int(summary.get('ticks') or 0) for _, summary in pairs),
             'study_seconds': sum(float(summary.get('study_seconds') or 0.0) for _, summary in pairs),
+            'results_seconds': sum(float(summary.get('results_seconds') or 0.0) for _, summary in pairs),
             'time_check': merge_time_checks((label, summary.get('time_check')) for label, summary in pairs)}
 
 
 def sweep_value_spec(spec, parameter, value):
     """Copy of spec at one sweep value: the parameter set to it, no sweep, no analytic curves targeting 'sweep' (they
-    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them)."""
+    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them). A reuse_build sweep
+    stays readable as study.reused_sweep (definition_helpers.reused_sweep: the estimates' per-value re-setups)."""
     value_spec = spec.copy()
     value_spec.parameter(parameter).expression = repr(float(value))
+    sweep = value_spec.study.sweep
+    if sweep is not None and sweep.reuse_build is True:
+        value_spec.study.reused_sweep = sweep
     value_spec.study.sweep = None
     value_spec.analytic_curves = [curve for curve in value_spec.analytic_curves if curve.target != 'sweep']
     return value_spec
@@ -681,9 +720,11 @@ def sweep_table_copy(table):
 
 def _field_bytes(field_data):
     """Host bytes a stored FieldData holds of its own: values plus triangle node values (the display triangulation's
-    nodes / triangles are shared by every FieldData of a mesh view)."""
+    nodes / triangles are shared by every FieldData of a mesh view) plus its display image's values."""
     triangulation = field_data.triangulation
-    return field_data.values.nbytes + (0 if triangulation is None else np.asarray(triangulation[2]).nbytes)
+    display = field_data.display
+    return (field_data.values.nbytes + (0 if triangulation is None else np.asarray(triangulation[2]).nbytes)
+            + (0 if display is None else display.values.nbytes))
 
 
 def _snapshot_bytes(snapshots):
@@ -859,8 +900,10 @@ def _run_built(session, spec, registry, emit, control, service):
             max(cudss_factor.external_high_water_bytes() - session.external_baseline_bytes, 0))
     if external_memory_message:
         emit(LogEvent('warning', external_memory_message))
+    results_start = time.perf_counter()   # post-study result work (resonance fits, ...): 'results_seconds'
     derived = session.derived_values()
     references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
+    results_seconds = time.perf_counter() - results_start
     for message in messages:
         emit(LogEvent('warning', message))
     stored_keys = _stored_field_keys(session)
@@ -873,8 +916,9 @@ def _run_built(session, spec, registry, emit, control, service):
                'meshes': session.mesh_records(), 'field_meshes': field_meshes(session, stored_keys),
                'derived': derived, 'derived_reference': references, 'derived_error': errors, 'derived_series': None,
                'fixed_point': None,
-               'study_seconds': study_seconds, 'solvers': _solver_records(session),
-               'solvers_at_study_start': solvers_at_start, 'run_memory': run_memory,
+               'study_seconds': study_seconds, 'results_seconds': results_seconds,
+               'solvers': _solver_records(session),
+               'solvers_at_study_start': solvers_at_start, 'rerun': session.reruns > 0, 'run_memory': run_memory,
                'external_memory': external_memory, 'phase_memory': session.phase_memory,
                'parameters': {name: float(value) for name, value in session.parameters.items()}}
     summary.update(additions)
@@ -930,10 +974,22 @@ def _solver_records(session):
     return records
 
 
-def _feature_results(session, emit, reported):
+def _feature_results(session, emit, reported, summary=None):
     """'physics.feature' -> result dict of every result feature (dft_fields: metadata only, no freq_index); a result
     that cannot be produced (an FDFD probe in an eigenfrequency sweep) is left out with a warning (once per key in
-    `reported`); a GPU OOM still raises."""
+    `reported`); a GPU OOM still raises. The wall seconds are added to the run summary's 'results_seconds' (output
+    time, not study time)."""
+    results_start = time.perf_counter()
+    try:
+        return _collected_feature_results(session, emit, reported)
+    finally:
+        if summary is not None:
+            summary['results_seconds'] = (float(summary.get('results_seconds') or 0.0)
+                                          + time.perf_counter() - results_start)
+
+
+def _collected_feature_results(session, emit, reported):
+    """_feature_results without the timing."""
     results = {}
     for physics, feature in _result_features(session, RESULT_KINDS):
         key = f'{physics}.{feature}'
@@ -1055,7 +1111,7 @@ def _run_time_dependent(session, values, emit, control, service):
     status = 'completed'
     progress_emit = _StageProgress(emit, ['Time stepping']).stage_emit('Time stepping')
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     try:
         while runner.t < t_final - half_tick:
             control.checkpoint(service)   # before the due snapshot: a cancel here leaves only the final one
@@ -1130,6 +1186,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
         live = _LiveFeed(session, control, emit, values['live_update_hz'])
     solver_warnings = _SolverWarnings(physics, emit)
     convergence = _FixedPointMonitor(session, loop_members) if loop else None
+    iteration_stream = _fixed_point_stream(loop, tolerance, mixer is not None, relaxation) if loop else None
     iteration = 0
     relative_change = math.inf
     first_change = math.nan   # relative change of iteration 1: start of the convergence scale
@@ -1139,7 +1196,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
     # the loop fills [0, loop_share] of the fraction, the single sink pass the rest; the fraction never decreases
     loop_share = len(loop) / (len(loop) + len(sinks)) if loop else 0.0
     fraction = 0.0
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
 
     def report(message):
         emit(_count_progress(runner, fraction, iteration, wall_start, message, 'iteration'))
@@ -1169,6 +1226,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             growing = growing + 1 if iteration >= 4 and relative_change >= previous_change else 0
             if iteration == 1:
                 first_change = relative_change
+            iteration_record(iteration_stream, iteration, relative_change)
             fraction = max(fraction, loop_share * _fixed_point_fraction(iteration, max_iterations, first_change,
                                                                         relative_change, tolerance))
             report(f'Iteration {iteration}: relative change {relative_change:.2e} (tolerance {tolerance:.1e})')
@@ -1216,6 +1274,16 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             emit(LogEvent('warning', f'{label} did not converge in {max_iterations} iterations '
                                      f'(relative change {relative_change:.2e} > tolerance {tolerance:.2e})'))
     return {'status': status, 'iterations': iteration, 'relative_change': relative_change, 'fixed_point': fixed_point}
+
+
+def _fixed_point_stream(loop, tolerance, anderson, relaxation):
+    """core.iteration_log stream of solve_stationary's coupling loop over the loop physics."""
+    method = 'Gauss-Seidel fixed-point iteration' + (', Anderson mixing' if anderson else '') + (
+        f', relaxation {relaxation:g}' if relaxation != 1.0 else '')
+    return IterationStream('study/fixed_point', ', '.join(loop),
+                           "making the coupled physics consistent: each is solved again with the others' newest fields",
+                           method, 'largest relative change of the primary fields between iterations',
+                           tolerance=tolerance, solve_label='fixed-point run')
 
 
 def _run_stationary(session, values, emit, control, service):
@@ -1297,7 +1365,7 @@ def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wav
                     'physics, continued from the previous wavelength in list order'))
     stage_emit = _StageProgress(emit, [_WAVELENGTH_STAGE]).stage_emit(_WAVELENGTH_STAGE)
     names, n_wavelengths, status, records = list(runner.physics), len(wavelengths), 'completed', []
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, wavelength in enumerate(wavelengths):
         if control.checkpoint_cancelled(service):
             status = 'cancelled'
@@ -1317,7 +1385,7 @@ def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wav
         recorder.record(final=index == n_wavelengths - 1, label=label, wavelength=wavelength)
         live.update()
         if index == 0:
-            wall = time.perf_counter() - wall_start
+            wall = run_clock() - wall_start
             emit(LogEvent('info', f'first wavelength {_duration_text(wall)}, all {n_wavelengths} about '
                                   f'{_duration_text(wall * n_wavelengths)}'))
     live.update(final=True)
@@ -1476,6 +1544,11 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                           + (f'up to {max_rounds} rounds of background and study solves (tolerance {tolerance:.1e})'
                              if loop_back else 'one more background solve (nothing feeds back into the study physics)')))
     monitor = _FixedPointMonitor(session, background_set | solved_set) if loop_back else None
+    feedback_stream = IterationStream(
+        'study/feedback', ', '.join([*background, *solved]),
+        f"feeding {', '.join(solved)} back into {', '.join(background)} until both agree",
+        'feedback rounds: the background solve, then the study solve',
+        'largest relative change of the primary fields between rounds', tolerance=tolerance, solve_label='run')
     status, rounds, relative_change, history, growing, converged = 'completed', 0, math.nan, [], 0, False
     try:
         while rounds < max_rounds:
@@ -1495,6 +1568,7 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                 break
             previous_change, relative_change = relative_change, monitor.relative_change()
             history.append(relative_change)
+            iteration_record(feedback_stream, rounds, relative_change)
             emit(LogEvent('info', f'feedback round {rounds}: largest relative change of the primary fields '
                                   f'{relative_change:.3e} (tolerance {tolerance:.1e})'))
             if not math.isfinite(relative_change):
@@ -1567,7 +1641,7 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
     pulsed_solvers = {name: runner.physics[name] for name in pulsed}
     solver_warnings = _SolverWarnings(solvers, emit)
     n_wavelengths = len(wavelengths)
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, wavelength in enumerate(wavelengths):
         if control.checkpoint_cancelled(service):
             return index, 'cancelled'
@@ -1584,7 +1658,7 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
                         selections={name: (_select_harmonic_frequency, index) for name in pulsed_solvers})
         live.update()
         solver_warnings.check()
-        wall = time.perf_counter() - wall_start
+        wall = run_clock() - wall_start
         if index == 0:
             _log_solve_summaries(solvers, emit, f'; first wavelength {_duration_text(wall)}, all {n_wavelengths} '
                                                 f'about {_duration_text(wall * n_wavelengths)}')
@@ -1604,6 +1678,9 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     accumulators = {name: solver.attach_harmonic(frequencies) for name, solver in solvers.items()}
     dt = runner.dt_sync
     schedule = [(solver, runner.strides[name], runner.strides[name] * dt) for name, solver in solvers.items()]
+    # all at stride 1: each pulsed solver takes the chunk in one call (advance_ticks: multi-step graphs; the frozen
+    # physics and couplings do not step here, so nothing runs between their ticks)
+    uncoupled = all(stride == 1 for _, stride, _ in schedule)
     source_end = max(accumulator.source_end for accumulator in accumulators.values())
     auto_shutoff, max_duration = values['auto_shutoff'], values['max_duration']
     t_start, tick_start = runner.t, runner.tick
@@ -1612,18 +1689,27 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
                           f'falls below {auto_shutoff:.3g} of its peak after the sources end ({source_end:.4g} s), at '
                           f'most {max_duration:.4g} s'))
     peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
-    wall_start = time.perf_counter()
+    iteration_stream = IterationStream(
+        'study/harmonic_pulse', ', '.join(pulsed),
+        'running the pulse until it has left the model (its ring-down gives every wavelength at once)',
+        'harmonic FDTD: time stepping with a running Fourier transform',
+        'field energy in the window / its peak (the run stops below the dashed level once the sources ended)',
+        tolerance=auto_shutoff, x_kind='time', solve_label='pulse')
+    wall_start = run_clock()
     try:
         while stop is None:
             control.checkpoint(service)
             chunk_start = time.perf_counter()
             n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
-            for _ in range(n_ticks):
-                tick, t = runner.tick, runner.t
-                for solver, stride, span in schedule:
-                    if tick % stride == 0:
-                        solver.step(t, span)
-                runner.t, runner.tick = t + dt, tick + 1
+            if uncoupled:
+                runner.advance_uncoupled(tuple(solvers.values()), n_ticks, dt)
+            else:
+                for _ in range(n_ticks):
+                    tick, t = runner.tick, runner.t
+                    for solver, stride, span in schedule:
+                        if tick % stride == 0:
+                            solver.step(t, span)
+                    runner.t, runner.tick = t + dt, tick + 1
             # one host sync per chunk: the energy reduction
             energy = sum(float(accumulator.field_energy(solvers[name])) for name, accumulator in accumulators.items())
             park_probe_rows()   # after that sync: long traces wait on the host
@@ -1634,12 +1720,13 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
             peak_energy = max(peak_energy, energy)
             energy_ratio = energy / peak_energy if peak_energy > 0.0 else 0.0
             elapsed = runner.t - t_start
+            iteration_record(iteration_stream, elapsed, energy_ratio)
             if elapsed >= source_end and energy_ratio <= auto_shutoff:
                 stop = 'decayed'
             elif elapsed >= max_duration * (1.0 - 1e-9):
                 stop = 'max_duration'
             time.sleep(0)   # hand the GIL to the GUI thread (any positive sleep lasts >= ~1.4 ms on Windows)
-            wall = time.perf_counter() - wall_start
+            wall = run_clock() - wall_start
             ticks = runner.tick - tick_start
             emit(Progress(min(elapsed / max_duration, 1.0), runner.t, t_start + max_duration, runner.tick, wall,
                           ticks / wall if wall > 0.0 else 0.0,
@@ -1726,7 +1813,7 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
     runner = session.runner
     solvers = {name: runner.physics[name] for name in names}
     solver_warnings = _SolverWarnings(solvers, emit)
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     parity = parity_tag(session.spec, names)
     parity_text = f' [{parity}]' if parity else ''
     texts = {}
@@ -2164,15 +2251,23 @@ def _selftest_cases():
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
+    from .selftests_canvas_view import CANVAS_VIEW_SELFTEST_CASES   # app_state canvas view images / mesh views
+    from .selftests_display import DISPLAY_SELFTEST_CASES   # display_reduce and its users
     from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
+    from .selftests_fab_layout import FAB_LAYOUT_SELFTEST_CASES   # fab exports: booleans, layouts, files
+    from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
+    from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
+    from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
+    from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
+    from .selftests_solve_flow_teaching import SOLVE_FLOW_TEACHING_SELFTEST_CASES   # solve flow equations / pictures
     from .selftests_subpixel import SUBPIXEL_SELFTEST_CASES
     from .selftests_sweep import SWEEP_SELFTEST_CASES
     from .selftests_symmetry_check import SYMMETRY_CHECK_SELFTEST_CASES
@@ -2183,14 +2278,18 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
-            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *APP_SELFTEST_CASES)
+            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
+            *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
+            *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
+            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES)
 
 
 def register(registry):
     """Register the built-in StudyTypes 'time_dependent', 'stationary', 'frequency_domain', 'mode_analysis',
     'eigenfrequency' (study_eigenfrequency), 'optimization' (study_optimization), 'thermal_noise'
-    (study_thermal_noise), 'nonlinear_frequency_domain' (study_nonlinear), 'optomechanics' (study_optomechanics) and
-    'frequency_response' (study_frequency_response), then the model-layer selftest loader."""
+    (study_thermal_noise), 'nonlinear_frequency_domain' (study_nonlinear), 'optomechanics' (study_optomechanics),
+    'quantum_noise' (study_quantum_noise) and 'frequency_response' (study_frequency_response), then the model-layer
+    selftest loader."""
     registry.register_study(StudyType(
         TIME_DEPENDENT_STUDY, 'Time dependent',
         summary='Steps every physics forward in time and stores field snapshots along the way. Needs at least one '
@@ -2269,17 +2368,19 @@ def register(registry):
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
     from . import (study_buckling, study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
-                   study_optomechanics, study_thermal_noise)   # they import this module's helpers
+                   study_optomechanics, study_quantum_noise, study_thermal_noise)   # they import this module's helpers
+    # in this order: the registry's study type order
     for module in (study_eigenfrequency, study_optimization, study_thermal_noise, study_nonlinear, study_optomechanics,
-                   study_frequency_response, study_buckling):   # in this order: the registry's study type order
+                   study_quantum_noise, study_frequency_response, study_buckling):
         module.register(registry)
     registry.register_selftests(_selftest_cases)
 
 
 # ---- helpers ----
 class _SnapshotRecorder:
-    """Appends Snapshots of the stored fields to session.snapshots (native window cells up to _SNAPSHOT_PIXELS cells,
-    graded or not, else nearest-cell resampled; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
+    """Appends Snapshots of the stored fields to session.snapshots (Session.stored_field: native window cells up to
+    _SNAPSHOT_PIXELS cells, graded or not, else the cell under each pixel centre, plus the display image where it
+    differs; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
     Snapshot.cuts, and the profile of every 3D-segment line curve in Snapshot.segments); intermediate ones stop above
     1 GB. With a series_axis ('time' | 'wavelength') every record also
     evaluates the source-free derived values on the live state (derived_series). With session.keep_solutions each
@@ -2440,12 +2541,11 @@ class _SnapshotRecorder:
         blank physics' field is NaN, copied from its last stored FieldData without a read when there is one."""
         last = self._last_reads.get((key, cut_index))
         if physics in blank_physics and last is not None:
-            return replace(last, values=np.full_like(last.values, np.nan))
-        session = self._session
-        field_data = (session.field(component, physics=physics, plane=plane) if native[cut_index]
-                      else session.display_field(component, physics=physics, max_pixels=_SNAPSHOT_PIXELS, plane=plane))
+            return blank_field(last)
+        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=_SNAPSHOT_PIXELS,
+                                                cells=native[cut_index])
         if physics in blank_physics:
-            field_data = replace(field_data, values=np.full_like(field_data.values, np.nan))
+            field_data = blank_field(field_data)
         self._last_reads[(key, cut_index)] = field_data
         return field_data
 
@@ -2580,7 +2680,7 @@ class _StageProgress:
     def __init__(self, emit, names):
         self._emit = emit
         self.names = tuple(names)
-        self._wall_start = time.perf_counter()
+        self._wall_start = run_clock()
 
     def stage_emit(self, name):
         index = self.names.index(name)
@@ -2589,7 +2689,7 @@ class _StageProgress:
             if isinstance(event, Progress):
                 stage_fraction = _clamped_fraction(event)
                 event = replace(event, fraction=(index + stage_fraction) / len(self.names),
-                                wall_elapsed=time.perf_counter() - self._wall_start, stages=self.names,
+                                wall_elapsed=run_clock() - self._wall_start, stages=self.names,
                                 stage_index=index, stage_fraction=stage_fraction, stage_elapsed=event.wall_elapsed)
             self._emit(event)
         return emit
@@ -2950,7 +3050,7 @@ def _next_output_time(t_now, t_start, output_interval, dt_sync):
 
 def _time_progress(runner, t_start, t_final, tick_start, wall_start, message=''):
     """Progress of a time-dependent run (rate = mean ticks per wall second since the start)."""
-    wall = time.perf_counter() - wall_start
+    wall = run_clock() - wall_start
     span = t_final - t_start
     fraction = min(max((runner.t - t_start) / span, 0.0), 1.0) if span > 0.0 else 1.0
     ticks = runner.tick - tick_start
@@ -2960,7 +3060,7 @@ def _time_progress(runner, t_start, t_final, tick_start, wall_start, message='')
 def _count_progress(runner, fraction, ticks, wall_start, message, tick_unit):
     """Progress of a stage counting solves (iterations, wavelengths, mode / eigen solves, factorisations): ticks done
     at their mean rate since wall_start, at the runner's current t."""
-    wall = time.perf_counter() - wall_start
+    wall = run_clock() - wall_start
     return Progress(fraction, runner.t, runner.t, ticks, wall, ticks / wall if wall > 0.0 else 0.0, message,
                     tick_unit=tick_unit)
 

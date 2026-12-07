@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open_sol</title>
+<!-- Self-contained: only files of open_sol/web/static (served at /static/<name>), no external scripts, fonts or CDNs. -->
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- menu bar (main_window menus: entries built when opened, app.js MENUS) and toolbar (main_window toolbar) -->
+  <header class="top">
+    <!-- the run status sits beside the menus: the toolbar keeps its buttons on one row whatever the text (the browser has
+         no QToolBar overflow menu); texts: app_state.run_status via web/run_api.py -->
+    <div class="topline">
+      <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
+      <span class="progress"><progress id="progBar" max="1" value="0"></progress>
+        <span id="progPct" class="num"></span><span id="progText" class="num"></span></span>
+      <button id="btnTheme" data-icon="system" title="Theme: system / light / dark (all windows)">System</button>
+    </div>
+    <div class="toolbar" id="toolbar">
+      <span class="group" role="group" aria-label="File">
+        <button id="btnNew" data-icon="new" title="Start a blank model (Alt+N)">New</button>
+        <button id="btnOpen" data-icon="open" title="Open a model file (Ctrl+O)">Open</button>
+        <button id="btnSave" data-icon="save" title="Save the model (Ctrl+S); Shift+click: Save As (Ctrl+Shift+S)">Save</button>
+      </span>
+      <span class="group" role="group" aria-label="Edit">
+        <button id="btnUndo" data-icon="undo" class="icon-only" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>Undo</button>
+        <button id="btnRedo" data-icon="redo" class="icon-only" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>Redo</button>
+      </span>
+      <!-- no canvas tools here: the draw tools sit at the top of the Settings column while Geometry is selected
+           (app.js renderDrawTools) -->
+      <span class="grow"></span>
+      <span class="group run" role="group" aria-label="Run">
+        <button id="btnBuild" data-icon="build" title="Set up the model on the graphics card without running the study (F7)">Build</button>
+        <button id="btnCompute" data-icon="compute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
+        <button id="btnPause" data-icon="pause" title="Pause or resume the running study" disabled>Pause</button>
+        <button id="btnStop" data-icon="stop" class="stop" title="Stop the running study" disabled>Stop</button>
+      </span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <!-- model tree (fixed); the three areas hold tabbed panels (OS.registerPanel) -->
+  <section class="pane" id="treePane">
+    <h2>Model</h2>
+    <div class="body"><ul class="tree" id="tree" tabindex="0" aria-label="Model tree"></ul></div>
+  </section>
+  <div class="split v" id="splitTree" data-var="--tree-w"></div>
+
+  <section class="pane area" id="area-middle">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span></div>
+    <div class="areabody"></div>
+  </section>
+  <div class="split v" id="splitSettings" data-var="--settings-w"></div>
+
+  <section class="pane area" id="area-right">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span></div>
+    <div class="areabody"></div>
+  </section>
+
+  <!-- the bottom (output) area: the lower part of the Settings column; collapsible to its tab strip -->
+  <div class="split h" id="splitBottom" data-var="--bottom-h"></div>
+
+  <section class="pane area" id="area-bottom">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span>
+      <button type="button" class="tabs-tool" id="btnBottomCollapse" title="Collapse the output to its tabs"
+              aria-label="Collapse the output" aria-expanded="true">▾</button></div>
+    <div class="areabody"></div>
+  </section>
+
+  <!-- status bar: notices, connection, graphics card memory gauge (device in its tooltip), run state, file path
+       and dirty mark -->
+  <div class="statusbar">
+    <span class="conn" id="conn">connecting</span>
+    <span class="grow" id="notice"></span>
+    <span class="gauge" id="memGauge"><span class="fill"></span><span class="pct num"></span></span>
+    <span id="memory" class="num"></span>
+    <span id="runState"></span>
+    <span id="dirty" class="dirty"></span>
+    <span id="filePath"></span>
+  </div>
+</div>
+
+<!-- modal shell: file browser, questions, Save run, About, shutdown -->
+<div class="modal" id="modal" hidden><div class="dialog" id="dialog"></div></div>
+
+<!-- app.js first (defines window.OS), then the plugin files; a missing file shows in the error banner -->
+<script src="/static/app.js"
+        onerror="document.body.prepend(Object.assign(document.createElement('pre'), {textContent: 'app.js failed to load', style: 'color:#e5484d;padding:8px'}))"></script>
+<script src="/static/plot.js" onerror="OS.showError('plot.js failed to load')"></script>
+<script src="/static/forms.js" onerror="OS.showError('forms.js failed to load')"></script>
+<script src="/static/canvas.js" onerror="OS.showError('canvas.js failed to load')"></script>
+<!-- draw_tools.js: the canvas' CAD-style shape tools (snapping, typed values, grouped draw palette) -->
+<script src="/static/draw_tools.js" onerror="OS.showError('draw_tools.js failed to load')"></script>
+<!-- edit_tools.js: edits of the selected objects (move, rotate, scale, mirror, arrays, booleans, align, clipboard) -->
+<script src="/static/edit_tools.js" onerror="OS.showError('edit_tools.js failed to load')"></script>
+<!-- video.js: viz/page_common.js wrapped by the server as window.OSVideo (MP4 recorder); animation.js: the canvas player -->
+<script src="/static/video.js" onerror="OS.showError('video.js failed to load')"></script>
+<script src="/static/animation.js" onerror="OS.showError('animation.js failed to load')"></script>
+<script src="/static/mesh.js" onerror="OS.showError('mesh.js failed to load')"></script>
+<script src="/static/results.js" onerror="OS.showError('results.js failed to load')"></script>
+<script src="/static/iterations.js" onerror="OS.showError('iterations.js failed to load')"></script>
+<script src="/static/flow.js" onerror="OS.showError('flow.js failed to load')"></script>
+<script src="/static/compare.js" onerror="OS.showError('compare.js failed to load')"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    if (!window.OS) { console.error('app.js did not define window.OS'); return; }
+    OS.start();
+  });
+</script>
+</body>
+</html>

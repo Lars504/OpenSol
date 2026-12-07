@@ -5,17 +5,18 @@ from dataclasses import replace
 
 from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
+from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, RoomSized,
+                                     combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
                                      solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
-from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_item_groups, diffusion_solve_method, fem_diffusion_estimate,
-                              fem_solve_host_ops, fem_time_system, painted_fraction, pcg_linear_solver)
+from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
+                              cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
+                              diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
+                              painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -23,7 +24,7 @@ from ...model.definition_helpers import (
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
     face_conflicts, geometry_param, held_object_conflicts, held_outline, indefinite_cross_term_issue, is_axisymmetric,
     linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
-    mapped_domain_issues, material_follows_state, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
+    mapped_domain_issues, material_follows_state, material_follows_sweep, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
     possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time,
     validate_points_inside,
@@ -34,7 +35,8 @@ from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE
                              FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
-from ...solvers.line_block import (MAX_CHUNK_SHIFTS, operator_bytes as line_block_operator_bytes,
+from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
+                                   operator_bytes as line_block_operator_bytes,
                                    shift_bytes as line_block_shift_bytes)
 from .boundaries import BCSide, HeatBoundaryConfig
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
@@ -47,8 +49,8 @@ from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TO
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES
-from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, WEIGHTINGS,
-                            ThermalNoiseMonitor, thermal_noise_result)
+from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
+                            WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
 PHYSICS_TYPE_NAME = 'heat'
 _MODE_PHYSICS_TYPE = 'em_modes'
@@ -478,7 +480,8 @@ def _apply_thermorefractive_noise(ctx, solver, feature_spec, values, selection):
         region_cells = to_host(region.mask[window]) & cell_mask
         if region_cells.any():
             contributions.append((region.name, region_cells))
-    common = dict(axial_points=values['axial_points'], contributions=contributions if len(contributions) > 1 else ())
+    common = dict(axial_points=values['axial_points'], contributions=contributions if len(contributions) > 1 else (),
+                  statistics=values['statistics'])
     uniform = values['axial_profile'] == 'uniform'
     axial_length = values['interaction_length'] if uniform else values['waist']
     if values['weighting'] == 'expression':
@@ -1003,13 +1006,16 @@ def _operator_follows_state(context, transient) -> bool:
     diagonal and sets the linear solver up again (multigrid re-setup / direct refactorisation) inside the run."""
     if any(feature.enabled and feature.type in _RADIATING_FEATURES for feature in context.physics_spec.features):
         return True
-    return material_follows_state(context, ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy') + (('rho', 'cp') if transient else ()))
+    return material_follows_state(context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
+
+
+_CONDUCTIVITY_PROPERTIES = ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy')   # material properties of the heat operator
 
 
 def _active_fraction(context, mesh, transient) -> float:
     """Element share of the materials joining the FEM heat system (k > 0; transient: rho and cp set; an out-of-plane
     convection loss: all), fem.diffusion.painted_fraction (1 without material_elements)."""
-    if any(feature.enabled and feature.type == 'out_of_plane_convection' for feature in context.physics_spec.features):
+    if _has_out_of_plane_loss(context.physics_spec):
         return 1.0
     return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: (
         conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties))))
@@ -1022,7 +1028,10 @@ def _memory_estimate(settings_values, mesh, context):
     line_block noise solver's run items; element meshes: the FEM system on the active elements."""
     transient = context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient'
     cudss = cudss_back_end(context.solvers)
-    refactorizes = _operator_follows_state(context, transient)
+    follows_state = _operator_follows_state(context, transient)
+    # a reused sweep build repainting k re-assembles and sets the solver up per value, in the run
+    swept = material_follows_sweep(context, _CONDUCTIVITY_PROPERTIES)
+    refactorizes = follows_state or swept
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
         estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         order = element_order(settings_values)
@@ -1032,9 +1041,9 @@ def _memory_estimate(settings_values, mesh, context):
                              active_fraction=fraction,
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
         n_dofs, entries = fem_time_system(mesh, order)
-        return _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes,
+        return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
-                                 sources_work=(FEM_HOST_WORK_ITEM,))
+                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept)
     fields = MemoryEstimate.from_items((('T, Q, Q_ext (3 x float32)', 3 * FLOAT32_BYTES * int(mesh.n_cells)),))
     precision = linear_solver_precision(context)
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
@@ -1070,8 +1079,8 @@ def _memory_estimate(settings_values, mesh, context):
         noise = _line_block_noise_estimate(mesh, context)
         method = _noise_method(mesh, context, estimate, noise, window_cells, row_entries)
         return replace(combine((estimate, noise)), methods=(method,))
-    return _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, window_cells,
-                             _CELL_UNKNOWNS_TEXT, row_entries)
+    return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state, window_cells,
+                             _CELL_UNKNOWNS_TEXT, row_entries, swept=swept)
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -1079,6 +1088,21 @@ _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
 # run-time item label of the FEM host work per solve (_time_estimate)
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
+# the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
+# lines are the conditions the features set
+_HEAT_BOUNDARIES = (r' \\ -k \frac{\partial T}{\partial n} &= h \left( T - T_{\infty} \right) + '
+                    r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \quad \text{or} \quad T = T_{0}')
+_HEAT_STEADY = r'-\nabla \cdot \left( k \nabla T \right) &= Q' + _HEAT_BOUNDARIES
+_HEAT_TRANSIENT = (r'\rho c_{p} \frac{\partial T}{\partial t} - \nabla \cdot \left( k \nabla T \right) &= Q'
+                   + _HEAT_BOUNDARIES)
+_HEAT_SYMBOLS = (
+    ('T', 'temperature'), ('k', 'thermal conductivity (a tensor for an anisotropic material)'),
+    ('Q', 'heat source per volume (heat sources, coupled losses such as Joule or optical heating)'),
+    (r'\frac{\partial T}{\partial n}', 'slope of the temperature along the outward normal of a boundary'),
+    ('h', 'heat transfer coefficient of a convective boundary'), (r'T_{\infty}', 'ambient temperature'),
+    (r'\varepsilon \sigma_{SB}', 'emissivity times the Stefan-Boltzmann constant (radiating boundaries)'),
+    ('T_{0}', 'a held temperature (Temperature boundaries, fixed-temperature domains)'))
+_HEAT_CAPACITY_SYMBOLS = (('\\rho', 'density'), ('c_{p}', 'specific heat capacity'), ('t', 'time'))
 _HEAT_WORDS = DiffusionWords(
     field='the temperature', equations='The heat balance of each cell',
     sources_title='Add the heat sources',
@@ -1086,57 +1110,119 @@ _HEAT_WORDS = DiffusionWords(
             'equations.',
     solution='One solve gives the temperature everywhere.',
     fields='The solution becomes the temperature of every cell (and the heat flux from it): the result you plot.',
-    capacity='Each cell also gets its heat capacity over the time step, so a step solves for the new temperature.')
+    capacity='Each cell also gets its heat capacity over the time step, so a step solves for the new temperature.',
+    equation=_HEAT_STEADY, symbols=_HEAT_SYMBOLS,
+    unknown='T', unknown_text='temperature', coefficient='k', coefficient_text='thermal conductivity', source='Q',
+    source_text='heat source per volume', capacity_density=r'\rho c_{p}',
+    capacity_text='heat capacity, density times specific heat times volume', robin='h',
+    robin_text='heat transfer coefficient', flux_text='heat',
+    fields_equation=r'\mathbf{q} = -k \nabla T',
+    fields_symbols=((r'\mathbf{q}', 'heat flux density [W/m^2], from the temperature differences across the faces'),))
+# an enabled out_of_plane_convection: the loss h sides / thickness (T - T_ext) per volume
+# (_apply_out_of_plane_convection -> add_volumetric_loss: a diagonal term), in the governing equation and the cell /
+# element rows
+_OUT_OF_PLANE_LOSS = r' + \frac{n h_{z}}{d} \left( T - T_{\infty} \right)'
+_OUT_OF_PLANE_SYMBOLS = (
+    (r'\frac{n h_{z}}{d}', 'out-of-plane convection: the 2D model stands for a layer of thickness d whose n cooled '
+                           'faces (1 or 2) each lose h_z (T - T_inf) per area; spread over the thickness it is a loss '
+                           'per volume'),)
+
+
+def _has_out_of_plane_loss(physics_spec) -> bool:
+    return any(feature.enabled and feature.type == 'out_of_plane_convection' for feature in physics_spec.features)
+
+
+def _with_out_of_plane_loss(words, physics_spec):
+    """`words` with the volumetric loss of an enabled out_of_plane_convection feature (unchanged without one)."""
+    if not _has_out_of_plane_loss(physics_spec):
+        return words
+    first, separator, rest = words.equation.partition(' &= Q')
+    if not separator:
+        raise ValueError(f"heat teaching: no ' &= Q' row to add the out-of-plane loss to in {words.equation!r}")
+    return replace(words, equation=first + _OUT_OF_PLANE_LOSS + separator + rest,
+                   symbols=words.symbols + _OUT_OF_PLANE_SYMBOLS, loss='h_{v}',
+                   loss_text='out-of-plane loss per volume and kelvin, n h_z / d, on the cells of an out-of-plane '
+                             'convection (0 elsewhere)',
+                   loss_drive=r'h_{v} T_{\infty}')
 
 
 def _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, unknowns, unknowns_text,
-                      row_entries, sources_work=()):
+                      row_entries, sources_work=(), fem_order=0, swept=False):
     """The estimate with heat's solve method (fem.diffusion.diffusion_solve_method) in a stationary / time_dependent
     study or as a background physics: what repeats is the time stepping, a k(T) or radiation fixed point, or a coupled
-    source. An optimization study (forward and adjoint solves per design) declares none yet."""
+    source. fem_order: the Lagrange order on an element mesh (0: the finite-volume cells); swept: a reused sweep build
+    repaints k, so the solver is set up per value. An optimization study (forward and adjoint solves per design)
+    declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
     radiation = any(feature.enabled and feature.type in _RADIATING_FEATURES
                     for feature in context.physics_spec.features)
     steady_radiation = radiation and not transient
-    words = _HEAT_WORDS
+    words = _with_out_of_plane_loss(replace(_HEAT_WORDS, equation=_HEAT_TRANSIENT,
+                                            symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS) if transient
+                                    else _HEAT_WORDS, context.physics_spec)
     if transient:
         time_step = float(settings_values['time_step'])
         study_settings = context.spec.study.settings if isinstance(context.spec.study.settings, dict) else {}
         duration = plain_number(study_settings.get('duration'), context.parameters)
         count = f' ({math.ceil(duration / time_step - 1e-9):,} time steps)' if duration and time_step > 0 else ''
-        repeat = (f'Step through time{count}',
+        capacity = r'\mathbf{M}' if fem_order else r'\mathbf{C}'
+        repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
                   + ('A material value that follows the temperature rebuilds the matrix and the solver set-up first.'
-                     if refactorizes else 'The matrix and the solver set-up are kept.'))
+                     if refactorizes else 'The matrix and the solver set-up are kept.')
+                  + (' Radiation is linearised at the temperature of the last step.' if radiation else ''),
+                  dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
+                                 rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
+                                 r'\mathbf{b}^{n+1}'),
+                       symbols=((r'\mathbf{T}^{n}', 'temperatures of every unknown at time step n'),
+                                (capacity, 'the heat capacities: ' + ('the capacity (mass) matrix of the elements'
+                                                                      if fem_order else
+                                                                      'one per cell, on the diagonal')),
+                                (r'\mathbf{K}', 'the conduction matrix built in the assemble step above'),
+                                (r'\mathbf{b}^{n+1}', 'the sources and boundary values at the end of the step'),
+                                (r'\Delta t', f'time step, {time_step:.3g} s')),
+                       diagram='time_steps:scheme=implicit_euler'))
     elif context.spec.study.type == TIME_DEPENDENT_STUDY:
         repeat = ('Solve again at every step of the study',
                   'The steady temperature is solved again at every step of the study, with the heat sources and '
                   'materials of that moment.')
     elif refactorizes:
-        repeat = ('Repeat until the temperature settles',
+        repeat = ('Repeat until the temperature settles (fixed point)',
                   'A material value follows the solved temperature: the matrix is rebuilt with the new values and '
-                  'the steps repeat until the temperature stops changing.')
+                  'the steps repeat until the temperature stops changing.',
+                  dict(equation=r'\mathbf{K}\left( \mathbf{T}_{m} \right) \mathbf{T}_{m+1} = \mathbf{b}',
+                       symbols=((r'\mathbf{T}_{m}', 'temperatures after round m'),
+                                (r'\mathbf{K}\left( \mathbf{T}_{m} \right)',
+                                 'the matrix with the conductivities of those temperatures')),
+                       diagram='iteration'))
     elif steady_radiation:
-        repeat = ('Repeat until the radiation settles',
+        repeat = ('Repeat until the radiation settles (Newton linearisation)',
                   'The radiated heat grows with the fourth power of the temperature: it is linearised at the new '
                   'temperature and the steps from the solver set-up on repeat until the radiating cells change by less '
-                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).')
+                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).',
+                  dict(equation=(r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \approx '
+                                 r'\varepsilon \sigma_{SB} \left( T_{m}^{4} - T_{\infty}^{4} \right) + '
+                                 r'4 \varepsilon \sigma_{SB} T_{m}^{3} \left( T - T_{m} \right)'),
+                       symbols=(('T_{m}', 'temperature of a radiating cell after round m'),
+                                (r'4 \varepsilon \sigma_{SB} T_{m}^{3}',
+                                 'the slope: a conductance to the surroundings added to the diagonal of the matrix')),
+                       diagram='newton'))
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix until the coupled fields stop changing.')
+                  'matrix until the coupled fields stop changing.', coupled_repeat_teaching(words, False))
     else:
         repeat = None
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, transient=transient,
-        refactorizes=refactorizes or steady_radiation, repeat=repeat,
+        refactorizes=refactorizes or steady_radiation or swept, repeat=repeat,
         probes=diffusion_probe_count(context.physics_spec),
         face_values=time_following_values(context.physics_spec) if context.spec.study.type == TIME_DEPENDENT_STUDY
-        else 0, sources_work=sources_work)
+        else 0, sources_work=sources_work, fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
     return estimate if method is None else replace(estimate, methods=(method,))
 
 
@@ -1169,6 +1255,7 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                 if feature.enabled and feature.type in _NOISE_FEATURE_TYPES]
     shifts = sum(channels * channel_shifts for channels, channel_shifts in
                  (_noise_shifts(feature, context.parameters, n_frequencies) for feature in features))
+    particles = any(feature.type == 'particle_noise' for feature in features)
     window = tuple(int(count) for count in mesh.window_axis_cells[:2])
     prefix = (_noise_operator_label(*window)
               if any(feature.type == 'thermorefractive_noise' for feature in features) else '')
@@ -1194,23 +1281,83 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
             factor_work=(f"{prefix}: {labels['factorisations']}",) if prefix else (),
             solve_work=(f"{prefix}: {labels['solves']}",) if prefix else (), keys=('factorise_shift', 'shifts'))
     steps = (
-        MethodStep('assemble', 'Turn the equations into one matrix',
+        MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
                    f'The heat balance of each of the {int(window_cells):,} cells links its temperature to its '
                    f'neighbours: one large, mostly empty matrix with {int(row_entries)} entries per row. The build '
                    'also prepares the steady solver, which this study does not use.',
-                   creates=built),
-        MethodStep('noise', 'Set up the noise equations',
-                   'At a frequency f the temperature fluctuations obey the same conduction matrix plus i 2 pi f times '
+                   creates=built, terms=('finite_volume_balance',),
+                   **diffusion_teaching(_with_out_of_plane_loss(_HEAT_WORDS, context.physics_spec), 0, 2,
+                                         False)['assemble']),
+        MethodStep('noise', 'Set up the noise equations (fluctuation-dissipation)',
+                   'At a frequency f the temperature fluctuations obey the same conduction matrix plus j 2 pi f times '
                    'the heat capacity of each cell (and the conduction along the waveguide per axial sample). Held '
-                   'cells do not fluctuate.'),
+                   'cells do not fluctuate.'
+                   + (' A particle monitor counts the particles diffusing in and out of its cells instead, with '
+                      'their diffusivity in place of the conduction.' if particles else ''),
+                   **_noise_operator_teaching(particles, _has_out_of_plane_loss(context.physics_spec))),
         *solve_steps,
         MethodStep('spectra', 'Add up the noise spectra',
                    f'At each of the {n_frequencies:,} frequencies the response is weighed with the readout and '
                    'summed over the cells: one value of the spectrum per frequency and per material part.',
-                   work=(f'{prefix}: {_NOISE_SUMS_ITEM}',) if prefix else ()))
+                   work=(f'{prefix}: {_NOISE_SUMS_ITEM}',) if prefix else (),
+                   **_noise_spectra_teaching(particles)))
     return SolveMethod(steps, set_up=f'The temperature is one value per cell of the window: {int(window_cells):,} '
                                      'unknowns. The build assembles the steady matrix; the noise equations are built '
-                                     'from it in the study.')
+                                     'from it in the study.', **_NOISE_EQUATIONS)
+
+
+# the fluctuation-dissipation statement thermal_noise.py evaluates (its module header), before the axial transform
+_NOISE_EQUATIONS = dict(
+    equation=(r'X\left( t \right) &= \int w\left( \mathbf{r} \right) \delta T\left( \mathbf{r}, t \right) dV \\ '
+              r'S_{X}\left( f \right) &= 4 k_{B} T_{0}^{2} \, \mathrm{Re} \int \bar{w} \, u \, dV, \quad \left( '
+              r'\mathrm{j} 2 \pi f \rho c_{p} - \nabla \cdot k \nabla \right) u = w'),
+    symbols=(('X', 'the read-out signal: a weighted average of the temperature fluctuations'),
+             (r'\delta T', 'thermal fluctuation of the temperature'),
+             ('w', 'readout weighting (from the optical modes or an expression)'),
+             ('S_{X}', 'one-sided noise spectrum of X (fluctuation-dissipation theorem)'),
+             ('u', 'response of the heat equation at frequency f to the weighting used as a heat source'),
+             ('k_{B}, T_{0}', 'Boltzmann constant, mean temperature'), ('k', 'thermal conductivity'),
+             (r'\rho c_{p}', 'density times specific heat')))
+
+
+def _noise_operator_teaching(particles, loss=False) -> dict:
+    """Teaching fields of the noise operator step (thermal_noise.py header): the harmonic heat equation per axial
+    wavenumber (loss: with the out-of-plane loss the steady matrix holds); particles: also the number-density diffusion
+    of a particle_noise monitor on its cells."""
+    equation = (r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2}' + (r' + h_{v}' if loss else '')
+                + r' - \nabla \cdot k \nabla \right) \tilde{u} &= w')
+    symbols = ((r'\tilde{u}', 'temperature response of every cell to the readout weighting'),
+               ('w', 'readout weighting: how strongly a temperature change in each cell moves the measured signal'),
+               ('f', 'frequency of the spectrum'), ('q', 'wavenumber along the waveguide (one solve per axial sample)'),
+               ('k_{zz}', 'thermal conductivity along the waveguide'), (r'\rho c_{p}', 'density times specific heat'))
+    if loss:
+        symbols += (('h_{v}', 'out-of-plane loss per volume and kelvin of an out-of-plane convection, n h_z / d (0 '
+                              'elsewhere)'),)
+    if particles:
+        equation += (r' \\ \left( \mathrm{j} 2 \pi f + D q^{2} - \nabla \cdot D \nabla \right) \tilde{u}_{c} &= '
+                     r'w_{c}')
+        symbols += ((r'\tilde{u}_{c}', 'particle monitor: response of the particle number density on its cells (no '
+                                       'flux through their edges)'),
+                    ('D', 'diffusivity of the particles'),
+                    ('w_{c}', 'weighting of one particle: its index change times the optical weighting'))
+    return dict(equation=equation, symbols=symbols)
+
+
+def _noise_spectra_teaching(particles) -> dict:
+    """Teaching fields of the spectra step (thermal_noise.py header; particles: the Poisson number-density form)."""
+    transform = (r'\int \frac{dq}{2 \pi} \left| \tilde{g}\left( q - q_{0} \right) \right|^{2} \mathrm{Re} \sum_{P} '
+                 r'\bar{w}_{P} \tilde{u}_{P} V_{P}')
+    equation = r'S_{X}(f) &= 4 k_{B} T_{0}^{2} ' + transform
+    symbols = (('S_{X}', 'one-sided noise spectrum of the read-out signal X'),
+               ('k_{B}', 'Boltzmann constant'), ('T_{0}', 'mean temperature'),
+               (r'\tilde{g}', 'profile of the readout along the waveguide, in wavenumbers (q_0: its centre)'),
+               (r'\bar{w}_{P}', 'complex conjugate of the weighting in cell P'),
+               ('V_{P}', 'area of cell P (per metre along the waveguide)'))
+    if particles:
+        equation += r' \\ S_{X,c}(f) &= 4 n_{0} ' + transform.replace('w}_{P}', 'w}_{c,P}').replace(
+            r'\tilde{u}_{P}', r'\tilde{u}_{c,P}')
+        symbols += (('n_{0}', 'particle number density (independent particles: Poisson fluctuations)'),)
+    return dict(equation=equation, symbols=symbols)
 
 
 # where heat holds T, for the Jacobi-PCG condition estimate: held temperatures, the convective losses counted as held
@@ -1227,7 +1374,7 @@ def _time_estimate(settings_values, mesh, context):
     transient = context.time_dependent and settings_values['time_mode'] == 'transient'
     held = None if transient else _HELD_TEMPERATURE   # implicit steps: the capacity term is not in the estimate
     # the operator is re-assembled only when k changes (a coupling writing Q leaves the build's factorisation)
-    operator_changes = material_follows_state(context, ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy'))
+    operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
@@ -1369,15 +1516,16 @@ def _line_block_noise_estimate(mesh, context):
     entries = entries_per_row * cells
     # LineBlockSolver.chunk_size takes min(shifts, MAX_CHUNK_SHIFTS, MEMORY_FRACTION x pool room / per shift) (room:
     # budget - pool used, at most the free device memory), so a chunk never outgrows the budget: one shift is what must
-    # fit (as the FDFD wavelength batch books one)
+    # fit, the run check takes the chunk the room holds (RoomSized)
     chunk = min(MAX_CHUNK_SHIFTS, max(n_frequencies * samples, 1))
+    chunk_label = solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to the '
+                                         'free memory at run time)')
+    shift_bytes = line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)
     return MemoryEstimate.from_items(
         run_items=((solver_item('shifted', 'thermal noise line-block operator'),
                     line_block_operator_bytes(n_blocks, block_size, cells, entries, 2, precision)),),
-        transient_items=(('thermal noise chunk',
-                          solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to '
-                                                 'the free memory at run time)'),
-                          line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)),
+        room_sized=(RoomSized(chunk_label, shift_bytes, chunk, LINE_BLOCK_MEMORY_FRACTION),),
+        transient_items=(('thermal noise chunk', chunk_label, shift_bytes),
                          # HarmonicHeatOperator: the system keeps no A_eff CSR, full_operator rebuilds it once
                          ('thermal noise operator', 'rebuilt A_eff of the heat system (DiffusionSystem.full_operator)',
                           diffusion_full_operator_bytes(cells, entries_per_row, entries_per_row,
@@ -1485,6 +1633,24 @@ _NOISE_PARAMS = (
           help='Gauss-Hermite nodes of the q integral, one factorisation per frequency each (equal |q| merged: q0 = '
                '0 halves the cost). 6-12 typical.',
           tip='Number of samples of the spot spectrum; each costs one solve per frequency. 6 to 12 is typical.'),
+    Param('statistics', 'choice', 'classical', label='Statistics', choices=STATISTICS,
+          choice_labels=(('classical', 'Classical'), ('quantum', 'Quantum (with zero-point fluctuations)')),
+          help='classical: the fluctuation-dissipation weight k_B T0 (high-temperature limit). quantum: k_B T0 -> '
+               '(hbar omega / 2) coth(hbar omega / (2 k_B T0)) at each analysis frequency (omega = 2 pi f), i.e. psd '
+               'and every psd_* series times x coth x, x = hbar omega / (2 k_B T0): the symmetrised quantum spectrum, '
+               'zero-point part included. It matters only where hbar omega is comparable to k_B T0, i.e. GHz at '
+               'cryogenic temperatures (x = 1 at f = 41.7 GHz x T0 / 1 K; x coth x - 1 ~ x^2 / 3: 2e-7 at 10 GHz and '
+               '300 K, 0.12 at 100 GHz and 4 K). variance, contribution_variances, static_variance and band_fraction '
+               'stay classical (the zero-point part makes the quantum integral over f diverge logarithmically); extra '
+               'key quantum_weight_max (largest x coth x of the band); key statistics in either case. Fourier heat '
+               'diffusion is itself classical: where x is not small, check that the phonon mean free path and '
+               'relaxation time still allow it.',
+          tip='How the strength of the temperature fluctuations is counted.\n\n'
+              '- Classical: the usual thermal noise.\n'
+              '- Quantum: adds the quantum (zero-point) fluctuations. It changes the result only at very high '
+              'frequencies for the temperature: from about 40 GHz per kelvin upward (40 GHz at 1 K, 12 THz at room '
+              'temperature). The total variance and the share of it inside the frequency range keep their classical '
+              'values.'),
 )
 _NOISE_DESCRIPTION = (
     'One-sided PSD of X = integral w(x, y) g(z) exp(-j q0 z) dT dV over the selected cells (thermal_noise study '
@@ -1505,7 +1671,9 @@ _NOISE_DESCRIPTION = (
     'contribution_variances (per material), static_variance (the never-relaxing q = 0 part of a region without '
     'temperature anchor, a delta at f = 0), band_fraction (share of variance - static_variance inside the solved '
     'band), axial_wavenumber,mirror_factor, axial_norm (integral |g|^2 dz [m]); mode_pair / illumination also wavelength, '
-    'collected_mode, collected_n_eff, collected_te_fraction (and incident_mode). Cost: one host SuperLU of the window '
+    'collected_mode, collected_n_eff, collected_te_fraction (and incident_mode). statistics quantum: every psd series '
+    'times x coth x, x = hbar 2 pi f / (2 k_B T0) (symmetrised quantum FDT; the variances and band_fraction stay '
+    'classical). Cost: one host SuperLU of the window '
     'per frequency, axial sample and collected mode.')
 
 _SHARED_NOISE_PARAMS = {param.name: param for param in _NOISE_PARAMS}
@@ -1670,8 +1838,8 @@ _FEATURES = (
                         'that is the same on both sides of them needs to be drawn.',
                 description='Even mirror plane on outer faces: the face stays insulated (the solve is unchanged) and '
                             'becomes a model mirror plane: fields unfold T even across it '
-                            '(Results.field(unfold=True)), field derived integrals reaching it count twice, max / min '
-                            'include the image. A heat source on the plane is half the source of the unfolded model; a '
+                            '(Results.field(unfold=True)), field derived values reaching it add the signed image (T '
+                            'integrates x 2, the normal heat flux to 0; max / min include the image). A heat source on the plane is half the source of the unfolded model; a '
                             'plane held at T_face is a temperature face instead. Errors: another heat face feature on '
                             'the same face, the x_lo axis of geometry axisymmetric (it unfolds without a feature) and '
                             'its x_hi cylinder, a polar / spherical domain (a 1D slab mirrors), an EM physics whose '

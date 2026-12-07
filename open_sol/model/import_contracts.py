@@ -12,7 +12,8 @@ SCOPES = ('module', 'registration', 'any')
 REGISTER_FUNCTION = 'register'   # definition modules' register(registry), run by get_registry
 # Module names below the package (relative, dotted, packages as '<package>.__init__'); fnmatch patterns ('*' crosses
 # dots). External targets are absolute module names ('scipy.sparse'); an external pattern also covers its submodules.
-PHYSICS_RUNTIME_LAYERS = ('gui.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation', 'mesh_study.*', 'model.meshing',
+PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation',
+                          'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
                           'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
@@ -32,6 +33,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition', 'physics.em.selftests_hz'),
     ('physics.em.definition', 'physics.em.selftests_mode_ports'),
     ('physics.em.definition', 'physics.em.selftests_optimization'),
+    ('physics.em.definition', 'physics.em.selftests_quantum'),
     ('physics.em.definition_bloch', 'physics.em.selftests_bloch'),
     ('physics.em.definition_bor', 'physics.em.selftests_bor'),
     ('physics.em.definition_modes', 'physics.em.selftests_carriers'),
@@ -39,6 +41,7 @@ TEMPLATE_SOURCES = (
     ('physics.em.definition_nonlinear', 'physics.em.selftests_nonlinear'),
     ('physics.em.definition_phase_change', 'physics.em.selftests_phase_change'),
     ('physics.em.definition_resonance', 'physics.em.selftests_resonance'),
+    ('physics.em.definition_sphere', 'physics.em.selftests_levitated'),
     ('physics.em3d.definition', 'physics.em3d.selftests'),
     ('physics.em3d.definition', 'physics.em3d.selftests_bloch3d'),
     ('physics.em3d.definition', 'physics.em3d.selftests_fdfd3d'),
@@ -154,7 +157,8 @@ CONTRACTS = (
     Contract('nvmath_inside_functions', 'nvmath-python (optional, cuDSS) is imported inside functions only, so open_sol '
              'imports without it', importers=('*',), scope='module', external_never=('nvmath',)),
     Contract('fem_below_model', 'fem never imports model, physics, coupling or the front ends', importers=tree('fem'),
-             never=tree('model', 'physics', 'coupling', 'gui', 'io', 'viz', 'mesh_study', 'api') + ('simulation',),
+             never=tree('model', 'physics', 'coupling', 'gui', 'app_state', 'web', 'io', 'viz', 'mesh_study', 'api')
+             + ('simulation',),
              skip=SELFTEST_MODULES),
     Contract('fem_init_no_core', 'fem/__init__ never imports core', importers=('fem.__init__',), never=tree('core')),
     Contract('fem_squeeze_film_light', 'fem.squeeze_film imports only fem.mesh at module level (fem.harmonic inside '
@@ -166,6 +170,9 @@ CONTRACTS = (
              only=tree('core') + ('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'solvers.roles')),
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
+    Contract('model_result_views', 'model.result_views (the result-view data both GUIs share) imports only '
+             'model.analytic and model.expressions at module level (GUI-thread safe, no session)',
+             importers=('model.result_views',), scope='module', only=('model.analytic', 'model.expressions')),
     Contract('builder_session_no_study', 'model.study imports the builder: builder / session (and the field_access '
              'modules, model.estimates) never import model.study',
              importers=('model.builder', 'model.session', 'model.field_access*', 'model.estimates'),
@@ -185,13 +192,32 @@ CONTRACTS = (
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
-             'definition_diffusion_design (imported by physics definitions) never import the model runtime, and '
+             'definition_diffusion_design / definition_quantum (imported by physics definitions) never import the '
+             'model runtime, and '
              'open_sol.materials only inside functions',
-             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design'),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
+                        'model.definition_quantum'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
              'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
-             importers=('model.definition_helpers', 'model.definition_resonance'), never=tree('materials')),
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum'),
+             never=tree('materials')),
+    Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
+             'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
+             skip=SELFTEST_MODULES),
+    Contract('quantum_module_level', 'open_sol.quantum imports only core.constants and itself at module level (numpy '
+             'there, scipy inside functions): the package imports light', importers=tree('quantum'), scope='module',
+             only=('core.constants',) + tree('quantum')),
+    Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
+             'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
+             skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
+    Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
+             'by physics definitions and the quantum_noise study) never import the model runtime or physics',
+             importers=('model.quantum_seam', 'model.definition_quantum'),
+             never=PHYSICS_RUNTIME_LAYERS + tree('physics')),
+    Contract('physics_quantum_seam_lazy', 'physics modules import model.quantum_seam inside functions only (the seam '
+             'imports open_sol.quantum: classical runs and get_registry never load it)', importers=tree('physics'),
+             scope='module', never=('model.quantum_seam',)),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',
@@ -206,15 +232,18 @@ CONTRACTS = (
     Contract('fluid_acoustics_lazy', 'physics.fluid imports physics.acoustics inside functions only',
              importers=tree('physics.fluid'), scope='module', never=tree('physics.acoustics')),
     Contract('viz_below_model', 'viz never imports model (viz.scene_figure duck-types Scene3D) or the front ends',
-             importers=tree('viz'), never=tree('model', 'gui', 'api')),
+             importers=tree('viz'), never=tree('model', 'gui', 'app_state', 'web', 'api')),
     Contract('viz_physics_lazy', 'viz imports physics inside functions only', importers=tree('viz'), scope='module',
              never=tree('physics')),
+    Contract('app_state_headless', 'app_state (the model document both GUIs share) never imports gui, web or api',
+             importers=tree('app_state'), never=tree('gui', 'web', 'api')),
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
              'model.selftests_mesh and model.selftests_time inside functions)', importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
-             allowed=(('gui.*', 'api.*', 'function'), ('model.selftests_mesh', 'api.*', 'function'),
+             allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
+                      ('model.selftests_mesh', 'api.*', 'function'),
                       ('model.selftests_time', 'api.*', 'function'))),
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),

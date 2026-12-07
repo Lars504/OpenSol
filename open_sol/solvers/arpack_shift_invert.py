@@ -47,8 +47,9 @@ from .sparse_direct import SparseDirectSolver
 # column chunks of KRYLOV_CHUNK_BYTES, in place: no (keep, n) temporary; likewise the Ritz vectors).
 # Host ARPACK streamed its n x m complex128 basis several times per step (Mie sphere, 6.5e4 unknowns, m 80 / 160: ~15
 # ms of ~45 ms per application) and moved one vector each way. A widening (solve_resonances: too few non-PML
-# resonances) resumes from the earlier decomposition instead of a new start vector (S5a), in place on rows the first
-# pass reserved (reserve_basis; without them a second basis is copied next to the first). `eigs` itself runs it too
+# resonances; em_modes' cross-section solves through eigs_resumable) resumes from the earlier decomposition instead of a
+# new start vector (S5a), in place on rows the first pass reserved (reserve_basis; without them a second basis is
+# copied next to the first). `eigs` itself runs it too
 # (device_arnoldi_fits): on a caller's device_matvec (a cuDSS solve: device_factor_matvec), else on a gpu runtime
 # (device_arnoldi, model runtimes) around the host matvec (SuperLU, line-block), one vector transfer each way, only
 # from HOST_MATVEC_DEVICE_MIN_ENTRIES basis entries: host ARPACK costs 2-5 ns per basis entry and application, the device
@@ -903,6 +904,27 @@ class ArpackShiftInvertSolver:
             return theta, vectors, applications, converged
         return self._host_eigs(matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
                                default_basis, real=real)
+
+    def eigs_resumable(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
+                       max_restarts=MAX_RESTARTS, default_basis=0, device_matvec=None, real=False, resume=None,
+                       wider_basis=0):
+        """eigs plus the Krylov-Schur state (the 5-tuple of eigs_device) for a widening that resumes (S5a): the route is
+        chosen for max(basis, wider_basis) (a widening to come keeps the same route) and those rows are reserved, so
+        a later call with resume = this state expands the kept decomposition in place; elsewhere self.eigs (a
+        subclass override included), state None: the widening starts afresh."""
+        basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
+        route_basis = max(basis_size, int(wider_basis))
+        if ((device_matvec is not None or self.device_arnoldi) and device_arnoldi_fits(n_unknowns, basis_size)
+                and device_arnoldi_fits(n_unknowns, route_basis, host_matvec=device_matvec is None)):
+            return self.eigs_device(matvec if device_matvec is None else device_matvec, n_unknowns, n_wanted,
+                                    start_vector, tolerance_floor=tolerance_floor, max_restarts=max_restarts,
+                                    default_basis=default_basis, resume=resume, matvec_on_host=device_matvec is None,
+                                    reserve_basis=route_basis)
+        theta, vectors, applications, converged = self.eigs(matvec, n_unknowns, n_wanted, start_vector,
+                                                            tolerance_floor=tolerance_floor, max_restarts=max_restarts,
+                                                            default_basis=default_basis, device_matvec=device_matvec,
+                                                            real=real)
+        return theta, vectors, applications, converged, None
 
     def _host_eigs(self, matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts, default_basis,
                    real=False):

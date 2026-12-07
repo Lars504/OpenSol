@@ -180,8 +180,8 @@ _SYMMETRY_DESCRIPTION = (
     'dA/dn = 0 (Neumann) on the selected outer faces, which become model mirror planes: no tangential flux, field '
     'lines cross at right angles; the mirror of an EVEN current distribution (J_z equal on both sides, e.g. the '
     'midplane z = 0 of a solenoid). Fields unfold across the face (A, J and B normal to it even, B along it odd; '
-    'Results.field(unfold=True)), integrals of derived values reaching it double, max / min include the image, the '
-    'totals count the image (energy, eddy_loss, magnetic_loss x 2 per mirror plane; a coil or conductor reaching the '
+    'Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate x 2, odd '
+    'ones to 0; max / min include the image), the totals count the image (energy, eddy_loss, magnetic_loss x 2 per mirror plane; a coil or conductor reaching the '
     'face joins its image: see coil), so no longer the plain face of a half model next to ideal iron. Both y faces '
     '(a 1D slice) count x 4. Errors: another magnetic face feature on the face, an external_field, another physics '
     'with mirror bc settings not mirroring the face, non-Cartesian domains, parity sectors. Does not anchor: with '
@@ -715,16 +715,58 @@ def _memory_estimate(settings_values, mesh, context):
 KEPT_PRECONDITIONER_ITEM = solver_item('linear', 'kept preconditioner of the saturation loop')
 
 
-def _words_2d(axisymmetric) -> DiffusionWords:
-    """DiffusionWords of the 2D magnetostatics solve (A_z planar, r A_phi / A_phi axisymmetric)."""
+def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
+    """DiffusionWords of the 2D magnetostatics solve (A_z planar, r A_phi on the tensor window / A_phi on triangles
+    axisymmetric) with its teaching fields: the planar operator of A_z, or of psi = r A_phi with c = nu / r."""
     potential = 'the magnetic vector potential' + (' around the axis' if axisymmetric else '')
+    common = ((r'\nu', 'reluctivity, one over the permeability: 1 / (vacuum permeability times relative '
+                       'permeability); for a saturating material it follows the local flux density'),
+              (r'\mathbf{B}_{r}', 'remanent flux density of a permanent magnet (0 elsewhere)'),
+              (r'\mathbf{B}', 'magnetic flux density'))
+    if not axisymmetric:
+        equation = (r'-\nabla \cdot \left( \nu \nabla A \right) &= J + \left( \nabla \times \nu \mathbf{B}_{r} '
+                    r'\right)_{z} \\ \mathbf{B} &= \nabla \times \left( A \, \hat{\mathbf{z}} \right)')
+        symbols = (('A', 'the z component of the magnetic vector potential: its contour lines are the field lines'),
+                   ('J', 'current density along z (coils, current sources)')) + common
+        teach = dict(unknown='A', unknown_text='vector potential', coefficient=r'\nu',
+                     coefficient_text='reluctivity')
+    elif triangles:
+        equation = (r'\nabla \times \left( \nu \nabla \times \mathbf{A} \right) &= \mathbf{J} + \nabla \times \nu '
+                    r'\mathbf{B}_{r} \\ \mathbf{A} &= A_{\varphi} \hat{\varphi}, \quad \mathbf{B} = \nabla \times '
+                    r'\mathbf{A}')
+        symbols = ((r'A_{\varphi}', 'the vector potential around the axis, solved on the drawn (r, z) half-plane'),
+                   (r'\mathbf{J}', 'current density around the axis (coils, current sources)')) + common
+        teach = dict(unknown=r'A_{\varphi}', unknown_text='vector potential', coefficient=r'\nu',
+                     coefficient_text='reluctivity')
+    else:
+        equation = (r'-\nabla \cdot \left( \frac{\nu}{r} \nabla \psi \right) &= J_{\varphi} + \left( \nabla \times '
+                    r'\nu \mathbf{B}_{r} \right)_{\varphi} \\ \psi &= r A_{\varphi}')
+        symbols = ((r'\psi', 'flux function: the radius times the vector potential around the axis; its contour '
+                             'lines are the field lines'),
+                   (r'A_{\varphi}', 'the vector potential around the axis'), ('r', 'distance from the axis'),
+                   (r'J_{\varphi}', 'current density around the axis (coils, current sources)')) + common
+        teach = dict(unknown=r'\psi', unknown_text='flux function', coefficient='c',
+                     coefficient_text='reluctivity over the radius of the cell, nu / r',
+                     depth=' in the drawn (r, z) plane: the radius is already in c = nu / r, so the cells are '
+                           'flat (per radian around the axis)')
     return DiffusionWords(
         field=potential, equations="Ampere's law with the permeability of each cell",
         sources_title='Add the currents and magnets',
         sources='Coil currents, current densities, magnet remanence and the applied field become the right-hand side.',
         solution='One solve gives the vector potential everywhere: its field lines are the lines of B.',
         fields='B, H and the energy density follow from the potential on the mesh; the coil flux linkages and '
-               'inductances are summed.')
+               'inductances are summed.',
+        equation=equation, symbols=symbols, source=r'J', source_text='current density of the coils and sources',
+        flux_text='', **teach,
+        fields_equation=(r'\mathbf{H} = \nu \left( \mathbf{B} - \mathbf{B}_{r} \right), \quad w = \frac{1}{2} \nu '
+                         r'\left| \mathbf{B} \right|^{2}'),
+        fields_symbols=((r'\mathbf{H}', 'magnetic field'),
+                        ('w', 'magnetic energy density'
+                         + (' (a B-H curve: the area under the curve up to B, not the formula; with a magnet the '
+                            'energy of B alone, not the magnet co-energy)' if triangles else
+                            ', computed as written with the present reluctivity: exact for linear materials, only an '
+                            'approximation with a magnet (B includes the remanence; not the magnet co-energy) or a '
+                            'saturating material (the secant value, not the area under the B-H curve)'))))
 
 
 def with_solve_method(estimate, method) -> MemoryEstimate:
@@ -734,18 +776,19 @@ def with_solve_method(estimate, method) -> MemoryEstimate:
 
 
 def magnetostatics_solve_method(estimate, settings_values, context, *, words, unknowns, unknowns_text, row_entries,
-                                newton, sources=(), loop=(), fields=()):
+                                newton, sources=(), loop=(), fields=(), fem_order=0, dimensions=2):
     """SolveMethod of a magnetostatics / magnetostatics_3d solve (fem.diffusion.diffusion_solve_method over the
-    estimate) with the saturation loop when a material saturates: tensor / tetrahedra a fixed point on ln nu
-    (saturation.run_saturation_loop, Anderson or damped Picard), triangles Newton (newton=True); each round assembles,
-    prepares the solver and solves again, the fields once after it. sources / loop / fields: labels of the estimate's
-    own items the drive, the loop and the post-processing create (diffusion_item_groups places them by kind only)."""
+    estimate) with the saturation loop when a material saturates: tensor / tetrahedra a fixed point on ln nu (3D: ln
+    mu; saturation.run_saturation_loop, Anderson or damped Picard), triangles Newton (newton=True); each round
+    assembles, prepares the solver and solves again, the fields once after it. sources / loop / fields: labels of the
+    estimate's own items the drive, the loop and the post-processing create (diffusion_item_groups places them by kind
+    only); fem_order / dimensions: as diffusion_solve_method (0: finite-volume cells)."""
     from ...model.schema import solver_backend
     iterations = saturation_iterations(settings_values, context)
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=iterations is not None,
-        probes=diffusion_probe_count(context.physics_spec))
+        probes=diffusion_probe_count(context.physics_spec), fem_order=fem_order, dimensions=dimensions)
     if method is None:
         return None
     moved = {label: key for key, labels in (('sources', sources), ('saturate', loop), ('fields', fields))
@@ -764,6 +807,18 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
                     f'with it, and solves for a correction: at most {limit} steps, about {guess} expected, until the '
                     f'correction is below {tolerance:g}.')
             terms = ('newton',)
+            teaching = dict(
+                equation=(r'\mathbf{K}_{t}\left( \mathbf{a}_{m} \right) \delta \mathbf{a} &= \mathbf{f} - '
+                          r'\mathbf{r}\left( \mathbf{a}_{m} \right) \\ \mathbf{a}_{m+1} &= \mathbf{a}_{m} + s \, '
+                          r'\delta \mathbf{a}'),
+                symbols=((r'\mathbf{a}_{m}', 'the potential at every node after step m'),
+                         (r'\mathbf{r}\left( \mathbf{a}_{m} \right)', 'what the field of that potential carries back '
+                                                                      'at each node, with the saturated reluctivities'),
+                         (r'\mathbf{f}', 'the coil currents and magnets (right-hand side)'),
+                         (r'\mathbf{K}_{t}', 'tangent matrix: the reluctivity plus how it changes with the flux '
+                                             'density (the slope of the B-H curve)'),
+                         ('s', 'step length: shortened until the magnetic energy falls (line search)')),
+                diagram='newton')
         else:
             anderson = settings_values.get('nonlinear_method') in ('auto', 'anderson')
             title = ('Update the permeabilities and solve again '
@@ -772,9 +827,23 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
                     f'is assembled and solved again, at most {limit} times (about {guess} expected), until no '
                     f'permeability changes by more than {tolerance:g}.')
             terms = ('anderson',) if anderson else ('damped_fixed_point',)
+            log = r'\mathrm{ln} \, \mu' if dimensions == 3 else r'\mathrm{ln} \, \nu'
+            update = (r'x_{m+1} &= \sum_{i} \alpha_{i} \left[ x_{m-i} + \beta \left( G\left( x_{m-i} \right) - '
+                      r'x_{m-i} \right) \right]' if anderson else
+                      r'x_{m+1} &= x_{m} + \beta \left( G\left( x_{m} \right) - x_{m} \right)')
+            teaching = dict(
+                equation=rf'x &= {log} \\ {update}',
+                symbols=(('x', 'log of the ' + ('permeability' if dimensions == 3 else 'reluctivity')
+                               + ' of every saturating cell'),
+                         (r'G\left( x \right)', 'one round: assemble with x, solve, read the flux density of each cell '
+                                                'and look its value up on the material curve'),
+                         (r'\beta', 'damping: the share of the proposed change taken'))
+                + (((r'\alpha_{i}', 'mixing weights of the last rounds (they sum to 1), chosen so the mixed change '
+                                    'is smallest'),) if anderson else ()),
+                diagram='iteration')
         saturate = MethodStep('saturate', title, text + ' The fields are written once, after the last round.',
                               terms=terms, creates=tuple(HeldObject(label) for label, key in moved.items()
-                                                         if key == 'saturate'))
+                                                         if key == 'saturate'), **teaching)
         steps.insert([step.key for step in steps].index('fields'), saturate)
     return replace(method, steps=tuple(steps))
 
@@ -853,10 +922,11 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     estimate = combine((own, system))
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     return with_solve_method(estimate, magnetostatics_solve_method(
-        estimate, settings_values, context, words=_words_2d(is_axisymmetric(settings_values)), unknowns=dofs,
-        unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
+        estimate, settings_values, context, words=_words_2d(is_axisymmetric(settings_values), triangles=True),
+        unknowns=dofs, unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
         row_entries=lagrange_entries_per_dof(mesh, order), newton=True,
-        loop=(point_state[0],) if saturation else (), fields=() if saturation else (point_state[0],)))
+        loop=(point_state[0],) if saturation else (), fields=() if saturation else (point_state[0],),
+        fem_order=order))
 
 
 def _scalar_outputs(settings_values, physics_spec):

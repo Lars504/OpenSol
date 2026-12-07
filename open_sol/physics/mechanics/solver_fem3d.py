@@ -44,6 +44,7 @@ from ...fem.reduced_outputs import wants_fields
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
+from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
@@ -144,7 +145,10 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.load_steps = int(load_steps)
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
                                                         max_iterations=int(nonlinear_max_iterations)),
-                                        lambda: f'{self._label()} geometrically nonlinear solve')
+                                        lambda: f'{self._label()} geometrically nonlinear solve',
+                                        physics=lambda: self.name, method='Newton iteration',
+                                        task='finding the large-deflection equilibrium (stiffness follows the shape)',
+                                        quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
         # tangent refactorised per Newton iteration or kept while the residual falls fast (modified Newton)
         self._tangent_policy = TangentPolicy(tangent_update)
@@ -183,6 +187,8 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
+        self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
         self.finalize_warnings = []
@@ -405,6 +411,14 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if initial is None and thermal_stress is None:
             return None
         return StressField(prescribed=initial, thermal=thermal_stress)
+
+    def _solid_dof_points(self):
+        """FEMSolidCommon hook: (n, 3) points of the active (solid) dofs of the full map."""
+        return self.system.full.dof_points()[self.system.active]
+
+    def _duffing_depth(self) -> tuple:
+        """FEMSolidCommon hook: whole bodies (1, not per m of depth)."""
+        return 1.0, False
 
     def _newton_layout(self) -> tuple:
         """FEMSolidCommon._nonlinear_state hook: (held active dofs bool (n_dofs, 3) on the full map, the active flat
@@ -834,6 +848,16 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                 'p44': (_host(materials.photoelastic_p44) if 'photoelastic_p44' in materials.property_names()
                         else None),   # optional array: None = isotropic (p11 - p12) / 2 everywhere
                 'mass': self.modal_mass, 'axial_wavenumber': None}
+
+    def mode_weights(self, number, weighting):
+        """MechanicalBathSolver hook: (points (n, 3) [m], weights (n,)) of vibration mode `number` on the solid window
+        elements (bath.tetrahedra_mode_weights; piezoelectric solids refused)."""
+        return tetrahedra_mode_weights(self, number, weighting)
+
+    def resonance_quality(self, number):
+        """MechanicalBathSolver hook: Q of the damped pencil of vibration mode `number` with the squeeze-film gas
+        damping (inf undamped)."""
+        return tetrahedra_resonance_quality(self, number)
 
     @property
     def solid_elements(self):

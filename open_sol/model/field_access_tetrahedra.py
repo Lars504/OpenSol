@@ -5,8 +5,7 @@ import math
 import numpy as np
 
 from ..core.constants import FACES_3D, TETRAHEDRON_MESH
-from ..core.mirror import mirror_faces, touch_factor
-from .field_access import ElementAccess, cut_plane, mode_volume_ratio
+from .field_access import ElementAccess, cut_plane, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData
 from .interface_sampling import interface_selection
 
@@ -37,7 +36,12 @@ class TetrahedraAccess(ElementAccess):
     def field(self, physics, component, plane, native):
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
-    def display_field(self, physics, component, max_pixels, plane):
+    def display_field(self, physics, component, max_pixels, plane, mode=None):
+        """The sample-lattice cut (its own resolution: nothing to reduce)."""
+        return self._field_data(physics, component, self.view.renderer(physics), plane)
+
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """The sample-lattice cut, as field() (shown as it is)."""
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
     def _plane(self, renderer, component, axis, index) -> np.ndarray:
@@ -99,9 +103,9 @@ class TetrahedraAccess(ElementAccess):
     def evaluate(self, compiled, selection, operation, point, earlier):
         """The expression at degree-TETRAHEDRA_DERIVED_DEGREE quadrature points of the window elements (or the
         selected ones, build-mask rule) through the renderers' sample(component, points), in element chunks: mean /
-        integral weighted by w |det J|, max / min over the points, 'at' the value at the point; integrals doubled per
-        mirror face the selection touches. Not yet: interface selections, max / min over mirror images, fields of
-        physics on other meshes."""
+        integral weighted by w |det J|, max / min over the points, 'at' the value at the point; every reduction but
+        'at' also over the mirror images of the selection (the unfolded model, FieldAccess._mirror_images). Not yet:
+        interface selections, fields of physics on other meshes."""
         from ..fem.elements3d import tetrahedron_geometry
         from ..fem.quadrature3d import tetrahedron_rule
         if interface_selection(self.view.spec, selection) is not None:
@@ -111,32 +115,32 @@ class TetrahedraAccess(ElementAccess):
         elements = np.flatnonzero(self.selected_elements(selection))
         if elements.size == 0:
             raise ValueError(f'selection {list(selection)} covers no element of the physical window')
-        faces = mirror_faces(self.view.spec)
-        touched = self._touched_faces(elements)
+        images = self._mirror_images(compiled.names, self._touched_faces(elements), operation, earlier)
         wants_extreme = operation in ('max', 'min') or (operation == 'mode_volume' and not point)
-        if wants_extreme and any(face in touched for face in faces):
-            raise ValueError('max / min over the mirror images of a tetrahedron mesh are not evaluated yet (give '
-                             'mode_volume a point object)')
         rule = tetrahedron_rule(TETRAHEDRA_DERIVED_DEGREE)
         smallest = operation == 'min'
         extreme, integral, volume = (math.inf if smallest else -math.inf), 0.0, 0.0
         for start in range(0, elements.size, TETRAHEDRA_DERIVED_CHUNK):
             geometry = tetrahedron_geometry(self.domain.mesh, elements[start:start + TETRAHEDRA_DERIVED_CHUNK])
             weights = (np.abs(geometry.determinant)[:, None] * rule.weights[None, :]).ravel()
-            values = self._values(compiled, geometry.points(rule.points).reshape(-1, 3), earlier)
+            points = geometry.points(rule.points).reshape(-1, 3)
+            namespace = self._namespace(compiled.names, points, earlier)
+            values = _evaluated(compiled, namespace, len(points))
             missing = int(np.isnan(values).sum())
             if missing:
                 raise ValueError(f'{missing} quadrature points of the tetrahedron mesh evaluate to NaN (point location '
                                  'missed their element, or the expression is undefined there)')
-            if wants_extreme:
-                extreme = min(extreme, float(values.min())) if smallest else max(extreme, float(values.max()))
-            integral += float(np.sum(values * weights))
+            image_values = [_evaluated(compiled, image, len(points)) for image in images.namespaces(namespace)]
+            if wants_extreme:   # the drawn part and its mirror images (the unfolded extreme)
+                for array in [values] + image_values:
+                    extreme = min(extreme, float(array.min())) if smallest else max(extreme, float(array.max()))
+            integral += images.unchanged * float(np.sum(values * weights))   # the unfolded integral
+            integral += sum(float(np.sum(array * weights)) for array in image_values)
             volume += float(np.sum(weights))
         if operation in ('max', 'min'):
             return extreme
         if operation == 'mean':
-            return integral / volume
-        integral *= touch_factor(faces, touched)
+            return integral / (images.count * volume)
         if operation == 'integral':
             return integral
         reference = (float(self._values(compiled, np.array([self._point_xyz(point)]), earlier)[0]) if point
@@ -146,8 +150,11 @@ class TetrahedraAccess(ElementAccess):
     def _values(self, compiled, points, earlier):
         """float64 (n,) values of the compiled expression at (n, 3) points [m] of this tetrahedron mesh: x / y / z and
         the fields of its physics by renderer.sample (NaN outside the mesh)."""
+        return _evaluated(compiled, self._namespace(compiled.names, points, earlier), len(points))
+
+    def _namespace(self, names, points, earlier):
+        """Evaluation namespace at (n, 3) points [m]: the mesh-free names, x / y / z and the fields (host float64)."""
         view = self.view
-        names = compiled.names
         namespace = view._plain_namespace(names, earlier)
         for axis, name in enumerate(COORDINATE_AXES):
             if name in names:
@@ -160,8 +167,23 @@ class TetrahedraAccess(ElementAccess):
                 raise ValueError(f"field '{name}': derived values on a tetrahedron mesh read the fields of its own "
                                  'physics only (no cross-mesh transfers to tetrahedra)')
             namespace[name] = np.asarray(view.renderer(physics).sample(field_name, points), dtype=np.float64)
-        values = np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64)
-        return np.broadcast_to(values, (len(points),))
+        return namespace
+
+    def values_at(self, physics, field_name, points, location, states):
+        """float64 (n,) renderer.sample values of a field of a physics on this mesh at (n, 3) points [m] (NaN outside
+        the mesh); ValueError for 2D points (no cross-mesh transfers from tetrahedra) or a physics on another mesh."""
+        view = self.view
+        points = np.asarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError(f"field '{physics}.{field_name}': a tetrahedron mesh reads (n, 3) points, got "
+                             f'{points.shape} (no transfers to other meshes)')
+        if view._physics_view(physics) is not view:
+            raise ValueError(f"field '{physics}.{field_name}': physics '{physics}' is not on this tetrahedron mesh")
+        renderer = view.renderer(physics)
+        if not hasattr(renderer, 'sample'):
+            raise ValueError(f"field '{physics}.{field_name}': a renderer on a tetrahedron mesh must provide "
+                             'sample(component, points)')
+        return np.asarray(renderer.sample(field_name, np.ascontiguousarray(points)), dtype=np.float64)
 
     def _point_xyz(self, point):
         """(x, y, z) [m] of point object `point` in a 3D model (the 'at' and mode_volume point)."""

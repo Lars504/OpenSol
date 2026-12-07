@@ -611,7 +611,7 @@ def _build(spec, registry, log, live_parameters):
                           for name, message in estimates.inputs.geometry_errors.items()])
     parameters, shapes, plain_roles = estimates.parameters, estimates.shapes, estimates.plain_roles
 
-    estimate = _memory_estimate(estimates, log)
+    estimate = _memory_estimate(estimates, log, budget)
     from .meshing import kept_element_mesh_keys
     kept_mesh_keys = kept_element_mesh_keys()   # before meshing: the build estimate skips a mesher run reusing one
     ledger = gpu_memory.MemoryLedger(backend=solver_backend(spec))   # cpu: traced numpy bytes (tracemalloc)
@@ -1257,19 +1257,23 @@ def _built_estimates(spec, registry, estimates, log):
     return estimates.with_meshes(built)
 
 
-def _memory_estimate(estimates, log):
-    """{gpu_steady, gpu_build_peak, gpu_run, gpu_external, external_extra, external_peak, host, items / run_items /
-    external_items [[label, bytes]], transient_items / external_transient_items [[phase, label, bytes]]} of the
-    build's fitted memory estimate (ModelEstimates.memory); a failed estimate (a model error validate left at its
-    node) is logged as a warning, never stops the build (None then)."""
+def _memory_estimate(estimates, log, budget=None):
+    """{gpu_steady, gpu_build_peak, gpu_run, gpu_run_at_budget, gpu_external, external_extra, external_peak, host,
+    items / run_items / external_items [[label, bytes]], transient_items / external_transient_items [[phase, label,
+    bytes]]} of the build's fitted memory estimate (ModelEstimates.memory); gpu_run_at_budget: gpu_run with the
+    room-sized items as the run sizes them in `budget` (the pool room of this build; None: gpu_run), what the run
+    check compares; a failed estimate (a model error validate left at its node) is logged as a warning, never stops
+    the build (None then)."""
     estimate = estimates.memory
     if estimate is None:
         error = estimates.first_mesh_error() or estimates.memory_error or 'no used mesh'
         log('warning', f'GPU memory estimate failed (no estimate check for this build): {error}')
         return None
+    at_budget = estimate if budget is None else estimate.at_room(budget)
     return {'gpu_steady': _optional_bytes(estimate.gpu_steady),
             'gpu_build_peak': _optional_bytes(estimate.gpu_build_peak),
             'gpu_run': _optional_bytes(estimate.gpu_run),
+            'gpu_run_at_budget': _optional_bytes(at_budget.gpu_run),
             'gpu_external': _optional_bytes(estimate.gpu_external),
             'external_extra': _optional_bytes(estimate.external_extra),
             'host': _optional_bytes(estimate.host),
@@ -1351,13 +1355,16 @@ def _estimate_check_message(record):
 
 def run_memory_record(build_memory, measured_bytes, unseen_bytes=0):
     """({measured_bytes, estimated_bytes, unseen_bytes, deviation, verdict}, warning text or '') of a study run's pool
-    high-water mark since its build against the estimate's gpu_steady + gpu_run (estimate_verdict; unseen_bytes: the
-    free pool blocks stranded before the build, which the mark misses when the run reuses them); (None, '') without
-    an estimate."""
+    high-water mark since its build against the estimate's gpu_steady + gpu_run_at_budget (room-sized items as the run
+    sizes them; estimate_verdict; unseen_bytes: the free pool blocks stranded before the build, which the mark misses
+    when the run reuses them); (None, '') without an estimate."""
     estimate = (build_memory or {}).get('estimate')
     if not estimate or estimate.get('gpu_steady') is None:
         return None, ''
-    estimated_bytes = estimate['gpu_steady'] + (estimate.get('gpu_run') or 0)
+    run_bytes = estimate.get('gpu_run_at_budget')
+    if run_bytes is None:   # a record written before room-sized items
+        run_bytes = estimate.get('gpu_run')
+    estimated_bytes = estimate['gpu_steady'] + (run_bytes or 0)
     deviation = _deviation(measured_bytes, estimated_bytes, unseen_bytes)
     verdict = estimate_verdict(measured_bytes, estimated_bytes, unseen_bytes)
     record = {'measured_bytes': int(measured_bytes), 'estimated_bytes': int(estimated_bytes),

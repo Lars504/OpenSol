@@ -3,7 +3,6 @@ ticks, grid), 'Curves' (per curve show, legend text, colour, line, line width, m
 'Labels' (fonts, texts, colours) and 'Exports' (Export plot, export file, resolution); the shared settings are a
 viz.curve_figure.PlotStyle. The screen shows the style; the export redraws the plot as shown (size, fonts, ticks,
 labels) with matplotlib (pdf / svg / eps / png). On the GUI canvas a scale bar can replace the axes."""
-import json
 import math
 import os
 import weakref
@@ -14,10 +13,22 @@ import pyqtgraph as pg
 from pyqtgraph.graphicsItems.LegendItem import ItemSample
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..viz.common import length_unit
-from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
-                                ColorbarData, CurveData, ImageLayer, PlotStyle, ScaleBarData, SceneData, TextLabel,
-                                save_curve_figure, scale_bar_layout, scale_bar_origin)
+from ..app_state.canvas_field import log_tick_strings
+from ..app_state.canvas_model import SCALE_BAR_TOLERANCE as _SCALE_TOLERANCE
+from ..app_state.canvas_model import length_text as _length_text, round_length as _round_length
+from ..app_state.plot_style_form import (AXIS_STYLE_GROUPS as _AXIS_STYLE_GROUPS, CHOICE_LABELS as _CHOICE_LABELS,
+                                         CHOICES as _CHOICES, CURVE_COLUMNS as _CURVE_COLUMNS,
+                                         CURVES_TIP as _CURVES_TIP,
+                                         DEFAULT_CURVE_SETTINGS as _DEFAULT_CURVE_SETTINGS,
+                                         EXPORT_PATH_TIP as _EXPORT_PATH_TIP, EXPORT_PLOT_TIP as _EXPORT_PLOT_TIP,
+                                         EXPORT_STYLE_GROUPS as _EXPORT_STYLE_GROUPS,
+                                         LABEL_STYLE_GROUPS as _LABEL_STYLE_GROUPS,
+                                         LEGEND_STYLE_GROUPS as _LEGEND_STYLE_GROUPS, LINE_CHOICES as _LINE_CHOICES,
+                                         MARKER_CHOICES as _MARKER_CHOICES, MAX_FIXED_TICKS as _MAX_FIXED_TICKS,
+                                         RESET_CURVES_TIP, SCALE_BAR_STYLE_GROUPS as _SCALE_BAR_STYLE_GROUPS,
+                                         SIZE_EDITORS as _SIZE_EDITORS, STEP_TIP as _STEP_TIP)
+from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, PlotStyle, ScaleBarData,
+                                SceneData, TextLabel, save_curve_figure, scale_bar_layout, scale_bar_origin)
 from .forms import ERROR_COLOR, rich_tooltip
 
 _AXES = ('x', 'y')
@@ -37,110 +48,10 @@ _LEGEND_ANCHORS = {'upper right': ((1, 0), (1, 0), (-_LEGEND_GAP, _LEGEND_GAP)),
 _LEGEND_CORNERS = tuple(_LEGEND_ANCHORS)   # 'best' order: the first corner with the fewest covered points wins
 _BEST_SAMPLES = 400     # points per curve sampled along it for 'best' (long straight segments count too)
 _PLOT_LAYOUT_MARGIN = 1  # pyqtgraph's PlotItem layout margin (px), restored when the legend moves back inside
-_CURVES_TIP = ('Untick a curve to hide it on screen and in the export (clicking its legend sample does the same). '
-               'Edit the legend text in the second column; empty restores the original name. Colour, line, line '
-               'width, marker and marker size apply to that curve only (Auto = as plotted; the arrow next to a '
-               'colour returns it to the plotted colour). A curve of a single point always keeps a marker unless '
-               'its marker is None.')
-_CHOICE_LABELS = {
-    'tick_direction': {'in': 'Inside', 'out': 'Outside'},
-    'legend_location': {'best': 'Best place', 'upper right': 'Top right', 'upper left': 'Top left',
-                        'lower left': 'Bottom left', 'lower right': 'Bottom right', 'outside right': 'Outside right',
-                        'none': 'Hidden'},
-    'scale_bar_location': {'lower left': 'Bottom left', 'lower right': 'Bottom right'}}
-_CHOICES = {'tick_direction': TICK_DIRECTIONS, 'legend_location': LEGEND_LOCATIONS,
-            'scale_bar_location': SCALE_BAR_LOCATIONS}
-# x / y pixel scales closer than this count as equal: one bar for both directions (the canvas frame rounds to whole
-# pixels and a hand-zoomed view is a few percent off; the export then sets exactly equal scales)
-_SCALE_TOLERANCE = 0.05
 _SCALE_BAR_Z = 1000.0        # above the view's contents (a sibling of the view box's child group)
-_MAX_FIXED_TICKS = 50   # a fixed tick step giving more major ticks than this falls back to automatic
-_STEP_TIP = ('Distance between major ticks of this plot in the unit shown on the axis (with its prefix, e.g. 0.5 for '
-             '0.5 MHz). Empty = automatic. Linear axes only; a step giving more than '
-             f'{_MAX_FIXED_TICKS} ticks (e.g. after switching to another plot) is ignored.')
-# (group title, [(PlotStyle field, label, editor kind, editor options, tooltip)]) per tab: Labels, Axes, Exports
-_LABEL_STYLE_GROUPS = (
-    ('Text', (
-        ('font_family', 'Font', 'font', {}, 'Font of every text. The export needs a font matplotlib finds.'),
-        ('title', 'Title', 'text', {}, 'Title above the plot; empty = none.'),
-        ('x_label', 'x label', 'text', {}, 'Replaces the horizontal axis label; the unit is still appended.'),
-        ('y_label', 'y label', 'text', {}, 'Replaces the vertical axis label; the unit is still appended.'),
-        ('label_size', 'Axis label size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
-        ('tick_label_size', 'Tick label size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
-        ('title_size', 'Title size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
-        ('si_prefix', 'Prefixed units', 'bool', {},
-         'Linear axes show values in a prefixed unit (MHz) instead of powers of ten (1e6 Hz).'))),
-    ('Colours', (
-        ('foreground', 'Axes and text', 'color', {}, ''),
-        ('background', 'Background', 'color', {}, ''))),
-)
-_AXIS_STYLE_GROUPS = (
-    ('Axes and ticks', (
-        ('axis_width', 'Axis line width (pt)', 'float', {'range': (0.0, 5.0), 'step': 0.1}, ''),
-        ('tick_width', 'Tick width (pt)', 'float', {'range': (0.0, 5.0), 'step': 0.1}, ''),
-        ('tick_length', 'Tick length (pt)', 'float', {'range': (0.0, 20.0), 'step': 0.5},
-         'Major ticks; minor ticks are two thirds as long.'),
-        ('tick_direction', 'Ticks', 'choice', {}, ''),
-        ('minor_ticks', 'Minor ticks', 'bool', {}, 'Unlabelled ticks between the major ticks.'),
-        ('boxed', 'Frame on all sides', 'bool', {}, 'Axis lines and ticks also at the top and right.'),
-        ('grid', 'Grid', 'bool', {}, ''),
-        ('grid_alpha', 'Grid opacity', 'float', {'range': (0.0, 1.0), 'step': 0.05}, ''))),
-)
-# scene plots (the GUI canvas) only, beside 'Axes and ticks'
-_SCALE_BAR_STYLE_GROUPS = (
-    ('Scale bar', (
-        ('scale_bar', 'Scale bar instead of axes', 'bool', {},
-         'Hide the axes and show a bar of a round length in a corner of the view instead (on screen and in the '
-         'exported figure).\n\nWhere the two directions are drawn at clearly different scales, for example a '
-         'stretched view or a thin geometry, each direction gets its own bar. The status bar still shows the '
-         'position under the cursor.'),
-        ('scale_bar_location', 'Position', 'choice', {},
-         'Corner the bar sits in: of the shown field or materials, or of the view when zoomed in.'),
-        ('scale_bar_length', 'Longest length (% of view)', 'float', {'range': (5.0, 90.0), 'step': 5.0},
-         'Share of the view the bar may span. The bar is the longest round length (1, 2 or 5 times a power of '
-         'ten) that fits in it, so it changes in steps while zooming.'),
-        ('scale_bar_width', 'Bar thickness (pt)', 'float', {'range': (0.25, 20.0), 'step': 0.25}, ''),
-        ('scale_bar_line_color', 'Bar colour', 'color', {'follows': 'scale_bar_text_color'},
-         'The font colour by default (auto); ↺ goes back to it.'),
-        ('scale_bar_font_size', 'Font size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
-        ('scale_bar_bold', 'Bold text', 'bool', {}, ''),
-        ('scale_bar_text_color', 'Font colour', 'color', {}, ''),
-        ('scale_bar_box', 'Background box', 'bool', {},
-         'Box in the background colour behind the bar and its text, for fields where no single colour stays '
-         'readable.'))),
-)
-_EXPORT_STYLE_GROUPS = (
-    ('Export settings', (
-        ('dpi', 'Resolution (dpi)', 'int', {'range': (72, 2400)}, 'Pixels per inch of PNG exports. The exported figure has the size of '
-         'the plot on screen: resize the window to change it.'),
-        ('transparent', 'Transparent background', 'bool', {}, ''))),
-)
-_EXPORT_PLOT_TIP = ('Save the plot as shown (size on screen, fonts, curves, ticks, limits): PDF, SVG or EPS (vector, '
-                    'fonts kept as text) or PNG.')
-_EXPORT_PATH_TIP = ('File the plot is written to, for this plot only (not saved). Empty: Export plot asks for a file '
-                    'every time. Set: Export plot overwrites this file without asking, its ending (.pdf, .svg, .eps, '
-                    '.png) choosing the format.')
-# the PlotStyle part of the Curves tab, below its per-curve table
-_LEGEND_STYLE_GROUPS = (
-    ('Legend', (
-        ('legend_location', 'Position', 'choice', {},
-         'Best place: the corner covering the fewest curve points, chosen on screen and used by the export.'),
-        ('legend_size', 'Font size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
-        ('legend_frame', 'Frame', 'bool', {}, ''),
-        ('legend_columns', 'Columns', 'int', {'range': (1, 8)}, ''))),
-)
-# per-curve choices of the Curves table: (key, label); '' = automatic (as the owner plotted it)
 _CURVE_LINE_STYLES = {'solid': QtCore.Qt.PenStyle.SolidLine, 'dash': QtCore.Qt.PenStyle.DashLine,
                       'dot': QtCore.Qt.PenStyle.DotLine, 'dashdot': QtCore.Qt.PenStyle.DashDotLine,
                       'dashdotdot': QtCore.Qt.PenStyle.DashDotDotLine, 'none': QtCore.Qt.PenStyle.NoPen}
-_LINE_CHOICES = (('', 'Auto'), ('solid', 'Solid'), ('dash', 'Dashed'), ('dot', 'Dotted'), ('dashdot', 'Dash-dot'),
-                 ('dashdotdot', 'Dash-dot-dot'), ('none', 'No line'))
-_MARKER_CHOICES = (('', 'Auto'), ('none', 'None'), ('o', 'Circle'), ('s', 'Square'), ('t1', 'Triangle'),
-                   ('d', 'Diamond'), ('x', 'Cross'), ('+', 'Plus'), ('star', 'Star'))
-_CURVE_COLUMNS = ('Curve', 'Legend text', 'Colour', 'Line', 'Width (pt)', 'Marker', 'Size (pt)')
-_DEFAULT_CURVE_SETTINGS = {'visible': True, 'label': '', 'color': '', 'line': '', 'line_width': 1.5, 'marker': '',
-                           'marker_size': 4.0}
-_SIZE_EDITORS = {'line_width': ((0.1, 10.0), 0.25), 'marker_size': ((1.0, 20.0), 0.5)}   # (range, step) in pt
 
 
 def _short_edit(tip, on_finished, placeholder=''):
@@ -445,17 +356,16 @@ class PlotStyleForm(QtWidgets.QWidget):
 
 
 class _SharedPlotStyle(QtCore.QObject):
-    """The one PlotStyle of a QSettings key, edited in place by every PlotPanel using that key; changed() after an
-    edit (saved first)."""
+    """The one PlotStyle of a settings key for this process (defaults at every start, not saved), edited in place by
+    every PlotPanel using that key; changed() after an edit."""
     changed = QtCore.Signal()
 
     def __init__(self, settings_key):
         super().__init__()
         self.settings_key = settings_key
-        self.style = _load_style(settings_key)
+        self.style = PlotStyle()
 
     def commit(self):
-        _save_style(self.settings_key, self.style)
         self.changed.emit()
 
 
@@ -491,9 +401,6 @@ class _ColorButton(QtWidgets.QPushButton):
         if chosen.isValid() and chosen.name() != self._color:
             self.set_color(chosen.name())
             self.color_changed.emit(self._color)
-
-
-_SUPERSCRIPT_DIGITS = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
 
 
 class _ArticleAxis(pg.AxisItem):
@@ -622,22 +529,6 @@ def _keep_drawn_ticks(axis):
     axis.generateDrawSpecs = kept_draw_specs
     axis.picture = None   # a cached paint recorded nothing
     axis.update()
-
-
-def log_tick_strings(values, scale):
-    """Log-axis labels (values = log10 view coordinates) always as 10ⁿ or m·10ⁿ; pyqtgraph's own mixes 0.01 with
-    10⁻⁶."""
-    labels, shift = [], math.log10(scale)
-    for exponent in values:   # split in log space: 10 ** exponent over/underflows past 1e308 / 1e-324
-        total = float(exponent) + shift
-        power = math.floor(total)
-        mantissa = round(10.0 ** (total - power))
-        if mantissa >= 10:
-            mantissa, power = 1, power + 1
-        superscript = str(abs(power)).translate(_SUPERSCRIPT_DIGITS)
-        decade = '10' + ('⁻' if power < 0 else '') + superscript
-        labels.append(decade if mantissa == 1 else f'{mantissa}·{decade}')
-    return labels
 
 
 class _PanelSample(ItemSample):
@@ -773,7 +664,7 @@ class PlotPanel(QtWidgets.QGroupBox):
     """Box around a result plot: the plot over the tabs 'Axes' (PlotAxisControls + axis style), 'Curves' (per curve
     looks per apply() context, legend style), 'Labels' (text, colours) and 'Exports' (Export plot button ->
     export_requested, export_path() / Choose… -> export_path_requested, export style); the style forms edit one
-    PlotStyle kept in QSettings under settings_key, shared by every panel of that key. apply() after every redraw;
+    PlotStyle of settings_key (this process only, not saved), shared by every panel of that key. apply() after every redraw;
     export(path) writes the plot as shown with matplotlib.
     The GUI canvas: plot = its GraphicsLayoutWidget, plot_item = its PlotItem, embed_plot False (the tabs only),
     curves_tab / log_axes False, colorbar = its ColorBarItem (styled; exported while opaque), scene_export True (images,
@@ -837,8 +728,7 @@ class PlotPanel(QtWidgets.QGroupBox):
         self._curve_table.setMinimumHeight(120)
         self._curve_table.itemChanged.connect(self._on_curve_item_changed)
         reset_curves_button = QtWidgets.QPushButton('Show all, original names and looks')
-        reset_curves_button.setToolTip('Clear every curve setting of this plot (visibility, legend text, colour, '
-                                       'line, line width, marker, marker size)')
+        reset_curves_button.setToolTip(RESET_CURVES_TIP)
         reset_curves_button.clicked.connect(lambda _checked=False: self._reset_curves())
         curves_page = QtWidgets.QWidget()
         curves_layout = QtWidgets.QVBoxLayout(curves_page)
@@ -1330,19 +1220,6 @@ def _font(style, size_pt):
     return font
 
 
-def _round_length(longest):
-    """Longest length of the form 1, 2 or 5 x 10^k that is at most `longest` (> 0)."""
-    longest = float(longest)
-    decade = 10.0 ** math.floor(math.log10(longest))
-    return next((factor for factor in (5.0, 2.0, 1.0) if factor * decade <= longest), 1.0) * decade
-
-
-def _length_text(length_m):
-    """'2 µm' of a length [m], in the unit viz.common.length_unit picks for it."""
-    scale, unit = length_unit(length_m * (1.0 + 1e-9))   # a rounded-down 1 µm stays '1 µm', not '1000 nm'
-    return f'{length_m / scale:.6g} {unit}'
-
-
 def _data_range(view_range, log):
     """[min, max] data values of a view range (10 ** of the log10 view coordinates on a log axis)."""
     if not log:
@@ -1479,17 +1356,3 @@ def _mpl_color(color):
 def _pen_width_pt(pen, px_per_pt):
     """Width of a cosmetic pen in pt (width 0 = one pixel)."""
     return (pen.widthF() or 1.0) / px_per_pt
-
-
-def _load_style(settings_key):
-    """PlotStyle stored as JSON under settings_key (defaults when missing or unreadable)."""
-    text = QtCore.QSettings().value(settings_key, '')
-    try:
-        data = json.loads(text) if text else {}
-    except (TypeError, ValueError):
-        data = {}
-    return PlotStyle.from_dict(data if isinstance(data, dict) else {})
-
-
-def _save_style(settings_key, style):
-    QtCore.QSettings().setValue(settings_key, json.dumps(style.to_dict()))

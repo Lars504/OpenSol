@@ -35,6 +35,7 @@ from ...fem.reduced_outputs import wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
                      PRESSURE_FIELDS, SOURCE_SLOTS)
+from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
@@ -203,7 +204,10 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                                  'plane stress or axisymmetric at azimuthal order 0 only)')
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
                                                         max_iterations=int(nonlinear_max_iterations)),
-                                        lambda: f'{self._label()} geometrically nonlinear solve')
+                                        lambda: f'{self._label()} geometrically nonlinear solve',
+                                        physics=lambda: self.name, method='Newton iteration',
+                                        task='finding the large-deflection equilibrium (stiffness follows the shape)',
+                                        quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
         # tangent refactorised per Newton iteration or kept while the residual falls fast (modified Newton)
         self._tangent_policy = TangentPolicy(tangent_update)
@@ -226,6 +230,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
+        self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         # physics drives (brillouin_drive.BrillouinDrive of brillouin_scattering features, added in every study; only
         # the frequency_response study binds them: bind_physics_drives) and the extra drive columns solved so far
         self.physics_drives = []
@@ -448,6 +454,17 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if prescribed is None and thermal_stress is None:
             return None
         return StressField(prescribed=prescribed, thermal=thermal_stress)
+
+    def _solid_dof_points(self):
+        """FEMSolidCommon hook: (n_dofs, 2) points of the solid map's dofs (axisymmetric: r, z)."""
+        return self.system.dofs.dof_points()
+
+    def _duffing_depth(self) -> tuple:
+        """FEMSolidCommon hook: (factor, per m of depth) of the Duffing coefficients: planar thickness (None: 1, per m
+        of depth); axisymmetric whole rings (1, False)."""
+        if self._axisymmetric:
+            return 1.0, False
+        return (1.0, True) if self.thickness is None else (self.thickness, False)
 
     def _newton_layout(self) -> tuple:
         """FEMSolidCommon._nonlinear_state hook: (held bool (n_dofs, 2) on the solid map, None: no inactive dofs)."""
@@ -932,6 +949,15 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                 'solid': np.array(self._solid, dtype=bool),
                 'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12),
                 'p44': _host(materials.photoelastic_p44), 'mass': self.modal_mass, 'axial_wavenumber': None}
+
+    def mode_weights(self, number, weighting):
+        """MechanicalBathSolver hook: (points (n, 2) [m], weights (n,)) of vibration mode `number` on the solid window
+        elements (bath.triangle_mode_weights)."""
+        return triangle_mode_weights(self, number, weighting)
+
+    def resonance_quality(self, number):
+        """MechanicalBathSolver hook: Q of the damped pencil of vibration mode `number` (inf undamped)."""
+        return triangle_resonance_quality(self, number)
 
     def select_resonance(self, number):
         """Show mode `number` (1-based): displacement, strain and the modal stress (no thermal part, no initial stress)

@@ -10,6 +10,7 @@ from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from ...core.fv_diffusion import edge_extension_views
 from ...core.half_storage import half_bits
+from ...core.iteration_log import IterationStream, active_log
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...core.step_graphs import StepGraphCache
@@ -904,6 +905,13 @@ class FluidPhysics(PhysicsSolver):
         interval = self._check_interval
         remaining, peak = math.inf, 0.0
         floor_reference = None   # the change before the first of consecutive noise-floor checks
+        log = active_log()
+        if log is not None:
+            stream = IterationStream(
+                f'{self.name}/steady_march', self.name, 'marching the flow in pseudo-time until it stops changing',
+                'lattice Boltzmann steady march (velocity checked every few lattice steps)',
+                'estimated remaining velocity change / peak velocity', tolerance=self.tolerance, x_kind='step',
+                x_label='lattice step', solve_label='steady march')
         while steps < self._max_steps:
             batch = min(interval, self._max_steps - steps)
             self._run_steps(batch, STORE_LATTICE)   # the check below reads the macros of the last step only
@@ -929,6 +937,8 @@ class FluidPhysics(PhysicsSolver):
             else:
                 remaining = math.inf
             previous_change, previous_batch = change, batch
+            if log is not None:
+                log.add(stream, steps, remaining / peak if peak > 0.0 else 0.0)
             converged_checks = converged_checks + 1 if at_floor or remaining <= self.tolerance * peak else 0
             if converged_checks >= 2 or peak == 0.0:
                 break

@@ -7,6 +7,7 @@ import numpy as np
 from .backend import cp
 from .constants import DTYPE
 from .kernels import twin
+from .step_tables import half_step_times
 
 _SPECTRUM_CHUNK_ELEMENTS = 1 << 20   # complex128 phase-matrix elements per chunk of sampled_waveform_spectrum (16 MiB)
 
@@ -160,6 +161,28 @@ _add_scaled_profile = twin('core.source_add_scaled_profile', cp.ElementwiseKerne
     'source_add_scaled_profile'), _add_scaled_profile_host)
 
 
+# The same add with the scale read from a core.step_tables.StepTable row at its device step index (fixed arguments: the
+# step graphs replay it); a 0 entry adds 0 (the eager path skips the launch instead).
+def _add_scaled_profile_table_host(profile, values, step_index, target):
+    target += values[step_index[0]] * profile
+
+
+_add_scaled_profile_table = twin('core.source_add_scaled_profile_table', cp.ElementwiseKernel(
+    'float32 profile, raw float32 values, raw int32 step_index',
+    'T target',
+    'target += (T)(values[step_index[0]] * profile)',
+    'source_add_scaled_profile_table'), _add_scaled_profile_table_host)
+
+
+def source_value_row(table, source, half_step):
+    """StepTable row of DTYPE(amplitude temporal(t)) of a soft source (its eager value bit for bit, up to numpy's
+    vectorised sin / exp) at the step start (half_step False: the H side) or centre (True: the E side)."""
+    def values(start_times, steps):
+        times = half_step_times(start_times, table.dt) if half_step else start_times[:-1]
+        return source.amplitude * np.asarray(source.temporal(times), dtype=np.float64).astype(DTYPE)
+    return table.row(('source_value', id(source), bool(half_step)), values, DTYPE)
+
+
 def _is_backend_array(value):
     """True for a numpy or cupy ndarray."""
     return isinstance(value, np.ndarray) or isinstance(value, cp.ndarray)
@@ -191,6 +214,17 @@ class PointSource:
             target[self.ix, self.iy] += value
         else:
             _add_scaled_profile(self.weight, value, self.target_cell(target))
+
+    def table_launch(self, table, target, half_step):
+        """Zero-argument launch of inject into `target` with fixed arguments: the value from a StepTable row
+        (source_value_row), times the weight (a unit weight without one)."""
+        values, step_index = source_value_row(table, self, half_step), table.step_index
+        weight = self.weight if self.weight is not None else table.xp.ones(1, dtype=DTYPE)
+        cell = self.target_cell(target)
+
+        def launch():
+            _add_scaled_profile_table(weight, values, step_index, cell)
+        return launch
 
 
 class LineSource:
@@ -233,3 +267,14 @@ class LineSource:
             line += value
         else:
             _add_scaled_profile(self.profile, value, line)
+
+    def table_launch(self, table, target, half_step):
+        """Zero-argument launch of inject into `target` with fixed arguments: the value from a StepTable row
+        (source_value_row), times the profile (a unit profile without one)."""
+        values, step_index = source_value_row(table, self, half_step), table.step_index
+        line = self.target_line(target)
+        profile = self.profile if self.profile is not None else table.xp.ones(line.shape[0], dtype=DTYPE)
+
+        def launch():
+            _add_scaled_profile_table(profile, values, step_index, line)
+        return launch

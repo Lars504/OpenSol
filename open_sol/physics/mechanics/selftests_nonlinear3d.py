@@ -12,8 +12,8 @@ from ...model.selftest_helpers import float32_value, last_value, scaled_worst_re
 from ...model.spec import FeatureSpec, MaterialSpec
 from .selftests_fem3d import _point, _probes, _solid_spec
 from .selftests_nonlinear import (TANGENT_LOAD_STEPS, TANGENT_RATIOS, WARM_RATIOS, WARM_TANGENT_UPDATE, WARM_TOLERANCE,
-                                  pinned_duffing_fit, string_displacement, tangent_update_errors, tangent_update_runs,
-                                  warm_start_errors, warm_start_runs, warm_string_load)
+                                  string_displacement, tangent_update_errors, tangent_update_runs, warm_start_errors,
+                                  warm_start_runs, warm_string_load)
 
 UM = 1e-6
 _SOLID = 'solid'
@@ -150,6 +150,7 @@ def _duffing_fit(physics, mode_shape, mode_norm, centroid_shape, stiffness, alph
     """Generalized force F = int f_z psi dV against the modal amplitude a over loads f_z = f0 psi(centroid) aimed at
     alpha a^2 / k = _LINEAR_RATIO (k = F / a) and ratios: least squares F / a - k = alpha a^2 + c a^4 -> (k, alpha,
     points; points[0] the linear-load sample)."""
+    from .duffing import pinned_duffing_fit
     element_weights, amplitude = _modal_amplitude(physics, mode_shape, mode_norm)
     shape = centroid_shape(physics.domain.mesh)
     unit_force = float(element_weights @ shape)   # F of f0 = 1

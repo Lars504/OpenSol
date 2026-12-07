@@ -1,7 +1,8 @@
 """CPU vs GPU backend cases of em_fdtd_ez / _hz (core.kernels twins): existing analytic FDTD cases run
 on solver_defaults.backend 'cpu' (numpy / numba twins of every kernel) and 'gpu'; each wrapped case's own check grades
 the cpu runs and their measured value must match the gpu runs'. `backend_parity_case` is the reusable wrapper (em3d /
-acoustics / fluid cases can wrap theirs the same way); registered by definition.register."""
+acoustics / fluid cases can wrap theirs the same way); plus the gpu step-block case (selftests_step_blocks);
+registered by definition.register."""
 import math
 
 from ...model.schema import SelfTestCase
@@ -11,6 +12,7 @@ from .selftests_bloch import oblique_fresnel_case
 from .selftests_hz import HZ_MIE_CYLINDER_CASE, fresnel_case, mie_drude_cylinder_case
 from .selftests_mode_ports import mode_port_fresnel_case, mode_port_slab_case
 from .selftests_nonlinear import nonlinear_case
+from .selftests_step_blocks import STEP_BLOCK_CASE
 
 BACKENDS = ('cpu', 'gpu')
 PARITY_TOLERANCE = 1e-3    # relative |measured_cpu - measured_gpu|: float32 rounding (no FMA on the host) only
@@ -111,4 +113,5 @@ FDTD_BACKEND_SELFTEST_CASES = (
          oblique_fresnel_case('em_fdtd_hz', 'hz'),                   # hz: Bloch k != 0 (imaginary field set)
          mode_port_slab_case('ez')),                                 # ez: guided mode ports through the y PML
         heavy=True, max_wall_time=3600.0, parity_only=(_COARSE_DRUDE_CASE.name,)),
+    STEP_BLOCK_CASE,                                                 # gpu: advance_steps graphs vs per-step path
 )

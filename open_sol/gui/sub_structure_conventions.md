@@ -9,7 +9,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   replay), results_spectra (Probes, Spectra, Far field, DFT), results_sweep, results_profile (Line profile),
   results_convergence (bridge / document signals, Curves & tables, Derived values / curves, Parity sectors, the
   analytic curve helpers and public API stay in results; Estimation is its own widget, estimation_results);
-  ModelCanvas = canvas_sweep (sweep sliders), canvas_field_image (field image, colour levels, detail image),
+  ModelCanvas = canvas_sweep (sweep sliders), canvas_field_image (field view image, colour levels, title),
   canvas_interaction (ROI, clicks / hit tests, draw tools, profile ROI). Mixins define no `__init__` (their widgets
   and state are made in the composite's `__init__`), no Qt signals and no name of another mixin or of the composite
   (no overrides: the MRO only collects), and never import the composite's module: module-level names they share
@@ -20,11 +20,13 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   in the returned value fails the task). Its callbacks are dropped once the document is replaced
   (`advance_generation`, called by ResultsPanel on `replaced`) unless `keep_if_replaced` (Save run, View in browser:
   they act on the run they captured).
+- WorkerBridge only emits signals: its job rules are `app_state.worker_jobs.WorkerJobs` (shared with web.worker_pump);
+  change a rule there.
 - Bridge state (`WorkerBridge.results_spec`, `last_build_summary`, `last_study_summary`; when each is cleared: its
   handler) says whether a session / finished run exists: File > Save run, View in browser and the results panel read
   it (a sweep whose last value failed leaves no session: the banner names the cause, session fetches are skipped).
 - View in browser has one handler: the canvas button and the Results Field tab's button both emit
-  `canvas.view_in_browser_requested` -> `MainWindow._view_in_browser` (target: `_web_page_target`). Compute runs
+  `canvas.view_in_browser_requested` -> `MainWindow._view_in_browser` (target: `_web_page_target` over `app_state.result_pages`). Compute runs
   `schema.with_gui_run_features` of the document spec (model sub file "GUI run features"), so the mode animation needs
   no feature in the model: the run spec (results_spec, Save run's model.json) holds it, the document and tree do not.
 - Post-processing edits (title, description, derived values, analytic and derived curves: `document.results_inputs`)
@@ -42,25 +44,39 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   conversion; plot names (Spectra quantities, Sweep labels) key the overlays.
 - `plot_controls.PlotPanel` ends every redraw (`apply(context)`); axis limits, tick steps and per-curve settings
   belong to that view / context and are not saved (a redraw keeps a mouse zoom). The `viz.curve_figure.PlotStyle` is
-  ONE object per QSettings key shared by every panel (`_SharedPlotStyle`), so a style value must suit every plot:
+  ONE object per settings key shared by every panel of the process (`_SharedPlotStyle`; defaults at every start, not
+  saved), so a style value must suit every plot:
   data-dependent settings go to the Axes / Curves tables. Export plot is WYSIWYG: `PlotPanel.export` hands what the
   screen drew (visible items, view range, shown axis texts, SI scales, the ticks `_ArticleAxis` drew last) to
   `save_curve_figure` (pt -> px through `_px_per_pt`), never the pyqtgraph exporters (cosmetic pens stay thin).
-- Canvas display grid (`canvas._display_grid`): non-uniform cells (graded, native snapshots) keep `_NativeCells`, edges
-  from `viz.common.edges_from_centers` (never midpoints of centres: wrong on graded cells) and the `containing_cells`
-  rule of line_profile for image, detail, hover and drawn profiles.
+- Canvas field images are view images (both canvases): `canvas_scene.field_cells` keeps the shown field's cells
+  (`NativeCells`, of its display image when it has one; edges from `viz.common.edges_from_centers`, never midpoints of
+  centres: wrong on graded cells) and every zoom / pan / resize makes one image of the visible window at the view's
+  pixels (`canvas_field.view_window` + `view_image`: `viz.display_reduce`, peak by default; ViewBox pixels x
+  devicePixelRatioF, VIEW_DELAY_MS after the last change). Hover, colour limits and drawn profiles read the cells
+  (`containing_cells`, the rule of line_profile); the title names the image's reduction (`field_title(...,
+  reduction)`), the readout a display image's. The Results Field tab keeps `canvas_scene.display_grid`. Mesh lines are
+  drawn per view too (`canvas_model.mesh_view`: lines at least MESH_LINE_MIN_PX logical pixels apart, a grey density
+  shade for closer ones), never thinned (polar / spherical meshes excepted: GRID_LINES_MAX).
 - Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
   through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
   descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
   `forms.markdown_plain_text`, never shows the raw markers.
-- Examples menu (`gui/examples.py`, `MainWindow._populate_examples_menu`): menu path and title convention are written
-  up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
+- Examples menu (catalog: `app_state/examples.py`, re-exported by gui/examples; `MainWindow._populate_examples_menu`):
+  menu path and title convention are written up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
   validate (why: `ExampleCatalog.scan`). Menus are rebuilt on every aboutToShow and old submenus deleteLater'd
   (`QMenu.clear()` keeps addMenu's submenus).
 - More windows = more processes, never more documents in one MainWindow: one window owns one document, one
   WorkerBridge and one worker session (`main_window.launch_window`; Duplicate: `window_copy_directory`). The GPU budget
   and the element-mesh and cuDSS ordering caches are per process, so two windows computing at once can run the later
   one out of memory. Windows share QSettings.
+- Remembered between starts: only the recent models (`helpers.recent_files` / `set_recent_files`, QSettings
+  'recent_files'); the Qt GUI has no theme choice (`app._force_light_theme`), the web GUI's theme is saved. Window size, dock layout, plot styles and the file-dialog folder start from their defaults every
+  start (the folder: `helpers.remember_directory` for this process, else the newest recent model's folder, examples
+  skipped); a new setting stays in memory unless the user asked for it to be kept. An opened example is a recent
+  file too; `_open_recent` reopens an entry inside the examples folder (`app_state.examples.is_example_file`) as an
+  untitled copy (`_open_example_copy`), never titled. A start without a model file or `--copy` reopens the newest
+  recent model (`MainWindow.open_last_model`, as Open recent); New window (`--cascade`) starts from the template.
 - PySide6 is imported before pyqtgraph (`gui/__init__`). `app.main` sets `imageAxisOrder='col-major'` (images are
   `[i, j]`) and the QSettings organisation / application names every bare `QSettings()` relies on.
 - Views: defer rebuilds with `QTimer.singleShot(0)` and a pending flag; block an editor's signals before deleting it;
@@ -72,18 +88,15 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   only on a node change, section 'all' or the cases of `_on_document_changed`, else refreshes in place: an edit outside
   'all' that changes a form's structure must select another node, and every editor a non-'all' edit can change needs a
   refresher.
-- ModelDocument: never cache `spec` (replaced on undo / redo / set_spec and after a failed mutate) or change it outside
-  `mutate` (from a document signal handler it raises: defer); never modify `spec_dict()`. A new cached estimate goes
-  into `SpecEstimates` (shared with `SweepValueEstimates`) and must depend only on `results_inputs` (an edit leaving
-  them unchanged carries the cache over); canvas and 3D preview likewise skip re-evaluating on 'model' / 'results'
-  edits. `replaced` fires only on new / open, just before `changed('all')` (undo / redo emit only `changed('all')`):
-  views drop run data there (canvas, ResultsPanel, mesh previews), and ResultsPanel advances the bridge generation.
-- Node paths: the node constants, `parent_node`, `sibling_names`, `mesh_of_node` and `issue_node_path` live in
-  gui/document (tree, forms and issue placement share them). Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot),
-  `COMPUTED_RESULTS_NODE` = the tree's 'Results', `MESHES_NODE`, `ESTIMATION_NODE`) are not spec items: no rename /
-  delete / move (renaming a derived_plot sets the plot of its curves). Same-edit side effects of `add_physics`,
-  `add_feature`, `duplicate_node`, `add_mesh`: their docstrings; the document's `notice` signal reports them.
-- Add physics menu (`ModelTree._add_physics_menu`, rebuilt on every context menu): one submenu per
+- ModelDocument is `app_state.document` (gui/document only re-exports it; its rules: app_state sub file). Canvas and
+  3D preview skip re-evaluating on 'model' / 'results' edits. On `replaced` views drop run data (canvas, ResultsPanel,
+  mesh previews), and ResultsPanel advances the bridge generation. Its signals are plain `app_state.signals.Signal`s:
+  a view or window that can be deleted before the document must disconnect its handlers (Qt no longer does it); a
+  handler that edits the document defers with `QTimer.singleShot(0)`.
+- Node paths: tree, forms and issue placement use the node constants and helpers of app_state/document (app_state
+  sub file), never a local copy.
+- Add physics menu (`app_state.tree._physics_menu`, rebuilt on every context menu; every tree menu is
+  `app_state.tree.node_actions`, ModelTree only draws it): one submenu per
   `schema.PHYSICS_GROUPS` entry; misfits (`physics_type_misfit`, also a missing `solver_backend`) disabled under 'Not
   available in this model' with the reason as tooltip. Only the physics present restrict it: `add_physics` switches
   2D <-> 3D in the same edit when the picked space needs it.
@@ -97,16 +110,18 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Meshes (it must always be clear which mesh a physics uses): `MESHES_NODE` between Couplings and Solvers, one
   ('mesh', name) child per ModelSpec.meshes entry (rename / delete / move are 'all' edits; meshes[0] is the default, so
   `set_physics_mesh` stores '' for it and a move names the default mesh in the physics on it). Every view names and
-  colours meshes through the mesh helpers of gui/helpers (`mesh_color`: by index in spec.meshes), never its own text.
+  colours meshes through the mesh helpers (`app_state.mesh_texts`, re-exported by gui/helpers; `mesh_color`: by index
+  in spec.meshes), never its own text.
   The mesh form addresses its MeshSpec by the form's node name inside every mutate (`_form_mesh`). Canvas
   `_active_mesh_name` = the shown field's mesh in the field view, else `document.mesh_of_node(current node)`, else the
   default; 'Show mesh' draws the document's current estimate (triangles: the built ones; after mesh refinement the
   last level's).
 - Mesh refinement (StudySpec.adaptation): the results_spec stays the submitted spec (level 0 meshes); the last level's
   meshes exist only as summary 'convergence' adapted_meshes, so code showing the results' meshes takes them from there
-  (`ResultsPanel._adapted_mesh_estimates` -> `canvas.set_results_meshes`). A run emits Built per level
+  (`app_state.results_study.adapted_mesh_estimates` -> `canvas.set_results_meshes`; the web panel emits OS
+  `results_meshes`). A run emits Built per level
   (`_refinement_level` counts them).
-- Switch-on blockers (`settings_panel._adaptation_blocker`, `estimation_form.estimation_blocker`) repeat validation's
+- Switch-on blockers (`settings_panel._adaptation_blocker`, app_state `estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The
   off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes). AdaptationSpec.delta_s
   (scattering-parameter stop): a check box + number row; switching it changes the target choices (a 'None' target
@@ -116,7 +131,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Parameter estimation: `ESTIMATION_NODE` exists only while the study has one (no rename / move; Delete switches it
   off, a 'study' edit). Validation reports its issues on ('study',) with messages starting 'estimation': match issues
   to nodes only through `document.issue_node_path`, which moves them to the node.
-- Element meshes (`mesh_preview.ElementMeshStore`, triangles and tetrahedra): views draw `store.drawing(mesh)` (None
+- Element meshes (`mesh_preview.ElementMeshStore`, a Qt wrapper of `app_state.mesh_store.ElementMeshStore`: rules
+  there, the wrapper only adds the QTimer and Qt signals; triangles and tetrahedra): views draw `store.drawing(mesh)` (None
   once the document's `element_mesh_key` no longer matches: never stale elements), 'Show mesh' `store.built_drawing`
   (the mesh the fields live on). The worker keeps the last element mesh per name (`meshing.remember_element_meshes`
   in `BackendWorker._serve`), so a Build after a preview of the same key reuses it. The canvas field view stays a
@@ -127,10 +143,16 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   Machine availability (a package not installed, GPU-only on the cpu) is the SolverType's `unavailable_choices`: the
   node form greys those choices, the physics' Solver combo greys nodes set to one (`schema.unavailable_reason`), and
   Automatic labels name what 'auto' runs as here (`schema.expected_auto_choice`), never a local find_spec.
-- New node kind: an entry in every node table at the top of gui/document.py (SECTIONS, _ROOT_NODES, _NAMED_NODES,
-  _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` / `delete_node`.
-- Canvas views: selecting Meshes / a mesh / Results switches to the mesh / field view (`_NODE_VIEWS`); when the view
-  refits: `_reset_view_if_needed` (a mode switch, a new field or another sweep value never refits).
+- New node kind: the node tables of app_state/document first (app_state sub file "Node tables").
+- Canvas views follow the tree only: selecting Geometry / an object, Meshes / a mesh, or Results switches to that
+  view (`canvas_model.selection_view`; Results waits for a field, `show_field` switches when one comes); canvas
+  picks, other nodes, new fields and tool picks never switch it. Show geometry / mesh / results, Build mesh and the
+  Results panel's Show / Draw line select the view's node (`ModelCanvas.show_view`, `canvas_model.view_node`). A
+  tool works in its own view only (`canvas_edit.tool_view`: else refused with `tool_refusal`); MainWindow shows only
+  that view's tool actions (`mode_changed`). When the view refits: `_reset_view_if_needed` over `canvas_model.fit_state` (a mode switch, a new field or another
+  sweep value never refits). The canvas' evaluation, view rules, texts, colour scale and sweep rules are app_state's
+  (`canvas_model`, `canvas_texts`, `canvas_field`, `canvas_sweep`; the browser canvas draws the same): a canvas rule
+  changes there, the Qt modules only draw.
 - Canvas sweep sliders: the canvas shows the model at `_shown_sweep_value()`; geometry, material preview, mesh
   estimate, element meshes (store calls take `estimates=`) and the status line then come from
   `document.at_sweep_values(pairs)` (`SweepValueEstimates`). View only: validation, Compute, forms and the 3D preview
@@ -151,17 +173,17 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `select`) is the one record; form and ROI stay the current node's, the tree stays SingleSelection
   (`_sync_current_item` marks the group). Hover highlight flows one way, panels -> canvas (`hover_entities`,
   `set_hover_node`), never from canvas hover.
-- Canvas fields are display grids: `Session.display_field` resamples (nearest cell, `FieldData.native_shape` set;
-  polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
+- Canvas fields are display grids: `Session.display_field` reduces per pixel (viz.display_reduce, peak by default;
+  `FieldData.native_shape` and `reduction` set; polar: peak-reduced images of the cells binned by their centres over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.
-- Snapshots: every session snapshot read goes through `results_common._session_snapshot_field` (worker; kept solutions: model
+- Snapshots: every session snapshot read goes through `model.session.read_snapshot_field` (worker; kept solutions: model
   sub file "Snapshot solutions"), never `session.snapshots[i].fields`. Kept sweep values (SweepSpec.keep_fields: the
   Field tab's 'Sweep value' combo, `_kept_snapshots`) are host Snapshots read on the GUI thread, never through
   `bridge.call`, and keep no solutions. With SweepSpec.reuse_build a sweep emits one Built only: views must not
   assume one per value.
 - GUI texts: shared wordings and formatters live in gui/forms (labels, `display_label`, `format_quantity`),
-  `helpers.format_duration` and `model_tree.RESULT_SETTINGS_TIPS`: grep there before writing a local one.
+  `helpers.format_duration` and `app_state.tree.RESULT_SETTINGS_TIPS`: grep there before writing a local one.
   `display_label` turns ASCII 'lambda = <nm> nm' into 'λ = <nm> nm' for display only: match and write raw labels.
   Tooltips show `Param.tip` (else help) / `summary` (else description) through `forms.rich_tooltip` (Qt wraps only
   rich-text tooltips). Text a user may want to copy (hints, errors, issues, estimates, banners, notes) is a

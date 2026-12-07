@@ -80,6 +80,38 @@ def largest_phase(transient_items) -> tuple:
 
 
 @dataclass(frozen=True)
+class RoomSized:
+    """A run or transient item (label) a solver sizes to the free memory at run time (line-block chunks, wavelength
+    batches): booked for the smallest size that runs (what the budget check needs); the run check takes units =
+    min(max_units, room_fraction x room // unit_bytes) as the solver does, units x unit_bytes from 2 units on (the
+    items in `replaces`, alive only without a batch, then drop out)."""
+    label: str
+    unit_bytes: int
+    max_units: int
+    room_fraction: float
+    replaces: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, 'label', str(self.label))
+        object.__setattr__(self, 'unit_bytes', int(self.unit_bytes))
+        object.__setattr__(self, 'max_units', int(self.max_units))
+        object.__setattr__(self, 'room_fraction', float(self.room_fraction))
+        object.__setattr__(self, 'replaces', tuple(str(label) for label in self.replaces))
+        if self.unit_bytes <= 0 or self.max_units < 1 or not 0.0 < self.room_fraction <= 1.0:
+            raise ValueError(f'RoomSized {self.label!r}: needs unit_bytes > 0, max_units >= 1 and room_fraction in '
+                             f'(0, 1], got {self.unit_bytes}, {self.max_units}, {self.room_fraction}')
+
+    def units(self, room_bytes) -> int:
+        """Units the solver takes with room_bytes free (line_block.LineBlockSolver.chunk_size's rule)."""
+        return max(1, min(self.max_units, int(self.room_fraction * max(int(room_bytes), 0) // self.unit_bytes)))
+
+    def labelled(self, prefix):
+        """Copy with its labels prefixed as MemoryEstimate.labelled does."""
+        return replace(self, label=f'{prefix}: {self.label}',
+                       replaces=tuple(f'{prefix}: {label}' for label in self.replaces))
+
+
+@dataclass(frozen=True)
 class MemoryEstimate:
     """Estimated bytes: device (cupy pool) kept by the build (gpu_steady), its build high-water mark (gpu_build_peak,
     >= gpu_steady), device the study adds while it runs (gpu_run = run_items, kept once allocated, + the largest phase of
@@ -88,7 +120,8 @@ class MemoryEstimate:
     factors alive only in one run phase, + external_extra: the largest factorisation's peak on top), host (CPU
     factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...); a label of
     memory a solver job holds carries solver_item's tag. methods: the core.solve_method.SolveMethod of each physics
-    that declares its solve steps (from_items checks their item labels; the solve flow draws them)."""
+    that declares its solve steps (from_items checks their item labels; the solve flow draws them). room_sized: the
+    RoomSized run / transient items (booked at their smallest size; at_room: as the run sizes them)."""
     gpu_steady: int = 0
     gpu_build_peak: int = 0
     host: int = 0
@@ -102,9 +135,11 @@ class MemoryEstimate:
     external_items: tuple = ()
     external_transient_items: tuple = ()
     methods: tuple = ()
+    room_sized: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, 'methods', tuple(self.methods))
+        object.__setattr__(self, 'room_sized', tuple(self.room_sized))
         object.__setattr__(self, 'gpu_steady', int(self.gpu_steady))
         object.__setattr__(self, 'gpu_build_peak', max(int(self.gpu_build_peak), int(self.gpu_steady)))
         for name in ('host', 'gpu_run', 'gpu_external', 'external_extra'):
@@ -117,13 +152,14 @@ class MemoryEstimate:
 
     @classmethod
     def from_items(cls, items=(), build_extra=0, host_items=(), run_items=(), transient_items=(), external_items=(),
-                   external_extra=0, external_transient_items=(), methods=()):
+                   external_extra=0, external_transient_items=(), methods=(), room_sized=()):
         """Estimate whose gpu_steady / host / gpu_external are the sums of the items (zero-byte items dropped), gpu_run
         = run_items + the largest transient phase; gpu_build_peak = gpu_steady + build_extra, the transient device bytes
         of this part's own build step; external_extra = the transient cuDSS bytes of its largest factorisation;
         external_transient_items ((phase, label, bytes)): factors alive only in that run phase (a factor alive in
         several phases is listed once per phase). methods (core.solve_method.SolveMethod): the solve steps over these
-        items; a step naming a label no item here has raises, zero-byte items leave the steps too."""
+        items; a step naming a label no item here has raises, zero-byte items leave the steps too. room_sized
+        (RoomSized): each names a run or transient item here (ValueError otherwise; dropped with a zero-byte item)."""
         groups = [list(group) for group in (items, host_items, run_items, external_items)]
         phase_groups = [list(group) for group in (transient_items, external_transient_items)]
         given = ({str(label) for group in groups for label, _ in group}
@@ -132,6 +168,12 @@ class MemoryEstimate:
             unknown = [label for label in method.labels() if label not in given]
             if unknown:
                 raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
+        run_given = ({str(label) for label, _ in run_items} | {str(label) for _, label, _ in transient_items})
+        for entry in room_sized:
+            unknown = [label for label in (entry.label, *entry.replaces) if label not in run_given]
+            if unknown:
+                raise ValueError('room-sized item: names no run or transient item of the estimate: '
                                  + '; '.join(unknown))
         items, host_items, run_items, external_items = (
             tuple((label, int(size)) for label, size in group if int(size) > 0) for group in groups)
@@ -144,7 +186,9 @@ class MemoryEstimate:
         return cls(steady, steady + max(int(build_extra), 0), sum(size for _, size in host_items), items, host_items,
                    sum(size for _, size in run_items) + largest_phase(transient_items)[1], run_items, transient_items,
                    sum(size for _, size in external_items), max(int(external_extra), 0), external_items,
-                   external_transient_items, tuple(method.with_items(kept) for method in methods))
+                   external_transient_items, tuple(method.with_items(kept) for method in methods),
+                   tuple(replace(entry, replaces=tuple(label for label in entry.replaces if label in kept))
+                         for entry in room_sized if entry.label in kept))
 
     @property
     def build_extra(self) -> int:
@@ -202,6 +246,41 @@ class MemoryEstimate:
         extra = ((FACTORISATION_EXTRA_LABEL, self.external_extra),) if self.external_extra else ()
         return pool_items + self.external_items + extra
 
+    def at_room(self, room_bytes):
+        """Copy with every room_sized item as its solver sizes it when room_bytes of pool room are free before the run
+        (the budget less what other sessions hold): the room it sees is what the steady arrays, the run-long external
+        factors and the other run items leave; room-sized run items take theirs in order (each then held), transient
+        ones each from what all run items leave (phases never overlap). gpu_run follows; the rest is unchanged."""
+        if not self.room_sized:
+            return self
+        sized = {entry.label: entry for entry in self.room_sized}
+        room = (int(room_bytes) - self.gpu_steady - self.gpu_external
+                - sum(size for label, size in self.run_items if label not in sized))
+        resized, dropped = {}, set()
+        for label, size in self.run_items:   # in order: each batch is held while the next one is sized
+            entry = sized.get(label)
+            if entry is not None:
+                units = entry.units(room)
+                resized[label] = units * entry.unit_bytes if units >= 2 else size
+                room -= resized[label]
+                if units >= 2:
+                    dropped.update(entry.replaces)
+        room += sum(size for label, size in self.run_items if label in dropped)   # released for the batch
+        for _, label, size in self.transient_items:
+            entry = sized.get(label)
+            if entry is not None and label not in resized:
+                units = entry.units(room)
+                resized[label] = units * entry.unit_bytes if units >= 2 else size
+                if units >= 2:
+                    dropped.update(entry.replaces)
+
+        def size_of(label, size):
+            return 0 if label in dropped else resized.get(label, size)
+        run_items = tuple((label, size_of(label, size)) for label, size in self.run_items)
+        transient_items = tuple((phase, label, size_of(label, size)) for phase, label, size in self.transient_items)
+        return replace(self, run_items=run_items, transient_items=transient_items,
+                       gpu_run=sum(size for _, size in run_items) + largest_phase(transient_items)[1])
+
     def with_methods(self, methods, given=None):
         """Copy with the solve methods added, for an estimate combined from parts (which no single from_items
         checks): their steps keep only the labels booked here; with `given` (the labels of the zero-byte items the
@@ -228,7 +307,8 @@ class MemoryEstimate:
                        run_items=prefixed(self.run_items), external_items=prefixed(self.external_items),
                        transient_items=phased(self.transient_items),
                        external_transient_items=phased(self.external_transient_items),
-                       methods=tuple(method.labelled(prefix) for method in self.methods))
+                       methods=tuple(method.labelled(prefix) for method in self.methods),
+                       room_sized=tuple(entry.labelled(prefix) for entry in self.room_sized))
 
     def as_dict(self) -> dict:
         """JSON-ready record (check.json memory_estimate): byte totals and the items, largest first."""
@@ -246,14 +326,16 @@ class MemoryEstimate:
                 'external_transient_items': [{'phase': phase_name, 'label': label, 'bytes': size}
                                              for phase_name, label, size in sorted(self.external_transient_items,
                                                                                    key=lambda item: -item[2])],
-                'external_peak': self.external_peak}
+                'external_peak': self.external_peak,
+                'room_sized': [{'label': entry.label, 'unit_bytes': entry.unit_bytes, 'max_units': entry.max_units}
+                               for entry in self.room_sized]}
 
 
 def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
     """Sum of parts built one after another: steady, host, run, external and items add; the build peak = total steady +
     the build caches alive during the whole build (build_cache_bytes) + the largest transient extra of a single part;
     transient run phases (pool and phase-bound factors) and the external factorisation extra: the largest of all parts
-    (they never overlap); the parts' solve methods are kept."""
+    (they never overlap); the parts' solve methods and room-sized items are kept."""
     estimates = list(estimates)
     steady = sum(estimate.gpu_steady for estimate in estimates)
     largest_extra = max((estimate.build_extra for estimate in estimates), default=0)
@@ -269,7 +351,8 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
                           sum(size for _, size in external_items),
                           max((estimate.external_extra for estimate in estimates), default=0), external_items,
                           tuple(item for estimate in estimates for item in estimate.external_transient_items),
-                          tuple(method for estimate in estimates for method in estimate.methods))
+                          tuple(method for estimate in estimates for method in estimate.methods),
+                          tuple(entry for estimate in estimates for entry in estimate.room_sized))
 
 
 def grid_transfer_estimate(source_edges, target_edges, kind) -> tuple:

@@ -2,14 +2,14 @@
 em_eme / em_fdfd_nonlinear physics and the steady diffusion physics (heat, electric_currents, electrostatics:
 core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient."""
 import math
-import time
 
 import numpy as np
 
+from ..core.iteration_log import IterationStream, record as iteration_record
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
-                    _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress)
+                    _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
@@ -109,7 +109,11 @@ class _DesignProblem:
         self.n_evaluations = 0
         self.last = None              # (densities, J, dJ/d densities) of the state the solvers hold
         self.snapshot_current = False   # the last snapshot shows the state the solvers hold
-        self.wall_start = time.perf_counter()
+        self.wall_start = run_clock()
+        self.iteration_stream = IterationStream(
+            'study/optimization', ', '.join(solvers), 'improving the design (the material in the design regions)',
+            'L-BFGS-B on the adjoint gradient', f'objective J{self.unit_text}, higher is better', log_y=False,
+            solve_label='optimization')
 
     @property
     def n_cells(self):
@@ -220,6 +224,7 @@ class _DesignProblem:
         """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme)."""
         for region in self.regions:
             region.record(self.iteration, objective)
+        iteration_record(self.iteration_stream, self.iteration, objective)
         self.recorder.record(label=f'iteration {self.iteration}: J = {objective:.6g}{self.unit_text}')
         self.snapshot_current = not self.recorder.full
         self.emit(LogEvent('info', f'optimization iteration {self.iteration}: J = {objective:.6g}{self.unit_text}'

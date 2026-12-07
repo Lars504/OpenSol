@@ -449,12 +449,11 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
 
 
 def _selftest_cases():
-    """The coupled-chain SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
-    from .selftests import SELFTEST_CASES
+    """The coupled-chain SelfTestCases (imported on the first registry.selftests(), not by get_registry); the chain
+    cases of selftests / selftests_slot_sum run only inside the CHAIN_BACKEND_CASES parities."""
     from .selftests_backend import CHAIN_BACKEND_CASES
     from .selftests_mesh_transfer import MESH_TRANSFER_CASES
-    from .selftests_slot_sum import SLOT_SUM_CASES
-    return (*SELFTEST_CASES, *SLOT_SUM_CASES, *CHAIN_BACKEND_CASES, *MESH_TRANSFER_CASES)
+    return (*CHAIN_BACKEND_CASES, *MESH_TRANSFER_CASES)
 
 
 @dataclass(frozen=True)

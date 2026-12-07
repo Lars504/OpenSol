@@ -10,9 +10,10 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, MemoryEstimate, window_cell_count
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (FDFD_LINEAR_ROLE, eigen_factorization, eigen_role, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, merged_materials,
-                                         optimization_evaluations, resolved_back_end, selected_material_sets,
+from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eigen_factorization, eigen_role,
+                                         evaluates_to, host_direct_back_end, linear_solver_cudss,
+                                         material_follows_state, merged_materials, optimization_evaluations,
+                                         resolved_back_end, selected_material_sets, time_following_values,
                                          validate_points_inside)
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
@@ -24,7 +25,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, apply_focused_beam,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
                                 MIRROR_BC_HELP, MODE_DIRECTION_CHOICE_LABELS, MODE_NUMBER_TIP_START, MODE_POWER_TIP,
-                                MODE_SOURCE_NUMBER_PARAM, MODE_TABLE_ROWS, N_ANGLES_PARAM, OPTOMECHANICS_STUDY,
+                                MODE_SOURCE_NUMBER_PARAM, MODE_TABLE_ROWS, N_ANGLES_PARAM, OPTOMECHANICAL_STUDIES,
                                 PERIODIC_BC_HELP, POINT_SOURCE_SIGN, PROBE_COMPONENT_CHOICE_LABELS, SPAN_CELLS,
                                 all_solved_wavelengths, apply_ez_point_source, apply_far_field, apply_field_probe,
                                 apply_flux_monitor, apply_gaussian_beam, apply_hz_point_source, apply_line_source,
@@ -52,7 +53,6 @@ from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, res
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
@@ -60,10 +60,14 @@ from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_resul
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
+from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling_feature, request_partner_mode_fields,
+                                    skips_rayleigh_polish, squeezing_transfer_feature, stored_photons_feature,
+                                    stores_mode_fields)
+from .definition_quantum_em import cavity_drive_feature, parametric_source_feature, quantum_readout_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
-                               fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
-                               pec_memory_estimate, search_single_basis)
+from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_eigen_search_flags,
+                               fdfd_general_lu, fdfd_memory_estimate, focused_beam_memory_estimate,
+                               has_adjoint_objective, pec_memory_estimate, search_single_basis)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
@@ -108,7 +112,7 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                f'(cusolver_qr unused), cudss / cudss_mixed or {HOST_DIRECT_NAMES}, the analysis reused. Only '
                'point_source, field_probe (in-plane components from the element gradient), pec_domain and '
                'resonance_table work on triangles; other features, periodic / Bloch faces and the optimization / '
-               'optomechanics / thermal_noise studies are validation errors.',
+               'optomechanics / quantum_noise / thermal_noise studies are validation errors.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + fdfd_bloch_params()
@@ -581,6 +585,7 @@ def _make_create(polarization, background_targets):
                                  wavelength=first_solved_wavelength(ctx, settings_values),
                                  linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
         write_dispersive_materials(ctx, physics_spec, solver, background_targets)
+        request_partner_mode_fields(ctx, physics_spec, solver)   # nonlinear_mode_coupling of another physics
         return solver
     return create
 
@@ -671,11 +676,11 @@ def _validate_field_probe(vctx, physics_spec, feature_spec, values):
     return issues + harmonic_probe_interface_issues(vctx, physics_spec, feature_spec, values)
 
 
-_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, THERMAL_NOISE_STUDY)
+_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, *OPTOMECHANICAL_STUDIES, THERMAL_NOISE_STUDY)
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
-    """On a triangles mesh: errors for the optimization / optomechanics / thermal_noise studies (they read the Yee
+    """On a triangles mesh: errors for the _TRIANGLE_REFUSED_STUDIES (optimization, optomechanics...: they read the Yee
     fields or need the adjoint) and periodic / Bloch faces (no periodic mesh); info for a cusolver_qr linear node (host
     SuperLU here); the FEM size rule of the host factor on the estimated unknowns (none for a cudss eigen-solve or a
     cudss linear back end; MUMPS / PARDISO keep SuperLU's). The Yee-only features are refused by their grids."""
@@ -944,6 +949,13 @@ def _fdfd_physics_type(polarization):
                     apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
                     validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate,
                     grids=BOTH_GRIDS),
+        fdfd_loss_budget_feature(),
+        stored_photons_feature(),
+        nonlinear_coupling_feature(),
+        squeezing_transfer_feature(),
+        cavity_drive_feature('fdfd'),
+        quantum_readout_feature('fdfd'),
+        parametric_source_feature(),
     )
     state_fields = tuple(_Q_ABS_INFO if name == 'q_abs' else renderer_class.field_infos[name]
                          for name in state_field_names)
@@ -971,7 +983,7 @@ def _fdfd_physics_type(polarization):
         source_slots=source_slots,
         # time_dependent: stroboscopic re-solves beside a time-stepped physics (acoustics)
         supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY,
-                           TIME_DEPENDENT_STUDY, OPTOMECHANICS_STUDY),
+                           TIME_DEPENDENT_STUDY, *OPTOMECHANICAL_STUDIES),
         default_study={'type': STATIONARY_STUDY},
         # frequency_domain sweep_method 'reduced': solvers/fdfd_2d start_reduced_wavelengths (tensor meshes only)
         wavelength_sweep_methods=('direct', 'reduced'),
@@ -983,7 +995,7 @@ def _fdfd_physics_type(polarization):
         memory_estimate=fdfd_memory_estimate(polarization),
         time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
         solver_roles={'linear': FDFD_LINEAR_ROLE,
-                      'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True)},
+                      'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
         subpixel_smoothing=True,
         conformal_boundaries=True,   # pec_domain cut cells (conformal_pec FDFD weights; 2D Cartesian)
         backends=('gpu', 'cpu'),   # cpu: numpy / scipy assembly, SuperLU and the adjoint
@@ -1003,11 +1015,23 @@ def _source_count(context) -> int:
                if feature.enabled and physics_type.feature_type(feature.type).category == 'source')
 
 
+def re_solves_per_step(context) -> bool:
+    """time_dependent study: whether the physics can re-solve per step of its stride. fdfd_2d.step solves only when
+    its system or a source changed: a coupling writing into it, a material value of a state field or t it reads, a
+    feature value of t; otherwise the first step's solve serves the whole run."""
+    if not context.time_dependent:
+        return False
+    physics_type = context.registry.physics_type(context.physics_spec.type)
+    return (coupling_target(context) or time_following_values(context.physics_spec) > 0
+            or material_follows_state(context, tuple(prop.name for prop in physics_type.material_properties)))
+
+
 def _driven_points(context) -> tuple:
-    """(count, count_kind, limit) of the driven solves: one per step of a time_dependent stride, the static solves x
-    the frequency_domain wavelengths, else the static solves."""
+    """(count, count_kind, limit) of the driven solves: at most one per step of a time_dependent stride when an input
+    can change (re_solves_per_step; else the one solve of the run), the static solves x the frequency_domain
+    wavelengths, else the static solves."""
     if context.time_dependent:
-        return 1.0, 'exact', None
+        return (1.0, 'bounded', None) if re_solves_per_step(context) else (1.0, 'exact', None)
     solves, kind, limit = context.static_solves()
     if context.study.type == FREQUENCY_DOMAIN_STUDY:
         points = context.count('harmonic_points', 1)
@@ -1028,8 +1052,8 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     """Per solved wavelength the Helmholtz assembly (host scipy; fdfd_assembly_ops) and one factorisation of the
     'linear' role with one solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances
     + 10 eigenpairs); optimization: per iteration (bounded) a forward and an adjoint solve (on a general cuDSS LU two
-    factorisations: memory_estimates.fdfd_general_lu); time_dependent: a re-solve
-    per step of its stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
+    factorisations: memory_estimates.fdfd_general_lu); time_dependent: at most a re-solve per step of its stride when
+    an input can change (re_solves_per_step), else one solve; brillouin_scattering scans: one more solve per extra position and the drive-field reads
     (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
@@ -1038,20 +1062,28 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     sources = _source_count(context)
     assembly_ops = fdfd_assembly_ops(unknowns, polarization)
     if eigen_solved(context.spec, context.name):
-        from .cross_section_modes import cpml_cross_section
         eigenpairs = resonance_eigenpairs(context)
-        factorization = eigen_factorization(context.solvers)
-        bloch = bool(bloch_active_axes(settings_values))   # memory_estimates.fdfd_memory_estimate's basis rule
-        single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS,
-                                           not fdfd_general_lu(settings_values, context, polarization),
-                                           not bloch and cpml_cross_section(settings_values),
+        # the memory estimate's search rule (own cuDSS factor, LDL^T, E2 / host mixed polish): the basis precision
+        single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns,
+                                           *fdfd_eigen_search_flags(settings_values, context, polarization, unknowns),
                                            spectral_map='shift_invert')
+        # a requested loss budget or kept mode fields skip the E2 polish (fdfd_2d eigen solve)
+        unpolished = skips_rayleigh_polish(context.spec, context.name)
+        # without the polish ARPACK runs to the eigen tolerance: its extra restarts are not derivable a priori (the
+        # application count is APPLICATIONS_PER_BASIS_GUESS either way); kept mode fields add O(cells) host sums per
+        # kept mode; neither is priced
+        unpriced = ((('the extra ARPACK restarts without the E2 polish (loss budget / kept mode fields: ARPACK to '
+                      'the eigen tolerance) are not priced',) if unpolished else ())
+                    + (('nonlinear mode coupling: the mode-field sums are not priced',)
+                       if stores_mode_fields(context.spec, context.name) else ()))
         return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
+                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
+                                                                       single_basis=single_basis)),
+                                           not_estimated=unpriced),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
-    per_step, rhs = context.time_dependent, float(max(sources, 1))
+    per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
     else:
@@ -1069,7 +1101,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
         factorizations = 2.0 * points
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
-    scan_solves = 0.0 if per_step else float(brillouin_scan_solves(context.spec, context.name))
+    scan_solves = 0.0 if context.time_dependent else float(brillouin_scan_solves(context.spec, context.name))
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
     reduced = (context.study.type == FREQUENCY_DOMAIN_STUDY and context.study.values.get('sweep_method') == 'reduced')
     return te.combine((te.TimeEstimate((assembly,), not_estimated=(
@@ -1113,7 +1145,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
                                                    eigen_factorization(context.solvers), unknowns, not host, True,
                                                    spectral_map='shift_invert'),
                                                **host)))
-    per_step = context.time_dependent
+    per_step = re_solves_per_step(context)
     points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)

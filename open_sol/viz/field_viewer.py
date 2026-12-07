@@ -1212,7 +1212,7 @@ def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', 
     sample row on it). plan None: frames are thinned and grid layers strided here (plan_frames over max_bytes /
     max_frames); a plan: frames already follow it (picked and strided by the caller). The subtitle names any
     thinning or stride. figure: the page's Plot settings (`figure_settings` keys) it opens with, over the ones the
-    browser remembers. flow: ViewerFlow naming the ViewerVectors every layer carries (2D maps only; flow particles,
+    browser tab remembers. flow: ViewerFlow naming the ViewerVectors every layer carries (2D maps only; flow particles,
     their mirror images follow ViewerMirror.flow_sign), None without vectors. Layers with a phasor partner (`ViewerLayer.quadrature`, all or none; a signed quantity,
     labelled frames): the page animates values cos(wt) + quadrature sin(wt), each frame quantised over -+ its largest
     modulus. motion: ViewerMotion of the layers' displacements (deformed shape, animation), None = none. Frame volumes (every frame or none; not for a phase or

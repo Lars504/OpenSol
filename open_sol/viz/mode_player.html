@@ -110,12 +110,15 @@ header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
 .readout .f { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
 .readout .f small { font-size: 16px; font-weight: 500; color: var(--ink-2); margin-left: 4px; }
 .readout .m { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
-.legend { position: absolute; right: 18px; bottom: 16px; width: 168px; pointer-events: none; font-size: 11px;
+.legend { position: absolute; right: 18px; bottom: 16px; width: 210px; pointer-events: none; font-size: 13px;
           color: var(--ink-3); }
-.legend .bar { height: 8px; border-radius: 4px; margin-bottom: 3px; }
+.legend .bar { height: 11px; border-radius: 4px; margin-bottom: 3px; }
 .legend .ticks { display: flex; justify-content: space-between; }
 .legend .name { color: var(--ink-2); margin-bottom: 4px; }
-.hint { position: absolute; left: 18px; bottom: 14px; font-size: 11px; color: var(--ink-3); pointer-events: none; }
+/* the [A] corner button: resets the view (as a double-click); the mouse help is its tooltip, never text over the view */
+.resetview { position: absolute; left: 10px; bottom: 10px; z-index: 2; width: 24px; height: 24px; padding: 0;
+             font-size: 12px; font-weight: 700; line-height: 22px; border-radius: 6px; color: var(--ink-3); opacity: 0.75; }
+.resetview:hover { color: var(--accent); border-color: var(--accent); opacity: 1; }
 .rec { position: absolute; right: 18px; top: 16px; display: none; align-items: center; gap: 6px; font-size: 12px;
        font-weight: 600; color: #e5484d; }
 .rec::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #e5484d; }
@@ -139,7 +142,7 @@ input[type="range"] { width: 110px; accent-color: var(--accent); }
          padding: 24px; }
 .empty[hidden] { display: none; }   /* the author display above would beat [hidden]: the empty overlay must not
                                       cover the canvas and take its pointer input */
-body.present .controls, body.present header p, body.present .hint { display: none; }
+body.present .controls, body.present header p, body.present .resetview { display: none; }
 body.present .app { padding: 10px; gap: 10px; }
 @media (max-width: 820px) {
   .app { height: auto; min-height: 100vh; }
@@ -149,7 +152,6 @@ body.present .app { padding: 10px; gap: 10px; }
   .readout .f { font-size: 24px; }
   .legend { width: 120px; }
   .legend .name { display: none; }
-  .hint { display: none; }
 }
 </style>
 </head>
@@ -171,7 +173,8 @@ body.present .app { padding: 10px; gap: 10px; }
       <div class="readout"><div class="f num" id="rf"></div><div class="m num" id="rm"></div></div>
       <div class="legend" id="legend"><div class="name" id="lgname"></div><div class="bar" id="lgbar"></div>
         <div class="ticks num"><span id="lglo"></span><span id="lgmid"></span><span id="lghi"></span></div></div>
-      <div class="hint">Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset</div>
+      <button type="button" class="resetview" id="resetview" aria-label="Reset the view" title="Reset the view (as a double-click on the view)
+Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset">A</button>
       <div class="rec" id="rec">REC</div>
       <div class="empty" id="empty" hidden></div>
     </section>
@@ -211,8 +214,10 @@ const DATA = JSON.parse(document.getElementById('mode-data').textContent);
 const $ = (id) => document.getElementById(id);
 
 // ---------- small helpers ----------
-function store(key, value) { try { if (value === undefined) return localStorage.getItem('mode_player.' + key);
-  localStorage.setItem('mode_player.' + key, value); } catch (e) { return null; } return null; }
+// page choices last for this browser tab only (sessionStorage); only the theme is kept across sessions (localStorage)
+function store(key, value) { try { const s = key === 'theme' ? localStorage : sessionStorage;
+  if (value === undefined) return s.getItem('mode_player.' + key);
+  s.setItem('mode_player.' + key, value); } catch (e) { return null; } return null; }
 function niceStep(span, count) { const raw = span / Math.max(count, 1); const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const r = raw / p; return (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * p; }
 function fmt(v, digits) { if (!isFinite(v)) return '-'; return Number(v.toPrecision(digits || 4)).toString(); }
@@ -693,16 +698,30 @@ function resetCamera() {
   cam.target = [0, 0, 0];
   fitDistance();
 }
-function sceneRadius() {
+function sceneHalfSpans() {
+  // half sizes of the drawn box about uCenter: the tiled cells, plus the largest displacement (uAmp, max |U| = 1)
   const span = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
   if (lattice) { const ax = lattice.axis; const extra = lattice.period * (state.cells - 1);
     for (let c = 0; c < 3; c++) span[c] += Math.abs(ax[c]) * extra; }
-  return 0.5 * Math.hypot(span[0], span[1], span[2]) || 1;
+  const pad = state.amp * 0.25 * cellSize;
+  return span.map((s) => 0.5 * s + pad);
 }
-function fitDistance() { const fov = 30 * Math.PI / 180; const aspect = canvas.width / Math.max(canvas.height, 1);
-  const r = sceneRadius() * (1 + 0.25 * state.amp);
-  const h = r / Math.tan(fov / 2), w = r / (Math.tan(fov / 2) * Math.min(aspect, 1.0));
-  cam.dist = Math.max(h, w) * 0.82; }
+const FIT_MARGIN = 1.06;   // the fitted box's projection fills the view up to 1 / FIT_MARGIN
+function fitDistance() {
+  // smallest distance at which the 8 box corners project inside the view, seen from the current direction (a rotated
+  // flat body fills the frame instead of the bounding sphere's guess)
+  const tanY = Math.tan(30 * Math.PI / 360), tanX = tanY * canvas.width / Math.max(canvas.height, 1);
+  const toEye = eyeDir(), forward = toEye.map((v) => -v);
+  let side = norm(cross(forward, UP)); if (!isFinite(side[0])) side = E1;
+  const upward = cross(side, forward), half = sceneHalfSpans();
+  let distance = 0;
+  for (let corner = 0; corner < 8; corner++) {
+    const p = [0, 1, 2].map((c) => ((corner >> c) & 1 ? half[c] : -half[c]) - cam.target[c]);
+    const depth = dot(p, toEye);   // toward the eye: the corner is that much closer than the target
+    distance = Math.max(distance, depth + Math.abs(dot(p, side)) / tanX, depth + Math.abs(dot(p, upward)) / tanY);
+  }
+  cam.dist = (distance > 0 ? distance : Math.hypot(...half) || 1) * FIT_MARGIN;
+}
 
 // ---------- drawing ----------
 function cssColor(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
@@ -1055,6 +1074,8 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.0012); }, { passive: false });
 canvas.addEventListener('dblclick', () => resetCamera());
+// the [A] corner button; it gives the focus back (a later Space / key goes to the page's keys, not a second reset)
+document.getElementById('resetview').addEventListener('click', (e) => { resetCamera(); e.currentTarget.blur(); });
 
 // ---------- loop ----------
 function layout() { resize(); fitDistance(); drawBands(); }
@@ -1070,6 +1091,13 @@ function frame(now) {
 readTheme();
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 if (mq.addEventListener) mq.addEventListener('change', () => { readTheme(); drawBands(); });
+// shown inside the web GUI's Results Viewer tab: the app's theme ({open_sol_theme}) from the parent page, not stored
+window.addEventListener('message', (event) => {
+  const theme = event.data && event.data.open_sol_theme;
+  if (event.source !== window.parent || event.origin !== location.origin || (theme !== 'light' && theme !== 'dark')) return;
+  document.documentElement.dataset.theme = theme;
+  readTheme(); drawBands();
+});
 window.addEventListener('resize', () => { drawBands(); });
 if (gl) { try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; } }
 fillColorChoices(); fillCmapChoices(); syncControls(); resize(); resetCamera(); uploadMode(); updateReadout(); drawBands();

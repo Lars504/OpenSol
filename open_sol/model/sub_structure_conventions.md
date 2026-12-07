@@ -63,7 +63,7 @@ templates, describe. Current state, no changelog.
   DerivedValueSpec.expression), no own code.
 - Interface selections (`interface_sampling.py`; SelectionSpec kind 'interface' + side, 2D only): a derived value whose
   selection is exactly one interface selection reduces one-sided outline samples (INTERFACE_VARIABLES shadow
-  parameters; no mirror images). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
+  parameters; mirror images reflect normal_* / tangent_* too). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
   `interface_line_profile` (api and GUI alike; polar: live / GUI read `field(native=True)`, saved results and snapshots
   the image); `projection` reads the x component and its `partner_component` (validate checks it is an output field).
   A side thinner than ~4 cells has no usable samples (error).
@@ -101,7 +101,10 @@ templates, describe. Current state, no changelog.
   solve it computes itself, e.g. em3d_conformal_pec_cavity's host ARPACK operators) plus per-run plumbing
   (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check:
   a reference solve of its own, or its reads, usually tetrahedron point location (check code sampling its own lattice
-  per component re-pays it; read through the Session or reuse one `locate` result).
+  per component re-pays it; read through the Session or reuse one `locate` result). 'output' = run() after the study
+  plus the summary `results_seconds`: the derived values evaluated right after each `_run_built` study and a sweep
+  value's `_feature_results` (resonance fits), timed outside `study_seconds`. A new post-study result pass inside the
+  study loop is timed into `results_seconds` too (pass the summary to `_feature_results`), else it lands in 'other'.
 - `SelfTestCase.backends`: without a usable GPU the check gets the cpu runs only (a cpu-vs-gpu check must cope); with
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
@@ -173,6 +176,27 @@ templates, describe. Current state, no changelog.
   picking / consumed, scene_3d tops, `_section_preview`). Estimate rasters group distance sources by size
   (`meshing.SizedUnions`), so curved copies share one transform. Not yet: `smallest_side` takes the array's whole box
   (auto sizes); the fem mesher's PSLG crossing search over 1e4 curves is untimed.
+- Fab layouts (`fab_layout` -> io.fab_export; api.export_layout, CLI `export`): exact regions by
+  `polygon_booleans` of the outlines sampled within the chord tolerance (`arc_segments`), never rasters; shapes at a
+  height only through `geometry._section`, so a new kind or 3D option extends `_section` and, for solids,
+  `fab_layout._sliceable` / `_object_triangles` (else it is refused or drawn as a shell). Material layers apply
+  `material_paint_order` (a later material wins; a background 'all' only with background=True); mirror faces unfold
+  (mapped domains and both faces of one axis are refused). 3D solids: z slices between the ends of sliceable leaves
+  (untapered z prisms, boxes, z cylinders), each slice's region at its mid-height; spheres, tapered and x / y prisms
+  are drawn shells, refused inside an intersection / difference (no 3D booleans); a cad_solid is skipped with a note.
+  Anything skipped or approximated goes into `Layout.notes` (shown by every front end), never silently.
+- Polygon booleans (`polygon_booleans`): loops are stitched and triangles matched on exact float equality, which
+  holds because x positions on a slab line are snapped (`_snapped`); a new producer of trapezoids keeps the shared
+  slab-line points (extrusion walls are subdivided at them: STL watertightness). Outer loops counter-clockwise, holes
+  clockwise; writers of hole-free formats use `hole_free_polygons` (keyholes, bisection above max_points).
+- Layout imports (`layout_import.layout_model` of an io.fab_import Layout; api.import_layout, CLI `import-layout`):
+  every layer becomes polygon objects (a hole: a difference of polygons, never a keyhole polygon, whose doubled
+  bridge edges the meshers' PSLG would not take) and one material, appended after the model's materials (paint order:
+  imports win). Object and material names must be identifiers (`layer_material_name`) and unique in the geometry /
+  selection namespace. STL solids become z prisms only: exact for stacks of z-extruded shapes (faces horizontal or
+  vertical; every distinct vertex height bounds a slice, none joined), else a staircase of `slices` steps the caller
+  asks for (refused without it); there is no mesh geometry kind. A hole goes to the smallest outer loop larger than
+  it that holds it (an island in the hole also holds the hole's inner point, but is smaller).
 - Rasterisation precision: `material_preview` and the validate coverage warnings use float64 centres on the CPU,
   build masks float32 clamped centres, so cells on an exact boundary can differ (likewise a prism end exactly on a
   cell centre: float32 in `_section`, float64 in `contains_points_3d`; tests comparing them keep ends off centres).
@@ -326,6 +350,33 @@ templates, describe. Current state, no changelog.
   `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
+  `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D
+  windows only, clamped to the window centres; tetrahedra: (n, 3) renderer samples, NaN outside, no cross-mesh).
+- Display reduction (`viz.display_reduce`; viz never imports model): `display_field` (live frames, the canvas,
+  snapshot display images) reduces the window plane on the run backend before the host copy (TensorAccess caches the
+  AxisPlans per (max_pixels, axes); their device index arrays are made once per array module). The pixel count is
+  `display_shape` (per axis one pixel per finest cell, never fewer than the cells, both axes shrunk by one factor),
+  the mode `default_reduction(FieldInfo)` (SIGNED_REDUCTION / UNSIGNED_REDUCTION: change the default there, never
+  per caller). Only fmax / fmin / take / add / where go to cupy (cupy's ufunc.reduceat is add-only: no
+  `np.maximum.reduceat` on device arrays), no host read inside a reduction (selftest display_reduction's fake array
+  module); its device temporaries stay within `reduction_temporaries` (booked by meshing `_display_read_elements`
+  in the 'snapshot cut fetch' phase; 'mean' takes 3-4 x the plane and is not booked: only on request). Triangle
+  rasters: the centre sample plus the display nodes binned per pixel (host; 'mean' weighted by the node areas);
+  tetrahedra: the sample lattice (no max_pixels); polar / spherical: the containing-cell image plus the cells binned
+  per pixel by their drawing-plane centres (host, `_mapped_bins`; 'mean' weighted by dr r_c d_angle).
+- Analysis values vs display images: peak / mean values are display data (profiles, readouts and derived values of
+  them would be envelopes). `Session.stored_field` is the one snapshot read: window cells within _SNAPSHOT_PIXELS,
+  else the cell under each pixel centre (`TensorAccess._sample_indices` / `_nearest_cells`, bit-identical to every
+  earlier save: never change that rule) with the display_field image in `FieldData.display` (absent when nothing is
+  reduced). Display paths go through `field_data.display_data` (the image, else the values if they are not
+  peak / mean reduced), analysis paths through `analysis_data` (raises on a peak / mean FieldData, drops the image);
+  a new FieldData producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are
+  display data only. The snapshot byte budget (`study._field_bytes`) and results.npz carry the image (io sub file).
+- Derived values over the unfolded model: every access kind reduces the drawn selection plus its images over the
+  mirror faces it touches through `FieldAccess._mirror_images` (one rule; core sub file "Mirror planes"): an image
+  equal to the drawn part reuses its sum (even integrands cost nothing), mean = unfolded integral / (2^k drawn
+  measure). Every field read there needs a parity (renderer FieldInfo, else the type's state_fields entry; none:
+  ValueError), so a new field read by mirrored derived values declares `FieldInfo.parity`.
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics
@@ -359,7 +410,9 @@ templates, describe. Current state, no changelog.
 - Progress stages: every study run creates one `study._StageProgress(emit, names)` (only the stages this run has) and
   hands `stage_emit(name)` to each stage as its `emit`; a new study type or stage does the same, else the bar restarts
   at 0 per stage. A stage emits its own fraction 0..1 (solve counts: `_count_progress`; fixed points:
-  `_fixed_point_fraction`, never decreasing); messages name the physics (`_physics_text`).
+  `_fixed_point_fraction`, never decreasing); messages name the physics (`_physics_text`). Progress wall times and
+  rates (and first-item 'all N about' estimates) start and read `study.run_clock()` (a pause in
+  `RunControl.checkpoint` left out), never time.perf_counter(); summary wall_time stays the wall clock.
 - `run_study` (docstring: never raises, which session it returns): a sweep closes the previous value's session
   first, a failed last value its own (`session_live` False); a non-OOM failure of a single run keeps its session.
   Failed sweep values are listed in the sweep table `failed` (status stays 'completed'; api 'partial', CLI exit 1);
@@ -394,7 +447,12 @@ templates, describe. Current state, no changelog.
   it (the next value builds anew); table `builds` counts builds. Feature values / settings are not range-checked per
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
   wavelength, AC frequency > 0, doping >= 0: a ValueError fails that value). `estimate_overheads` prices the one
-  build, `estimate_time` still every value's run.
+  build, `estimate_time` still every value's run. A repainted operator coefficient re-assembles and sets the solver up
+  inside the run (a multigrid re-setup reaches the build peak): memory estimators book their run re-assembly phases
+  when `definition_helpers.material_follows_sweep` says so (potential, heat; others still only for state-following
+  materials). The build sees only the value spec (`sweep_value_spec`: study.sweep None), so an estimator asking
+  whether a sweep reuses its build reads `definition_helpers.reused_sweep` (the value spec's
+  `StudySpec.reused_sweep`, a plain attribute that is never saved), never `study.sweep`.
 - Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
   value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
@@ -413,7 +471,46 @@ templates, describe. Current state, no changelog.
   scans wavelengths, frequency_response frequencies in Hz. Optomechanics: `em.definition_common.eigen_solved` tells
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
-  om_integrand exists in this study only.
+  om_integrand exists in both `OPTOMECHANICAL_STUDIES` (FieldInfo.requires_study takes a tuple: readers go through
+  `required_studies` / `available_in`, never compare the raw value), filled by the shared mechanical stage.
+- Quantum noise (`study_quantum_noise`): the optomechanics stages through the public helpers of
+  `study_optomechanics` (`optomechanical_roles`, `coupled_optical_modes`, `solve_optical_stage`,
+  `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies), then one handler per quantum
+  feature kind (`_QUANTUM_STAGES`, `(kind, handler(QuantumRun, records))`, run order) or a solver-filled kind
+  (`SOLVER_FILLED_KINDS`). Quantum features attach `definition_quantum.QuantumFeatureRecord`s to the solver's
+  `quantum_features` list (`attach`); a record kind no stage handles is a validation error and a run refusal, never
+  skipped. Optical physics of the study: spec side `definition_quantum.quantum_optical_physics`, run side
+  `record_optical_physics` (one rule; `eigen_solved` reads the spec one). Rates cross into `quantum_seam` in rad/s, Hz
+  only via `hz_to_rad` / `rad_to_hz`; `open_sol.quantum` is imported by `quantum_seam` alone, which physics imports
+  inside functions only (import contracts `quantum_importers`, `physics_quantum_seam_lazy`).
+  Without quantum features the run equals optomechanics (selftest `quantum_noise_optomechanics_parity`).
+  The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
+  dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
+  Then cavity_drive (sets `run.drive`, appends `COOLING_COLUMNS` to the bath tables), quantum_readout (fills
+  `run.readouts`: feature name -> `ReadoutData`), feedback_cooling (reads a readout by name), parametric_source last.
+  A source's numbers are computed once (`_parametric_numbers`, cached in `run.parametric`): a quantum_readout named in
+  a source's `readout` is filled from them by the readout stage (not put in `run.readouts`, needs no drive), the
+  source result by its own stage. The source reuses `_drive_optical_mode` (idler: its number and the idler_* value
+  names), never a copy. Staged records are cleared (result, notes) at run start: no stale result survives.
+  A bathed mode is just the one nearest the solid's target_frequency: under a standing (mirror-plane) whispering-
+  gallery wave a wine-glass mode has g0 = 0 by symmetry, and every cooling / readout / feedback number of it is empty
+  (the drive warns: `_uncoupled_mode_notes`). Disk models and self-tests aim target_frequency at the breathing mode and
+  check `g0_share` = 1.
+- Quantum seam units / frames: the unit table in the `quantum_seam` header (records rad/s, `open_sol.quantum` Hz,
+  one conversion each way). Detuning Delta = omega_L - omega_c (negative = red = cooling) everywhere; drive input
+  covariances are in the input-carrier frame, readout angles from the port's output carrier. `readout_spectra` works
+  without mechanics (shot noise / filtered squeezing). `OpticalModeData.channel_rates` is the one port split (drive
+  port at kappa_external, other ports, internal loss = rest); a negative rest raises. Sources (`parametric_squeezing`,
+  `kerr_squeezing`): the pump chain P -> |alpha_p|^2 -> gain -> sigma is in the header (sigma = sqrt(P / P_1) exactly;
+  threshold_power = P_1 sigma_th^2); chi2 angles are in the gain frame (0 amplified, 90 deg squeezed), Kerr angles
+  from the output carrier; pair channels are named 'signal:<port>' / 'idler:<port>'.
+- Drive / readout / feedback relations (one drive per study, readout and feedback need it, couplings on its optical
+  mode, coupled solids need a bath) are validated in `_drive_relation_issues` on resolved values, the source relations
+  in `_parametric_relation_issues` (no cavity_drive on a source's resonance or on its coupling's pump resonance, one
+  source per readout, no feedback from a source's readout); the per-feature rules stay in the feature validates. An
+  empty feedback readout is the only readout of the drive (a source's readouts never count), as
+  `_solve_feedback_cooling` resolves it from `run.readouts`: change both together. Conservation reads any 'xy' result with `uncertainty_margin`
+  (`quantum_uncertainty`, `quantum_commutator` checks): a new quantum result that carries them is checked for free.
 - Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
   diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
   material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
@@ -424,7 +521,7 @@ templates, describe. Current state, no changelog.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
-  `_solver_roles(selected=)` / optomechanics `_roles(selected)`, validate side `_solved_by_study`
+  `_solver_roles(selected=)` / `study_optomechanics.optomechanical_roles(selected)`, validate side `_solved_by_study`
   (`_check_solved_physics`, `_check_background_study`): both must read the list alike. A type definition whose rules
   depend on the study asks `spec.study.solves(name)` (mechanics `definition_common.background_context`).
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
@@ -439,6 +536,10 @@ templates, describe. Current state, no changelog.
   physics' state as it is (extra solves through `solve_moved_beam`, which touches no solution, monitor or counter),
   since snapshots and results read it afterwards. The solve flow lists the step for the features in
   `definition_helpers.PHYSICS_DRIVE_FEATURES`: a new drive feature joins it.
+- Modal nonlinearity (`solver_hooks.ModalNonlinearitySolver`, eigenfrequency): stage 'Nonlinear mode coefficients'
+  runs after the resonance snapshots of a completed solve, only when a solved physics has `duffing_features`; the hook
+  must leave the shown resonance and solution as they are (mechanics sub file "Duffing models of the modes"). Its
+  solve-flow step follows `definition_helpers.MODAL_NONLINEARITY_FEATURES`.
 - Background studies (`StudyType.background_study` 'stationary'): validate accepts a physics supporting the study or
   its background_study, needs >= 1 supporting the study itself and refuses an enabled coupling / material property
   reading a solved physics (`_check_background_study`, remedy `StudyType.feedback_alternative`; exceptions
@@ -522,10 +623,14 @@ templates, describe. Current state, no changelog.
   `definition_helpers.eigen_search_counts` / `frequency_sweep_counts` / `reduced_sweep_time_items` /
   `reduced_sweep_memory_items` (eigenfrequency / frequency_response), `scalar_harmonic_build_items` /
   `harmonic_frequency_items` (fem.harmonic systems on triangles), `coupling_target` / `material_follows_state`
-  (re-solves on change, counted 'bounded'). Items counted from another module's code (those helpers from fem.dofs /
+  (re-solves on change, counted 'bounded'), `TimeContext.static_solves` (stationary fixed point: the loop graph of
+  `fixed_point_physics` holds the couplings and the state-dependent material values, a value reading a physics'
+  field feeding every physics as study._stationary_roles' DynamicMaterialUpdate). Items counted from another module's code (those helpers from fem.dofs /
   elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator) change with that code.
   `estimate_overheads` (build and output) stays outside estimate_time, so time_check and study totals never include
-  it; calibrate its guesses from the selftest time split. Its build part is one generic item per owner of the memory
+  it; calibrate its guesses from the selftest time split. Its output part also prices every run's post-study
+  results (`definition_resonance.resonance_fit_items`: one resonance fit per monitor and run, also for reused builds,
+  priced on the profile's measured 'resonance_fit' curve), which the summary measures as `results_seconds` ("CLI time split"). Its build part is one generic item per owner of the memory
   items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
   host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
   seconds of that step disagree). Counter-timed study work done at build (a factorisation in
@@ -606,6 +711,15 @@ templates, describe. Current state, no changelog.
   use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
   studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
   FDFD / BOR solves, the couplings.
+- Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
+  `equation` (TeX subset of the `core.solve_method` docstring), `symbols` ((TeX symbol, meaning) pairs: every symbol
+  of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
+  knows go in its params, written from the same resolved values as the texts). The model-level boxes get theirs in
+  solve_flow (`_MODEL_TEACHING`, `_mesh_teaching`, `_ELEMENT_MATERIALS_TEACHING`), a physics' governing equation is
+  its `SolveMethod.equation` (shown in its set-up card). A diagram draws with `SolveFlow.context_of(box)`
+  (`mesh_context` / `physics_context`; keys in the flow_diagrams docstring): add a key there and in the docstring,
+  never let a diagram reach into the spec. Gate: `python -m open_sol selftest solve_flow_teaching` (no GPU, ~15 s:
+  one example per kind of model, `_representatives`; a failure names example, physics, step and field).
 - Measured run phases: `study.measured_phase(session, physics, phase)` wraps a hook call (each phase_start returns
   the pool's cached blocks: keep it off per-step / per-solve loops) and records it under the phase name its estimator
   books, a `core.memory_estimate.*_PHASE` constant both sides import (eigen solve: the solve hooks of
@@ -626,7 +740,7 @@ templates, describe. Current state, no changelog.
   PNG file paths (no bytes, no arrays): api.run_app, api.app_page and gui.app_form all go through it, never their own
   field / result fetch.
 - A run of an app is `app_run_spec`: the input parameters become numbers (dependants follow) and the sweep is dropped;
-  the user's model is never changed. The app is post-processing: `gui.document.results_inputs` leaves it out.
+  the user's model is never changed. The app is post-processing: `app_state.document.results_inputs` leaves it out.
 - References to the app follow renames in `spec.py` (`rename_parameter`, `rename_physics`, `rename_derived_value`,
   `rename_derived_curve`, `rename_result_key`, through `_app_outputs`): a new rename of a parameter, physics, derived
   value, derived curve or feature must update app inputs / output sources too.

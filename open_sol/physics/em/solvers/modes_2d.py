@@ -30,6 +30,7 @@ from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import GYRATION_ARRAYS, DrudePole, LorentzPole, register_em_arrays
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
+from ..resonance_budget import guided_mode_budget
 from ..subpixel_smoothing import SubpixelSmoothing
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
@@ -255,6 +256,11 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self._conformal_mask = None
         self._conformal_tests = []
         self._pec_cuts = None
+        # Quantum features (model.definition_quantum records) and the ring-form loss budget (resonance_budget.
+        # guided_mode_budget, from the modes of the last solve): request_loss_budget sets the external rate
+        self.quantum_features = []
+        self.loss_budget_request = None
+        self._budget_points = None
 
         shape = (domain.grid.nx, domain.grid.ny)
         # float32 full-grid fields of the selected mode at the cell centres, rewritten in place (zeros before a
@@ -402,6 +408,38 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         return [nonreciprocal_shift(mode, point_materials, gyration.get('gyration_x'), gyration.get('gyration_y'),
                                     self.wrap_factors) for mode in modes]
 
+    def request_loss_budget(self, external_linewidth=0.0, **unused):
+        """Enable loss_budget(number) with the external (bus) coupling external_linewidth = kappa_ex / (2 pi) [Hz]
+        (0 = none; several requests must agree); ValueError for ports or region labels (a cross-section has neither)."""
+        if any(value for value in unused.values()):
+            raise ValueError(f"em_modes loss budget: {', '.join(sorted(unused))} not supported (ring form: absorption "
+                             'and bend radiation from the cross-section, the external rate from external_linewidth)')
+        external = float(external_linewidth)
+        if not (math.isfinite(external) and external >= 0.0):
+            raise ValueError(f'em_modes loss budget: external_linewidth {external_linewidth!r} Hz must be >= 0')
+        earlier = 0.0 if self.loss_budget_request is None else self.loss_budget_request['external_linewidth']
+        if earlier and external and earlier != external:
+            raise ValueError(f'em_modes loss budget: external_linewidth {external:g} Hz differs from {earlier:g} Hz of '
+                             'an earlier request')
+        self.loss_budget_request = {'external_linewidth': external or earlier}
+        self._budget_points = None   # (n_solves, ModePointMaterials) of loss_budget
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver, ring form (resonance_budget.guided_mode_budget): the budget dict of mode
+        `number` (1-based) of the last solve, with the point materials of its omega (the current materials: call it
+        before they change); ValueError before a solve, without a requested budget, for a mode not found, without the
+        group index or for an evanescent mode."""
+        if self.loss_budget_request is None:
+            raise ValueError(f"em_modes '{self.name}': no loss budget was requested (add a loss_budget feature)")
+        if self.solved_omega is None:
+            raise ValueError(f"not solved yet: em_modes '{self.name}' loss budget needs a mode solve")
+        if not 1 <= int(number) <= len(self.modes):
+            raise ValueError(f'loss budget: mode {number} not found ({len(self.modes)} mode(s) solved)')
+        external = 2.0 * math.pi * self.loss_budget_request['external_linewidth']
+        if self._budget_points is None or self._budget_points[0] != self.n_solves:   # one per solve, every mode
+            self._budget_points = (self.n_solves, self.point_materials())
+        return guided_mode_budget(self.modes[int(number) - 1], self._budget_points[1], int(number), external)
+
     @property
     def bend(self):
         """The cross_section_modes bend tuple (radius, reference_x, full-grid x edges, model) its solves use; None
@@ -474,28 +512,32 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         """(modes, solve info, new warnings) of one solve at omega (group indices when enabled; a line-block batch whose
         operators are all solved is released). The main solve starts from the last solve's modes (E5: frequency scans,
         re-solves; a random share guards missed modes) at MODE_ARPACK_TOLERANCE_FLOOR (E3); the group-index solves
-        start from this solve's modes at machine precision."""
+        start from this solve's modes at machine precision (PML floor on CPML), targeted at them unless a line-block
+        batch holds their operators (mode_group_indices; its cost rule reads this solve's applications)."""
         solve = self._solve_at(omega, self.n_modes, start_vector=self.modes or None,
                                tolerance_floor=MODE_ARPACK_TOLERANCE_FLOOR, warm_guard=True)
         modes = list(solve.modes)
         warnings = [warning for warning in solve.info['warnings'] if warning not in self.finalize_warnings]
         if self.group_index and modes:
-            modes, group_info = mode_group_indices(self._cell_widths, self.boundary_config, self._pml_dx,
-                                                   self._cross_section_materials, omega, modes,
-                                                   n_eff_guess=self.n_eff_guess, bend=self._bend,
-                                                   relative_step=GROUP_RELATIVE_STEP, eigen_solver=self.eigen_solver,
-                                                   solve_at=self._solve_at)
+            modes, group_info = mode_group_indices(
+                self._cell_widths, self.boundary_config, self._pml_dx, self._cross_section_materials, omega, modes,
+                n_eff_guess=self.n_eff_guess, bend=self._bend, relative_step=GROUP_RELATIVE_STEP,
+                eigen_solver=self.eigen_solver, solve_at=self._solve_at,
+                prepare_at=lambda shifted_omega: self._prepared(shifted_omega, self.n_eff_guess, self._bend,
+                                                                check_size=not self._on_device),
+                targeted=self._line_block is None, main_applications=solve.info['operator_applications'])
             warnings.extend(group_info['warnings'])
         if self._line_block is not None and not self._batch_problems:
             self._release_batch()   # every operator of the batch solved
         return modes, solve.info, warnings
 
-    def _solve_at(self, omega, n_modes, start_vector=None, tolerance_floor=0.0, warm_guard=False):
-        """CrossSectionSolve at omega of the current materials: the eigen solver's factor (host SuperLU or cuDSS), or
-        the line-block batch entry of omega (a rejected solve: SuperLU on the same problem, run-log warning);
-        tolerance_floor / warm_guard as solve_prepared_modes (defaults: mode_group_indices' solves)."""
+    def _solve_at(self, omega, n_modes, start_vector=None, n_required=None, tolerance_floor=0.0, warm_guard=False):
+        """CrossSectionSolve at omega of the current materials: the eigen solver's factor (host SuperLU, cuDSS, MUMPS /
+        PARDISO), or the line-block batch entry of omega (a rejected solve: SuperLU on the same problem, run-log
+        warning); n_required / tolerance_floor / warm_guard as solve_prepared_modes (defaults: mode_group_indices'
+        full searches)."""
         options = {'start_vector': start_vector, 'eigen_solver': self.eigen_solver, 'tolerance_floor': tolerance_floor,
-                   'warm_guard': warm_guard}
+                   'warm_guard': warm_guard, 'n_required': n_required}
         if self._line_block is None:
             problem = self._prepared(omega, self.n_eff_guess, self._bend, check_size=not self._on_device)
             return solve_prepared_modes(problem, n_modes, **options)
@@ -504,13 +546,13 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             return solve_prepared_modes(problem, n_modes, factorization=factorization, **options)
         except RejectedLineBlockSolve as exc:
             self.n_line_block_fallbacks += 1
-            self.runtime_warnings.append(f'{wavelength_label(2.0 * math.pi * C0 / omega)}: {exc}; shift-invert by host '
-                                         'SuperLU instead')
+            self.runtime_warnings.append(f'{wavelength_label(2.0 * math.pi * C0 / omega)}: {exc}; shift-invert by the '
+                                         f'eigen solver\'s {self.eigen_solver.factorization} factor instead')
             return solve_prepared_modes(problem, n_modes, **options)
 
     def _problem_omegas(self, omega):
         """Omegas of the shift-invert operators one solve at omega needs: omega, then omega (1 +- step) with the group
-        index (mode_group_indices order)."""
+        index (mode_group_indices order; line-block batches only, whose group-index steps are full searches)."""
         if not self.group_index:
             return [omega]
         return [omega, omega * (1.0 + GROUP_RELATIVE_STEP), omega * (1.0 - GROUP_RELATIVE_STEP)]

@@ -80,12 +80,14 @@ def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, en
 
 
 def harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, operator_properties,
-                           ) -> SolveMethod:
+                           teaching=None) -> SolveMethod:
     """SolveMethod of a harmonic re-solve mirroring RecycledFactor: one complex factor, re-solves on it; an operator
     following a state (operator_properties) rebuilds the system and solves by GMRES on the old factor (cuDSS:
     refactorises on its plan). sites = (count, where the unknowns sit), rows: circuit rows, labels: the memory labels
     per step ('assembled', 'factor', 'solve', 'fields'); triangles True: an element system built by finalize (no
-    assemble step). settings_values['frequency'] names the frequency."""
+    assemble step; triangles False: the finite-volume tensor window). settings_values['frequency'] names the
+    frequency. teaching: the caller's teaching fields {'method': SolveMethod kwargs, 'assemble' / 'fields': MethodStep
+    kwargs} (equation, symbols, diagram); None: none."""
     count, where = sites
     frequency = float(settings_values['frequency'])
     from ..model.schema import solver_backend
@@ -106,21 +108,31 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
                  'solve.',
         factor=(() if not triangles else tuple(labels['assembled'])) + tuple(labels['factor']),
         solve=labels['solve'])
-    steps = [] if triangles else [MethodStep('assemble', 'Turn the equations into one matrix', built,
-                                             creates=tuple(labels['assembled']), work=(HOST_BUILD_ITEM,))]
+    teaching = teaching or {}
+    steps = [] if triangles else [MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
+                                             built, creates=tuple(labels['assembled']), work=(HOST_BUILD_ITEM,),
+                                             terms=('finite_volume_balance',), **teaching.get('assemble', {}))]
     steps += [factorise, solved]
     if rebuilds and not on_cudss:
         steps.append(MethodStep(
             'recycle', 'Re-solve after a material change (GMRES on the old factors)',
             'When a material follows another physics, the matrix is rebuilt and solved by a few iterations that use '
             'the old factors as a guide; only when those fail is it factorised again.',
-            role='linear', terms=('gmres',), work=() if triangles else (REBUILD_ITEM, RECYCLED_ITEM)))
+            role='linear', terms=('gmres',), work=() if triangles else (REBUILD_ITEM, RECYCLED_ITEM),
+            equation=(r"\left( \mathbf{L} \mathbf{U} \right)^{-1} \mathbf{K}' \mathbf{a} = \left( \mathbf{L} "
+                      r'\mathbf{U} \right)^{-1} \mathbf{b}'),
+            symbols=((r"\mathbf{K}'", 'the rebuilt matrix with the new material values'),
+                     (r'\mathbf{L} \mathbf{U}', 'the factors of the old matrix: close to the new one, so the '
+                                                'iterations need only a few rounds'),
+                     (r'\mathbf{a}', 'the complex potential of every unknown')),
+            diagram='iteration'))
     elif rebuilds and not triangles:
         steps[0] = replace(steps[0], also_work=(REBUILD_ITEM,))
     steps.append(MethodStep('fields', 'Write the fields back to the mesh',
                             'B, H, the eddy currents and the losses become the fields on the mesh; the coil currents, '
                             'voltages and impedances are summed.',
-                            creates=tuple(labels['fields']), work=() if triangles else (FIELD_UPDATE_ITEM,)))
+                            creates=tuple(labels['fields']), work=() if triangles else (FIELD_UPDATE_ITEM,),
+                            **teaching.get('fields', {})))
     if triangles:
         set_up = (f'The vector potential is one complex unknown on each of the {int(count):,} {where}{circuit}. '
                   f'The build already turns the equations at {frequency:.6g} Hz into one complex matrix; it is '
@@ -129,4 +141,4 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
         set_up = (f'The vector potential is one complex unknown in each of the {int(count):,} {where}. The build '
                   'checks the permeabilities and the held cells on a real copy of the equations; the complex matrix '
                   'is built in the study.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **teaching.get('method', {}))

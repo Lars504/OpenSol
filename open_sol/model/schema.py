@@ -635,6 +635,11 @@ TIME_DEPENDENT_STUDY = 'time_dependent'
 STATIONARY_STUDY = 'stationary'
 FREQUENCY_RESPONSE_STUDY = 'frequency_response'   # the frequency-list (Hz) harmonic study
 OPTOMECHANICS_STUDY = 'optomechanics'
+QUANTUM_NOISE_STUDY = 'quantum_noise'   # optomechanics' optical and mechanical modes + Gaussian quantum noise
+# studies solving optical modes, the solid's vibration modes and the optomechanical_coupling g0 tables (the stages of
+# model.study_optomechanics): a rule about "optics + mechanical modes + g0" tests membership here, never ==
+# OPTOMECHANICS_STUDY, which stays for what the optomechanics study alone does
+OPTOMECHANICAL_STUDIES = (OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY)
 OPTIMIZATION_STUDY = 'optimization'
 NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # the cascaded chi(n) study (model.study_nonlinear)
 THERMAL_NOISE_STUDY = 'thermal_noise'

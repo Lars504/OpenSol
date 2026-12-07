@@ -2,13 +2,14 @@
 eigen-solve differences, moving-boundary convergence to the slab / cavity relations, effective mass identity, shear
 isotropy, for ez,
 hz and cross-section modes; GPU: the em_modes model chain against strain-optic finite differences) and the
-'silicon_ring_breathing_g0' / 'silicon_disk_wgm_g0' templates; physics modules only inside the checks."""
+'silicon_ring_breathing_g0' / 'silicon_disk_wgm_g0' / 'silicon_disk_sideband_cooling' templates; physics modules only
+inside the checks."""
 import math
 
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import MODE_ANALYSIS_STUDY, OPTOMECHANICS_STUDY, SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import no_runs, with_exact_cg, worst_result
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -859,3 +860,34 @@ def silicon_disk_wgm_g0_spec():
                                                            'length': _DISK_THICKNESS})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
         study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4}))
+
+
+# ---- template: silicon_disk_sideband_cooling ----
+# The silicon_disk_wgm_g0 geometry under the quantum_noise study with the operating point of the resolved-sideband
+# cooling example (examples/multiphysics/analytic_quantum_noise_disk_sideband_cooling.json): a one-port drive with a
+# 200 MHz linewidth override (kappa << Omega_m) at the red sideband plus a detuning scan, a 1 K bath of mode 1 (Q 1e7).
+# Mode 1 is the mode nearest target_frequency, not necessarily the best-coupled one (the description says so). No
+# readout / feedback: cold damping needs a bad cavity (quantum.feedback MAX_READOUT_PHASE), the opposite regime.
+SILICON_DISK_COOLING_LABEL = 'Silicon disk sideband cooling'
+SILICON_DISK_COOLING_DESCRIPTION = (
+    'Quantum noise study on the silicon_disk_wgm_g0 geometry: a cavity_drive one vibration frequency below the '
+    'whispering-gallery resonance (resolved sidebands: linewidth override 200 MHz, 100 nW, detuning scan -3 .. -0.5 '
+    'vibration frequencies) and a 1 K mechanical_bath (Q 1e7) of vibration mode 1, the mode nearest the solid\'s '
+    'target_frequency: phonon number, cooperativity and back-action limit vs detuning. Check the g0 table and set '
+    'target_frequency or first_mode to the mode with the largest |g0|.')
+_COOLING_DRIVE = {'optical_mode': 1, 'linewidth': 2e8, 'external_linewidth': 2e8, 'power': 1e-7, 'detuning': -1.0,
+                  'detuning_unit': 'mechanical', 'detuning_scan': [-3.0, -2.0, -1.5, -1.25, -0.75, -0.5]}
+_COOLING_BATH = {'first_mode': 1, 'n_modes': 1, 'bath_temperature': 1.0, 'quality_factor': 1e7}
+
+
+def silicon_disk_sideband_cooling_spec():
+    """Template 'silicon_disk_sideband_cooling' (silicon_disk_wgm_g0 under quantum_noise with a red-detuned drive)."""
+    spec = silicon_disk_wgm_g0_spec()
+    spec.title = SILICON_DISK_COOLING_LABEL
+    em, solid = (spec.physics_by_name(name) for name in ('em', 'solid'))
+    em.features = [FeatureSpec('drive', 'cavity_drive', params=dict(_COOLING_DRIVE))]
+    solid.features = list(solid.features) + [FeatureSpec('bath', 'mechanical_bath', params=dict(_COOLING_BATH))]
+    spec.study = StudySpec(type=QUANTUM_NOISE_STUDY, settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4,
+                                                               'frequency_start': 1e8, 'frequency_stop': 1e10,
+                                                               'n_frequencies': 201})
+    return spec

@@ -2285,22 +2285,24 @@ def _sheet_vertical_section(values, cut_axis, cut_position) -> list:
             for lo, hi in _crossing_intervals(rotated, 'y', cut_position)]
 
 
-def _prism_faces(shape, size, n_segments) -> tuple:
+def _prism_faces(shape, size, n_segments, clamped=True) -> tuple:
     """Unclipped (faces, edge polylines) of a prism / box / cylinder_z: caps at its ends along the axis (open ends and
     ends beyond the domain at the domain faces, with the taper offset of that height), side quads between matching cap
-    vertices (offsets are linear in the height, so they are exact), closed cap rims and rectangle / polygon corners."""
+    vertices (offsets are linear in the height, so they are exact), closed cap rims and rectangle / polygon corners.
+    clamped False (fab exports): set ends stay where they are drawn and rectangles keep their sides beyond the domain
+    (open ends still at the domain faces)."""
     values = shape.values
     axis = _axis(values) if shape.kind in PRISM_KINDS else 'z'
     first, second = (_AXIS_INDEX[plane_axis] for plane_axis in _PLANE_AXES[axis])
     along = _AXIS_INDEX[axis]
-    start = 0.0 if values.get('z0') is None else max(values['z0'], 0.0)
-    end = size[along] if values.get('z1') is None else min(values['z1'], size[along])
+    start = 0.0 if values.get('z0') is None else (max(values['z0'], 0.0) if clamped else values['z0'])
+    end = size[along] if values.get('z1') is None else (min(values['z1'], size[along]) if clamped else values['z1'])
     if not start < end:
         return [], []
     plane_kind = {'box': 'rectangle', 'cylinder_z': 'circle', CAD_KIND: 'rectangle'}.get(shape.kind, shape.kind)
     plane = ResolvedShape(shape.name, plane_kind, values)
     tan_angle = _taper_tan(values)
-    if plane_kind == 'rectangle' and not tan_angle:   # clamped to the domain: closed caps where it leaves the box
+    if plane_kind == 'rectangle' and not tan_angle and clamped:   # closed caps where it leaves the box
         bounds = dict(x0=max(values['x0'], 0.0), y0=max(values['y0'], 0.0), x1=min(values['x1'], size[first]),
                       y1=min(values['y1'], size[second]))
         if not (bounds['x0'] < bounds['x1'] and bounds['y0'] < bounds['y1']):

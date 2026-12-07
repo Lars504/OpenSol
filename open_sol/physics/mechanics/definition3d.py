@@ -41,24 +41,26 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 PIEZO_MATERIAL_PROPERTIES_3D, ROLLER_FEATURES, STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
-                                displacement_param, eigen_search_issues, electrode_result, follow_held_values,
-                                follow_load, following, free_body_allowed, frequency_probe_feature, material_issues,
-                                materials_setting, mixed_formulation, modal_kept_count, modal_resonance_count,
-                                modal_study_issues, model_mirror_issues, nonlinear_state_infos, outer_faces,
-                                piezo_material_issues, plain_value, pml_crossing_issues, prestress_issues,
-                                register_support, resonance_table_feature, solid_linear_solver, solid_study,
-                                stiffness_follows_state, support_holders, support_result, symmetry_issues,
-                                thermoelastic_damping_feature, union_masks)
+                                displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
+                                electrode_result, follow_held_values, follow_load, following, free_body_allowed,
+                                frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
+                                modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
+                                nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
+                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
+                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
+                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM, block_modes_method, cg_steps,
-                                 coupled_solid, direct_static_steps, item_labels, linear_back_end, lowest_modes_method,
-                                 modal_method, newton_steps, prestress_steps, response_method, static_method,
-                                 with_method)
-from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY
+                                 coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
+                                 lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
+                                 response_method,
+                                 static_method, with_method)
+from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
@@ -540,9 +542,10 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                      "rectangular-cell mesh's iterative solver cannot solve the indefinite coupled "
                                      'operator')]
     issues = []
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, 'piezoelectric: the optomechanics study is not modelled for a piezoelectric '
-                                           'solid (its modes carry the potential); turn piezoelectric off'))
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
+                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
+                                           'off'))
     grounded = False
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
@@ -612,8 +615,8 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f"the {FREQUENCY_RESPONSE_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): this rectangular-cell mesh solves by matrix-free CG, which "
                                            'cannot factor the complex K (1 + j eta) - omega^2 M'))
-    if vctx.study_type == OPTOMECHANICS_STUDY:
-        issues.append(Issue('error', path, f"the {OPTOMECHANICS_STUDY} study needs a tetrahedron mesh (MeshSpec kind "
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f"the {vctx.study_type} study needs a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): the overlap with em_fdfd_bor optics samples the "
                                            'finite-element modes; this rectangular-cell mesh has none'))
     if vctx.study_type != EIGENFREQUENCY_STUDY:
@@ -1329,7 +1332,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
                                                 stress_stiffening=False), mesh, context)
-        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, 1.0, 'exact',
+        # + the duffing_coefficients solves (eigenfrequency; one load step each, counted in static solves)
+        solves = 1.0 + duffing_static_solves(context, settings_values.get('load_steps'))
+        return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, solves, 'exact',
                                                 False)))
     if context.study.type in MODAL_STUDIES:
         eigenpairs = (int(context.count('eigenpairs', 1) or 1) + EXTRA_EIGENVALUES
@@ -1426,13 +1431,16 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
 
 
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
-    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host tangent + internal-force
-    assemblies and 'linear' tangent factorisations with one back substitution each (count 'guess'; with tangent_update
-    when_slow the full-Newton count is an upper bound of the factorisations: more, force-only iterations instead); the
-    gpu backend with a cuDSS 'linear' back end assembles on the device."""
+    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force assemblies
+    (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure), one back
+    substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
+    'guess'); the gpu backend with a cuDSS 'linear' back end assembles on the device."""
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
-    iterations = float(solves) * int(settings_values.get('load_steps') or 1) * _NEWTON_ITERATIONS_PER_STEP
+    load_steps = int(settings_values.get('load_steps') or 1)
+    iterations = float(solves) * load_steps * _NEWTON_ITERATIONS_PER_STEP
+    factorizations = newton_factorizations(solves, load_steps, iterations,
+                                           settings_values.get('tangent_update', 'when_slow'))
     count_kind = 'guess' if kind == 'exact' else kind
     coo_entries = float(int(mesh.n_elements) * (3 * local) ** 2)
     points, elements = _TANGENT_RULE_POINTS[order], float(mesh.n_elements)
@@ -1458,7 +1466,7 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
         label = TANGENT_ITEM
     assembly = te.TimeItem(label, 'iteration', iterations, count_kind, ops, per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
-        'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=iterations,
+        'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=factorizations,
         factorizations_kind=count_kind, per_step=per_step, factorizations_per_step=per_step, device_values=True,
         **scales)))
 
@@ -1783,6 +1791,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     study = context.spec.study.type
     piezoelectric = bool(settings_values.get('piezoelectric'))
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    element = 'tet2' if order == 'quadratic' else 'tet1'   # the elastic_element picture
+    formulation = formulation_of(piezoelectric=piezoelectric)
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} tetrahedra: {unknowns:,} unknowns'
              + (' with the electric potential' if piezoelectric else '') + '. The build assembles the stiffness matrix '
              'on the processor.')
@@ -1818,7 +1828,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
             eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
-            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where)
+            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where,
+            element=element, formulation=formulation)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1829,19 +1840,22 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor']) + tuple(viscoelastic_steps['factorise']),
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             reduced=item_labels(parts['reduced'][:3]), modes=item_labels(parts['reduced'][3:]), outputs=outputs,
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
+            formulation=formulation_of(piezoelectric=piezoelectric, viscoelastic=viscoelastic))
     refactorised = stiffness_follows_state(context)
     if nonlinear:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
                                    tangent=item_labels(parts['newton']),
                                    tangent_work=(TANGENT_ITEM, DEVICE_TANGENT_ITEM),
-                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']))
+                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
+                                   tangent_update=settings_values['tangent_update'])
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=refactorised)
     return static_method(unknowns=unknowns, row_entries=entries // max(unknowns, 1), solve_steps=solve_steps,
-                         assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where)
+                         assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where,
+                         element=element, formulation=formulation)
 
 
 def _zero_hold(value) -> bool:
@@ -1995,7 +2009,8 @@ def _tensor_method(context, parts, *, dofs, nodes, block):
     return static_method(unknowns=dofs, row_entries=0, matrix_free=True,
                          solve_steps=cg_steps(values, unknowns=dofs, matrix_free=True,
                                               multigrid_setup=item_labels(parts['setup']), dimensions=3),
-                         assembled=item_labels(parts['assembled']), coupled=coupled_solid(context), set_up=set_up)
+                         assembled=item_labels(parts['assembled']), coupled=coupled_solid(context), set_up=set_up,
+                         element='brick')
 
 
 def _block_eigen_values(context):
@@ -2217,7 +2232,10 @@ _FEATURES = (
                             + SYMMETRY_HELP.format(
                                 own_results=', squeeze-film gas_damping / gas_stiffness (gamma_gas and q_gas are '
                                             'ratios: unfolded) and the mode_shapes surface (the plane face '
-                                            'included)',
+                                            'included), the duffing_coefficients table (modal_mass, '
+                                            'modal_stiffness, the quadratic / cubic coefficients and samples; x 2 per '
+                                            'plane unfolded, kappa and critical_amplitude are unfolded) and the '
+                                            'duffing_response drive_force',
                                 own_errors=', an optomechanical_coupling (its rings about the optical axis need the '
                                            'whole body), a squeeze film whose gap side is the plane; at run time a '
                                            'squeeze film whose rim on the plane is vented (vents must seal that '
@@ -2319,6 +2337,10 @@ _FEATURES = (
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
+    mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
+                                                 'piezoelectric solid with temperature_physics)'),
+    feedback_cooling_feature((TETRAHEDRON_MESH,)),
+    *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '
@@ -2417,7 +2439,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       OPTOMECHANICS_STUDY, LINEAR_BUCKLING_STUDY),
+                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
@@ -2446,6 +2468,7 @@ def _selftest_cases():
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
+    from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
@@ -2459,11 +2482,13 @@ def _selftest_cases():
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
     from .selftests_swept_plate import SWEPT_PLATE_CASES
+    from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
-            + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + SQUEEZE_FILM_CASES
-            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + BUCKLING_3D_CASES)
+            + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
+            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
+            + BUCKLING_3D_CASES)
 
 
 def register(registry):

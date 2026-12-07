@@ -358,7 +358,7 @@ _SPEC_FIELD_HELP = {
     'StudySpec.solved_physics': "Physics the study solves itself, e.g. ['membrane']; the others run first as "
                                 'stationary background physics (couplings from them into the listed ones allowed). [] '
                                 "= every physics whose solver has the study's solve. frequency_domain, mode_analysis, "
-                                'eigenfrequency, frequency_response and optomechanics only.',
+                                'eigenfrequency, frequency_response, optomechanics and quantum_noise only.',
     'StudySpec.stored_fields': "Output fields stored in snapshots, as 'physics.component' (e.g. 'em.ez'); [] "
                                '(default) = every output field (primary first); snapshots past 1 GB keep only the '
                                'final state.',
@@ -483,9 +483,10 @@ _SPEC_FIELD_HELP = {
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
-                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point; integral and '
-                                  'mode_volume count each mirror face the selection reaches twice (the unfolded '
-                                  'structure), max / min (and the mode_volume maximum) include the mirror image. '
+                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point; every '
+                                  'operation but at covers the unfolded structure: a selection reaching mirror faces '
+                                  'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
+                                  'field integrates to 0; mean = unfolded integral / unfolded measure). '
                                   'expression: see expression. Over a source (the finite samples inside window): '
                                   'mean, max, min, integral = trapezoid over the abscissa (window edges '
                                   'interpolated), argmax = abscissa of the maximum (parabola through it and its '
@@ -866,6 +867,20 @@ _RESULTS_NOTES = (
         'figures/ and mesh_study_report.json; recorded variants are skipped unless --force (all) or --retry-failed '
         '(those that did not complete); --max-cells skips larger variants (default 2e7); exit 1 when a part '
         'raised.',
+        'export MODEL.json FILE [--layers material|object] [--z Z] [--thickness T] [--unit M] [--tolerance M] '
+        '[--background] [--no-unfold] [--clip] [--layer NAME=N[/D] ...] [--cell NAME] [--set NAME=EXPR ...] [--json]: '
+        'CPU-only fabrication file of the model geometry (api.export_layout) by the FILE suffix: .gds (GDSII), .dxf '
+        '(DXF R12), .svg, .gbr (Gerber RS-274X, one file per layer: FILE_<layer>.gbr when there are several) or .stl '
+        '(binary STL, one file per layer likewise); prints per layer its item count (GDS: its layer / datatype) and '
+        'file, then the notes (objects skipped or exported as drawn); exit 1 when the model or an option does not '
+        'fit (e.g. a 3D model without --z for a plane format).',
+        'import-layout FILE ... --out MODEL.json [--model BASE.json] [--material LAYER=NAME ...] [--stack LAYER=Z0:Z1 '
+        '...] [--offset DX,DY[,DZ]] [--margin M] [--slices N] [--unit M] [--cell NAME] [--tolerance M] [--title TEXT] '
+        '[--json]: CPU-only model geometry from fabrication files (api.import_layout): .gds (layers LAYER/DATATYPE), '
+        '.dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file), .stl (one solid per file); each '
+        'layer becomes polygon objects painted by one material (LAYER= leaves a layer out), added to --model or to a '
+        'new model sized around the layout; prints per layer its material, object count and file, then the notes; '
+        'exit 1 when a file or an option does not fit (e.g. a plane layer without --stack in a 3D model).',
         'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
@@ -902,7 +917,8 @@ _RESULTS_NOTES = (
     ('Exit codes', (
         '0: success (check without errors, run completed, every selftest passed, describe / template / show done).',
         '1: model errors (check), a run status other than completed, a failed or erroring selftest, an incomplete '
-        'documentation table (describe).',
+        'documentation table (describe), a model or option an export cannot take, a file or option a layout import '
+        'cannot take.',
         '2: usage errors: bad arguments, a missing model file, an unknown describe topic, template key or selftest '
         'name, an existing template FILE without --force.',
     )),
@@ -953,7 +969,10 @@ _RESULTS_NOTES = (
         'gpu_build_peak and gpu_steady + run_items + the largest phase of its transient_items plus the factors alive '
         'in it, + gpu_external + external_extra: checked against the GPU budget), host (bytes of CPU factorisations '
         'and analyses: a fill-in heuristic), items / host_items / run_items / external_items [{label, bytes}] and '
-        'transient_items [{phase, label, bytes}] largest first, largest_phase {phase, bytes} or null, budget (the '
+        'transient_items [{phase, label, bytes}] largest first, largest_phase {phase, bytes} or null, room_sized '
+        '[{label, unit_bytes, max_units}] (items a solver sizes to the free memory at run time, line-block chunks and '
+        'wavelength batches: booked at their smallest size, which is what must fit; a run may take up to max_units), '
+        'budget (the '
         'check memory_budget argument in bytes, or null), host_budget (the check host_budget argument: available host '
         'RAM in bytes, or null)}, or null when the mesh or the estimate fails. CPU estimates counted per physics and '
         'feature type (approximate; summary.json compares gpu_steady and gpu_build_peak with the measured build); '
@@ -970,7 +989,8 @@ _RESULTS_NOTES = (
         'stage_seconds [[build stage, wall s]] (validation + estimates first; also the "Build time by stage" log '
         'line), '
         'gpu_peak_bytes (build high-water mark of the pool), gpu_budget, gpu_estimate}, or null when no build '
-        'succeeded. gpu_estimate is null or {gpu_steady, gpu_build_peak, gpu_run, gpu_external, external_extra, '
+        'succeeded. gpu_estimate is null or {gpu_steady, gpu_build_peak, gpu_run, gpu_run_at_budget (gpu_run with the '
+        'room_sized items as large as the run sizes them in this build\'s budget), gpu_external, external_extra, '
         'external_peak, host, items / run_items / external_items [[label, bytes]], transient_items / '
         'external_transient_items [[phase, label, bytes]], '
         'steady_deviation, peak_deviation (measured / estimated - 1), peak_unseen_bytes (free pool blocks stranded '
@@ -979,6 +999,8 @@ _RESULTS_NOTES = (
         'build_seconds_total (s: every build of the study summed: sweep values, refinement levels, parity sectors; '
         'one build: build.build_seconds) or null; study_seconds (s: the study runs on the built sessions, without '
         'build and post-processing; summed over sweep values, refinement levels and parity sectors) or null; '
+        'results_seconds (s: derived values and sweep feature results right after each study run, e.g. resonance '
+        'fits; summed like study_seconds; part of wall_time, not of study_seconds) or null; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
         '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
@@ -1011,7 +1033,8 @@ _RESULTS_NOTES = (
         'time-stepped ones).',
         'ticks and tick_unit, what one tick is (time_dependent: runner ticks, step; stationary and optimization: '
         'iterations, iteration; frequency_domain: wavelengths solved, wavelength; mode_analysis: mode snapshots, '
-        'mode; eigenfrequency and optomechanics: resonance snapshots, resonance; thermal_noise: factorisations, '
+        'mode; eigenfrequency, optomechanics and quantum_noise: resonance snapshots, resonance; thermal_noise: '
+        'factorisations, '
         'factorisation; nonlinear_frequency_domain: channel snapshots, channel; frequency_response: frequencies '
         'solved, frequency), t_end (s; 0 in studies without time '
         'steps), warnings [text], errors [text], issues [issue records of a failed build], traceback (text).',
@@ -1038,7 +1061,7 @@ _RESULTS_NOTES = (
         'iterations, relative_change, tolerance} per solved wavelength with a fixed-point loop]; fixed_point then '
         'holds converged = all of them, the largest iterations and relative_change.',
         'run_memory null or {measured_bytes (pool high-water mark of the run since its build), estimated_bytes '
-        '(gpu_steady + gpu_run of the estimate), unseen_bytes (as peak_unseen_bytes of the build), deviation '
+        '(gpu_steady + gpu_run_at_budget of the estimate), unseen_bytes (as peak_unseen_bytes of the build), deviation '
         '(measured / estimated - 1)}; external_memory null or the '
         'same record of the cuDSS factors outside the pool (measured_bytes: high-water mark of the live factors since '
         'the build started, a plan counting its peak estimate; estimated_bytes: the estimate\'s external_peak; null '
@@ -1052,8 +1075,11 @@ _RESULTS_NOTES = (
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
         'message} (optimization); noise_frequencies [Hz] '
-        '(thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances '
-        '(eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the '
+        '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
+        '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
+        'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
+        '(eigenfrequency, optomechanics, quantum_noise: resonance snapshots); '
+        'response_frequencies [Hz] (frequency_response: the '
         'solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} '
         '(frequency_response with sweep_method adaptive / modal; see that setting); wavelength_sweep {physics: {method, '
         'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
@@ -1099,6 +1125,14 @@ _RESULTS_NOTES = (
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
         'curve over the final results (a sweep: its last value).',
+        'iteration_history [stream] (core.iteration_log, also the GUIs\' live Iterations tab): one record per '
+        'recorded iterative loop of the run (CG / GMRES / LOBPCG residuals per solver role, nonlinear updates, the '
+        'coupled fixed point, feedback rounds, harmonic pulse decay, optimization objective, estimation cost; not '
+        'ARPACK or direct solves) = {key, physics ("" = the study), task, method, quantity, tolerance (null: none), '
+        'log_y, x_kind iteration | step | time, x_label, solve_label, version, solves (solves of the loop in the '
+        'run), current {solve, x, y} (the last solve\'s curve), previous {solve, x, y} or null, per_solve {solve, '
+        'last_x, final} (one row per solve)}, each curve thinned to at most 400 points (first and last kept); [] '
+        'when no iterative loop ran; absent when the study did not finish (the GUI tab still shows that run).',
         'fixed_point {converged, iterations, relative_change, tolerance} of the coupled stationary loop (stationary; '
         'frequency_domain: the background solve, a coupled wavelength scan: over all wavelengths), or null (time_dependent, or no physics loop: a single pass). A run '
         'that did not converge keeps status completed (partial for a sweep with failed values) and says so in '
@@ -1116,8 +1150,13 @@ _RESULTS_NOTES = (
         '(pressure_acoustics_transient: the discrete energy change since t = 0 = load + held-value work - impedance '
         'losses), ray_energy_balance (ray_acoustics: emitted = absorbed + escaped + leaked + remaining + dropped ray '
         'energy), resonance_q_positive (resonance tables of a '
-        'physics without gain media: max -1/Q). Above warn_above a warning line; above fail_above an error line and '
-        'status failed (completed / partial runs; message names the check). Results of every sweep value are '
+        'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
+        'ports over-counting the out-flow; warning only), quantum_uncertainty (quantum_noise xy results with an '
+        'uncertainty_margin: 2 x max(0, 1/2 - least symplectic eigenvalue) of the steady covariance; warning above '
+        '1e-6, failed above 1e-3), quantum_commutator (the same results: the larger of commutator_residual and '
+        'output_commutator_error, skipped without either; warning above 1e-8, failed above 1e-4). Above warn_above '
+        'a warning line; above fail_above an error '
+        'line and status failed (completed / partial runs; message names the check). Results of every sweep value are '
         'checked, solver balances only on the last build.',
         'stored_fields ["physics.component"], field_meshes {"physics.component": name of the mesh the field lives on}, '
         'meshes [{name, kind (tensor | triangles), shape (cells incl. padding, null on triangles), elements (triangles, '
@@ -1127,15 +1166,17 @@ _RESULTS_NOTES = (
         'planes every snapshot holds], fields {key: field digest}, results {"physics.feature": result digest, '
         'or {kind, error}}, snapshot_times [s], snapshot_labels [text or null per snapshot: "lambda = <nm> nm" for '
         'frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, "resonance <k>: lambda = <nm> nm, Q = '
-        '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics: "mechanical '
-        'mode <k>: f = <value> Hz, g0 / 2 pi = <value> Hz"; mirror faces add the parity: "mode <k> [x_lo symmetric]: '
+        '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics and '
+        'quantum_noise: "mechanical mode <k>: f = <value> Hz, g0 / 2 pi = <value> Hz", quantum_noise without a '
+        'mechanical physics: one "quantum noise"; mirror faces add the parity: "mode <k> [x_lo symmetric]: '
         '..."), "iteration <k>: J = '
         '<value>" per accepted iteration and "final: J = <value>" for optimization, the mode labels then "thermal '
         'noise" for thermal_noise, "channel <name>: lambda = <nm> nm" for nonlinear_frequency_domain, "f = <value> '
         'Hz" for frequency_response, null for time '
         'snapshots; parity sectors: "<label> [<sector>]" and the combined ones], live_snapshot (index of the snapshot '
         'holding the state Results.field reads when that is not the last: resonance 1 of eigenfrequency / '
-        'optomechanics, mode_index of mode_analysis; else null), snapshot_solutions (per snapshot the physics whose '
+        'optomechanics / quantum_noise, '
+        'mode_index of mode_analysis; else null), snapshot_solutions (per snapshot the physics whose '
         'every field and 3D cut the live GUI session renders from a kept solution; empty lists headless), wavelengths '
         '[m] (frequency_domain only: the solved list in '
         'solve order, one snapshot each: shorter than requested after a cancel or timeout), harmonic_pulse '
@@ -1181,7 +1222,7 @@ _RESULTS_NOTES = (
         '<case>/variant_<name>/<run>/) and judges the same check against its own tolerance; a failed or erroring '
         'variant fails the case, a gpu variant without a usable GPU is skipped.',
         'timing {build_seconds (summary build_seconds_total), study_seconds, output_seconds (run() after the study: '
-        'summary, host copies, files), '
+        'summary, host copies, files; plus summary results_seconds: derived values and sweep feature results), '
         'n_cells, ticks, cell_ticks_per_second (time_dependent: n_cells * '
         'ticks / study_seconds, else null), solvers} from the run summary, or null when the run raised: a '
         'performance baseline, comparable only between reports of one machine (the first run of an engine in a '
@@ -1289,7 +1330,10 @@ _RESULTS_NOTES = (
         'snapshots [{time, label, fields {key: {extent, info, time_label, native_shape ([nx, ny] window cells when '
         'resampled, else null), plane, axes (names of the value axes), unfolded (already mirrored over the mirror '
         'faces: parity-sector '
-        'snapshots), mesh}}, cuts [fields per stored cut], segments {curve name: {physics, component, start, end, '
+        'snapshots), mesh, reduction ({mode, per_pixel, unit, exact} when a pixel stands for several cells / nodes, '
+        'else null), display ({reduction} of the display image saved as the array <prefix><key>/display: uniform '
+        'pixels over the same extent, the peak of the cells per pixel; null when the values are shown as they are, '
+        'and in older saves)}}, cuts [fields per stored cut], segments {curve name: {physics, component, start, end, '
         'info, time_label}}}]}; plane ["z", cut height in m] of a 3D model, else null; mesh = the name of the mesh '
         'the field lives on (fields of a triangle mesh are saved as their raster over the window); tuples come back '
         'as lists, non-finite floats outside arrays as "nan", "inf", "-inf".',
@@ -1331,6 +1375,62 @@ _RESULTS_NOTES = (
         'draws it: translucent objects in their material colours, points / lines as markers, highlight = entity names '
         'drawn in the highlight colour, z_stretch scales the box height only (thin layers), view = (elevation, '
         'azimuth) in degrees; objects that do not resolve are left out with a RuntimeWarning.',
+        "export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, "
+        "tolerance=None, background=False, unfold=True, clip=False, layer_numbers=None, database_unit=1e-9, "
+        "cell='TOP') -> {files, layers: [{layer, file, items, gds_layer}], notes}: CPU-only fabrication file of the "
+        'model geometry by the suffix of path: .gds (GDSII: polygons without holes, holes joined by keyhole bridges, '
+        'at most 8190 vertices each, larger ones halved; integer coordinates on database_unit [m], user unit = unit; '
+        'layer_numbers {layer: number or (number, datatype)}, others 1, 2, ... in layer order; one structure cell), '
+        '.dxf (DXF R12: closed POLYLINEs, outer loops and holes, one DXF layer per layer, $INSUNITS from unit), .svg '
+        '(one group per layer, even-odd fill, y up, width / height in mm), .gbr (Gerber RS-274X with X2 attributes, '
+        'millimetres, G36 regions with keyhole holes; one file per layer, <stem>_<layer>.gbr when there are several) '
+        "or .stl (binary, closed outward-wound shells; one file per layer likewise). layers 'material': each "
+        "material's painted region (a later material wins where they overlap, as in the run; the background material, "
+        "selection 'all' = the simulated window, only with background=True); 'object': each top-level domain object as "
+        'drawn. Composites (union, intersection, difference, array) are exact polygon booleans of the outlines, '
+        'curves sampled with a chord error <= tolerance [m] (default: database_unit for .gds, 1e-6 for .gbr, unit / '
+        '1000 otherwise; unit [m] = one file length unit, default 1e-6, Gerber fixed to mm). Plane formats: a 2D '
+        "model's plane, a 3D model's cut at height z [m] (required). STL: a 2D model extruded from 0 to thickness [m] "
+        '(required); a 3D model in z slices between the ends of its z-extruded objects (untapered z prisms, boxes, '
+        'cylinder_z: exact, paint order applied, identical neighbouring slices joined), spheres, tapered and x / y '
+        'extruded prisms as drawn closed shells (unions of them: their shells together; an intersection or difference '
+        'of them: ValueError, a 3D boolean). unfold: on Cartesian mirror planes (symmetric / antisymmetric faces, '
+        'symmetry features) the run\'s half is cut at the plane and joined with its mirror image (both faces of one '
+        'axis: ValueError); clip: layers cut to the simulated window (STL of a 3D model: also 0 <= z <= size_z). '
+        'cad_solid objects are skipped with a note; notes also list empty layers, drawn shells and polygons that '
+        'collapse on the GDS / Gerber grid. A drawn shell on a mirror plane gains a mirrored copy when it lies on the '
+        "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "
+        '1D model, a missing or stray z / thickness, layer_numbers naming no layer, an unsupported suffix or option.',
+        "import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None, "
+        "margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> {model, layers: [{layer, "
+        'material, objects, file}], notes, file}: CPU-only model geometry from fabrication files (one path or a list; layers of '
+        "one name merged): .gds / .gdsii (each layer / datatype pair a layer named 'L/D': the union of its "
+        'boundaries, boxes and paths (path types 0, 1, 2, 4), cell references and arrays flattened from the top cell, '
+        'default the one no other references; units from the file), .dxf (ASCII; each DXF layer the even-odd region '
+        'of its closed polylines (bulge arcs), circles, full ellipses and solids, blocks inserted; unit from $INSUNITS '
+        'or unit; paper space left out), .svg (each top-level group a layer (inkscape:label, title or id), the union of '
+        'its filled paths, '
+        'rects, circles, ellipses, polygons and polylines, each by its fill-rule (presentation attributes, <style> rules '
+        'with simple selectors, style attributes), transforms applied, y flipped; unit '
+        'from width / viewBox or unit), .gbr / .ger (RS-274X: regions, flashes of C / R / O / P apertures, draws with '
+        'circular apertures, arcs after G75, dark / clear polarity, step and repeat; the layer named by '
+        '%TF.FileFunction% or the file) '
+        'and .stl (binary or ASCII, one solid layer; unit from an open_sol header or unit). Every plane layer becomes '
+        'polygon objects (an outer loop with holes: a difference of polygons) selected by one material (materials '
+        '{layer: name, or None to leave it out}; default the layer name as an identifier, a material of that name in '
+        'model extended), z-extruded over stack {layer: (z0, z1) [m]} in a 3D model (each plane layer needs one '
+        'there). An STL solid is cut into z slices of polygon prisms: exactly between its vertex heights when every '
+        'face is horizontal or vertical (as solid exports write), else in slices equal steps (required then); '
+        'identical neighbouring slices joined. model (ModelSpec, dict or file) receives the objects at their file '
+        'coordinates plus offset (dx, dy[, dz]) [m], its materials first (the new ones paint after them; a note when '
+        'shapes leave its domain); without it a new model (title) is sized around the layout with margin [m] on '
+        'every side (default a tenth of the largest extent) and the layout moved to it, 3D when stack is given or a '
+        'layer is a solid. tolerance [m] = chord error of curves (default: the GDS database unit, 1e-6 for Gerber, '
+        '1e-3 file units for DXF / SVG). layout: the (Layout, sources) io.fab_import.read_layout already returned for '
+        'the files, used instead of reading them again (unit, cell, tolerance then None). Notes list what was not '
+        'imported (text, open lines, unfilled shapes, strokes). out: the model is also saved there. ValueError for a file a reader cannot read correctly (e.g. '
+        'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
+        'not fit.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         'parameters=None, backend=None, snapshots=True) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
@@ -1347,7 +1447,8 @@ _RESULTS_NOTES = (
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
-        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share), '
+        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share; '
+        'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
@@ -1437,8 +1538,10 @@ _RESULTS_NOTES = (
         'Stored states (live, closed and loaded alike): snapshots() -> [(time, label, [physics.component keys])] '
         '(frequency_domain: one per wavelength, field() holds only the last); snapshot_field(index, name, '
         'physics=None, plane=None) -> FieldData of one snapshot, float32 on the native window cells (x_centers / '
-        'y_centers set, graded meshes included) up to 250,000 window cells, else nearest-cell resampled on a uniform '
-        'grid over extent (x_centers None, native_shape set); 3D: plane None = the mid-height z cut, (axis, position '
+        'y_centers set, graded meshes included) up to 250,000 window cells, else the cell under each pixel centre '
+        'of a uniform grid over extent (x_centers None, native_shape set, reduction mode "nearest"; its display '
+        'image, the peak per pixel, in FieldData.display: see Snapshots); 3D: plane None = the mid-height z cut, '
+        '(axis, position '
         "[m]) = the StudySpec.stored_cuts plane on that axis nearest position, an int = that stored cut; "
         'sweep_result(physics, feature) or '
         "sweep_result('physics.feature') -> [result dict, or None for a failed value] in summary()['sweep']"
@@ -1468,7 +1571,7 @@ _RESULTS_NOTES = (
         'JSON strings back); digest statistics stay "nan" / "inf" strings.',
         'export_field(field_data, path) and export_result(result, path) (open_sol, from open_sol.io) write a '
         'FieldData / result dict as .npz or .csv (field metadata: plane of a 3D cut, axes, resampled / '
-        'native_shape; a native polar / spherical field adds x_mapped / y_mapped arrays (.npz) or x / y columns after '
+        'native_shape / reduction; a native polar / spherical field adds x_mapped / y_mapped arrays (.npz) or x / y columns after '
         'r and the angle (.csv)); export_volume(volume_data, path) a VolumeData as .npz only.',
         'A live Results holds the GPU session: close() (or a with block) copies the stored fields and feature '
         'results to host memory and frees the GPU (copy_to_host=False skips the host copy); a closed or loaded '
@@ -1826,9 +1929,17 @@ def _spec_notes():
             'stationary the final state, frequency_domain one per wavelength ("lambda = <nm> nm"), mode_analysis one '
             'per mode ("mode <k>: n_eff = <value>"), eigenfrequency one per resonance ("resonance <k>: lambda = <nm> '
             'nm, Q = <value>"). A snapshot holds the native window cells (x_centers / y_centers set) up to 250,000 '
-            'cells; a larger window is nearest-cell resampled on square pixels of max(finest cell, sqrt(window area '
-            '/ 250,000)) (native_shape set, x_centers None), which can skip features finer than a pixel. 3D: the '
-            'mid-height z cut plus each StudySpec.stored_cuts plane.',
+            'cells; a larger window holds cell samples: the cell under each pixel centre of square pixels of '
+            'max(finest cell, sqrt(window area / 250,000)) (native_shape set, x_centers None, FieldData.reduction '
+            '{mode "nearest", per_pixel, unit, exact}), the values profiles, curve errors and exports read, which can '
+            'skip features finer than a pixel; FieldData.display holds the image the GUIs show: uniform pixels (per '
+            'axis one per finest cell, both axes shrunk by one factor to 250,000 pixels), each the peak of the cells '
+            'it overlaps (the maximum; a signed field the value of largest magnitude with its sign), so a one-cell '
+            'feature survives. Session.display_field (live frames) gives such images, its reduction= also "mean" '
+            '(area mean) or "nearest". Triangle meshes: the raster of FE values at the pixel centres, displayed '
+            'with the display nodes inside each pixel reduced into it. Polar / spherical windows: the cell under '
+            'each pixel centre, displayed with the cells centred in each pixel reduced into it. 3D: the mid-height z '
+            'cut plus each StudySpec.stored_cuts plane.',
             'A physics type lists the studies it supports; a study with a background study (e.g. frequency_domain: '
             'stationary) also accepts the physics that support only that one and solves them first as background '
             'physics. Heat is solved as a steady state in every study except time_dependent.',
@@ -2010,7 +2121,8 @@ def _mesh_section(physics_types):
             'Per-physics meshes: every mesh spans the same domain; its padding (PML, mirror ghosts) and auto sizes '
             'come from the physics on it only. One mesh is required for all EM physics, physics joined by a coupling '
             'whose type does not transfer across meshes, a feature naming another physics, and every physics of a '
-            'thermal_noise, optomechanics or nonlinear_frequency_domain study (validation errors). Cross-mesh '
+            'thermal_noise, optomechanics, quantum_noise or nonlinear_frequency_domain study (validation errors).'
+            ' Cross-mesh '
             'couplings interpolate fields (linear between cell centres, edge-extended into padding) and move '
             'densities conservatively (window totals kept); a state-dependent material property reads fields of '
             'another mesh interpolated. A mesh no physics uses is a warning and is not built. Fields and feature '
@@ -2028,8 +2140,8 @@ def _mesh_section(physics_types):
             "elements by the discretization setting). Sizes as triangles; see mesher and sweep_axis. The PML is a "
             'shell of pml_cells x dx outside every cpml face meshed like the window. Fields are sampled on a uniform '
             'lattice over the window (cut planes, profiles, volumes); derived values of fields reduce degree-4 '
-            'quadrature points of the window (or selected) elements (not yet: interface selections, max / min over '
-            'mirror images, fields of physics on other meshes).',
+            'quadrature points of the window (or selected) elements and their mirror images (not yet: interface '
+            'selections, fields of physics on other meshes).',
             'No physics boundary configuration -> no PML. EM CPML cells (pml_cells per cpml face; dx wide on a '
             'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size) are '
             'added outside the domain, so the physical domain keeps its size and the grid grows.',
@@ -2144,7 +2256,8 @@ def _physics_entry(physics_type):
 
 
 def _field_entry(info):
-    return {'name': info.name, 'label': info.label, 'unit': info.unit, 'requires_study': info.requires_study}
+    return {'name': info.name, 'label': info.label, 'unit': info.unit,
+            'requires_study': ' / '.join(info.required_studies)}
 
 
 def _feature_entry(feature):

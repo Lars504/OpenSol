@@ -9,9 +9,9 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
                                      diffusion_system_estimate, window_cell_count)
 from ...core import time_estimate as te
 from ...core.time_estimate import diffusion_time_estimate
-from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_solve_method, fem_diffusion_estimate, fem_time_system, painted_fraction,
-                              pcg_linear_solver)
+from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
+                              cudss_diffusion_estimate, diffusion_solve_method, fem_diffusion_estimate,
+                              fem_time_system, painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE,
                                          DISCRETIZATION_PARAM,
@@ -23,7 +23,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
-                                         mapped_domain_issues, material_follows_state, merged_materials,
+                                         mapped_domain_issues, material_follows_state, material_follows_sweep,
+                                         merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
                                          optional_material_param, own_mirror_face_conflicts,
                                          possible_material_names, reports_model_checks, validate_points_inside,
@@ -898,7 +899,8 @@ def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
     plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
     float32 coefficient windows PotentialPhysics._coefficients holds through each assembly, on the build peak and, when
-    the run re-assembles (_operator_changes: refactorizes), its re-assembly / re-setup phases) and a
+    the run re-assembles (_operator_changes, or a reused sweep build repainting a coefficient: refactorizes), its
+    re-assembly / re-setup phases) and a
     cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate); element meshes: on the active elements; driven
     terminals: the basis solutions (DC + one per waveform; superposed in place into the fields: run items, first
     step); tetrahedra: the 3D fields (+ E_z and the z flux) per element + the FEM 3D system; a 3D tensor mesh (refused
@@ -908,7 +910,10 @@ def _make_memory_estimate(kind):
 
     def estimate(settings_values, mesh, context):
         cudss = cudss_back_end(context.solvers)
-        refactorizes = _operator_changes(context, spec)
+        follows_state = _operator_changes(context, spec)
+        # a reused sweep build repainting a coefficient re-assembles and sets the solver up per value, in the run
+        swept = material_follows_sweep(context, _coefficient_properties(spec))
+        refactorizes = follows_state or swept
         if mesh.kind in FREE_MESH_KINDS:   # FEMPotentialPhysics[3D]: the fields per element + FEM system
             triangles = mesh.kind == TRIANGLE_MESH
             estimator = fem_diffusion_estimate if triangles else fem_diffusion_estimate_3d
@@ -919,8 +924,9 @@ def _make_memory_estimate(kind):
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
             n_dofs, entries = fem_time_system(mesh, order)
-            return _with_potential_method(fem_estimate, kind, settings_values, context, refactorizes,
-                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries)
+            return _with_potential_method(fem_estimate, kind, settings_values, context, follows_state,
+                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries,
+                                          fem_order=order, swept=swept)
         if context.spec.is_3d:
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
@@ -944,23 +950,27 @@ def _make_memory_estimate(kind):
                                            flux=True, dissipation=spec.with_joule,   # _update_derived_fields per solve
                                            backend=solver_backend(context.spec),
                                            conformal=bool(context.spec.solver_defaults.conformal_boundaries),
-                                           refactorizes=refactorizes)   # Newton / eps(T), sigma(T): run re-setups
+                                           # Newton / eps(T), sigma(T), a repainting sweep: run re-setups
+                                           refactorizes=refactorizes)
         scaled = []
         if spec.coefficient_scale != 1.0:   # eps0 eps_dc: scaled float32 windows alive through assemble (currents: views)
             scaled_bytes = len(spec.coefficient_arrays) * FLOAT32_BYTES * window_cells
             system = replace(system, gpu_build_peak=system.gpu_build_peak + scaled_bytes)
-            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`)
+            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`);
+                # one label per phase: the solve method puts the phases in different steps (assembly / prepare)
                 label = 'eps0-scaled coefficient windows (3 x float32)'
-                phases = ('re-assembly', 'refactorisation') if linear_solver_multigrid(context) else ('re-assembly',)
+                phases = ((('re-assembly', label),)
+                          + ((('refactorisation', f'{label}, through the solver re-setup'),)
+                             if linear_solver_multigrid(context) else ()))
                 scaled.append(MemoryEstimate.from_items(
-                    transient_items=tuple((phase, label, scaled_bytes) for phase in phases)))
+                    transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases)))
         parts = [fields, system, *scaled]
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
                                                   input_copy=False, refactorizes=refactorizes, symmetric_known=True))
-        return _with_potential_method(combine(parts), kind, settings_values, context, refactorizes, window_cells,
+        return _with_potential_method(combine(parts), kind, settings_values, context, follows_state, window_cells,
                                       'one value per cell of the window', 9 if cross_term else 5,
-                                      driven_waveforms=n_waveforms)
+                                      driven_waveforms=n_waveforms, swept=swept)
     return estimate
 
 
@@ -974,7 +984,20 @@ _POTENTIAL_WORDS = {
                 'the equations.',
         solution='One solve gives the potential everywhere.',
         fields='The solution becomes the potential of every cell, and from it the electric field, the current '
-               'density and the Joule heat: the result you plot.'),
+               'density and the Joule heat: the result you plot.',
+        equation=(r'-\nabla \cdot \left( \sigma \nabla V \right) &= s \\ V = V_{0} \quad \text{or} \quad '
+                  r'\sigma \frac{\partial V}{\partial n} &= J_{\text{in}}'),
+        symbols=(('V', 'electric potential'),
+                 (r'\sigma', 'electrical conductivity (a tensor for an anisotropic material)'),
+                 ('s', 'injected current per volume'), ('V_{0}', 'a held voltage (voltage faces, terminals)'),
+                 (r'\frac{\partial V}{\partial n}', 'slope of the potential along the outward normal of a boundary'),
+                 (r'J_{\text{in}}', 'a set inward current density (0 on an insulated face)')),
+        unknown='V', unknown_text='potential', coefficient=r'\sigma', coefficient_text='electrical conductivity',
+        source='s', source_text='injected current per volume', flux_text='current',
+        fields_equation=(r'\mathbf{E} = -\nabla V, \quad \mathbf{J} = \sigma \mathbf{E}, \quad '
+                         r'p = \mathbf{J} \cdot \mathbf{E}'),
+        fields_symbols=((r'\mathbf{E}', 'electric field'), (r'\mathbf{J}', 'current density'),
+                        ('p', 'Joule heat per volume'))),
     'electrostatics': DiffusionWords(
         field='the potential', equations="Gauss's law in each cell (the charge inside equals the flux of D out)",
         sources_title='Add the charges',
@@ -982,16 +1005,54 @@ _POTENTIAL_WORDS = {
                 'equations.',
         solution='One solve gives the potential everywhere.',
         fields='The solution becomes the potential of every cell, and from it the electric field and the '
-               'displacement field D: the result you plot.'),
+               'displacement field D: the result you plot.',
+        equation=(r'-\nabla \cdot \left( \varepsilon \nabla V \right) &= \rho \\ V = V_{0} \quad \text{or} \quad '
+                  r'\varepsilon \frac{\partial V}{\partial n} &= \sigma_{s}'),
+        symbols=(('V', 'electric potential'),
+                 (r'\varepsilon', 'permittivity: the vacuum permittivity times the relative permittivity (a tensor '
+                                  'for an anisotropic material)'),
+                 (r'\rho', 'free charge per volume'), ('V_{0}', 'a held voltage (voltage faces, terminals)'),
+                 (r'\frac{\partial V}{\partial n}', 'slope of the potential along the outward normal of a boundary'),
+                 (r'\sigma_{s}', 'a set surface charge per area (0 on a face without one)')),
+        unknown='V', unknown_text='potential', coefficient=r'\varepsilon', coefficient_text='permittivity',
+        source=r'\rho', source_text='free charge per volume', flux_text='displacement',
+        fields_equation=r'\mathbf{E} = -\nabla V, \quad \mathbf{D} = \varepsilon \mathbf{E}',
+        fields_symbols=((r'\mathbf{E}', 'electric field'), (r'\mathbf{D}', 'displacement field'))),
+}
+# the ion charge of an electrolyte in electrostatics (rho_ion of the solver): Boltzmann ions (model 'nonlinear') or
+# their linearisation about the bulk potential (screening coefficient kappa)
+_ION_CHARGE = {
+    'nonlinear': (r'\rho_{\text{ion}} &= \sum_{i} z_{i} e n_{i} \, '
+                  r'\mathrm{e}^{-z_{i} \left( V - V_{\text{bulk}} \right) / V_{T}}',
+                  (('z_{i}', 'valence of ion species i'), ('e', 'elementary charge'),
+                   ('n_{i}', 'bulk number density of ion species i'),
+                   (r'V_{\text{bulk}}', 'bulk potential of the electrolyte'),
+                   ('V_{T}', 'thermal voltage: Boltzmann constant times temperature over e'))),
+    'linear': (r'\rho_{\text{ion}} &= -\kappa \left( V - V_{\text{bulk}} \right)',
+               ((r'\kappa', 'screening coefficient of the electrolyte, from its ions, valences and temperature'),
+                (r'V_{\text{bulk}}', 'bulk potential of the electrolyte'))),
+}
+# ... and the diagonal term it puts in the cell / element rows (solver._write_ionic_diagonal, solver_fem._ionic_loss:
+# a loss kappa (V - V_ext) on the electrolyte; nonlinear: the tangent at the last Newton round)
+_ION_LOSS = {
+    'nonlinear': dict(loss=r'\kappa_{m}',
+                      loss_text='how fast the ion charge falls as the potential rises, at the last round (0 off the '
+                                'electrolyte): the linearised ion charge moved to the left side',
+                      loss_drive=r'\left( \kappa_{m} V_{m} + \rho_{\text{ion}}\left( V_{m} \right) \right)'),
+    'linear': dict(loss=r'\kappa', loss_text='screening coefficient (0 off the electrolyte): the ion charge -kappa (V '
+                                             '- V_bulk) moved to the left side',
+                   loss_drive=r'\kappa V_{\text{bulk}}'),
 }
 
 
 def _with_potential_method(estimate, kind, settings_values, context, refactorizes, unknowns, unknowns_text,
-                           row_entries, driven_waveforms=0):
+                           row_entries, driven_waveforms=0, fem_order=0, swept=False):
     """The estimate with the solve method of a potential physics (fem.diffusion.diffusion_solve_method) as
     PotentialPhysics.step runs it: one solve, re-done only when the operator or a source changed (a nonlinear
     electrolyte: damped Newton rounds; driven terminals: one basis solve per waveform and the DC one, superposed at
-    every step). An optimization study (forward and adjoint solves per design) declares none yet."""
+    every step; swept: a reused sweep build repaints a coefficient, so the solver is set up per value); fem_order: the
+    Lagrange order on an element mesh (0: the finite-volume cells). An optimization study (forward and adjoint solves
+    per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
@@ -1000,6 +1061,14 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
     nonlinear = _has_nonlinear_electrolyte(context.physics_spec)
     coupled = any(coupling.enabled and coupling.target == context.physics_spec.name
                   for coupling in context.spec.couplings)
+    if kind == 'electrostatics' and any(feature.enabled and feature.type == _ELECTROLYTE_FEATURE
+                                        for feature in context.physics_spec.features):
+        ions, ion_symbols = _ION_CHARGE['nonlinear' if nonlinear else 'linear']
+        first, _, rest = words.equation.partition(r' \\ ')
+        words = replace(words, equation=rf'{first} + \rho_{{\text{{ion}}}} \\ {ions} \\ {rest}',
+                        symbols=words.symbols + ((r'\rho_{\text{ion}}', 'charge of the electrolyte ions, which follow '
+                                                                        'the potential'),) + ion_symbols,
+                        **_ION_LOSS['nonlinear' if nonlinear else 'linear'])
     if driven_waveforms:
         solve_text = (f'One solve per driving waveform ({driven_waveforms}) and one for the fixed voltages and '
                       'sources give the basis fields; they are solved again only when the matrix changes.')
@@ -1011,21 +1080,37 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                   'The ion charge of the electrolyte depends on the potential: each round linearises it at the last '
                   'potential, rebuilds the diagonal of the matrix and solves again, until a round changes the '
                   f'potential by less than {tolerance:.3g} of the thermal voltage (at most '
-                  f"{int(settings_values['nonlinear_max_iterations'])} rounds).")
+                  f"{int(settings_values['nonlinear_max_iterations'])} rounds).",
+                  dict(equation=(r'\left( -\nabla \cdot \varepsilon \nabla + \kappa_{m} \right) \tilde{V} &= \rho + '
+                                 r'\rho_{\text{ion}}\left( V_{m} \right) + \kappa_{m} V_{m}, \quad \kappa_{m} = '
+                                 r'-\frac{\partial \rho_{\text{ion}}}{\partial V}\left( V_{m} \right) \\ V_{m+1} &= '
+                                 r'V_{m} + \alpha \left( \tilde{V} - V_{m} \right), \quad \left| \alpha \left( '
+                                 r'\tilde{V} - V_{m} \right) \right| \le ' + f'{NEWTON_MAX_STEP:g}'
+                                 + r' \frac{V_{T}}{\left| z \right|}'),
+                       symbols=(('V_{m}', 'potential after round m'),
+                                (r'\kappa_{m}', 'how fast the ion charge falls as the potential rises, at V_m: it is '
+                                                'added to the diagonal of the matrix'),
+                                (r'\tilde{V}', "the round's solve: the linearised equation's potential"),
+                                (r'\alpha', f"fraction applied, {float(settings_values['nonlinear_relaxation']):g} "
+                                            '(the setting); halved while the updates grow'),
+                                (r'\frac{V_{T}}{\left| z \right|}', 'thermal voltage over the largest valence: '
+                                                                    'no round moves V by more than a few of it')),
+                       diagram='newton'))
     elif refactorizes:
         repeat = ('Repeat until the coupled fields settle',
                   'A material value follows the solved fields of another physics: the matrix is rebuilt with the new '
-                  'values and the steps repeat until the fields stop changing.')
+                  'values and the steps repeat until the fields stop changing.', coupled_repeat_teaching(words, True))
     elif coupled:
         repeat = ('Solve again when a coupled source changes',
                   "A coupling changes the sources: the sources, the solve and the write-back repeat with the same "
-                  'matrix, only when the coupled physics change them.')
+                  'matrix, only when the coupled physics change them.', coupled_repeat_teaching(words, False))
     else:
         repeat = None
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
-        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes,
-        repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text)
+        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes or swept,
+        repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text,
+        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
     if method is not None and nonlinear:   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
     return estimate if method is None else replace(estimate, methods=(method,))
@@ -1041,8 +1126,13 @@ def _operator_changes(context, spec) -> bool:
     """Whether the run re-assembles the operator: a nonlinear electrolyte (Newton) or a coefficient of the kind that
     follows a state field (a piezo / coupling source leaves the build's factor)."""
     return _has_nonlinear_electrolyte(context.physics_spec) or material_follows_state(
-        context, tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items()
-                       if set(arrays) & set(spec.coefficient_arrays)))
+        context, _coefficient_properties(spec))
+
+
+def _coefficient_properties(spec) -> tuple:
+    """Material property names whose arrays are the kind's operator coefficients (eps_dc / sigma_dc and tensors)."""
+    return tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items()
+                 if set(arrays) & set(spec.coefficient_arrays))
 
 
 def _active_fraction(context, mesh, kind) -> float:
@@ -1100,8 +1190,8 @@ _SYMMETRY_DESCRIPTION = {
     kind: ('Even mirror plane on outer faces (x_lo ... z_hi): the face is insulated ({natural}, as an unreferenced '
            'face, so the solve is unchanged) and becomes a model mirror plane (core.mirror): fields unfold V even '
            'across it (the normal E / {vector} component odd, the tangential one even; Unfold mirror planes, '
-           'Results.field(unfold=True)), field derived integrals reaching it count twice (the unfolded structure), '
-           'max / min include the image (element meshes refuse max / min over a selection reaching the plane), and the '
+           'Results.field(unfold=True)), field derived values reaching it add the signed image (the unfolded '
+           'structure: even fields integrate x 2, odd ones to 0; max / min include the image), and the '
            '{quantity} of a voltage / terminal whose held face lies on or meets '
            'the plane, or whose held cells (element nodes) reach it, is the unfolded one: x 2 per such plane (table '
            'result and scalar output; a region off the plane keeps its own value, its image is another region). A '

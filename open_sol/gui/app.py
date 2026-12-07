@@ -9,14 +9,16 @@ import traceback
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
+from ..app_state.defaults import DEFAULT_TEMPLATE
+from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
 from ..model.expressions import error_message
 from ..model.schema import get_registry
 from ..model.templates import make_template
 from .document import ModelDocument
-from .main_window import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION, MainWindow, window_copy_directory
+from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from .main_window import MainWindow
 from .worker_bridge import WorkerBridge
 
-DEFAULT_TEMPLATE = 'dielectric_cylinder'
 # Light Fusion colours per palette role: (active / inactive, disabled)
 _LIGHT_PALETTE = {
     'Window': ('#efefef', '#efefef'), 'WindowText': ('#000000', '#9e9e9e'),
@@ -119,7 +121,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='python -m open_sol.gui',
                                      description='open_sol model editor and GPU solver')
     parser.add_argument('model', nargs='?', default=None,
-                        help=f'model file (.json) to open; default: the {DEFAULT_TEMPLATE} template')
+                        help=f'model file (.json) to open; default: the last opened model (File > Open recent), else '
+                             f'the {DEFAULT_TEMPLATE} template')
     # internal, from MainWindow.launch_window: Duplicate in new window's copy (read as untitled, then deleted) and its
     # display name; --cascade = started by another window
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
@@ -135,8 +138,8 @@ def main(argv=None) -> int:
     if arguments.copy is not None:
         if arguments.model:
             parser.error('give a model file or --copy, not both')
-        if os.path.dirname(os.path.abspath(arguments.copy)) != os.path.abspath(window_copy_directory()):
-            parser.error(f'--copy reads (and deletes) only files in {window_copy_directory()}')
+        if copy_path_problem(arguments.copy):
+            parser.error(copy_path_problem(arguments.copy))
 
     registry = get_registry()
     app = QtWidgets.QApplication.instance()
@@ -160,11 +163,11 @@ def main(argv=None) -> int:
             try:
                 document.new_from_file(arguments.copy, source_folder=arguments.copy_folder)
             except (OSError, ValueError, KeyError) as exc:   # the copy is kept for a look at what failed
-                open_error = (f'Could not read the copy of {arguments.copy_name} ({arguments.copy}): '
-                              f'{error_message(exc)}\nShowing the {DEFAULT_TEMPLATE} template.')
+                open_error = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc),
+                                              DEFAULT_TEMPLATE)
             else:
                 os.remove(arguments.copy)
-                copy_status = f'Copy of {arguments.copy_name}, untitled: Save As keeps it'
+                copy_status = copy_opened_text(arguments.copy_name)
         elif arguments.model:
             try:
                 document.open(arguments.model)
@@ -183,6 +186,8 @@ def main(argv=None) -> int:
             if open_error is not None:
                 window.log_message('error', open_error)
                 QtWidgets.QMessageBox.warning(window, 'Open failed', open_error)
+            elif arguments.copy is None and not arguments.model and not arguments.cascade:
+                window.open_last_model()     # New window (--cascade) starts from the template
             return app.exec()
         finally:
             bridge.shutdown()

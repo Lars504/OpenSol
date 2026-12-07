@@ -20,7 +20,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
 from .lattice import N_DIRECTIONS
 from .renderer import FluidRenderer
 from .selftests import HEATED_MICROCHANNEL_DESCRIPTION, HEATED_MICROCHANNEL_LABEL, heated_microchannel_spec
-from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
+from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
                      TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate, steady_march_steps)
 
 FLUID_TYPE_NAME = 'laminar_flow'   # = selftests.FLUID_TYPE_NAME (selftests never import the definition)
@@ -561,16 +561,22 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
     shown = MethodStep('fields', 'Write the fields back to the mesh',
                        'The lattice velocity and density become the velocity and pressure in SI units on the mesh: '
                        'the result you plot. The vorticity is computed when it is first shown.',
-                       creates=(vorticity_label,))
+                       creates=(vorticity_label,), **_FIELDS_TEACHING)
+    lattice_step = _lattice_step_teaching(settings_values, plan)
     if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
         steps = (
             MethodStep('step', 'Advance the flow in lattice steps (lattice Boltzmann)',
                        f"Each study time step is split into lattice steps of {plan['dt_lattice']:.3g} s, set by the "
                        f'relaxation time and the most viscous fluid. {lattice}', terms=('lattice_boltzmann',),
-                       work=(LATTICE_STEP_ITEM,)),
+                       work=(LATTICE_STEP_ITEM,), **lattice_step),
             MethodStep('check', 'Check the flow for divergence',
                        f"Every {plan['first_interval']:,} lattice steps the velocity is checked: the run stops on "
-                       'NaN values or a speed too close to the lattice sound speed.'),
+                       'NaN values or a speed too close to the lattice sound speed.',
+                       equation=(r'\mathrm{Ma} = \sqrt{3} \, \left| \mathbf{u}_{\text{lat}} \right|_{\mathrm{max}} < '
+                                 f'{MACH_LIMIT:g}'),
+                       symbols=((r'\mathrm{Ma}', 'lattice Mach number: the fastest flow over the lattice sound speed '
+                                                f'(warned above {MACH_WARNING:g}: the error grows as Ma squared)'),
+                                (r'\mathbf{u}_{\text{lat}}', 'velocity in lattice units (cells per lattice step)'))),
             shown)
     else:
         repeat = (' In a time-dependent study the march repeats only when a coupling or a value of t changed the '
@@ -578,17 +584,94 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
         steps = (
             MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)',
                        f"{lattice} About {plan['march_steps']:,} steps are expected, at most {plan['max_steps']:,}.",
-                       terms=('lattice_boltzmann',), work=(LATTICE_STEP_ITEM,)),
+                       terms=('lattice_boltzmann',), work=(LATTICE_STEP_ITEM,), **lattice_step),
             MethodStep('check', 'Check whether the flow still changes',
-                       f"Every {plan['first_interval']:,} steps (later up to {plan['largest_interval']:,}) the "
-                       'velocity is compared with the last check. The march stops when the remaining change is below '
-                       f"{float(settings_values['tolerance']):g} of the peak speed on two checks in a row." + repeat),
+                       f"Every {plan['first_interval']:,} steps"
+                       + (f" (later up to {plan['largest_interval']:,})"
+                          if plan['largest_interval'] > plan['first_interval'] else '')
+                       + ' the velocity is compared with the last check. The march stops when the remaining change '
+                       f"is below {float(settings_values['tolerance']):g} of the peak speed on two checks in a "
+                       'row.' + repeat,
+                       equation=(r'\Delta_{k} &= \left| \mathbf{u}^{\left( k \right)} - '
+                                 r'\mathbf{u}^{\left( k-1 \right)} \right|_{\mathrm{max}}, \quad q = '
+                                 r'\frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} \frac{q}{1 - q} &\le '
+                                 + _tex_number(float(settings_values['tolerance']))
+                                 + r' \left| \mathbf{u} \right|_{\mathrm{max}}'),
+                       symbols=((r'\mathbf{u}^{\left( k \right)}', 'velocity at check k'),
+                                (r'\Delta_{k}', 'largest change of a velocity component since the last check'),
+                                ('q', 'how much the change shrinks per check (the slowest decay); corrected when the '
+                                      'check interval doubles'),
+                                (r'\Delta_{k} \frac{q}{1 - q}', 'the change still to come: the sum of q, q^2, ... '
+                                                               'times the last change'))),
             shown)
     set_up = (f'The flow lives on the {wx} x {wy} uniform cells of the window, {N_DIRECTIONS} populations per cell. '
               'The build marks the fluid cells and sets the relaxation rates and the lattice time step'
               + (', and places walls that cut through cells at their true position' if conformal else '')
               + '; no matrix is built: the flow is stepped, not solved.')
-    return SolveMethod(steps, set_up=set_up)
+    return SolveMethod(steps, set_up=set_up, **_FLOW_EQUATIONS)
+
+
+# ---- teaching fields of the solve flow (core.solve_method TeX subset): the flow the lattice recovers at low Mach
+# number, and the lattice step of lattice.py (D2Q9, TRT with the magic 3/16, He-Luo equilibrium, Guo forcing) ----
+_FLOW_EQUATIONS = dict(
+    equation=(r'\nabla \cdot \mathbf{u} &= 0 \\ \rho \left( \frac{\partial \mathbf{u}}{\partial t} + \mathbf{u} \cdot '
+              r'\nabla \mathbf{u} \right) &= -\nabla p + \nabla \cdot \left[ \mu \left( \nabla \mathbf{u} + '
+              r'\nabla \mathbf{u}^{T} \right) \right] + \mathbf{f}'),
+    symbols=((r'\mathbf{u}', 'flow velocity'), ('p', 'pressure'), (r'\rho', 'density'),
+             (r'\mu', 'dynamic viscosity (kinematic viscosity nu times rho); it may change from cell to cell'),
+             (r'\nabla \mathbf{u}^{T}', 'the transposed velocity gradient: with one viscosity everywhere it drops out '
+                                        '(its divergence is the gradient of div u = 0), between two fluids it '
+                                        'carries the shear across the interface'),
+             (r'\mathbf{f}', 'body force per volume. The lattice recovers these equations up to errors of order Ma^2 '
+                             '(Ma: the flow speed over the lattice sound speed): nearly incompressible flow')),
+    diagram='lbm_d2q9')
+_FIELDS_TEACHING = dict(
+    equation=(r'\mathbf{u} &= \frac{\Delta x}{\Delta t} \left( \sum_{q} \mathbf{c}_{q} g_{q} + \frac{1}{2} \mathbf{F} '
+              r'\right), \quad p = \frac{\delta \rho}{3} \, \rho \left( \frac{\Delta x}{\Delta t} \right)^{2}, \quad '
+              r'\delta \rho = \sum_{q} g_{q}'),
+    symbols=((r'g_{q}, \mathbf{c}_{q}', 'stored population (f_q - w_q) and lattice direction q'),
+             (r'\mathbf{F}', 'body force in lattice units'),
+             (r'\delta \rho', 'lattice density minus 1: the pressure deviation'),
+             (r'\frac{\Delta x}{\Delta t}', 'cell size over lattice step: one lattice velocity unit in m/s')))
+
+
+def _tex_number(value) -> str:
+    """`value` in the TeX subset: plain between 1e-3 and 1e4, else mantissa times a power of ten (1e-06 -> 10^{-6})."""
+    if value == 0.0 or 1e-3 <= abs(value) < 1e4:
+        return f'{value:g}'
+    mantissa, exponent = f'{value:.3g}'.split('e') if 'e' in f'{value:.3g}' else (f'{value:.3g}', '0')
+    power = rf'10^{{{int(exponent)}}}'
+    return power if float(mantissa) == 1.0 else rf'{mantissa} \times {power}'
+
+
+def _lattice_step_teaching(settings_values, plan) -> dict:
+    """Teaching fields of the lattice step (lattice.py lbm_trt_step_host): stream and collide on the shifted
+    populations g = f - w, the He-Luo equilibrium, TRT relaxation and Guo forcing split into even and odd parts."""
+    tau = float(settings_values['relaxation_time'])
+    return dict(
+        equation=(r'g_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) &= g_{q} - \omega^{+} '
+                  r'\left( g_{q}^{+} - g_{q}^{\mathrm{eq}+} \right) - \omega^{-} \left( g_{q}^{-} - '
+                  r'g_{q}^{\mathrm{eq}-} \right) + \left( 1 - \frac{\omega^{+}}{2} \right) S_{q}^{+} + \left( 1 - '
+                  r'\frac{\omega^{-}}{2} \right) S_{q}^{-} \\ g_{q}^{\mathrm{eq}} &= w_{q} \left( \delta \rho + 3 \, '
+                  r'\mathbf{c}_{q} \cdot \mathbf{u} + \frac{9}{2} \left( \mathbf{c}_{q} \cdot \mathbf{u} \right)^{2} - '
+                  r'\frac{3}{2} \mathbf{u} \cdot \mathbf{u} \right) \\ S_{q} &= w_{q} \left( 3 \, \mathbf{c}_{q} '
+                  r'\cdot \mathbf{F} + 9 \left( \mathbf{c}_{q} \cdot \mathbf{u} \right) \left( \mathbf{c}_{q} \cdot '
+                  r'\mathbf{F} \right) - 3 \, \mathbf{u} \cdot \mathbf{F} \right) \\ \tau^{+} &= \frac{1}{2} + '
+                  r'\frac{3 \nu \Delta t}{\Delta x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( \tau^{-} '
+                  r'- \frac{1}{2} \right) = \frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
+        symbols=((r'g_{q}', f'population q minus its rest weight (f_q - w_q, kept small for float32 accuracy): the '
+                            f'share of the fluid in a cell moving along direction q ({N_DIRECTIONS} per cell)'),
+                 (r'\mathbf{c}_{q}', 'direction q: rest, 4 neighbours, 4 diagonals (one cell per lattice step)'),
+                 (r'w_{q}', 'weight of direction q: 4/9 at rest, 1/9 along the axes, 1/36 on the diagonals'),
+                 (r'g_{q}^{\pm}, S_{q}^{\pm}', 'even and odd part: (value of q +- that of the opposite direction) / 2'),
+                 (r'\delta \rho, \mathbf{u}', 'density deviation and velocity of the cell (see the last step)'),
+                 (r'S_{q}', 'body force term (Guo forcing)'), (r'\mathbf{F}', 'body force in lattice units'),
+                 (r'\tau^{+}', f'relaxation time of the most viscous fluid: {tau:g} (the setting); it fixes the '
+                               f"lattice step, {plan['dt_lattice']:.3g} s"),
+                 (r'\tau^{-}', 'second relaxation time: the 3/16 rule puts no-slip walls exactly halfway between '
+                               'cells'),
+                 (r'\nu', 'kinematic viscosity'), (r'\Delta x, \Delta t', 'cell size and lattice step')),
+        diagram='lbm_d2q9')
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -674,8 +757,9 @@ _FEATURES = (
                             'normal velocity, zero shear stress) that also becomes a model mirror plane '
                             '(core.mirror): fields unfold across it (the velocity along the plane and the pressure '
                             'even, the velocity normal to it and the vorticity odd; Unfold mirror planes, '
-                            'Results.field(unfold=True)), field derived integrals reaching it count twice (the '
-                            'unfolded structure, e.g. the flow rate of a half channel), max / min include the image. '
+                            'Results.field(unfold=True)), field derived values reaching it add the signed image (the '
+                            'unfolded structure: even fields integrate x 2, e.g. the flow rate of a half channel, odd '
+                            'ones to 0; max / min include the image). '
                             "A parabolic velocity inlet reaching the plane takes the unfolded run's shape (the half "
                             'parabola, as beside a slip_wall). Solid objects may touch the plane (their mirror links '
                             'are halfway bounce-back, also with conformal_boundaries). Warnings: a body force '

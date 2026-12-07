@@ -1,5 +1,6 @@
 """Model definitions of the 2D FDTD physics types 'em_fdtd_ez' (E_z, H_x, H_y) and 'em_fdtd_hz' (H_z, E_x, E_y), built
 by one factory: settings, material vocabulary, features; shared callbacks: definition_common / _feature_validation."""
+import math
 from functools import partial
 
 from ...core.constants import FACES
@@ -227,7 +228,9 @@ _TFSF_DESCRIPTION = ('Plane wave along +x on the outline of a total-field box: t
 _FAR_FIELD_DESCRIPTION = (
     'Near-to-far-field transform of the out-of-plane field and the in-plane one on a rectangle outline: power per '
     'angle rho |E|^2 / eta0 of the far-field |E| (H_z: |eta0 H_z|; a.u.: dt-weighted spectra without the 1/2, so its '
-    'angle integral matches a closed flux box) versus angle counter-clockwise from +x, per wavelength. Enclose every '
+    'angle integral matches a closed flux box) versus angle counter-clockwise from +x, per wavelength; when every '
+    'source shares one waveform also power_per_cw [W/(m rad)] = rho |E|^2 / (2 eta0) of the cw source (the em_fdfd '
+    "far field's 'power'; NaN outside the source spectrum). Enclose every "
     'scatterer; with a TFSF source keep the box outside the TFSF box, in the scattered field: x0 / y0 edges at least '
     'one cell before those of the TFSF box, x1 / y1 edges in the last TFSF cell or beyond (validation warns '
     'otherwise). The contour runs through the centres of the first box cells and of the cells one beyond x1 / y1 '
@@ -470,8 +473,8 @@ def _fdtd_physics_type(polarization):
     )
 
 
-# a 2D field / CPML launch costs ~3 profile launches of host overhead (as em3d _FIELD_LAUNCH_WEIGHT: the CPML side
-# launch also slices ~5 views per call); the flat 8 + 2 per feature priced 0.087 ms vs 0.33-0.41 ms per gpu step
+# a 2D Yee launch (CPML fused in, every field set) costs ~3 profile launches of host overhead (as em3d
+# _FIELD_LAUNCH_WEIGHT: ~28 arguments per call); the flat 8 + 2 per feature priced 0.087 ms vs 0.33-0.41 ms per gpu step
 _FIELD_LAUNCH_WEIGHT = 3
 # boundaries.BoundaryManager outer-face rows, one fused launch per kind for every face, applied twice per step (in
 # the post, inside the step graphs on the gpu, and again after the sources unless _REPIN_SOURCE_FEATURES / poles are
@@ -482,52 +485,139 @@ _WALL_ROW_FACES = {'ez': (('pmc',), ('pec', 'pmc', 'symmetric', 'antisymmetric')
 # source features whose writes may reach a wall row: the re-pin after injection runs (fdtd_2d_base._walls_need_repin
 # skips it for point sources inside the window and no poles)
 _REPIN_SOURCE_FEATURES = frozenset({'line_source', 'gaussian_beam', 'plane_wave_tfsf', 'mode_source'})
-_POST_WALL_MEDIA = frozenset({'nonlinear_medium', 'gain_medium'})   # eager after the E step: poles stay eager too
+_REPIN_MEDIA = frozenset({'nonlinear_medium', 'gain_medium'})   # their writes after the fused rows may reach a row
 _PEC_KEEP_LAUNCHES = {'ez': 1, 'hz': 2}   # per field set: ez[pec_box] *= keep / ex, ey on their keeps (advance)
-# per field set and pole: J / P update + E correction (hz: x and y faces); inside the E step graph on the gpu
+# per field set and pole: J / P update + E correction (hz: x and y faces); inside the E step graph on the gpu without a
+# gain medium (an accumulating pole adds its dissipation in its update launch)
 _POLE_LAUNCHES = {'ez': 2, 'hz': 4}
+# eager loss passes per step while accumulating (absorption accumulator item): ez the ohmic E^{n+1} pass; hz
+# q_accum_hz, plus (outside the E graph) the zero fill of each face power total kind (pole, nonlinear) on its x and y
+# face boxes
+_LOSS_LAUNCHES = {'ez': 1, 'hz': 1}
+_LOSS_FILL_LAUNCHES = 2
+_E_COMPONENTS = {'ez': 1, 'hz': 2}   # E components the C5 media act on (fdtd_nonlinear / fdtd_gain components)
+# Eager launch units per step of a source outside a quiet step (StepTable launches: fdtd_2d_base._StepSchedule), x
+# the field sets where the source drives both (Bloch line sources): a cell / line add 1; TFSF box the H-side correction
+# + aux H and the E-side correction + aux E; mode source an H and an E correction, each 7 arguments plus a coefficient
+# view slice (2 units each)
+_SOURCE_LAUNCHES = {'point_source': 1, 'line_source': 1, 'gaussian_beam': 1, 'plane_wave_tfsf': 4, 'mode_source': 4}
+_PER_SET_SOURCES = frozenset({'line_source', 'gaussian_beam'})
+# Line DFT monitors (flux, mode, NF2FF _LineSpectra): their spectra; gpu one fused line_dft launch per sample (inside the
+# E graph of a quiet step), cpu the phase + one line twin per spectrum and field set
+_LINE_MONITOR_SPECTRA = {'flux_monitor': 2, 'mode_monitor': 2, 'far_field': 8}
+_DFT_BOX_LAUNCHES = {'ez': 1, 'hz': 3}   # DFTMonitor accumulates per field set (+ its phase launch): always eager
+# nonlinear medium outside the E graph (gain medium or cpu): E^n store 1 + the 10-array correction 2, per component;
+# gain medium: polarisation update, field correction, populations per component (2 units each: many arrays)
+_NONLINEAR_LAUNCHES = 3
+_GAIN_LAUNCHES = 6
+_OTHER_FEATURE_LAUNCHES = 2   # features without a counted per-step path (flat, as before the per-feature table)
+# Python calls of the step plumbing outside the launches (each priced as one trivial call): the runner tick,
+# EMPhysics.step, advance, the schedule / re-pin / probe checks and _finish_step (~150), per field set the E-set
+# closures, graph key and StepGraphCache lookup (~40), per source / monitor its schedule key entry and loop pass (~5)
+_STEP_PYTHON_CALLS = 150
+_SET_PYTHON_CALLS = 40
+_ENTRY_PYTHON_CALLS = 5
+# Python calls per step of an advance_steps block (fdtd_2d_base._advance_block: _finish_step's clock, step count, probe
+# stamp, monitor pass and table mirror, the block loop); the block's own plumbing (the step plumbing above) is shared
+# by its up to STEP_BLOCK_STEPS steps
+_BLOCK_STEP_PYTHON_CALLS = 15
 
 
 def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
     """PhysicsType.time_estimate of em_fdtd_<polarization> (polarization bound by partial). Explicit 2D Yee engine (ez
-    / hz): per Courant step (mesh dt) its arrays and its features' (DFT monitors, poles, CPML) streamed once; per field
-    set (Bloch k != 0: two) the H / E kernels plus an H and an E launch per CPML side (x their host overhead weight;
-    gpu: replayed as 1 + n_sets step graphs), the outer-face rows, the PEC keep, conformal faces and pole kernels; two
-    per enabled feature (sources, monitors; field probes on the cpu only); cpu: numba Yee twins, numpy for the rest."""
+    / hz): per Courant step (mesh dt) its arrays and its features' (DFT monitors, poles, CPML) streamed once; the H / E
+    Yee kernels (CPML fused in, every field set: Bloch k != 0 two; x their host overhead weight; gpu: replayed as two
+    step graphs, with the runner hand-off one graph per block of quiet steps), per set the outer-face rows, the PEC
+    keep, conformal faces, pole and media kernels; the per-feature launches of _SOURCE_LAUNCHES / the monitor and media
+    tables (gpu without a gain medium: a quiet step, sources, re-pins, PEC keep, poles, nonlinear media, line monitors
+    and probes inside the step graphs); the step's Python plumbing; cpu: numba Yee twins, numpy for the rest."""
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     faces = [settings_values.get(f'bc_{face}') for face in FACES]
-    cpml_sides = faces.count('cpml')
     n_sets = 2 if bloch_active_axes(settings_values) else 1
-    from .solvers.fdtd_2d_base import STEP_GRAPHS
+    from .solvers.fdtd_2d_base import STEP_BLOCK_STEPS, STEP_GRAPHS
     h_rows, e_rows = _WALL_ROW_FACES[polarization]
     wall_kinds = int(any(face in h_rows for face in faces)) + int(any(face in e_rows for face in faces))
-    pec = any(feature.type == 'pec_domain' for feature in features)
+    types = [feature.type for feature in features]
+    pec = 'pec_domain' in types
     conformal = pec and context.spec.solver_defaults.conformal_boundaries is True
     memory_items = context.memory.items if context.memory is not None else ()
     poles = any(label.endswith('dispersive poles') and size > 0 for label, size in memory_items)
-    media = any(feature.type in _POST_WALL_MEDIA for feature in features)
-    repin = poles or media or any(feature.type in _REPIN_SOURCE_FEATURES for feature in features)
-    step_graphs = context.backend == 'gpu' and STEP_GRAPHS
-    # the post's rows (inside the step graphs on the gpu) + the re-pin after the sources
-    wall_rows = wall_kinds * ((0 if step_graphs else 1) + int(repin))
-    # poles replay inside the E step graph unless loss accumulation or a nonlinear / gain medium runs between
-    eager_poles = poles and not (step_graphs and not media and not settings_values.get('track_absorption'))
-    per_set = (wall_rows + (_PEC_KEEP_LAUNCHES[polarization] if pec else 0)
-               + (_POLE_LAUNCHES[polarization] if eager_poles else 0))
+    gain = 'gain_medium' in types
+    nonlinear = 'nonlinear_medium' in types
+    repin = poles or any(kind in _REPIN_MEDIA or kind in _REPIN_SOURCE_FEATURES for kind in types)
+    gpu = context.backend == 'gpu'
+    step_graphs = gpu and STEP_GRAPHS
+    # quiet step (fdtd_2d_base._quiet_step): every built-in source has StepTable launches; a gain medium (or a coupled
+    # source array) keeps the tails eager
+    quiet = step_graphs and not gain
+    components = _E_COMPONENTS[polarization]
+    # per field set: the post's rows (inside the step graphs on the gpu) + the re-pin after the sources, PEC keep,
+    # poles (inside the E graph unless a gain medium runs between)
+    per_set = 0
+    if not quiet:
+        per_set += wall_kinds * ((0 if step_graphs else 1) + int(repin)) + (_PEC_KEEP_LAUNCHES[polarization] if pec
+                                                                            else 0)
+    if poles and not (step_graphs and not gain):
+        per_set += _POLE_LAUNCHES[polarization]
+    accumulating = any(label.startswith('absorption accumulator') for label, _ in memory_items)
+    loss_launches = 0
+    if accumulating:   # the loss passes (real set only: accumulation refuses Bloch k != 0)
+        fills = int(poles) + int(nonlinear) if polarization == 'hz' and not (step_graphs and not gain) else 0
+        loss_launches = _LOSS_LAUNCHES[polarization] + _LOSS_FILL_LAUNCHES * fills
+    # cpu: the H and E twins (CPML fused in) call their numba kernel once per field set
     numba_launches = _FIELD_LAUNCH_WEIGHT * n_sets * 2
-    if context.backend == 'gpu' and STEP_GRAPHS:   # one H graph of every set + one E graph per set (fdtd_2d_base)
-        field_launches = 1 + n_sets
+    if step_graphs:   # one H graph + one E graph, every set in each Yee launch (fdtd_2d_base)
+        field_launches = 2
     else:
-        field_launches = numba_launches + n_sets * (_FIELD_LAUNCH_WEIGHT * 2 * cpml_sides + (1 if conformal else 0))
-    # gpu: the field probes are recorded inside the E step graph (FieldProbeRows; the eager re-sample after an active
-    # source is not booked)
-    eager_features = [feature for feature in features
-                      if not (feature.type == 'field_probe' and context.backend == 'gpu')]
-    launches = field_launches + n_sets * per_set + 2 * len(eager_features)
-    # cpu: only the H / E Yee kernels have numba twins (fdtd_*_2d_kernels); CPML psi, poles, gain, loss and monitors
-    # run numpy twins
+        field_launches = numba_launches + n_sets * (1 if conformal else 0)
+    feature_launches = 0
+    tabled = False   # a StepTable row exists: its count launch runs eager outside a quiet step
+    for kind in types:
+        if kind in _SOURCE_LAUNCHES:
+            tabled = True
+            if not quiet:
+                feature_launches += _SOURCE_LAUNCHES[kind] * (n_sets if kind in _PER_SET_SOURCES else 1)
+        elif kind in _LINE_MONITOR_SPECTRA:
+            tabled = tabled or gpu
+            if not gpu:
+                feature_launches += 1 + _LINE_MONITOR_SPECTRA[kind] * n_sets
+            elif not quiet:
+                feature_launches += 1
+        elif kind == 'dft_monitor':
+            feature_launches += 1 + _DFT_BOX_LAUNCHES[polarization] * n_sets
+        elif kind == 'field_probe':
+            feature_launches += 0 if gpu else 1   # gpu: FieldProbeRows inside the real set's E graph
+        elif kind == 'nonlinear_medium':
+            feature_launches += 0 if step_graphs and not gain else _NONLINEAR_LAUNCHES * components
+        elif kind == 'gain_medium':
+            feature_launches += _GAIN_LAUNCHES * components
+        elif kind != 'pec_domain':   # PEC: its keep is counted per set
+            feature_launches += _OTHER_FEATURE_LAUNCHES
+    if tabled and not quiet:
+        feature_launches += 1   # the StepTable count launch after the eager tails
+    if gpu and not quiet and 'field_probe' in types:
+        feature_launches += 1   # the probe re-sample after the eager E tail (a gain medium always forces it)
+    python_calls = _STEP_PYTHON_CALLS + _SET_PYTHON_CALLS * n_sets + _ENTRY_PYTHON_CALLS * len(features)
+    if quiet and not accumulating and _steps_handed_off(context):
+        # EMPhysics.advance_ticks: runs of up to STEP_BLOCK_STEPS quiet steps replay as one graph (fdtd_2d_base
+        # _advance_block); the per-step host work left books one launch (as acoustics) and _BLOCK_STEP_PYTHON_CALLS
+        field_launches = 1
+        python_calls = _BLOCK_STEP_PYTHON_CALLS + math.ceil(python_calls / STEP_BLOCK_STEPS)
+    launches = field_launches + n_sets * per_set + loss_launches + feature_launches
+    # cpu: only the H / E Yee kernels (CPML fused in) have numba twins (fdtd_*_2d_kernels); poles, gain, loss and
+    # monitors run numpy twins
     return explicit_step_estimate(context, YEE_2D_RECIPE, mesh.dt, launches=launches, numba_items=_numba_stepped,
-                                  numba_launches=numba_launches)
+                                  numba_launches=numba_launches, python_calls=python_calls)
+
+
+def _steps_handed_off(context) -> bool:
+    """Whether the study hands whole chunks to EMPhysics.advance_ticks: every physics at every = 1 and, in a
+    time_dependent study, no enabled coupling (coupling/runner.py prepare; a frequency_domain pulse steps only the pulsed
+    physics: model/study.py _run_harmonic_pulse)."""
+    spec = context.spec
+    if any(physics.every != 1 for physics in spec.physics):
+        return False
+    return context.study.type == FREQUENCY_DOMAIN_STUDY or not any(coupling.enabled for coupling in spec.couplings)
 
 
 def _numba_stepped(item_label):

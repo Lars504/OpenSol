@@ -53,9 +53,14 @@ open_sol/
 │                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic, coefficient-form PDE
 │                    # space and deformed-mesh views), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
+├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
+│                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
-└── gui/             # PySide6 + pyqtgraph application (editor; --app: the app form, app_form)
+├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
+│                    # estimates) and its plain synchronous signals, Examples catalog, defaults; gui re-exports them
+├── gui/             # PySide6 + pyqtgraph application (editor; --app: the app form, app_form)
+└── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end; WIP
 ```
 
 Import rules live as data in `open_sol/model/import_contracts.py` (`CONTRACTS`, each with its rule text; the built-in
@@ -64,8 +69,9 @@ exception is an edit there, not here. The ones that shape everyday code:
 - Optional packages: cupy / cupyx at module level only in `core.backend` (others: `from <..>core.backend import cp` /
   `cupyx_sparse as cpsp` / `cupyx_ndimage as cpndi`; a real `import cupy` only inside a GPU-only function), so
   open_sol imports without cupy. scipy only inside functions (use it on the host where cupyx falls short: no `eigs`,
-  no shift-invert, `spsolve` refactorises per call). PySide6 / pyqtgraph only in gui; nvmath only inside functions;
-  python-mumps / pydiso only inside functions of `solvers.host_direct`.
+  no shift-invert, `spsolve` refactorises per call). PySide6 / pyqtgraph only in gui (state both GUIs share goes to
+  app_state, Qt-free); nvmath only inside functions; python-mumps / pydiso only inside functions of
+  `solvers.host_direct`.
 - Layers: core imports nothing outside core but its listed exceptions; fem never imports model, physics or coupling;
   solvers runtimes import only solvers and core. `physics/<pkg>` never imports the model runtime (meshing, builder,
   study, session, validate, ...): shared study rules go to core or `model.definition_helpers`; `open_sol.materials`
@@ -116,7 +122,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   or study-name literal is never written out in code (comparisons, defaults, dict keys, `grids=` tuples, StudySpec
   types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
   solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
-  literals.
+  literals. A rule about "optical modes + vibration modes + g0" tests `in schema.OPTOMECHANICAL_STUDIES`
+  (optomechanics, quantum_noise), never `== OPTOMECHANICS_STUDY` (only what that study alone does).
 - `ruff check --select F open_sol tools_profilers examples` stays clean. Its F821 false positives (a lambda / nested
   def called before the enclosing scope `del`s the name; numba dispatchers published through `globals()`) carry a
   `# noqa: F821 (reason)`; a package-level re-export carries `# noqa: F401 (re-exported)` or sits in `__all__`.
@@ -130,6 +137,10 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   engine's scale or refuses half_storage, never with cupy's own float16 kernels: core sub file "Half storage"); a
   'double' stepper (em_fdtd_ez / _hz) steps float64 fields (code adding to them takes the engine's `dtype`: em sub
   file "Stepper precision"). Renderers and results always return float32 physical values.
+- Material values (MaterialGrid) and nonuniform mesh widths are float32 even where the solve runs in float64: a
+  sigma_e, an eps or a geometry edge on a graded mesh (e.g. a bead radius = 50 x float32(1 nm)) is off by up to ~6e-8
+  relative, so a reference built from the spec's float64 inputs is not round-off exact; an exact (1e-9) check uses
+  float32-representable inputs or the model's own reported values.
 - numpy 2 reprs scalars as 'np.float64(0.25)': text for other programs (gmsh .geo, scripts, CSV headers) takes
   `float(value)` / `.tolist()` first, never `{value!r}` of a numpy scalar.
 - Coordinates only from `Domain.cell_widths / cell_edges / cell_centers` (float64, cached read-only: copy before
@@ -148,6 +159,13 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   stay elementwise and never write into them. They are clamped by default (PML cells take the nearest window centre:
   masks, x / y expressions); script `rect_mask / circle_mask` clamp the same way (float64 centres), so a script
   waveguide reaching the window edge runs through the PML as in a model (`clamp_to_physical=False`: window only).
+- Shown fields (live frames, snapshot display images, canvas view images and Field tab images, 3D scene planes,
+  exported figures) are reduced per pixel only through `viz.display_reduce` (peak by default: a one-cell feature
+  survives; `default_reduction` is the one mode rule), never by keeping one cell of a block; a reduced FieldData
+  carries `reduction` and the field title says so. Analysis reads (derived values, profiles meant as data, exports of
+  cell values) take native fields (`Session.field`) or stored snapshot values (cell samples, 'nearest'), never a
+  peak / mean image: `field_data.analysis_data` raises on one, `display_data` picks `FieldData.display` (model sub
+  file "Analysis values vs display images").
 - `Domain.size_x/y` are requested; `physical_extent()` is the meshed window (use it for display). `Domain.dx` =
   dx_min on graded grids. `boundary_config=None` pads `npml` (15) on every side; a boundary_config must carry
   `npml_sides` (padding), and a periodic axis of `Domain.uniform` / `Domain3D.uniform` must be a whole number of
@@ -158,8 +176,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   of every non-EM type, membrane / pressure_acoustics also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
   through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
   reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. Results count the unfolded
-  structure: a new signed renderer field declares `FieldInfo.parity`, a new total over a selection / line uses
-  `touch_factor`, a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
+  structure: a new signed renderer field declares `FieldInfo.parity`, a new feature total of a mirror-even quantity
+  over a selection / line uses `touch_factor` (derived values never: they add the signed images,
+  `FieldAccess._mirror_images`), a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
   gets its `combine_sector_result` rule (core sub file "Mirror planes").
 - `geometry.resolve_geometry` returns more names than `spec.geometry`: array copies ('<array>[i,j]',
   `geometry.is_array_copy`) are resolved shapes of their own, so meshers and outlines see every copy; code listing
@@ -241,6 +260,10 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   check above its failure threshold fails the run. A solver with a cheap balance of its own (power, heat, charge)
   implements `solver_hooks.ConservationSolver`; a change to an operator, source or loss of a checked solver keeps
   its identity exact (physics sub files), else every run of it warns.
+- Iteration log (core sub file "Iteration log"): a new iterative loop (linear, eigen, nonlinear, fixed point,
+  optimization) records its convergence value per iteration in `core.iteration_log` (GUI Iterations tab, summary.json
+  iteration_history) from values it already reads on the host, never through a sync of its own; `active_log()` is
+  fetched once per solve (None = nothing records).
 - Work counters: a new quasi-static solver adds `work_counters()` (not on the ABC; summary.json `solvers`, model sub
   file "Timing") with cumulative, machine-independent counts (iterations, factorisations) besides any seconds, on its
   role runtime when the solve is a solver role, else on the physics (never both).
@@ -382,7 +405,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (`builder.estimate_verdict`). A new allocation in an engine updates its estimator (else the build ledger warns);
   anything allocated lazily after `finalize` is a run item, or a transient item of its phase when it is freed again
   (phases never overlap, the estimate takes the largest: split a solve into phases in the order the code allocates;
-  build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
+  build temporaries are the part's build_extra). Memory a solver sizes to the free memory at run time (line-block
+  chunks, wavelength batches) is booked at its smallest size plus a `RoomSized` entry (core sub file "GPU memory"). Factors outside the pools: cuDSS an external item from
   `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
   `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver
@@ -392,7 +416,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
   (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
   at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
-  sub file "Solve methods"). Memory shown per part of a model outside the solve flow (validate's memory issues) is
+  sub file "Solve methods"); its equations, symbols and pictures (model sub file "Solve flow teaching") must pass
+  `python -m open_sol selftest solve_flow_teaching`. Memory shown per part of a model outside the solve flow (validate's memory issues) is
   one breakdown: `MemoryEstimate.peak_items()` (the device items alive at `device_peak`) and `host_items`, grouped by
   `meshing.memory_by_owner`; card and processor bytes are never added.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
@@ -473,7 +498,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
   allocation (also not cupy's copy of an input that overlaps the output, e.g. `a[:, 0] = a[:, 1]`), no kernel with
   per-step scalars (sources, poles, walls, monitors stay outside, unless a device counter replaces the scalar: probe
-  rows `core.monitors.FieldProbeRows`, pulse tables), no timed profiler part. A new kernel argument of a captured
+  rows `core.monitors.FieldProbeRows`, pulse tables: `core.step_tables.StepTable`), no timed profiler part. A new kernel argument of a captured
   launch follows these rules.
 - A per-frequency (or per-iteration) refactorisation of a fixed-pattern pencil goes through
   `SparseDirectSolver.pencil` + `factorize_pencil` (a cuDSS DevicePencil; a HostPencil on MUMPS / PARDISO), never a
@@ -513,9 +538,10 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
-  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`;
+  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic).
-- `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
+- `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
+  streams (recorded / not recorded runtimes), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
@@ -525,7 +551,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   monitors, slab modes, mode ports), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
   eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, conical k_z,
   em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
-  subpixel smoothing, definitions and self-tests, effective index.
+  subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,
+  nonlinear mode coupling and squeezing transfer, cavity drive / quantum readout / parametric source).
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
   and cuDSS (decision), cascade adjoint, self-tests.
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
@@ -544,7 +571,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
   tangents), linear buckling, nonlinear_solid (material models, dynamics, rigid contact), beam (1D), plate
-  (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping, viscoelastic moduli and the
+  (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping, mechanical bath (quantum
+  features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
   self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
@@ -568,12 +596,19 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
-  cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
-  meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
-  Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
-  studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
-- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
+  cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, per-physics meshes / build / Session,
+  triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
+  Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
+  studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
+  parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods,
+  solve flow teaching); registry / templates / describe; import contracts.
+- `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
+  series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
+- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
+- `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
+  spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
+  groups, model tree and its menus, layout export / import dialogs, solve
+  flow teaching (MathML subset and Chromium quirks, diagram contract, reading path, running stages).
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,

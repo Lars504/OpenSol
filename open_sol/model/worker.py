@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from ..core import gpu_memory
 from ..core.backend import gpu_available
 from ..core.gpu_memory import DeviceInfo, MemoryStatus
+from ..core.iteration_log import IterationLog, activated
 from ..solvers.cudss_factor import remember_cudss_orderings
 from .meshing import remember_element_meshes
 from .schema import Issue, solver_backend
@@ -72,6 +73,9 @@ class BackendWorker:
         self._memory_status_failed = False     # a failing memory_status() was logged (once)
         self._logged_budget = None             # GPU budget [bytes] of the last budget log line (worker thread)
         self._device_kind = 'gpu'              # DeviceInfo.kind of _start_device: 'cpu' without a usable GPU
+        # per-iteration solver values of the current / last build or run job (core.iteration_log): reset and active on
+        # the worker thread per job, read by the front ends' polls (snapshot is thread-safe)
+        self.iteration_log = IterationLog()
         self._thread = threading.Thread(target=self._serve, name='open_sol-backend', daemon=True)
         self._thread.start()
 
@@ -135,6 +139,9 @@ class BackendWorker:
     def set_live_field(self, physics, component, max_pixels=250_000):
         self.control.set_live_field(physics, component, max_pixels)
 
+    def clear_live_field(self):
+        self.control.clear_live_field()
+
     def shutdown(self, timeout=2.0):
         """Cancel the study, drop queued jobs and calls, join the thread; True when it stopped within timeout."""
         with self._condition:
@@ -184,7 +191,9 @@ class BackendWorker:
                     self._emit_memory_status(force=True)
                 continue
             try:
-                self._run_job(*job)
+                self.iteration_log.reset()
+                with activated(self.iteration_log):
+                    self._run_job(*job)
             finally:
                 with self._condition:
                     self._running_job = None

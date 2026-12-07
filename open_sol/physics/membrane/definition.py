@@ -40,11 +40,12 @@ from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes,
 from ...solvers.host_direct import (double_of, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
-from ...solvers.solve_steps import frequency_sweep_steps, shift_invert_steps
+from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
-from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE
+from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
+from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -523,6 +524,51 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
     result['units'] = result['units'] + list(GAS_TABLE_UNITS)
     result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
     return result
+
+
+def _apply_beam_spot_coupling(ctx, solver, feature_spec, values, selection):
+    return BeamSpotCoupling(feature_spec.name, values)
+
+
+def _beam_spot_coupling_result(session, solver, coupling, feature_spec, options):
+    return coupling.table(solver)
+
+
+def _beam_spot_memory(values, n_selected_cells, mesh):
+    """Host item of one beam_spot_coupling table (computed at the first result read): the quadrature of every
+    element (the window elements without holes, booked as all elements of the estimate)."""
+    return MemoryEstimate.from_items(host_items=(
+        ('beam spot quadrature (points, Jacobians, weights and index rows of the film elements)',
+         beam_spot_host_bytes(mesh.n_elements)),))
+
+
+def _validate_beam_spot_coupling(vctx, physics_spec, feature_spec, values):
+    """Errors with mirror features (symmetry / antisymmetry: the spot would read a mirrored film) or periodic axes;
+    warnings outside the eigenfrequency study and for a waist below SPOT_RESOLUTION_ELEMENTS x the smallest element
+    size of the mesh estimate (the run notes the size at the spot)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    if vctx.study_type != EIGENFREQUENCY_STUDY:
+        issues.append(Issue('warning', path, f'beam_spot_coupling is filled only by an {EIGENFREQUENCY_STUDY} study '
+                                             f'(this model runs {vctx.study_type}): its result will be missing'))
+    mesh, waist = vctx.mesh, values.get('waist')
+    if (mesh is not None and mesh.kind == TRIANGLE_MESH and isinstance(waist, (int, float))
+            and waist < SPOT_RESOLUTION_ELEMENTS * float(mesh.dx_min)):
+        issues.append(Issue('warning', path, f'beam_spot_coupling: waist {waist:.3g} m is below '
+                                             f'{SPOT_RESOLUTION_ELEMENTS:g} x the smallest element size '
+                                             f'{float(mesh.dx_min):.3g} m of the mesh: the Gaussian spot is '
+                                             'under-resolved (spot_overlap, effective_mass and g0 carry an '
+                                             'interpolation and quadrature error); refine the mesh at the spot'))
+    mirrors = _enabled_features(physics_spec, *_MIRROR_FEATURES)
+    if mirrors:
+        issues.append(Issue('error', path, f"beam_spot_coupling needs the whole film: remove the mirror feature(s) "
+                                           f"{', '.join(feature.name for feature in mirrors)} (a half model's modes "
+                                           'and spot overlap are not those of the film)'))
+    periodic = _periodic_axes(_settings_of(vctx, physics_spec))
+    if periodic:
+        issues.append(Issue('error', path, f"beam_spot_coupling is not available in a Bloch cell (periodic axes "
+                                           f"{', '.join(periodic)})"))
+    return issues
 
 
 def _rotation(phase_degrees) -> complex:
@@ -1332,6 +1378,152 @@ def _memory_estimate(settings_values, mesh, context):
         **cudss_external(factors), methods=() if method is None else (method,))
 
 
+# ---- teaching fields of the solve flow (core.solve_method TeX subset): the equation of solver_common's header, the
+# Galerkin matrices of solver_fem / solver_line, the C0 interior penalty of bending_fem ----
+_LOSSY = r'\left( 1 + \mathrm{j} \eta \right)'
+_MEMBRANE_SYMBOLS = (('w', 'out-of-plane displacement (complex amplitude of exp(j omega t))'),
+                     ('T', 'tension of the film [N/m] (stress times thickness; a coupled solid can add to it)'),
+                     (r'\rho_{s}', 'mass per area [kg/m^2]'), (r'\eta', 'loss factor'),
+                     (r'\omega', 'angular frequency, 2 pi f'), ('p', 'pressure on the film [Pa]'))
+_BENDING_SYMBOLS = (('D', 'bending stiffness of a plate, E h^3 / 12 (1 - nu^2)'),)
+
+
+def _membrane_teaching(mesh, plate) -> dict:
+    """SolveMethod equation / symbols / diagram of the membrane on `mesh` (a plate: with bending)."""
+    if mesh.kind == TRIANGLE_MESH:
+        bending = r'D ' + _LOSSY + r' \nabla^{4} w - ' if plate else '-'
+        equation = (bending + r'\nabla \cdot \left( \mathbf{T} ' + _LOSSY + r' \nabla w \right) - \rho_{s} \omega^{2} '
+                              r'w = p')
+        symbols = ((_MEMBRANE_SYMBOLS[0], (r'\mathbf{T}', 'tension of the film [N/m], a 2 x 2 tensor (T_xx, T_yy, '
+                                                         'T_xy: stress times thickness; a coupled solid can add to '
+                                                         'it)'))
+                   + _MEMBRANE_SYMBOLS[2:] + (_BENDING_SYMBOLS if plate else ()))
+    else:   # solver_line's header: a strip, or a guide along y with the axial wavenumber k_y
+        bending = (r'D ' + _LOSSY + r' \left( \frac{d^{4} w}{dx^{4}} - 2 k_{y}^{2} \frac{d^{2} w}{dx^{2}} + '
+                   r'k_{y}^{4} w \right) - ' if plate else '-')
+        equation = (bending + r'\frac{d}{dx} \left( T_{xx} ' + _LOSSY + r' \frac{dw}{dx} \right) + T_{yy} ' + _LOSSY
+                    + r' k_{y}^{2} w - \rho_{s} \omega^{2} w = p')
+        symbols = ((_MEMBRANE_SYMBOLS[0], (r'T_{xx}, T_{yy}', 'tension of the film along and across the line [N/m]'))
+                   + _MEMBRANE_SYMBOLS[2:] + (_BENDING_SYMBOLS if plate else ())
+                   + (('x', 'position along the line'),
+                      ('k_{y}', 'axial wavenumber of a guide along y, w ~ exp(-j k_y y) (the setting; 0 = a strip '
+                                'uniform along y)')))
+    params = ','.join(item for item, wanted in (('bending=1', plate), ('line=1', mesh.kind != TRIANGLE_MESH))
+                      if wanted)
+    return dict(equation=equation, symbols=symbols, diagram='membrane_drum' + (f':{params}' if params else ''))
+
+
+def _assemble_teaching(settings_values, mesh, plate) -> dict:
+    """Teaching fields of the membrane's assemble step: the stiffness and mass matrices of its elements."""
+    if mesh.kind == TRIANGLE_MESH:
+        tension = (r'K_{ij} &= \int_{\Omega} ' + _LOSSY + r' \nabla \varphi_{i} \cdot \mathbf{T} \nabla \varphi_{j} \, '
+                   r'dA')
+        mass = r'M_{ij} &= \int_{\Omega} \rho_{s} \varphi_{i} \varphi_{j} \, dA'
+        order = 2 if plate else element_order(settings_values)
+        symbols = ((r'\varphi_{i}', 'shape function of node i: ' + ('quadratic on each triangle (corner and edge '
+                                                                    'nodes)' if order == 2 else 'linear on each '
+                                                                    'triangle (corner nodes)')),
+                   ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for nodes of one triangle'))
+        diagram = 'fem_p2' if order == 2 else 'fem_p1'
+        if plate:
+            tension += (r' + \sum_{K} \int_{K} \mathbf{M}\left( \varphi_{j} \right) \cdot \mathbf{H}\left( \varphi_{i} '
+                        r'\right) dA \\ &- \sum_{e} \int_{e} \left( \bar{M}_{nn}\left( \varphi_{j} \right) \left[ '
+                        r'\frac{\partial \varphi_{i}}{\partial n} \right] + \bar{M}_{nn}\left( \varphi_{i} \right) '
+                        r'\left[ \frac{\partial \varphi_{j}}{\partial n} \right] \right) ds + \sum_{e} \sigma_{e} '
+                        r'\int_{e} \left[ \frac{\partial \varphi_{i}}{\partial n} \right] \left[ \frac{\partial '
+                        r'\varphi_{j}}{\partial n} \right] ds')
+            symbols += ((r'\mathbf{H}', 'second derivatives (Hessian) of a shape function inside triangle K'),
+                        (r'\mathbf{M}', 'bending moments, D (1 + j eta) [(1 - nu) H + nu (trace H) I]'),
+                        (r'\left[ \frac{\partial \varphi}{\partial n} \right]', 'jump of the slope across edge e: '
+                                                                               'the quadratic triangles leave it '
+                                                                               'free. A clamped edge takes the same '
+                                                                               'terms with its one-sided slope, so '
+                                                                               'dw/dn = 0 holds weakly (Nitsche)'),
+                        (r'\bar{M}_{nn}', 'mean bending moment across the edge'),
+                        (r'\sigma_{e}', f'penalty: a stiff spring against a slope jump, {PLATE_PENALTY:g} D / '
+                                        '(height of the triangle at the edge)'))
+            diagram = 'fem_p2'
+        return dict(equation=tension + r' \\ ' + mass, symbols=symbols, diagram=diagram)
+    stiffness = (r"K_{ij} &= \int " + _LOSSY + r" \left( T_{xx} \varphi_{i}' \varphi_{j}' + T_{yy} k_{y}^{2} "
+                 r"\varphi_{i} \varphi_{j} \right) dx")
+    symbols = ()
+    if plate:   # solver_line's plate energy, its Poisson coupling kept
+        stiffness += (r" \\ &+ \int D " + _LOSSY + r" \left( \varphi_{i}'' \varphi_{j}'' + 2 \left( 1 - \nu \right) "
+                      r"k_{y}^{2} \varphi_{i}' \varphi_{j}' + k_{y}^{4} \varphi_{i} \varphi_{j} - \nu k_{y}^{2} \left( "
+                      r"\varphi_{i} \varphi_{j}'' + \varphi_{i}'' \varphi_{j} \right) \right) dx")
+        shapes = 'cubic on each cell, with the displacement and the slope at each end (Hermite)'
+        symbols = ((r'\nu', "the plate's Poisson ratio"),)
+    else:
+        shapes = ('quadratic on each cell (ends and middle)' if element_order(settings_values) == 2
+                  else 'linear on each cell')
+    return dict(equation=stiffness + r' \\ M_{ij} &= \int \rho_{s} \varphi_{i} \varphi_{j} \, dx',
+                symbols=((r'\varphi_{i}', f'shape function i: {shapes}'),
+                         (r"\varphi', \varphi''", 'first and second derivatives along the line'),
+                         ('K_{ij}, M_{ij}', 'stiffness and mass matrices, nonzero only for neighbouring cells'))
+                + symbols)
+
+
+def _pencil_teaching(asked, lowest) -> dict:
+    """Teaching fields of the eigen 'transform' step (asked: the search in words; lowest: the shift is 0)."""
+    return dict(equation=(r'\mathbf{K} \mathbf{w} &= \omega^{2} \mathbf{M} \mathbf{w} \\ \left( \mathbf{K} - s '
+                          r'\mathbf{M} \right)^{-1} \mathbf{M} \mathbf{w} &= \frac{1}{\omega^{2} - s} \mathbf{w}'),
+                symbols=((r'\mathbf{K}, \mathbf{M}', 'stiffness and mass matrices of the previous step'),
+                         (r'\mathbf{w}', 'resonance shape: the displacement of every node'),
+                         ('s', f'the shift, (2 pi f)^2 at a target frequency f, 0 for the lowest ({asked})'),
+                         (r'\frac{1}{\omega^{2} - s}', 'largest for the resonances nearest the shift: the iteration '
+                                                     'finds those first')),
+                diagram='eigen_spectrum:symbols=stiffness_mass' + (',target=lowest' if lowest else ''))
+
+
+_HARMONIC_FIELD = r'w\left( t \right) = \mathrm{Re} \left[ \hat{w} \, \mathrm{e}^{\mathrm{j} \omega t} \right]'
+_HARMONIC_SYMBOLS = ((r'\hat{w}', 'the solved complex amplitude: its size and its phase against the drive'),
+                     (r'\omega', 'angular frequency, 2 pi f'))
+
+
+def _combine_teaching(ports) -> dict:
+    """Teaching fields of the frequency response's 'combine' step (ports: their frequency-dependent boundary terms)."""
+    port = r' + \mathbf{P}\left( \omega \right)' if ports else ''
+    symbols = ((r'\mathbf{K}, \mathbf{M}', 'stiffness (complex with a loss factor) and mass matrices'),
+               (r'\hat{\mathbf{w}}, \hat{\mathbf{p}}', 'complex amplitudes of the displacement and of the load'),
+               (r'\omega', 'angular frequency of the drive, 2 pi f'))
+    if ports:
+        symbols += ((r'\mathbf{P}\left( \omega \right)', 'the port terms: outgoing guide modes of each port face'),)
+    return dict(equation=(r'\left( \mathbf{K} - \omega^{2} \mathbf{M}' + port + r' \right) \hat{\mathbf{w}} = '
+                          r'\hat{\mathbf{p}}'),
+                symbols=symbols, diagram='frequency_sweep')
+
+
+def _port_teaching(plate_ports) -> dict:
+    """Teaching fields of the 'ports' step: the exact Dirichlet-to-Neumann term of ports.py's header (a plate face:
+    plate_ports.PlatePort finds the profiles and propagation constants on a strip of the plate instead)."""
+    symbols = ((r's, d', 'position along the port face from its first wall, and distance beyond the face'),
+               (r'\psi_{n}', 'profile of guide mode n across the face, between the clamped walls of width W (a '
+                             'mirror wall: cos / sin of (n - 1/2) pi s / W)'),
+               (r'\beta_{n}, k_{n}', 'propagation constant of mode n (outgoing or decaying) and its wavenumber across, '
+                                    'n pi / W'),
+               (r'T_{nn}, T_{ss}', 'tension (with the loss factor) across and along the face'),
+               (r'\mathbf{P}\left( \omega \right)', 'the guide outside, folded exactly into the matrix: an outgoing '
+                                                    'wave meets no reflection'),
+               (r'\mathbf{c}_{n}', 'overlap of mode n with the shape functions on the face'),
+               (r'A, m, \hat{\mathbf{p}}_{\text{in}}', 'amplitude and number of an incident mode, and the load it '
+                                                      'adds'),
+               (r'a_{n}, b_{n}, P_{n}', 'amplitude of mode n on the face, its outgoing part and power (the port '
+                                       'results)'))
+    if plate_ports:
+        symbols += ((r'\psi_{n}, \beta_{n}', 'with bending: found on a thin strip of the plate at each frequency, '
+                                            'the terms keep this form'),)
+    return dict(equation=(r'w &= \sum_{n} a_{n} \psi_{n}\left( s \right) \mathrm{e}^{-\mathrm{j} \beta_{n} d}, \quad '
+                          r'\psi_{n} = \mathrm{sin} \, k_{n} s, \quad \beta_{n}^{2} = \frac{\rho_{s} \omega^{2} - '
+                          r'T_{ss} k_{n}^{2}}{T_{nn}} \\ \mathbf{P}\left( \omega \right) &= \sum_{n} \mathrm{j} '
+                          r'\beta_{n} T_{nn} \frac{2}{W} \mathbf{c}_{n} \mathbf{c}_{n}^{T}, \quad \left( '
+                          r'\mathbf{c}_{n} \right)_{i} = \int \psi_{n} \varphi_{i} \, ds, \quad '
+                          r'\hat{\mathbf{p}}_{\text{in}} = 2 \mathrm{j} \beta_{m} T_{nn} A \mathbf{c}_{m} \\ P_{n} &= '
+                          r'\frac{W \omega}{4} '
+                          r'\mathrm{Re}\left( T_{nn} \beta_{n} \right) \left| b_{n} \right|^{2}, \quad b_{n} = a_{n} - '
+                          r'A \delta_{nm}'),
+                symbols=symbols)
+
+
 def _element_text(settings_values, mesh, context) -> str:
     """The membrane's elements in the user's words ('quadratic triangles', 'line cells')."""
     if mesh.kind != TRIANGLE_MESH:
@@ -1346,14 +1538,16 @@ def _assemble_step(settings_values, mesh, context, names, when) -> MethodStep:
     periodic = bool(_periodic_axes(settings_values))
     stiffness = 'the tension and bending stiffness' if _plate(context) else 'the tension'
     return MethodStep(
-        'assemble', 'Turn the equations into matrices',
+        'assemble', 'Turn the equations into matrices (finite elements)',
         f'{when}, the {_element_text(settings_values, mesh, context)} link each of the {dofs:,} displacement unknowns '
         f'to its neighbours (about {entries / max(dofs, 1):.0f} entries per row): a stiffness matrix from {stiffness}, '
         'a mass matrix from the areal density.'
         + (' The periodic faces fold them onto one cell with the Bloch phase.' if periodic else ''),
-        terms=('bloch',) if periodic else (),
+        terms=('galerkin_elements',) + (('bloch',) if periodic else ())
+        + (('interior_penalty',) if _plate(context) and mesh.kind == TRIANGLE_MESH else ()),
         creates=(HeldObject(names['assembly'], until='assemble'), *names['assembled']),
-        work=tuple(item.label for item in _build_items(settings_values, mesh, context, float(entries))))
+        work=tuple(item.label for item in _build_items(settings_values, mesh, context, float(entries))),
+        **_assemble_teaching(settings_values, mesh, _plate(context)))
 
 
 def _response_method(settings_values, mesh, context, names) -> SolveMethod:
@@ -1379,13 +1573,13 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
             f'Each of the {ports} port(s) adds the outgoing guide modes of its face at that frequency'
             + (', found again on a thin strip of the plate' if plate_ports else '')
             + ', so waves leave there without reflecting; an incident mode is the load.',
-            work=(_PLATE_PORT_ITEM,) if plate_ports else ()))
+            work=(_PLATE_PORT_ITEM,) if plate_ports else (), **_port_teaching(plate_ports)))
     steps.append(MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
          'for its frequency.' if cudss else
          'Each factorisation first combines stiffness and mass into the one matrix of its frequency.'),
-        creates=tuple(names['pencil']), work=tuple(frequency[len(bookkeeping):])))
+        creates=tuple(names['pencil']), work=tuple(frequency[len(bookkeeping):]), **_combine_teaching(ports)))
     frequencies = study_frequencies(study) if study else []
     steps += frequency_sweep_steps(
         'linear', back_end, study=study, symmetric=True,
@@ -1398,11 +1592,11 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
         'fields', 'Write the fields back to the mesh',
         'The displacement of a shown frequency becomes w on the elements: the result you plot. Probes, ports and mode '
         'projections record every frequency.',
-        creates=tuple(names['shown']), work=tuple(bookkeeping)))
+        creates=tuple(names['shown']), work=tuple(bookkeeping), equation=_HARMONIC_FIELD, symbols=_HARMONIC_SYMBOLS))
     set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
               f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
               'are assembled at the first frequency.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **_membrane_teaching(mesh, _plate(context)))
 
 
 def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
@@ -1426,13 +1620,14 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         asked = f'the {n_resonances} nearest {target:.6g} Hz' if target > 0.0 else f'the {n_resonances} lowest'
     last = 'filter' if pml else 'iterate'
     eigen = (context.solvers or {}).get('eigen')
+    lowest = kind not in ('targets', 'band') and target <= 0.0   # the shift at 0 (as the shift_invert_steps call)
     factorise, iterate = shift_invert_steps(
         'eigen', eigen_factorization(context.solvers), unknowns=dofs, symmetric=True,
         wanted='the vibrations near the target', n_wanted=search['n_wanted'], n_basis=search['n_basis'],
         lanczos=not complex_pencil, basis_on_device=search['basis_on_device'],
         krylov_schur=search['basis_on_device'], tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0,
         shifts=shifts, factor=tuple(names['factor']), applied=tuple(names['solve']), basis=tuple(names['basis']),
-        until=last)
+        until=last, notation=STIFFNESS_MASS_PENCIL, lowest=kind not in ('targets', 'band') and target <= 0.0)
     searched = (f'A resonance is a vibration the matrices only rescale. Asked for: {asked}. The solver looks for '
                 f"{search['n_wanted']} candidates.")
     if kind == 'band':
@@ -1441,7 +1636,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         factorise = replace(factorise, title=factorise.title.replace('once', 'at each target of the band', 1))
     steps = [_assemble_step(settings_values, mesh, context, names, 'At the start of the study'),
              MethodStep('transform', f'What is searched: {asked}', searched, role='eigen',
-                        terms=('eigenvector', 'shift_invert')),
+                        terms=('eigenvector', 'shift_invert'), **_pencil_teaching(asked, lowest)),
              factorise, iterate]
     if pml:
         steps.append(MethodStep('filter', 'Check the candidates',
@@ -1456,11 +1651,15 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         'The chosen resonance becomes the displacement w on the elements, scaled to 1 m at its peak: the result you '
-        'plot. Choosing another resonance repeats only this step.'))
+        'plot. Choosing another resonance repeats only this step.', diagram='mode_shapes:kind=membrane',
+        equation=r'w_{i} \leftarrow \frac{w_{i}}{w_{p}} \times 1 \, \mathrm{m}',
+        symbols=((r'w_{i}', 'displacement of unknown i in the chosen resonance shape (any size: the eigenproblem '
+                            'fixes only its form)'),
+                 (r'w_{p}', 'its largest displacement: the shown shape is real and 1 m there'))))
     set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
               f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
               'are assembled when the study starts.')
-    return SolveMethod(tuple(steps), set_up=set_up)
+    return SolveMethod(tuple(steps), set_up=set_up, **_membrane_teaching(mesh, _plate(context)))
 
 
 def _build_items(settings_values, mesh, context, nnz) -> tuple:
@@ -1770,6 +1969,38 @@ _SQUEEZE_FILM_PARAMS = (
           tip='Where the gas can escape from the gap: by default at free edges and through holes; clamped edges and '
               'symmetry planes are sealed.'),
 )
+_BEAM_SPOT_PARAMS = (
+    Param('spot_x', 'float', None, label='Spot x', unit='m', optional=True,
+          help='x of the beam centre on the film; empty: the centre of the mesh window.',
+          tip='Where the laser hits the membrane (x); empty = the middle.'),
+    Param('spot_y', 'float', None, label='Spot y', unit='m', optional=True,
+          help='y of the beam centre on the film; empty: the centre of the mesh window.',
+          tip='Where the laser hits the membrane (y); empty = the middle.'),
+    Param('waist', 'float', 5e-5, label='Beam waist', unit='m', min=0.0, min_exclusive=True,
+          help='1/e^2 intensity radius w of the Gaussian spot, I = 2 / (pi w^2) exp(-2 r^2 / w^2). At least half the '
+               'beam power must fall on the film (spot_fraction), else the run fails.',
+          tip='Radius of the laser spot on the membrane.'),
+    Param('cavity_length', 'float', 0.01, label='Cavity length', unit='m', min=0.0, min_exclusive=True,
+          help='Fabry-Perot length L of the membrane-in-the-middle cavity: frequency pull 2 |r| omega_c / L (the '
+               'largest, at the steepest membrane position). Unused when frequency_pull > 0.',
+          tip='Length of the optical cavity the membrane sits in.'),
+    Param('wavelength', 'float', 1.064e-6, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          help='Vacuum wavelength of the cavity light (omega_c = 2 pi c / lambda and the film reflectivity).',
+          tip='Wavelength of the laser in vacuum.'),
+    Param('membrane_index', 'float', 2.0, label='Film refractive index', unit='1', min=1.0,
+          help='Refractive index n of the film for its reflectivity as a lossless slab (silicon nitride: about 2.0 '
+               'at 1064 nm).',
+          tip='Refractive index of the membrane material (silicon nitride: about 2).'),
+    Param('membrane_thickness', 'float', None, label='Film thickness', unit='m', min=0.0, min_exclusive=True,
+          help='Thickness d of the film for its reflectivity |r| = |(n^2 - 1) sin(n k d)| / |(n^2 + 1) sin(n k d) + 2 '
+               'j n cos(n k d)| (required: the membrane physics has no thickness; areal_density = density x d).',
+          tip='Thickness of the membrane (for example 50 nm), used for how much light it reflects.'),
+    Param('frequency_pull', 'float', 0.0, label='Frequency pull', unit='Hz/m', min=0.0,
+          help='dw_c / dx / (2 pi) of the cavity per metre of film displacement; 0 = 2 |r| omega_c / L / (2 pi) from '
+               'the slab reflectivity.',
+          tip='How fast the cavity frequency moves with the membrane, in Hz per metre; 0 computes it from the film '
+              'reflectivity and the cavity length.'),
+)
 
 _FEATURES = (
     FeatureType('clamped', 'Clamped', 'boundary_condition', 'boundary',
@@ -1815,7 +2046,8 @@ _FEATURES = (
                             'held by clamped / simply_supported / antisymmetry is held (warning). This run gives the '
                             'even modes, a second with antisymmetry the odd ones. A port or mode_projection guide '
                             'ending here takes the wall as free (half-guide profiles). Its outer faces are model mirror '
-                            'planes: fields unfold w even across them, integrals touching them count twice, and the '
+                            'planes: fields unfold w even across them, derived values touching them add the signed '
+                            'image (an integral of w x 2), and the '
                             'study setting parity_sectors swaps symmetry / antisymmetry on them per sector run.',
                 apply=_apply_symmetry, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('antisymmetry', 'Antisymmetry', 'boundary_condition', 'boundary',
@@ -1823,8 +2055,9 @@ _FEATURES = (
                         'half (or a quarter) of a symmetric membrane needs to be drawn.',
                 description='Odd mirror plane, w(mirrored) = -w: the hold of simply_supported (w = 0, slope free). On '
                             'outer faces (1D: x_lo / x_hi) and straight object outlines; not on a PML or periodic face. '
-                            'Its outer faces are model mirror planes: fields unfold w odd across them, integrals '
-                            'touching them count twice, parity_sectors swaps the feature per sector run. A '
+                            'Its outer faces are model mirror planes: fields unfold w odd across them, derived values '
+                            'touching them add the signed image (an integral of w gives 0, of w^2 x 2), '
+                            'parity_sectors swaps the feature per sector run. A '
                             'squeeze_film_damping film vents on its faces (odd pressure).',
                 apply=_apply_antisymmetry, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('pressure_load', 'Pressure load', 'source', 'domain', params=_PRESSURE_PARAMS,
@@ -1864,6 +2097,23 @@ _FEATURES = (
                             'enabled films.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS),
+    FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
+                result_kind='table',
+                summary='Estimates the optomechanical coupling of each drum mode to the light of a cavity the '
+                        'membrane sits in (membrane in the middle), read through a laser spot.',
+                description=('Per resonance of the last eigenfrequency solve (triangle meshes, the whole film: no '
+                             'mirror faces or Bloch cells) the Gaussian spot I(r) = 2 / (pi w^2) exp(-2 |r - r0|^2 / '
+                             'w^2) at (spot_x, spot_y) reads the mode u (peak 1): spot_overlap O = |int I u dA| / '
+                             'max |u|, effective_mass = int rho_s |u|^2 dA / O^2 [kg], zero_point_motion = sqrt(hbar / '
+                             '(2 m_eff Omega)) [m], reflectivity |r| of the film as a lossless slab (membrane_index, '
+                             'membrane_thickness, wavelength), g0 = G x_zpf / (2 pi) [Hz] with G = 2 |r| omega_c / '
+                             'cavity_length (the largest membrane-in-the-middle pull) or 2 pi frequency_pull. Columns '
+                             f"{', '.join(BEAM_SPOT_COLUMNS)}; extras spot [m], waist, spot_fraction (beam power on "
+                             'the film, >= 0.5 or the run fails), frequency_pull [Hz/m], notes. A centred spot on '
+                             'the fundamental of a rectangle gives m_eff -> m / 4 for w -> 0. A node at the spot: '
+                             'm_eff inf, g0 0. Degree 6 quadrature on the window elements without holes.'),
+                apply=_apply_beam_spot_coupling, result=_beam_spot_coupling_result,
+                validate=_validate_beam_spot_coupling, memory_estimate=_beam_spot_memory, grids=(TRIANGLE_MESH,)),
     FeatureType(_SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'domain', params=_SQUEEZE_FILM_PARAMS,
                 result_kind='table',
                 summary='Estimates how much a thin gas layer between the membrane and a fixed wall under or over it '
@@ -2009,13 +2259,15 @@ MEMBRANE = PhysicsType(
 def _selftest_cases():
     """The membrane SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import MEMBRANE_SELFTEST_CASES
+    from .selftests_beam_spot import MEMBRANE_BEAM_SPOT_CASES
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
-            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES)
+            + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
+            + MEMBRANE_BEAM_SPOT_CASES)
 
 
 def register(registry):

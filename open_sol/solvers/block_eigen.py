@@ -134,6 +134,8 @@ class BlockEigenSolver:
         self.preconditioner = preconditioner
         self.backend = backend
         self._label = label
+        # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
+        self.iteration_owner = None
         self.n_eigen_solves = 0
         self.n_unconverged = 0
         self.n_dense_solves = 0
@@ -387,9 +389,19 @@ class _Lobpcg:
         self.theta = theta
         self._rotate(coefficients, m)
 
-    def _phase(self, tolerance, iteration_limit, single):
+    def _phase(self, tolerance, iteration_limit, single, first_iteration=0):
         """LOBPCG iterations on the current stores to `tolerance` (wanted rows); (iterations, relative residuals,
-        converged, stalled)."""
+        converged, stalled). first_iteration: iterations of an earlier phase (the iteration log counts on; this
+        phase's start is not logged again)."""
+        from ..core.iteration_log import IterationStream, active_log
+        log = active_log()
+        if log is not None:
+            physics, role = self.owner.iteration_owner or (self.owner.label(), 'eigen')
+            stream = IterationStream(f'{physics}/{role}', physics,
+                                     'finding the lowest vibration modes (eigenvalue problem K x = lambda M x)',
+                                     'LOBPCG block eigensolver', 'worst relative residual of the wanted modes '
+                                     '|K x - lambda M x| / (|lambda| |M x|)', tolerance=self.tolerance,
+                                     nested=True)
         k = self.k
         history = []
         stall_window = STALL_ITERATIONS if single else DOUBLE_STALL_ITERATIONS
@@ -399,6 +411,8 @@ class _Lobpcg:
             residual_norms, mass_norms = self._residual_norms()
             relative = residual_norms / np.maximum(np.abs(self.theta) * mass_norms, 1e-300)
             worst = float(np.max(relative[:k]))
+            if log is not None and (iterations or not first_iteration):
+                log.add(stream, first_iteration + iterations, worst)
             if worst <= tolerance:
                 return iterations, relative[:k], True, False
             history.append(worst)   # stalled: the best of the last window gained less than STALL_RATIO on the best before
@@ -448,7 +462,8 @@ class _Lobpcg:
         if not converged:
             double_iterations, relative, converged, stalled = self._phase(self.tolerance,
                                                                           max(limit - single_iterations, 1),
-                                                                          single=False)
+                                                                          single=False,
+                                                                          first_iteration=single_iterations)
         if not converged:
             reason = ('the residual stalled (rounding floor: loosen the tolerance)' if stalled
                       else f'{limit} iterations were not enough (raise max_iterations, or use the multigrid '

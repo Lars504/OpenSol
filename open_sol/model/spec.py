@@ -320,6 +320,9 @@ class StudySpec:
     # background physics. [] = every physics whose solver has the study's solve (validate: studies with a background
     # step only)
     solved_physics: list = field(default_factory=list)
+    # the whole sweep's SweepSpec when this study is one value of a reused sweep build (study.sweep_value_spec): a
+    # plain class attribute, no field (as ModelSpec.source_folder), so never saved; copy() keeps it
+    reused_sweep = None
 
     def solves(self, physics_name) -> bool:
         """False when solved_physics lists other physics only (physics_name then runs as a background physics)."""

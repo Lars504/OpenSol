@@ -126,14 +126,14 @@ def _check_bulk(results_by_name):
 
 # ---- solid_bloch_rayleigh_2d: the Rayleigh wave of a periodic half-space slab ----
 # Period L = 1 um along x at k = pi / (2 L) (the folded branch |k - 2 pi / L| lies 3 x higher), free top, 8 um deep with
-# a Fixed bottom (tensor Q1 L / 16, triangles P2 h L / 4), or 3 um above an 8-layer elastic PML on y_lo (triangles,
-# target at the Rayleigh frequency). The lowest mode is the Rayleigh wave, c = 2 pi f / k against the root c_R of (2 -
-# xi^2)^2 = 4 sqrt(1 - xi^2) sqrt(1 - xi^2 c_T^2 / c_L^2), xi = c / c_T (nu 0.25: c_R = 0.9194 c_T). Tolerance 1e-2
-# (measured: tensor 8e-4, fixed triangles 1e-4, PML 2e-3).
+# a Fixed bottom (tensor Q1 L / 16), or 3 um above an 8-layer elastic PML on y_lo (triangles P2 h L / 4, target at the
+# Rayleigh frequency). The lowest mode is the Rayleigh wave, c = 2 pi f / k against the root c_R of (2 - xi^2)^2 = 4
+# sqrt(1 - xi^2) sqrt(1 - xi^2 c_T^2 / c_L^2), xi = c / c_T (nu 0.25: c_R = 0.9194 c_T). Tolerance 1e-2 (measured:
+# tensor 8e-4, PML 2e-3). The Fixed-bottom slab on P2 triangles is examples/mechanics/rayleigh_wave_bloch_dispersion
+# (c_R within 1e-3 over k = 0.2 .. 0.5 x 2 pi / L).
 _SLAB_PERIOD = 1.0 * UM
 _SLAB_K = 0.5 * math.pi / _SLAB_PERIOD
 _SLAB_RUNS = {'tensor': (TENSOR_MESH, _SLAB_PERIOD / 16.0, 8.0 * UM, False),
-              'triangles': (TRIANGLE_MESH, _SLAB_PERIOD / 4.0, 8.0 * UM, False),
               'pml': (TRIANGLE_MESH, _SLAB_PERIOD / 4.0, 3.0 * UM, True)}
 _RAYLEIGH_TOLERANCE = 1e-2
 
@@ -455,11 +455,12 @@ BLOCH_2D_CASES = (
     SelfTestCase(
         name='solid_bloch_rayleigh_2d', label='Solid mechanics 2D: Rayleigh wave of a periodic slab',
         description=('eigenfrequency study of a periodic half-space slab (period 1 um along x, k = pi / (2 L), free '
-                     'top; isotropic E 100 GPa, nu 0.25): tensor (Q1 L / 16, 8 um deep, Fixed bottom), triangles (P2 h '
-                     'L / 4, same) and pml (triangles, 3 um above an 8-layer elastic PML on y_lo, target at the '
-                     'Rayleigh frequency: periodic sides beside a PML ring, the general LU of the complex Bloch '
-                     'reduction of the stretched pencil). The lowest mode speed 2 pi f / k against the Rayleigh root '
-                     f'c_R = 0.9194 c_T within {_RAYLEIGH_TOLERANCE:g}. measured = error = the worst deviation in '
+                     'top; isotropic E 100 GPa, nu 0.25): tensor (Q1 L / 16, 8 um deep, Fixed bottom) and pml (P2 '
+                     'triangles h L / 4, 3 um above an 8-layer elastic PML on y_lo, target at the Rayleigh frequency: '
+                     'periodic sides beside a PML ring, the general LU of the complex Bloch reduction of the stretched '
+                     'pencil). The lowest mode speed 2 pi f / k against the Rayleigh root c_R = 0.9194 c_T within '
+                     f'{_RAYLEIGH_TOLERANCE:g}. The Fixed-bottom slab on P2 triangles is the example '
+                     'mechanics/rayleigh_wave_bloch_dispersion (1e-3). measured = error = the worst deviation in '
                      'tolerance units, tolerance 1.'),
         specs=lambda: {run: _slab_spec(run) for run in _SLAB_RUNS}, check=_check_rayleigh),
     SelfTestCase(

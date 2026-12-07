@@ -1,4 +1,6 @@
-"""Triangle quality measures: element angles, aspect ratios and the MeshQuality record (check.json / self-tests)."""
+"""Triangle quality measures: element angles, aspect ratios and the MeshQuality record (check.json / self-tests); the
+per-element measures the mesh view colours by (smallest angle, radius ratio) and the per-cell ones of tensor grids
+(neighbour width ratio; the aspect ratio is du / dv)."""
 import math
 from dataclasses import asdict, dataclass
 
@@ -89,3 +91,28 @@ def mesh_quality(points, triangles, interior=None, *, size_field=None, small_inp
         aspect_counts=tuple(int(count) for count in counts), max_size_ratio=size_ratio,
         small_input_angles=tuple(tuple(float(value) for value in entry) for entry in small_input_angles),
         rounds=int(rounds), mesher=mesher)
+
+
+def triangle_smallest_angles(points, triangles) -> np.ndarray:
+    """Float64 (n,) smallest interior angle [deg] per element (60 equilateral, 0 flat)."""
+    return element_angles(points, triangles).min(axis=1)
+
+
+def triangle_radius_ratios(points, triangles) -> np.ndarray:
+    """Float64 (n,) radius ratio 2 r_in / r_circ per element (1 equilateral, 0 flat): 1 / aspect_ratios."""
+    with np.errstate(divide='ignore'):
+        return 1.0 / aspect_ratios(points, triangles)
+
+
+def neighbour_width_ratios(widths) -> np.ndarray:
+    """Float64 (n,) per cell of a graded axis: the largest ratio (>= 1) of its width to a neighbour's (1 for a single
+    or uniform cell); widths must be > 0."""
+    widths = np.asarray(widths, dtype=np.float64)
+    if widths.ndim != 1 or not len(widths) or not (widths > 0.0).all():
+        raise ValueError(f'neighbour_width_ratios needs positive 1D widths, got shape {widths.shape}')
+    jumps = widths[1:] / widths[:-1]
+    jumps = np.maximum(jumps, 1.0 / jumps)   # one per pair of neighbours
+    ratios = np.ones_like(widths)
+    ratios[1:] = jumps
+    ratios[:-1] = np.maximum(ratios[:-1], jumps)
+    return ratios

@@ -110,8 +110,8 @@ _SYMMETRY_DESCRIPTION = (
     'phi_m = 0 (Dirichlet) on the selected outer faces, which become model mirror planes: no tangential H, field lines '
     'cross at right angles; the mirror plane of a field normal to it (midway between a magnet and its mirror image, '
     'the midplane of a coil normal to its axis). Fields unfold across the face (phi_m and B, H along it odd, B normal '
-    'to it even; Results.field(unfold=True)), integrals of derived values reaching it double, max / min include the '
-    'image, the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
+    'to it even; Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate '
+    'x 2, odd ones to 0; max / min include the image), the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
     'its image in series (flux linkage and inductance x 2 per plane reached, result extra mirror_factor). So no longer '
     'the plain face next to ideal iron (use ideal_iron). Errors: another magnetic face feature on the face, an '
     'external_field, another physics with mirror bc settings not mirroring the face, parity sectors. The reverse of '
@@ -198,13 +198,14 @@ _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per locate
 def _coil_memory(values, n_selected_cells, mesh):
     """The coil's float64 window T per ampere, kept on the HOST (solver3d.CoilRegion3D: uploaded per assembly and
     scalars read, inside the drive and scalar transients), with the winding mask and ramp of add_coil; build extra:
-    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere; build extra the winding lattice at
-    its cap."""
+    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere and the winding lattice at its cap
+    with one point-location chunk (coils3d: numpy / scipy, no device bytes)."""
     if mesh.kind == TETRAHEDRON_MESH:
         from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
-        return MemoryEstimate.from_items(
-            build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
-            host_items=(('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),))
+        return MemoryEstimate.from_items(host_items=(
+            ('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),
+            ('coil winding lattice and point location (host, transient; the lattice at its cap)',
+             LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES)))
     window_cells = math.prod(mesh.window_axis_cells)
     return MemoryEstimate.from_items(
         build_extra=BOOL_BYTES * window_cells,
@@ -416,7 +417,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             int(mesh.n_edges) if order == 2 else 0),
         unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
         row_entries=lagrange_entries_per_dof(mesh, order), newton=False,
-        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],)))
+        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],), fem_order=order, dimensions=3))
 
 
 # what the magnetostatics_3d solve method says (reduced scalar potential; coils through their source field T)
@@ -426,7 +427,28 @@ _WORDS_3D = DiffusionWords(
     sources='The source field of the coils, magnet remanence and the applied field become the right-hand side.',
     solution='One solve gives the scalar potential everywhere; H follows from its gradient.',
     fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages and '
-           'inductances are summed.')
+           'inductances are summed.',
+    equation=(r'\nabla \cdot \mathbf{B} &= 0, \quad \mathbf{B} = \mu_{r} \left( \mathbf{w} - \nabla u \right) \\ '
+              r'u &= \mu_{0} \Omega, \quad \mathbf{w} = \mu_{0} \mathbf{T} + \frac{\mathbf{B}_{r}}{\mu_{r}}, \quad '
+              r'\nabla \times \mathbf{T} = \mathbf{J}'),
+    symbols=(('u', 'the unknown: the reduced magnetic scalar potential times the vacuum permeability'),
+             (r'\Omega', 'reduced magnetic scalar potential: H = T - grad Omega'),
+             (r'\mu_{r}', 'relative permeability per axis; for a saturating material it follows the local field'),
+             (r'\mu_{0}', 'vacuum permeability'), (r'\mathbf{B}', 'magnetic flux density'),
+             (r'\mathbf{T}', 'source field of the coils, whose curl is their current density J; 0 outside the '
+                             'windings and their holes'),
+             (r'\mathbf{B}_{r}', 'remanent flux density of a permanent magnet (0 elsewhere)')),
+    unknown='u', unknown_text='scalar potential', coefficient=r'\mu',
+    coefficient_text='relative permeability', source='d',
+    source_text='drive: what the coils, magnets and the applied field push through the faces, per volume',
+    flux_text='',
+    fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
+                     r'\mu_{0} \mu_{r, c}}'),
+    fields_symbols=((r'\mathbf{H}', 'magnetic field'),
+                    ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
+                          'present value); summed over the cells it gives the field energy. Exact for linear '
+                          'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
+                          'co-energy) or saturation (the secant value, not the area under the B-H curve)')))
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -490,7 +512,7 @@ def _memory_estimate(settings_values, mesh, context):
     return with_solve_method(estimate, magnetostatics_solve_method(
         estimate, settings_values, context, words=_WORDS_3D, unknowns=window_cells,
         unknowns_text='one number in each window cell', row_entries=7, newton=False, sources=(drive_item[0],),
-        loop=(loop_item[0],)))
+        loop=(loop_item[0],), dimensions=3))
 
 
 # ---- type ----

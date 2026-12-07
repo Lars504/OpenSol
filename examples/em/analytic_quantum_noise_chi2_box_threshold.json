@@ -1,0 +1,76 @@
+{
+  "title": "chi2 coupling, oscillation threshold and squeezing of a metal box cavity pumped by power (quantum_noise study, analytic)",
+  "description": "Second-order nonlinear coupling of two modes of a closed box, the parametric-oscillator threshold power and the squeezing a weaker pump gives, against closed forms.\n\n### Model\n- A vacuum box with perfect metal walls (PEC), 41 x 29 cells of 40 nm, `em_fdfd_ez`, 1 um long out of the plane. Two physics on the same grid: `fund` targets the sine mode (1, 1) (the signal, ~163 THz), `pump` the mode (3, 1) at about twice its frequency (5 % off: ~311 THz).\n- `coupling` (`nonlinear_mode_coupling`, process `chi2_degenerate`): a chi2 (second-order) medium with d33 = 20 pm/V on every cell couples one pump photon to two signal photons at the rate g from the overlap of the mode fields. The box is lossless, so the linewidths are set by hand: signal 1 GHz (0.6 GHz of it through the output port), pump 2 GHz (1.5 GHz through its input port).\n- `squeezer` (`parametric_source`, pump `pump_power`): the pump laser at `P_pump` = 0.5 nW drives the signal below threshold; its pump parameter follows from the coupling table, and the light leaves through the external port (escape 0.6, ideal detection).\n- Study `quantum_noise`: eigen-solve of both physics, then the Gaussian quantum model, 51 analysis frequencies 1 MHz - 100 GHz.\n\n### Analytic\n- Discrete box modes (sampled sines): omega_mn = c sqrt(kx^2 + ky^2), kx = (2 / h) sin(m pi / (2 Nx)), ky = (2 / h) sin(n pi / (2 Ny)) (Nx, Ny the cell counts less one).\n- Threshold (where the pump gain beats the signal loss and the signal starts to oscillate): P_th = hbar omega_p kappa_p^2 kappa_s^2 / (64 g^2 kappa_p,ex), with g, kappa the energy rates in rad/s.\n- Second-harmonic generation by the same coupling: eta_SHG P_th = (omega_p kappa_s,ex / (omega_s kappa_s))^2, independent of g.\n- Pump parameter sigma = sqrt(P / P_th); the squeezed output S-(f) = 1 - 4 eta sigma / ((1 + sigma)^2 + (2 f / linewidth)^2) with eta = the escape efficiency 0.6 (shot-noise units: 1 = vacuum noise).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_signal`, `f_pump` | solved frequencies against the discrete box modes | < 1e-8 (eigen-solve tolerance) |\n| `P_th_ratio` | threshold power / the closed form on the table's g and frequencies | round-off |\n| `shg_identity` | eta_SHG P_th / (omega_p kappa_s,ex / (omega_s kappa_s))^2 | round-off |\n| `source_threshold_ratio` | the source's threshold / the table's | round-off |\n| `sigma_ratio` | pump parameter / sqrt(P / P_th) | round-off |\n| `escape` | escape efficiency of the signal | 0.6 exactly (the overrides) |\n\n### Curves & tables tab\n`fund.coupling`: frequency, partner_frequency, frequency_mismatch, coupling_rate g / 2 pi [Hz], threshold_power [W], shg_efficiency [1/W]. `fund.squeezer`: `squeezed_db` / `antisqueezed_db` against the analysis frequency.\n\n### Derived curves tab\n`squeezed_ratio`: the squeezed spectrum over the closed form with the solved sigma, linewidth and escape, reference 1 (< 1e-9).\n\n### Notes\nA second or two on the cpu. The pump power scales sigma as its square root: P_pump -> P_th reaches threshold (the run refuses sigma >= 1). Two expected warnings: validation notes that `pump` targets 5.1 % off half the signal wavelength, and the run that the frequency mismatch f_p - 2 f_s (~-16 THz, far beyond the 1 GHz linewidth) is reported, not applied: the source assumes the double resonance a real device is tuned to.",
+  "version": 2,
+  "parameters": [
+    {"name": "h_cell", "expression": "40*nm", "description": "cell size [m]"},
+    {"name": "Nx", "expression": 40, "description": "cells along x less one (the sine modes' Nx)"},
+    {"name": "Ny", "expression": 28, "description": "cells along y less one"},
+    {"name": "L_z", "expression": "1*um", "description": "out-of-plane length of the box [m]"},
+    {"name": "d33_val", "expression": 2e-11, "description": "second-order nonlinear coefficient d33 [m/V]"},
+    {"name": "lw_s", "expression": 1000000000.0, "description": "signal linewidth kappa_s / 2 pi [Hz]"},
+    {"name": "lw_se", "expression": 600000000.0, "description": "signal linewidth through the output port [Hz]"},
+    {"name": "lw_p", "expression": 2000000000.0, "description": "pump linewidth kappa_p / 2 pi [Hz]"},
+    {"name": "lw_pe", "expression": 1500000000.0, "description": "pump linewidth through the input port [Hz]"},
+    {"name": "P_pump", "expression": 5e-10, "description": "pump power at the input port [W]; below threshold"},
+    {"name": "k_11", "expression": "sqrt((2/h_cell*sin(pi/(2*Nx)))**2 + (2/h_cell*sin(pi/(2*Ny)))**2)", "description": "discrete wavenumber of mode (1, 1) [1/m]"},
+    {"name": "k_31", "expression": "sqrt((2/h_cell*sin(3*pi/(2*Nx)))**2 + (2/h_cell*sin(pi/(2*Ny)))**2)", "description": "discrete wavenumber of mode (3, 1) [1/m]"},
+    {"name": "lambda_s", "expression": "2*pi/k_11", "description": "vacuum wavelength of the signal mode [m]; the fund target"},
+    {"name": "lambda_p", "expression": "2*pi/k_31", "description": "vacuum wavelength of the pump mode [m]; the pump target"}
+  ],
+  "domain": {"size_x": "(Nx + 1)*h_cell", "size_y": "(Ny + 1)*h_cell"},
+  "geometry": [],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "fund",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_x_lo": "pec", "bc_x_hi": "pec", "bc_y_lo": "pec", "bc_y_hi": "pec", "wavelength": "lambda_s"},
+      "features": [
+        {"name": "coupling", "type": "nonlinear_mode_coupling", "selection": ["all"],
+         "params": {"process": "chi2_degenerate", "optical_mode": 1, "partner_physics": "pump", "partner_mode": 1,
+                    "d33": "d33_val", "length": "L_z", "linewidth": "lw_s", "external_linewidth": "lw_se",
+                    "partner_linewidth": "lw_p", "partner_external_linewidth": "lw_pe"}, "enabled": true},
+        {"name": "squeezer", "type": "parametric_source", "selection": [],
+         "params": {"process": "degenerate", "pump": "pump_power", "coupling": "coupling", "pump_power": "P_pump",
+                    "optical_mode": 1, "port": "", "linewidth": "lw_s", "external_linewidth": "lw_se"}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "pump",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_x_lo": "pec", "bc_x_hi": "pec", "bc_y_lo": "pec", "bc_y_hi": "pec", "wavelength": "lambda_p"},
+      "features": [],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "h_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "quantum_noise",
+            "settings": {"n_optical_resonances": 3, "frequency_start": 1000000.0, "frequency_stop": 100000000000.0,
+                         "n_frequencies": 51, "log_spacing": true},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "f_signal", "expression": "frequency", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0, "reference": "c_const*k_11/(2*pi)", "tolerance": 1e-08},
+    {"name": "f_pump", "expression": "partner_frequency", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0, "reference": "c_const*k_31/(2*pi)", "tolerance": 1e-08},
+    {"name": "g_hz", "expression": "coupling_rate", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0},
+    {"name": "P_th", "expression": "threshold_power", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0},
+    {"name": "P_th_ratio", "expression": "threshold_power*64*(2*pi*coupling_rate)**2*2*pi*lw_pe/(hbar_const*2*pi*partner_frequency*(2*pi*lw_p)**2*(2*pi*lw_s)**2)", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0, "reference": 1.0, "tolerance": 1e-10},
+    {"name": "shg_identity", "expression": "shg_efficiency*threshold_power/(partner_frequency*lw_se/(frequency*lw_s))**2", "selection": [], "operation": "at", "source": "fund.coupling", "at": 0, "reference": 1.0, "tolerance": 1e-10},
+    {"name": "P_th_source", "expression": "threshold_power", "selection": [], "operation": "last", "source": "fund.squeezer"},
+    {"name": "source_threshold_ratio", "expression": "P_th_source/P_th", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-10},
+    {"name": "sigma", "expression": "pump_parameter", "selection": [], "operation": "last", "source": "fund.squeezer"},
+    {"name": "sigma_ratio", "expression": "sigma/sqrt(P_pump/P_th)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-10},
+    {"name": "escape", "expression": "escape_efficiency", "selection": [], "operation": "last", "source": "fund.squeezer", "reference": "lw_se/lw_s", "tolerance": 1e-12},
+    {"name": "best_db", "expression": "best_squeezing_db", "selection": [], "operation": "last", "source": "fund.squeezer"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "squeezed_ratio", "inputs": {"S": "fund.squeezer:squeezed_noise", "lw": "fund.squeezer:linewidth", "esc": "fund.squeezer:escape_efficiency", "sig": "fund.squeezer:pump_parameter"},
+     "expression": "S/(1 - 4*esc*sig/((1 + sig)**2 + (2*x/lw)**2))", "plot": "squeezed_ratio",
+     "label": "squeezed noise / closed form", "unit": "1", "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-09}
+  ]
+}

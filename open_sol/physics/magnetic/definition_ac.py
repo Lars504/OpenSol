@@ -263,8 +263,84 @@ def _cudss_items(context, n_unknowns, entries) -> dict:
 
 def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -> SolveMethod:
     """harmonic_direct.harmonic_direct_method of a magnetic_fields_ac re-solve (MagneticACPhysics on the tensor window:
-    the host system built in the study; MagneticACFEMPhysics on triangles: built by finalize)."""
-    return harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, _OPERATOR_PROPERTY_NAMES)
+    the host system built in the study; MagneticACFEMPhysics on triangles: built by finalize) with the teaching
+    fields of _ac_teaching."""
+    teaching = _ac_teaching(is_axisymmetric(settings_values), triangles, float(settings_values['frequency']), rows)
+    return harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, _OPERATOR_PROPERTY_NAMES,
+                                  teaching=teaching)
+
+
+def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
+    """Teaching fields of the magnetic_fields_ac solve method ('method', 'assemble', 'fields'): the eddy-current
+    equation of the planar A_z or of the (r, z) potential around the axis (tensor: psi = r A_phi on the planar
+    operator with c = nu / r; triangles: A_phi), exp(+j omega t) peak phasors, the finite-volume cell row (tensor) and
+    the losses (solver_ac: q_eddy = sigma |E|^2 / 2, q_magnetic = omega Im(nu) |B|^2 / 2)."""
+    eddy = r'\mathrm{j} \omega \sigma'
+    if not axisymmetric:
+        governing = rf'-\nabla \cdot \left( \nu \nabla A \right) + {eddy} A &= J_{{s}} + \sigma v_{{k}}'
+        unknown = ('A', 'complex amplitude of the z component of the vector potential')
+        cell = (r'\sum_{f} g_{f} \left( A_{P} - A_{N} \right) + \mathrm{j} \omega \sigma_{P} V_{P} '
+                r'A_{P} &= J_{P} V_{P}')
+        cell_symbols = (('A_{P}', 'complex potential of cell P'),
+                        ('g_{f}', 'face conductance of the reluctivity: the two half cells in series'))
+        curl = r'\nabla \times \left( A \, \hat{\mathbf{z}} \right)'
+    elif triangles:
+        curl = r'\nabla \times \mathbf{A}'
+        governing = (rf'\nabla \times \left( \nu \nabla \times \mathbf{{A}} \right) + {eddy} \mathbf{{A}} &= '
+                     r'\mathbf{J}_{s} + \sigma \frac{v_{k}}{r} \hat{\varphi}')
+        unknown = (r'\mathbf{A}', 'complex amplitude of the vector potential, which points around the axis')
+        cell, cell_symbols = '', ()
+    else:
+        governing = (rf'-\nabla \cdot \left( \frac{{\nu}}{{r}} \nabla \psi \right) + \frac{{{eddy}}}{{r}} \psi &= '
+                     r'J_{s} + \sigma \frac{v_{k}}{r}, \quad \psi = r A_{\varphi}')
+        unknown = (r'\psi', 'complex flux function: the radius times the vector potential around the axis')
+        cell = (r'\sum_{f} g_{f} \left( \psi_{P} - \psi_{N} \right) + \frac{\mathrm{j} \omega \sigma_{P}}{r_{P}} '
+                r'V_{P} \psi_{P} &= J_{P} V_{P}')
+        cell_symbols = ((r'\psi_{P}', 'complex flux function of cell P'),
+                        ('g_{f}', 'face conductance of nu / r: the two half cells in series'),
+                        ('r_{P}', 'radius of the centre of cell P'))
+        curl = r'\nabla \times \left( A_{\varphi} \hat{\varphi} \right)'
+    symbols = (unknown,
+               (r'\nu', 'reluctivity, 1 / (vacuum permeability times relative permeability); complex with a magnetic '
+                        'loss'),
+               (r'\sigma', 'electrical conductivity'),
+               (r'\omega', f'angular frequency: 2 pi times {frequency:.6g} Hz'),
+               (r'\mathrm{j}', 'imaginary unit: the fields are complex amplitudes (peak values) of exp(j omega t)'),
+               ('J_{s}', 'current density of the stranded coils'),
+               ('v_{k}', ('loop voltage of solid conductor k per radian around the axis: its ring voltage over 2 pi '
+                          if axisymmetric else 'applied voltage per length of solid conductor k ') + '(0 elsewhere)'
+                         + ('; a set current makes it one more unknown' if rows else '')))
+    method = dict(equation=governing + rf' \\ \mathbf{{B}} &= {curl}, \quad \delta = '
+                                       r'\sqrt{\frac{2}{\omega \mu \sigma}}',
+                  symbols=symbols + ((r'\mathbf{B}', 'magnetic flux density'),
+                                     (r'\delta', 'skin depth: the eddy currents push the field out of a conductor, '
+                                                 'which it reaches only about this deep'),
+                                     (r'\mu', 'permeability')),
+                  diagram=f'eddy_skin:f={frequency:.6g}')
+    if triangles:   # no assemble step: finalize builds the Galerkin matrix of the Lagrange elements in the build
+        direction = r'\hat{\varphi}' if axisymmetric else r'\hat{\mathbf{z}}'
+        method['equation'] += (r' \\ K_{ij} &= \int \nu \left( \nabla \times \mathbf{N}_{i} \right) \cdot \left( '
+                               r'\nabla \times \mathbf{N}_{j} \right) dV + \mathrm{j} \omega \int \sigma '
+                               r'\mathbf{N}_{i} \cdot \mathbf{N}_{j} \, dV, \quad \mathbf{N}_{i} = N_{i} '
+                               + direction)
+        method['symbols'] += ((r'K_{ij}', 'the complex matrix the build assembles on the triangles (finite '
+                                          'elements)'),
+                              ('N_{i}', 'shape function of node i on the triangles'),
+                              ('dV', 'per metre of depth' if not axisymmetric else 'around the ring: r dA times '
+                                                                                    'the angle'))
+    assemble = {} if not cell else dict(
+        equation=cell, diagram='balance_cell:u=A,c=nu',
+        symbols=cell_symbols + (('V_{P}', 'area of cell P in the drawn plane ' + (
+            '(per radian around the axis)' if axisymmetric else '(times 1 m of depth)')),
+                                ('J_{P}', 'coil current density in cell P')))
+    applied = r'\frac{v_{k}}{r}' if axisymmetric else 'v_{k}'
+    fields = dict(equation=(rf'\mathbf{{J}}_{{e}} = -{eddy} \mathbf{{A}} + \sigma {applied}, \quad p = '
+                            r'\frac{\left| \mathbf{J}_{e} \right|^{2}}{2 \sigma} + \frac{\omega}{2} '
+                            r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}'),
+                  symbols=((r'\mathbf{J}_{e}', 'eddy current density (plus the applied part in solid conductors)'),
+                           ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
+                                 'heat physics receives')))
+    return {'method': method, 'assemble': assemble, 'fields': fields}
 
 
 def _triangle_memory_estimate(settings_values, mesh, context):

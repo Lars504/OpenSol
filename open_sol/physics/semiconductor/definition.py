@@ -635,6 +635,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
         factor_work=work(time_labels['factorisations']), solve_work=work(time_labels['solves']))
     factorise = replace(factorise, terms=factorise.terms + ('chord_step',),
                         also_work=work(time_labels['factor_extras']))
+    max_step = float(settings_values['max_bias_step'])
     steps = (
         # skipped by a sweep value continuing the previous value's state (_time_estimate: continued): also_work
         MethodStep('equilibrium', 'Find the potential at zero bias (Newton)',
@@ -643,27 +644,97 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    'its own, smaller matrix.',
                    role='linear', terms=('newton',),
                    creates=tuple(labels['inputs']) + tuple(labels['poisson']),
-                   also_work=equilibrium_work),
+                   also_work=equilibrium_work,
+                   equation=(r'-\nabla \cdot \left( \varepsilon \nabla \psi \right) = q \left( n_{i} '
+                             r'\mathrm{e}^{-\psi / V_{T}} - n_{i} \mathrm{e}^{\psi / V_{T}} + N \right)'),
+                   symbols=((r'n_{i} \mathrm{e}^{\psi / V_{T}}', 'electrons in equilibrium (Boltzmann statistics, '
+                                                                 'Fermi level at 0 V)'),
+                            (r'n_{i} \mathrm{e}^{-\psi / V_{T}}', 'holes in equilibrium'),
+                            ('n_{i}', 'intrinsic carrier density of the material')),
+                   diagram='drift_diffusion:bias=0'),
         MethodStep('ramp', 'Raise the voltages in steps (continuation)',
                    f'The contact and gate voltages rise from 0 to their values in {ramp} step(s) of at most '
-                   f"{float(settings_values['max_bias_step']):g} V. Each step runs Newton from the last solution until "
+                   f"{max_step:g} V. Each step runs Newton from the last solution until "
                    f'the updates are below {tolerance:g}.' + again,
-                   terms=('continuation', 'newton')),
-        MethodStep('assemble', 'Turn the equations into one matrix',
+                   terms=('continuation', 'newton'),
+                   equation=(r'V^{(k)} &= \frac{k}{K} V_{\text{set}}, \quad k = 1, \ldots, K \\ '
+                             r'\psi_{m+1} &= \psi_{m} + V_{T} \, \mathrm{sign}\left( \delta \psi \right) '
+                             r'\mathrm{ln}\left( 1 + \frac{\left| \delta \psi \right|}{V_{T}} \right) \\ '
+                             r'n_{m+1} &= n_{m} \, \mathrm{e}^{\delta n / n_{m}} \quad \left( \delta n < 0 \right)'),
+                   symbols=((r'V^{(k)}', 'contact and gate voltages of continuation step k'),
+                            ('K', f'number of steps: {ramp}, each at most {max_step:g} V'),
+                            (r'V_{\text{set}}', 'the voltages the model sets'),
+                            (r'\delta \psi, \delta n', 'the Newton correction (next steps)'),
+                            (r'\psi_{m+1}', 'a large potential correction is shortened to a logarithmic one, so a '
+                                            'step never overshoots by many thermal voltages'),
+                            (r'n_{m+1}', 'a falling carrier density shrinks by a factor and never turns negative '
+                                         '(holes alike)')),
+                   diagram=f'continuation:steps={ramp}'),
+        MethodStep('assemble', 'Turn the equations into one matrix (Scharfetter-Gummel)',
                    f'Poisson\'s equation and the electron and hole currents link the {COMPONENTS} unknowns of each of '
                    f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
                    'Newton step from the latest solution.',
+                   terms=('scharfetter_gummel',),
                    creates=tuple(HeldObject(label, since='equilibrium') for label in labels['assembled']),
-                   work=work(_JACOBIAN_ASSEMBLY)),
+                   work=work(_JACOBIAN_ASSEMBLY),
+                   equation=(r'\mathcal{J}\left( \mathbf{x}_{m} \right) \delta \mathbf{x} &= -\mathbf{F}\left( '
+                             r'\mathbf{x}_{m} \right) \\ F_{n,f} &= \frac{\mu_{n} V_{T} S_{f}}{d_{f}} \left[ n_{L} '
+                             r'B\left( -\Delta_{f} \right) - n_{R} B\left( \Delta_{f} \right) \right] \\ B(x) &= '
+                             r'\frac{x}{\mathrm{e}^{x} - 1}, \quad \Delta_{f} = \frac{\psi_{R} - \psi_{L}}{V_{T}}'),
+                   symbols=((r'\mathbf{x}_{m}', f'potential, electron and hole density of every one of the '
+                                                f'{int(count):,} {where} after Newton step m'),
+                            (r'\mathbf{F}', 'the residual: per cell the charge balance of Poisson and the electron '
+                                            'and hole balance (flux out plus recombination minus generation); zero at '
+                                            'the solution'),
+                            (r'\mathcal{J}', 'the Jacobian: how every residual changes with every unknown'),
+                            ('F_{n,f}', 'electrons crossing face f from cell L to cell R per second (holes alike '
+                                        'with the sign of the drift reversed)'),
+                            ('S_{f} / d_{f}', 'face area over the distance of the two centres (on triangles: the '
+                                              'edge weight of the linear elements)'),
+                            ('B', 'the Bernoulli function: it blends diffusion and drift exactly for a constant '
+                                  'field along the face, so steep junctions stay stable'),
+                            (r'\Delta_{f}', 'potential step across the face in thermal voltages (plus the jump of '
+                                            'the intrinsic density at a material interface)')),
+                   diagram='drift_diffusion:flux=1'),
         factorise, solved,
         MethodStep('fields', 'Write the fields back to the mesh',
                    'The potential, the carrier densities and the currents become the fields on the mesh; the '
                    'contact currents and gate charges are summed over their contacts.',
-                   work=(_INPUTS_OUTPUTS,) if priced else ()))
+                   work=(_INPUTS_OUTPUTS,) if priced else (),
+                   equation=(r'\mathbf{J} = \mathbf{J}_{n} + \mathbf{J}_{p}, \quad I_{c} = \int_{\partial c} '
+                             r'\mathbf{J} \cdot \mathbf{n}_{c} \, ds'),
+                   symbols=((r'\mathbf{J}', 'total current density'),
+                            (r'I_{c}', 'current of contact c, positive when it flows out of the contact into the '
+                                       'device (per metre of depth in 2D)'),
+                            (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))))
     set_up = (f'The potential and the electron and hole densities are {COMPONENTS} unknowns on each of the '
               f'{int(count):,} {where}: {unknowns:,} unknowns. The build places doping, contacts and gates; no matrix '
               'is built yet.')
-    return SolveMethod(steps, set_up=set_up)
+    return SolveMethod(steps, set_up=set_up, diagram=f'drift_diffusion:unknowns={int(unknowns)}',
+                       **_DRIFT_DIFFUSION_EQUATIONS)
+
+
+# the governing equations of the drift-diffusion solve (SolveMethod.equation, drift_diffusion.py header): steady
+# Poisson and carrier continuity, Einstein relation D = mu V_T, SRH + radiative + Auger recombination
+_DRIFT_DIFFUSION_EQUATIONS = dict(
+    equation=(r'-\nabla \cdot \left( \varepsilon \nabla \psi \right) &= q \left( p - n + N \right) \\ '
+              r'\nabla \cdot \mathbf{J}_{n} &= q \left( R - G \right), \quad \nabla \cdot \mathbf{J}_{p} = '
+              r'-q \left( R - G \right) \\ \mathbf{J}_{n} &= q \mu_{n} \left( V_{T} \nabla n - n \nabla \psi \right), '
+              r'\quad \mathbf{J}_{p} = -q \mu_{p} \left( V_{T} \nabla p + p \nabla \psi \right) \\ R &= \left( n p - '
+              r'n_{i}^{2} \right) \left[ \frac{1}{\tau_{p} \left( n + n_{i} \right) + \tau_{n} \left( p + n_{i} '
+              r'\right)} + B_{\text{rad}} + C_{n} n + C_{p} p \right]'),
+    symbols=((r'\psi', 'electrostatic potential'), ('n, p', 'electron and hole densities'),
+             (r'\varepsilon', 'permittivity'), ('q', 'elementary charge'),
+             ('N', 'net doping: donors minus acceptors'),
+             (r'\mathbf{J}_{n}, \mathbf{J}_{p}', 'electron and hole current densities: drift in the field plus '
+                                                 'diffusion down the density slope'),
+             (r'\mu_{n}, \mu_{p}', 'electron and hole mobilities'),
+             ('V_{T}', 'thermal voltage, Boltzmann constant times temperature over q (diffusion constant = mobility '
+                       'times V_T)'),
+             ('R', 'recombination per volume: through traps (Shockley-Read-Hall), radiative and Auger'),
+             ('G', 'generation per volume (light absorbed, coupled from an optical physics)'),
+             ('n_{i}', 'intrinsic carrier density'), (r'\tau_{n}, \tau_{p}', 'carrier lifetimes'),
+             (r'B_{\text{rad}}, C_{n}, C_{p}', 'radiative and Auger coefficients')))
 
 
 def _triangle_memory_estimate(settings_values, mesh, context):
@@ -1155,9 +1226,9 @@ def _features():
                                 'unchanged) and becomes a model mirror plane (core.mirror): fields unfold V, N, P, '
                                 'phi_n, phi_p, doping, space charge and rates even across it (the normal E / J '
                                 'components odd, the tangential ones even; Unfold mirror planes, '
-                                'Results.field(unfold=True)), field derived integrals reaching it count twice (the '
-                                'unfolded device), max / min include the image (triangle meshes refuse max / min over '
-                                'a selection reaching the plane), and the current of an ohmic contact '
+                                'Results.field(unfold=True)), field derived values reaching it add the signed image '
+                                '(the unfolded device: even fields integrate x 2, odd ones to 0; max / min include '
+                                'the image), and the current of an ohmic contact '
                                 '/ the charge of a gate whose held cells (triangle meshes: nodes) reach the plane is '
                                 'the unfolded one: x 2 per such plane (table results and scalar outputs; a contact off '
                                 'the plane keeps its own value, its image is another contact). Doping, generation, '

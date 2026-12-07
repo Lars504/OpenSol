@@ -1,8 +1,9 @@
-"""Command line python -m open_sol describe | template | check | profile | run | app | show | selftest |
-mesh-study; every command leaves a file (app --list only prints).
+"""Command line python -m open_sol describe | template | check | profile | run | app | show | selftest | mesh-study |
+export | import-layout; every command leaves a file (app --list only prints).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -197,6 +198,71 @@ def _build_parser():
                                    help='skip variants with more cells (default 2e7; not recorded)')
     mesh_study_parser.add_argument('--max-wall-time', type=float, metavar='S', help='stop each run after S seconds')
     mesh_study_parser.set_defaults(handler=_mesh_study)
+
+    export_parser = commands.add_parser(
+        'export', help='fabrication file of the model geometry by the FILE suffix: .gds (GDSII), .dxf (DXF R12), '
+                       '.svg, .gbr (Gerber, one file per layer), .stl (binary STL, one file per layer)')
+    export_parser.add_argument('model', help='model JSON file')
+    export_parser.add_argument('file', help='file to write (.gds, .dxf, .svg, .gbr or .stl)')
+    export_parser.add_argument('--layers', choices=('material', 'object'), default='material',
+                               help="'material' (default): each material's painted region, the paint order applied; "
+                                    "'object': each top-level domain object as drawn")
+    export_parser.add_argument('--z', type=float, metavar='Z',
+                               help='plane formats of a 3D model: height of the cut [m] (required there)')
+    export_parser.add_argument('--thickness', type=float, metavar='T',
+                               help='STL of a 2D model: extrusion height [m] (required there)')
+    export_parser.add_argument('--unit', type=float, metavar='M',
+                               help='length of one file unit [m] (default 1e-6: micrometres; Gerber: millimetres)')
+    export_parser.add_argument('--tolerance', type=float, metavar='M',
+                               help='chord error of curved outlines [m] (default: the GDS database unit, 1e-6 for '
+                                    'Gerber, unit / 1000 otherwise)')
+    export_parser.add_argument('--background', action='store_true',
+                               help="also export the background material (selection 'all': the simulated window)")
+    export_parser.add_argument('--no-unfold', action='store_true',
+                               help='keep the half a mirror plane cuts off (default: add its mirror image)')
+    export_parser.add_argument('--clip', action='store_true', help='cut the layers to the simulated window')
+    export_parser.add_argument('--layer', action='append', default=[], metavar='NAME=N[/D]', dest='layer_numbers',
+                               type=_layer_number_pair,
+                               help='GDS layer number (and datatype) of a layer (repeatable; others numbered 1, 2, '
+                                    '... in paint order)')
+    export_parser.add_argument('--cell', default='TOP', help='GDS structure name (default TOP)')
+    export_parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
+                               type=_override_pair,
+                               help='override a model parameter expression (repeatable), e.g. --set w=450e-9')
+    export_parser.add_argument('--json', action='store_true', help='print the result as JSON')
+    export_parser.set_defaults(handler=_export)
+
+    import_parser = commands.add_parser(
+        'import-layout', help='model geometry from fabrication files: .gds (layers named LAYER/DATATYPE), .dxf, .svg '
+                              '(top-level groups), .gbr / .ger (Gerber, one layer per file), .stl (one solid per file)')
+    import_parser.add_argument('files', nargs='+', help='files to import (layers of the same name are merged)')
+    import_parser.add_argument('--out', required=True, help='model JSON file to write')
+    import_parser.add_argument('--model', help='model JSON file to add the layout to (default: a new model sized '
+                                               'around it)')
+    import_parser.add_argument('--material', action='append', default=[], metavar='LAYER=NAME', dest='materials',
+                               type=_layer_material_pair,
+                               help="material of a layer (repeatable; LAYER= leaves the layer out; default the layer "
+                                    "name as an identifier, '1/0' -> L1_0)")
+    import_parser.add_argument('--stack', action='append', default=[], metavar='LAYER=Z0:Z1', type=_layer_stack_pair,
+                               help='z interval [m] of a plane layer in a 3D model (repeatable; required for each '
+                                    'plane layer there; makes a new model 3D)')
+    import_parser.add_argument('--offset', type=_offset_values, metavar='DX,DY[,DZ]',
+                               help='move the layout [m] (default: a new model puts its lower corner at the margin, '
+                                    'a given model keeps the file coordinates)')
+    import_parser.add_argument('--margin', type=float, metavar='M',
+                               help='new model: space around the layout [m] (default a tenth of its largest extent)')
+    import_parser.add_argument('--slices', type=int, metavar='N',
+                               help='STL solids with slanted or curved faces: z steps of their staircase')
+    import_parser.add_argument('--unit', type=float, metavar='M',
+                               help='length of one DXF / SVG / STL file unit [m] (overrides the file; GDS and Gerber '
+                                    'carry theirs)')
+    import_parser.add_argument('--cell', help='GDS top cell (default: the one cell no other references)')
+    import_parser.add_argument('--tolerance', type=float, metavar='M',
+                               help='chord error of curves [m] (default: the GDS database unit, 1e-6 for Gerber, '
+                                    'unit / 1000 otherwise)')
+    import_parser.add_argument('--title', default='Imported layout', help='title of a new model')
+    import_parser.add_argument('--json', action='store_true', help='print the result (without the model) as JSON')
+    import_parser.set_defaults(handler=_import_layout)
     return parser
 
 
@@ -213,6 +279,47 @@ def _override_pair(text):
     if not equals or not name.strip() or not expression.strip():
         raise argparse.ArgumentTypeError(f'--set takes NAME=EXPR, got {text!r}')
     return name.strip(), expression.strip()
+
+
+def _layer_number_pair(text):
+    """argparse type of --layer NAME=N[/D]: (name, (number, datatype)); a malformed one is a usage error (exit 2)."""
+    name, equals, value = text.rpartition('=')
+    match = re.fullmatch(r'\s*(\d+)\s*(?:/\s*(\d+)\s*)?', value)
+    if not equals or not name.strip() or match is None:
+        raise argparse.ArgumentTypeError(f'--layer takes NAME=NUMBER or NAME=NUMBER/DATATYPE, got {text!r}')
+    return name.strip(), (int(match.group(1)), int(match.group(2) or 0))
+
+
+def _layer_material_pair(text):
+    """argparse type of --material LAYER=NAME: (layer, name or None for an empty NAME)."""
+    layer, equals, name = text.rpartition('=')
+    if not equals or not layer.strip():
+        raise argparse.ArgumentTypeError(f'--material takes LAYER=NAME (LAYER= leaves the layer out), got {text!r}')
+    return layer.strip(), name.strip() or None
+
+
+def _layer_stack_pair(text):
+    """argparse type of --stack LAYER=Z0:Z1: (layer, (z0, z1))."""
+    layer, equals, value = text.rpartition('=')
+    parts = value.split(':')
+    try:
+        interval = tuple(float(part) for part in parts)
+    except ValueError:
+        interval = ()
+    if not equals or not layer.strip() or len(interval) != 2:
+        raise argparse.ArgumentTypeError(f'--stack takes LAYER=Z0:Z1 (metres), got {text!r}')
+    return layer.strip(), interval
+
+
+def _offset_values(text):
+    """argparse type of --offset DX,DY[,DZ]."""
+    try:
+        values = tuple(float(part) for part in text.split(','))
+    except ValueError:
+        values = ()
+    if len(values) not in (2, 3):
+        raise argparse.ArgumentTypeError(f'--offset takes DX,DY or DX,DY,DZ (metres), got {text!r}')
+    return values
 
 
 # ---- commands ----
@@ -607,6 +714,31 @@ def _mesh_study(args):
 
 # ---- output helpers ----
 _RESULT_INDENT = '      '   # second line of a test (its result), under the start line
+_colour_streams = {}   # stream -> whether it shows ANSI colours (decided once per stream)
+
+
+def _red(text, stream):
+    """text in red (ANSI) when stream is a colour terminal; unchanged for files, pipes and with NO_COLOR set."""
+    if stream not in _colour_streams:
+        _colour_streams[stream] = _ansi_colour_on(stream)
+    return f'\x1b[31m{text}\x1b[0m' if _colour_streams[stream] else text
+
+
+def _ansi_colour_on(stream):
+    """Whether stream takes ANSI colours; a Windows console is switched to virtual-terminal mode first."""
+    if os.environ.get('NO_COLOR') or not getattr(stream, 'isatty', lambda: False)():
+        return False
+    if sys.platform != 'win32':
+        return True
+    if stream not in (sys.stdout, sys.stderr):
+        return False
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-11 if stream is sys.stdout else -12)   # STD_OUTPUT_HANDLE / STD_ERROR_HANDLE
+    mode = ctypes.c_uint32()
+    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))   # ENABLE_VIRTUAL_TERMINAL_PROCESSING
 
 
 def _print_example(record, stream):
@@ -614,10 +746,13 @@ def _print_example(record, stream):
     failure message."""
     tag = {'passed': 'PASS', 'failed': 'FAIL', 'no_tolerance': 'NOTOL'}.get(record['status'], 'ERROR')
     flags = f"  [{', '.join(record['flags'])}]" if record['flags'] else ''
-    print(f"{_RESULT_INDENT}{tag:5} worst error / tolerance {_number(record['worst_ratio'])}{flags}  "
-          f"({_time_split_text(record)}){_deviations_text(record)}", file=stream, flush=True)
+    status_text = f"{tag:5} worst error / tolerance {_two_digits(record['worst_ratio'])}{flags}"
+    if tag in ('FAIL', 'ERROR'):
+        status_text = _red(status_text, stream)
+    print(f"{_RESULT_INDENT}{status_text}  ({_time_split_text(record)}){_deviations_text(record)}", file=stream,
+          flush=True)
     if record['status'] in ('failed', 'error') and record['message']:
-        print(f"{_RESULT_INDENT * 2}{record['message']}", file=stream, flush=True)
+        print(f"{_RESULT_INDENT * 2}{_red(record['message'], stream)}", file=stream, flush=True)
 
 
 def _print_selftest_record(record, stream):
@@ -713,11 +848,13 @@ def _print_case(record, stream):
     comparison = ''
     if tag != 'ERROR':
         relation = '<=' if status == 'passed' else '>'
-        comparison = f" error {_number(record['error'])} {relation} tolerance {_number(record['tolerance'])}"
-    print(f"{_RESULT_INDENT}{tag:5}{comparison}  ({_time_split_text(record)}){_deviations_text(record)}",
+        comparison = f" error {_number(record['error'])} {relation} tolerance {_two_digits(record['tolerance'])}"
+    status_text = _red(f'{tag:5}{comparison}', stream) if tag != 'PASS' else f'{tag:5}{comparison}'
+    print(f"{_RESULT_INDENT}{status_text}  ({_time_split_text(record)}){_deviations_text(record)}",
           file=stream, flush=True)
     if record['message']:
-        print(f"{_RESULT_INDENT * 2}{record['message']}", file=stream, flush=True)
+        message = _red(record['message'], stream) if tag != 'PASS' else record['message']
+        print(f"{_RESULT_INDENT * 2}{message}", file=stream, flush=True)
 
 
 def _check_lines(report, model_path):
@@ -922,6 +1059,15 @@ def _default_out(model_path, out):
     return Path(out) if out else model_path.parent / f'{model_path.stem}_out'
 
 
+def _two_digits(value):
+    """Two significant digits of a tolerance or error / tolerance ratio ('0.0018'); None -> 'n/a', strings unchanged."""
+    if value is None:
+        return 'n/a'
+    if isinstance(value, (int, float)):
+        return f'{float(value):.2g}'
+    return str(value)
+
+
 def _number(value):
     """Compact text of a report value (None -> 'n/a'; digest strings such as 'nan' unchanged)."""
     if value is None:
@@ -929,6 +1075,57 @@ def _number(value):
     if isinstance(value, float):
         return f'{value:.6g}'
     return str(value)
+
+
+def _export(args):
+    """export: write the fab file(s) of the model geometry; exit 1 when the model or an option does not fit."""
+    model_path = Path(args.model)
+    if not model_path.is_file():
+        return _usage_error(f'no such model file: {model_path}')
+    try:
+        result = api.export_layout(model_path, args.file, parameters=dict(args.overrides), layers=args.layers,
+                                   z=args.z, thickness=args.thickness, unit=args.unit, tolerance=args.tolerance,
+                                   background=args.background, unfold=not args.no_unfold, clip=args.clip,
+                                   layer_numbers=dict(args.layer_numbers), cell=args.cell)
+    except (ValueError, KeyError, TypeError) as exc:   # model, parameter or option errors
+        print(f'open_sol export: {error_message(exc)}', file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json(result)
+        return 0
+    for record in result['layers']:
+        number = record.get('gds_layer')
+        layer_text = f'  GDS {number[0]}/{number[1]}' if number else ''
+        print(f"{record['layer']}: {record['items']} items{layer_text} -> {record['file']}")
+    for note in result['notes']:
+        print(f'note: {note}')
+    return 0
+
+
+def _import_layout(args):
+    """import-layout: a model with the geometry of fab files; exit 1 when a file or an option does not fit."""
+    model_path = None if args.model is None else Path(args.model)
+    if model_path is not None and not model_path.is_file():
+        return _usage_error(f'no such model file: {model_path}')
+    missing = [name for name in args.files if not Path(name).is_file()]
+    if missing:
+        return _usage_error(f"no such file: {', '.join(missing)}")
+    try:
+        result = api.import_layout(args.files, model=model_path, out=args.out, materials=dict(args.materials),
+                                   stack=dict(args.stack), unit=args.unit, cell=args.cell, offset=args.offset,
+                                   margin=args.margin, slices=args.slices, tolerance=args.tolerance, title=args.title)
+    except (ValueError, KeyError, TypeError) as exc:   # file, model or option errors
+        print(f'open_sol import-layout: {error_message(exc)}', file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json({key: value for key, value in result.items() if key != 'model'})
+        return 0
+    for record in result['layers']:
+        print(f"{record['layer']} -> material {record['material']}: {record['objects']} objects ({record['file']})")
+    for note in result['notes']:
+        print(f'note: {note}')
+    print(f"model written to {result['file']}")
+    return 0
 
 
 def _print_json(data):

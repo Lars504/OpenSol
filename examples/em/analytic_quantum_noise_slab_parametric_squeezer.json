@@ -1,0 +1,67 @@
+{
+  "title": "Squeezed light from a degenerate parametric oscillator on a slab resonance (quantum_noise study, analytic)",
+  "description": "A pumped slab resonance below threshold emits squeezed light; the detected noise spectrum with escape and detection loss against the closed form.\n\n### Model\n- The leaky Fabry-Perot slab of `analytic_fdfd_loss_budget_leaky_slab` without absorption: index 3.5, 6.64 um, y-periodic strip, 20 nm cells, `em_fdfd_ez`, ports `port_left` / `port_right`, `budget` (`loss_budget`: the study reads the linewidth and the port shares from it).\n- `squeezer` (`parametric_source`, process `degenerate`): a pump at twice the frequency of resonance 1 turns pump photons into pairs in the resonance (a degenerate parametric oscillator, the usual squeezed-light source), given by the pump parameter sigma = `sigma_pump` = 0.5 (sigma = 1 is the threshold where it starts to lase). The light is taken out at `port_right`.\n- `detector` (`quantum_readout`): homodyne detection at `port_right` with efficiency `eta_det` = 0.9 in the least-noisy quadrature.\n- Study `quantum_noise` (Gaussian quantum model of the solved resonance, no field solve per frequency): 61 analysis frequencies, 100 MHz - 100 THz.\n\n### Analytic\nNoise in shot-noise units (1 = vacuum noise: the shot noise of the detected light). The pairs make one quadrature of the output quieter than vacuum (squeezed) and the other noisier (anti-squeezed) within the linewidth; loss mixes vacuum back in. With eta = escape efficiency (port share of the linewidth, ~0.5: the other half leaves by `port_left`) x detection efficiency:\n- squeezed: S-(f) = 1 - 4 eta sigma / ((1 + sigma)^2 + (2 f / linewidth)^2)\n- anti-squeezed: S+(f) = 1 + 4 eta sigma / ((1 - sigma)^2 + (2 f / linewidth)^2)\n- at low frequency S- = 1 - 4 eta sigma / (1 + sigma)^2 (0.6 here, -2.2 dB; perfect detection at threshold would reach 0)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `escape` | escape efficiency of `port_right` | ~0.5 (< 1e-2: one cell of outgoing wave and the symmetry) |\n| `eta_ratio` | total efficiency / (escape x `eta_det`) | round-off |\n| `best_db_error` | best squeezing [dB] - 10 log10(1 - 4 eta sigma / (1 + sigma)^2) | < 1e-6 dB (the lowest frequency is far inside the linewidth) |\n\n### Curves & tables tab\n`em.squeezer`: `squeezed_db` and `antisqueezed_db` (or the linear `squeezed_noise`, `antisqueezed_noise`) against the analysis frequency; flat inside the ~2.4 THz linewidth, back to 0 dB above it. `em.detector`: the detected `output_noise`.\n\n### Derived curves tab\n`squeezed_ratio` and `antisqueezed_ratio`: the spectra over the closed forms with the solved linewidth and escape, reference 1 (< 1e-9: the linear model is exact).\n\n### Notes\nAbout a second on the cpu. Move `sigma_pump` toward 1 for more squeezing (and much more anti-squeezing); the run refuses sigma >= 1.",
+  "version": 2,
+  "parameters": [
+    {"name": "dx_cell", "expression": "20*nm", "description": "cell size [m]"},
+    {"name": "n_slab", "expression": 3.5, "description": "refractive index of the slab"},
+    {"name": "d_slab", "expression": "332*dx_cell", "description": "slab thickness [m]; 6.64 um"},
+    {"name": "L_air", "expression": "40*dx_cell", "description": "air on each side of the slab [m]"},
+    {"name": "Ly", "expression": "6*dx_cell", "description": "strip height [m]; y-periodic, normal incidence"},
+    {"name": "lambda_t", "expression": "1.55*um", "description": "target vacuum wavelength of the eigen-solve [m]"},
+    {"name": "sigma_pump", "expression": 0.5, "description": "pump parameter sigma (pump over its threshold value, in amplitude)"},
+    {"name": "eta_det", "expression": 0.9, "description": "detection efficiency of the homodyne detector"}
+  ],
+  "domain": {"size_x": "2*L_air + d_slab", "size_y": "Ly"},
+  "geometry": [
+    {"name": "slab", "kind": "rectangle", "params": {"x0": "L_air", "y0": 0.0, "x1": "L_air + d_slab", "y1": "Ly"}},
+    {"name": "port_left_line", "kind": "line", "params": {"x0": "1.5*dx_cell", "y0": 0.0, "x1": "1.5*dx_cell", "y1": "Ly"}},
+    {"name": "port_right_line", "kind": "line", "params": {"x0": "2*L_air + d_slab - 2.5*dx_cell", "y0": 0.0, "x1": "2*L_air + d_slab - 2.5*dx_cell", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "slab", "library": null, "properties": {"eps_r": "n_slab**2"}, "dispersion": null, "selection": ["slab"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "wavelength": "lambda_t"},
+      "features": [
+        {"name": "budget", "type": "loss_budget", "selection": [], "params": {}, "enabled": true},
+        {"name": "port_left", "type": "mode_monitor", "selection": ["port_left_line"], "params": {"mode_number": 1}, "enabled": true},
+        {"name": "port_right", "type": "mode_monitor", "selection": ["port_right_line"], "params": {"mode_number": 1}, "enabled": true},
+        {"name": "squeezer", "type": "parametric_source", "selection": [],
+         "params": {"process": "degenerate", "pump": "pump_parameter", "pump_parameter": "sigma_pump", "optical_mode": 1,
+                    "port": "port_right", "readout": "detector"}, "enabled": true},
+        {"name": "detector", "type": "quantum_readout", "selection": [],
+         "params": {"port": "port_right", "detection_efficiency": "eta_det", "quadrature": "optimal", "quadrature_angle": 90.0}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "quantum_noise",
+            "settings": {"n_optical_resonances": 3, "frequency_start": 100000000.0, "frequency_stop": 100000000000000.0,
+                         "n_frequencies": 61, "log_spacing": true},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "lw_hz", "expression": "linewidth", "selection": [], "operation": "last", "source": "em.squeezer"},
+    {"name": "escape", "expression": "escape_efficiency", "selection": [], "operation": "last", "source": "em.squeezer", "reference": 0.5, "tolerance": 0.01},
+    {"name": "eta_total", "expression": "total_efficiency", "selection": [], "operation": "last", "source": "em.squeezer"},
+    {"name": "eta_ratio", "expression": "eta_total/(escape*eta_det)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 1e-12},
+    {"name": "best_db", "expression": "best_squeezing_db", "selection": [], "operation": "last", "source": "em.squeezer"},
+    {"name": "best_db_error", "expression": "best_db - 10*log10(1 - 4*escape*eta_det*sigma_pump/(1 + sigma_pump)**2)", "selection": [], "operation": "expression", "reference": 0.0, "tolerance": 1e-06}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "squeezed_ratio", "inputs": {"S": "em.squeezer:squeezed_noise", "lw": "em.squeezer:linewidth", "esc": "em.squeezer:escape_efficiency"},
+     "expression": "S/(1 - 4*esc*eta_det*sigma_pump/((1 + sigma_pump)**2 + (2*x/lw)**2))", "plot": "spectrum_ratio",
+     "label": "squeezed noise / closed form", "unit": "1", "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-09},
+    {"name": "antisqueezed_ratio", "inputs": {"A": "em.squeezer:antisqueezed_noise", "lw": "em.squeezer:linewidth", "esc": "em.squeezer:escape_efficiency"},
+     "expression": "A/(1 + 4*esc*eta_det*sigma_pump/((1 - sigma_pump)**2 + (2*x/lw)**2))", "plot": "spectrum_ratio",
+     "label": "anti-squeezed noise / closed form", "unit": "1", "log_x": true, "log_y": false, "reference": 1.0, "tolerance": 1e-09}
+  ]
+}

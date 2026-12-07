@@ -56,6 +56,11 @@ SOLVES_ITEM = 'CG solves'
 REFINEMENTS_ITEM = 'mixed-precision CG refinements'
 SETUP_ITEM = 'CG setup ({built})'
 SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'jacobi': 'Jacobi diagonal', 'caller': 'preconditioner'}
+# iteration log (core.iteration_log, the GUIs' Iterations plots): the relative residual at every residual read (never
+# an extra read), one stream per (physics, role); texts for the user
+ITERATION_TASK = 'solving the linear system A x = b'
+ITERATION_QUANTITIES = {'rhs': 'relative residual |b - A x| / |b|',
+                        'initial_residual': 'residual relative to the first guess |b - A x| / |b - A x0|'}
 
 # 'multigrid' on an assembled CSR binds the Jacobi inverse diagonal where a hierarchy cannot pay (counter
 # multigrid_jacobi_binds; residual read every CG_CHECK_INTERVAL): (a) the setup found no strong link on a fine level
@@ -820,6 +825,10 @@ class PCGSolver:
         self.max_iterations = int(max_iterations)
         self.compute_residual = bool(compute_residual)
         self.label = label if label is not None else (lambda: 'pcg')   # () -> message prefix (physics names late)
+        # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
+        self.iteration_owner = None
+        self._iteration_streams = {}        # (reference, settings) -> IterationStream
+        self._recording = None              # [IterationLog, stream, reference norm] during a solve with a log
         self._operator = None
         self._preconditioner = None
         self._workspace = None
@@ -1059,14 +1068,41 @@ class PCGSolver:
             if self.backend == 'gpu' and not vector.flags.c_contiguous:   # the gpu reductions read raw pointers
                 raise ValueError(f'{self.label()}: {name} must be C-contiguous on the gpu backend')
         start = time.perf_counter()
+        from ..core.iteration_log import active_log
+        log = active_log()
+        self._recording = [log, self._iteration_stream(reference), 0.0] if log is not None else None
         self._non_finite = False   # set by the loops when a residual norm is NaN / inf: they stop at once
         self.last_stalled = False  # set by the mixed / single loops when they stop at their round-off floor
         self._solve_setup_seconds = 0.0
         iterate = self._iterate_mixed if self.precision == 'mixed' else self._iterate_binding
         converged, iterations, reference_norm = iterate(rhs, solution, reference)
+        self._recording = None
         self._record_convergence(converged, iterations, rhs, solution, reference_norm)
         self.total_solve_seconds += time.perf_counter() - start - self._solve_setup_seconds
         return converged
+
+    def _iteration_stream(self, reference):
+        """The iteration log stream of a solve with this stop reference (cached per reference and settings)."""
+        preconditioner = 'multigrid' if self.preconditioner == 'multigrid' else 'Jacobi'
+        method = f'conjugate gradients, {preconditioner} preconditioner, {self.precision} precision'
+        key = (reference, self.tolerance, self.iteration_owner, method)
+        stream = self._iteration_streams.get(key)
+        if stream is None:
+            from ..core.iteration_log import IterationStream
+            physics, role = self.iteration_owner if self.iteration_owner is not None else (self.label(), 'linear')
+            stream = self._iteration_streams[key] = IterationStream(
+                f'{physics}/{role}', physics, ITERATION_TASK, method, ITERATION_QUANTITIES[reference],
+                tolerance=self.tolerance, nested=True)
+        return stream
+
+    def _record_iteration(self, iteration, residual_squared, reference_norm=None):
+        """Log sqrt(residual_squared) / the solve's reference norm at iteration (a solve with a log only; the first
+        record of a solve passes its reference_norm)."""
+        recording = self._recording
+        if reference_norm is not None:
+            recording[2] = reference_norm
+        norm = math.sqrt(residual_squared) if residual_squared >= 0.0 else math.nan   # NaN stays NaN
+        recording[0].add(recording[1], iteration, norm / recording[2] if recording[2] > 0.0 else norm)
 
     def _iterate_binding(self, rhs, solution, reference):
         """_iterate on the current binding (module header): 'jacobi_small' sets the hierarchy up at the binding's second
@@ -1089,7 +1125,7 @@ class PCGSolver:
                 self._jacobi_binds_off = True
             self._bind_hierarchy(setup=True)   # 'jacobi_small' or 'lagged' ('jacobi_no_links' has no budget)
             converged, more, _ = self._iterate(rhs, solution, reference, self.max_iterations - iterations,
-                                               stop=self._last_stop)
+                                               stop=self._last_stop, first_iteration=iterations)
             iterations += more
             return converged, iterations, reference_norm   # no lag record: the next factorize sets up afresh
         if self._multigrid_bound and binding in (None, 'lagged') and iterations > 0:
@@ -1139,9 +1175,10 @@ class PCGSolver:
         setting = 'jacobi' if self._preconditioner.jacobi else self.preconditioner
         return check_interval(setting, self.backend)
 
-    def _iterate(self, rhs, solution, reference, max_iterations, stop=None):
+    def _iterate(self, rhs, solution, reference, max_iterations, stop=None, first_iteration=0):
         """The CG loop of at most max_iterations; stop = (threshold ||r||^2, reference norm) of an earlier attempt of
-        this solve, else from ||b|| / ||r0|| (both read at once); returns (converged, iterations, reference norm)."""
+        this solve, else from ||b|| / ||r0|| (both read at once); first_iteration: CG iterations of that attempt (the
+        iteration log counts on); returns (converged, iterations, reference norm)."""
         cp = _array_module(self.backend)
         vector_dot = _kernels(self.backend)['vector_dot']
         operator, workspace = self._operator, self._workspace
@@ -1159,10 +1196,13 @@ class PCGSolver:
         threshold_squared, reference_norm = stop
         converged = initial_residual_squared <= threshold_squared
         iterations = 0
+        if self._recording is not None and first_iteration == 0:
+            self._record_iteration(0, initial_residual_squared, reference_norm)
         if not math.isfinite(initial_residual_squared):   # NaN / inf rhs, material or start: nothing to iterate
             self._non_finite = True
         elif not converged:
-            converged, iterations = self._cg_loop(operator, solution, threshold_squared, max_iterations)
+            converged, iterations = self._cg_loop(operator, solution, threshold_squared, max_iterations,
+                                                  first_iteration)
             if converged and self.precision == 'single':
                 converged, iterations = self._single_replacements(rhs, solution, threshold_squared, max_iterations,
                                                                   iterations)
@@ -1188,17 +1228,19 @@ class PCGSolver:
                 self.last_stalled = iterations < max_iterations
                 return False, iterations
             previous_squared = true_squared
-            converged, more = self._cg_loop(operator, solution, threshold_squared, max_iterations - iterations)
+            converged, more = self._cg_loop(operator, solution, threshold_squared, max_iterations - iterations,
+                                            iterations)
             iterations += more
             if not converged:
                 return False, iterations
 
-    def _cg_loop(self, operator, solution, threshold_squared, max_iterations):
+    def _cg_loop(self, operator, solution, threshold_squared, max_iterations, first_iteration=0):
         """PCG from the residual already in the workspace until ||r||^2 <= threshold_squared; (converged, iterations).
         Blocks of an even length start with the scalars (and fused directions) in their initial order, so a captured
-        block replays from any block start."""
+        block replays from any block start. first_iteration: CG iterations of the solve before (the log's count)."""
         vector_dot = _kernels(self.backend)['vector_dot']
         residual = self._workspace.residual
+        recording = self._recording is not None
         self._cg_start()
         interval = self._check_interval()
         iterations, converged, parity = 0, False, 0
@@ -1207,6 +1249,8 @@ class PCGSolver:
             parity = self._cg_block(operator, solution, n_block, parity)
             iterations += n_block
             residual_squared = float(vector_dot(residual, residual))
+            if recording:
+                self._record_iteration(first_iteration + iterations, residual_squared)
             if not math.isfinite(residual_squared):   # a collapsed preconditioner / NaN operator: stop now
                 self._non_finite = True
                 break
@@ -1275,6 +1319,9 @@ class PCGSolver:
         threshold_squared, reference_norm = stop_threshold_squared(
             self.tolerance, rhs_squared, residual_squared, reference, self.dtype)
         converged = residual_squared <= threshold_squared
+        recording = self._recording is not None
+        if recording:
+            self._record_iteration(0, residual_squared, reference_norm)
         if not math.isfinite(residual_squared):
             self._non_finite = True
         if converged or self._non_finite:
@@ -1294,6 +1341,8 @@ class PCGSolver:
             iterations += n_block
             pending = True
             inner_squared = float(vector_dot(inner.residual, inner.residual))
+            if recording:   # the float32 recurrence residual, in the units of the float64 one
+                self._record_iteration(iterations, inner_squared * residual_squared)
             if not math.isfinite(inner_squared):   # the correction is suspect: x keeps its last folded iterate
                 self._non_finite = True
                 self._mixed.correction.fill(0)

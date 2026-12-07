@@ -506,6 +506,27 @@ def material_follows_state(context, property_names) -> bool:
     return next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None
 
 
+def reused_sweep(spec):
+    """The reuse_build SweepSpec of a whole-sweep spec or of one value's build (StudySpec.reused_sweep: the build sees
+    only the value spec), else None."""
+    sweep = spec.study.sweep if spec.study.sweep is not None else getattr(spec.study, 'reused_sweep', None)
+    return sweep if sweep is not None and sweep.reuse_build is True else None
+
+
+def material_follows_sweep(context, property_names) -> bool:
+    """Whether a reused sweep build (SweepSpec.reuse_build) repaints one of property_names per sweep value: a spec
+    material sets it to an expression of the swept parameter (or one depending on it), so the run re-assembles the
+    operator and sets its solver up again (memory estimates: their run re-assembly / re-setup phases)."""
+    sweep = reused_sweep(context.spec)
+    if sweep is None:
+        return False
+    from .sweep_reuse import live_parameter_names, value_names
+    live = live_parameter_names(context.spec, sweep.parameter)
+    return any(name in property_names and not value_names(value).isdisjoint(live)
+               for material in context.spec.materials if isinstance(material.properties, dict)
+               for name, value in material.properties.items())
+
+
 def resolved_stepper_precision(solvers) -> str:
     """Precision of the resolved 'stepper' solver ({role: ResolvedSolver} of MemoryContext / ValidationContext, or
     None), 'single' without one."""
@@ -1492,6 +1513,9 @@ PHYSICS_DRIVE_FEATURES = ('brillouin_scattering',)
 # coupling may differ in azimuthal_order (azimuthal_order_issues; brillouin_scattering: the solid orders 0 and 2 of one
 # em_fdfd_bor beam, no field passes between them)
 ORDER_SPLIT_READERS = {PHYSICS_DRIVE_FEATURES[0]: 'optical_physics'}
+# features solved through solver_hooks.ModalNonlinearitySolver by the eigenfrequency study after its resonance
+# snapshots (the solve flow lists their step: solve_flow._has_modal_nonlinearity); a new such feature joins it
+MODAL_NONLINEARITY_FEATURES = ('duffing_coefficients',)
 
 
 def azimuthal_order_of(settings_values):

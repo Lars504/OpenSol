@@ -75,7 +75,10 @@ header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 #gl:active { cursor: grabbing; }
 #axes { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
-.hint { position: absolute; left: 18px; bottom: 14px; font-size: 11px; color: var(--ink-3); pointer-events: none; }
+/* the [A] corner button: resets the view (as a double-click); the mouse help is its tooltip, never text over the view */
+.resetview { position: absolute; left: 10px; bottom: 10px; z-index: 2; width: 24px; height: 24px; padding: 0;
+             font-size: 12px; font-weight: 700; line-height: 22px; border-radius: 6px; color: var(--ink-3); opacity: 0.75; }
+.resetview:hover { color: var(--accent); border-color: var(--accent); opacity: 1; }
 /* resize grip at the lower right corner of a face-on map (DOM, so pictures leave it out) */
 .grip { position: absolute; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; z-index: 2;
         border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3); opacity: 0.7; }
@@ -133,12 +136,11 @@ input[type="range"].short { width: 70px; }
          padding: 24px; }
 .empty[hidden], .group[hidden] { display: none; }   /* the author display above would beat [hidden]: the empty overlay must not
                                       cover the canvas and take its pointer input */
-body.present .controls, body.present header p, body.present .hint, body.present .settings, body.present .grip { display: none; }
+body.present .controls, body.present header p, body.present .resetview, body.present .settings, body.present .grip { display: none; }
 body.present .app { padding: 10px; gap: 10px; }
 @media (max-width: 820px) {
   .app { height: auto; min-height: 100vh; }
   .view { aspect-ratio: 4 / 3; }
-  .hint { display: none; }
 }
 </style>
 </head>
@@ -153,7 +155,8 @@ body.present .app { padding: 10px; gap: 10px; }
   <section class="card view" aria-label="Field">
     <canvas id="gl"></canvas>
     <canvas id="axes"></canvas>
-    <div class="hint" id="hint">Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click to reset · Drag the colour bar, material legend or scale bar to move it, the plot corner to resize</div>
+    <button type="button" class="resetview" id="resetview" aria-label="Reset the view" title="Reset the view (as a double-click on the view)
+Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click to reset · Drag the colour bar, material legend or scale bar to move it, the plot corner to resize">A</button>
     <div class="grip" id="grip" hidden title="Drag to resize the plot (double-click: full size)"></div>
     <div class="rec" id="rec">REC</div>
     <div class="empty" id="empty" hidden></div>
@@ -163,7 +166,7 @@ body.present .app { padding: 10px; gap: 10px; }
       <div class="rows">
         <h2>Font size (px)</h2>
         <label for="fs_font_size">Axes, colour bar</label>
-        <input type="number" id="fs_font_size" class="wide" min="6" max="40" step="1" title="Font size of the axis ticks, the axis titles and the colour bar (6 - 40 px; applied as typed)">
+        <input type="number" id="fs_font_size" class="wide" min="6" max="40" step="1" title="Font size of the axis ticks and the axis titles; the colour bar's text is 1.3 times it (6 - 40 px; applied as typed)">
         <label for="fs_title_size">Heading</label>
         <input type="number" id="fs_title_size" min="8" max="72" step="1" title="Font size of the heading (8 - 72 px; applied as typed)">
         <select id="fs_title" title="Where the heading (frame label and field) is drawn">
@@ -311,8 +314,10 @@ const DATA = JSON.parse(document.getElementById('field-data').textContent);
 const $ = (id) => document.getElementById(id);
 
 // ---------- small helpers ----------
-function store(key, value) { try { if (value === undefined) return localStorage.getItem('field_viewer.' + key);
-  localStorage.setItem('field_viewer.' + key, value); } catch (e) { return null; } return null; }
+// page choices last for this browser tab only (sessionStorage); only the theme is kept across sessions (localStorage)
+function store(key, value) { try { const s = key === 'theme' ? localStorage : sessionStorage;
+  if (value === undefined) return s.getItem('field_viewer.' + key);
+  s.setItem('field_viewer.' + key, value); } catch (e) { return null; } return null; }
 function niceUnit(u) { return (u || '').replace(/^u(?=[a-zA-Z])/, 'µ'); }
 const PREFIXES = [[1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']];
 function prefixable(unit) {
@@ -386,10 +391,10 @@ function cmapStoreKey() { return DIVERGING ? 'cmap_signed' : SCALAR_KIND === 'ot
 
 // ---------- plot settings (the Plot settings panel; keys and values as viz.field_viewer.figure_settings) ----------
 // fig: lengths in m, colour limits in the field's unit, null = automatic. Start: the defaults, then what this browser
-// remembers (the style for every page; the limits for this file and field, so a rewritten page of the same model
+// tab remembers (the style for every page; the limits for this file and field, so a rewritten page of the same model
 // keeps them), then DATA.figure (Results.export_html(figure=...))
 const LENGTH_SCALE = DATA.length_scale || 1;   // m per length unit of the page
-const FIGURE_STYLE = { font_size: 11, title_size: 26, title: 'top_left', colorbar: 'bottom_right', colorbar_length: null,
+const FIGURE_STYLE = { font_size: 11, title_size: 26, title: 'top_left', colorbar: 'right', colorbar_length: null,
   horizontal_axis: 'bottom', vertical_axis: 'left', scale_bar: 'on', scale_bar_color: 'auto', legend_color: 'auto',
   background: 'theme', export_scale: 1, contour_labels: 'on', contour_label_every: 'auto', contour_color: 'auto',
   contour_width: 1.6 };
@@ -846,15 +851,17 @@ function faceOn() { return PLANAR && Math.abs(eyeDir()[NORMAL]) > 0.99; }
 const PAD = 16;                                // CSS px between the canvas edge and those parts
 const TOP_SPOT = { top_left: 'left', top_center: 'center', top_right: 'right', top: 'center' };
 function headingHeight() { return fig.title === 'off' ? 0 : 1.85 * fig.title_size * pixelRatio; }
+const BAR_FONT_SCALE = 1.3;   // the colour bar's text over the Plot settings font size (the axis ticks')
 function barMetrics() {
   // colour bar: F text px, bar thickness, tick length; height of a horizontal bar (name, bar, ticks, labels) and
   // width of an upright one (bar, ticks, labels over `labels` px, turned name)
-  const F = fig.font_size * pixelRatio, thick = Math.round(0.75 * F), tick = Math.round(0.4 * F), labels = 4.2 * F;
+  const F = BAR_FONT_SCALE * fig.font_size * pixelRatio, thick = Math.round(0.9 * F), tick = Math.round(0.4 * F);
+  const labels = 4.2 * F;
   return { F, thick, tick, labels, height: 1.4 * F + thick + tick + 1.25 * F, width: thick + tick + 0.3 * F + labels + 1.6 * F };
 }
 function viewInsets() {
   // device px a face-on map leaves free on each side: the heading, the colour bar, the axis ticks and titles on the
-  // sides the Plot settings put them, and the hint
+  // sides the Plot settings put them, and the [A] reset button's corner
   const px = pixelRatio, pad = PAD * px, bar = fig.colorbar, B = barMetrics(), F = B.F, gap = 0.6 * F;
   const across = state.axes ? 8 * px + 2.9 * F : gap, upward = state.axes ? 8 * px + 5.6 * F : gap;
   const headH = headingHeight(), barTop = bar.startsWith('top') ? B.height : 0;
@@ -1213,7 +1220,7 @@ function drawColorbar(c) {
   const name = Q.label + (S.unit ? ' (' + S.unit + ')' : '') + (logScale ? ', log scale' : '');
   const upright = where === 'left' || where === 'right', centred = where === 'top' || where === 'bottom';
   const length = Math.min(fig.colorbar_length !== null ? fig.colorbar_length * (upright ? H : W)
-    : (upright ? 0.6 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), (upright ? H : W) - 2 * pad);
+    : (upright ? 0.7 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), (upright ? H : W) - 2 * pad);
   const ticks = barTicks(lo, hi, logScale, S.factor, Math.max(2, Math.min(8, Math.round(length / (5 * F)))));
   const stops = CMAPS[state.cmap], [cx, cy] = overlayCentre(), taken = [];
   const free = (a, b, margin) => !taken.some(([p, q]) => a < q + margin && b > p - margin);
@@ -1378,7 +1385,7 @@ state.geom = !GEOM_MODES.length ? 'off' : (!PLANAR && HAS_EDGES ? 'edges' : 'out
 state.geomColor = ['auto', 'white', 'black', 'material'].includes(store('geom_color')) ? store('geom_color') : 'auto';
 // per-material colour and opacity (Plot settings 'Materials' rows; Python: figure setting 'materials', checked by
 // viz.field_viewer.figure_settings): matStyle { name: { color: '#rrggbb', alpha: 0 .. 1 } }, a missing key =
-// automatic (the page's colour; each use's own opacity). Start: this browser's memory for this file, then
+// automatic (the page's colour; each use's own opacity). Start: this browser tab's memory for this file, then
 // DATA.figure.materials. color: outlines (Objects colour Material), edges, see-through surfaces, legend swatch; alpha:
 // the opacity of the material's surfaces (Glass faces, revolved bodies' sidewalls): 1 draws them solid (opaque, depth
 // written, before everything see-through: materialSolid), 0 hides the material everywhere (outlines, edges, rings,
@@ -2757,7 +2764,7 @@ canvas.addEventListener('pointerdown', stopIntro);
 canvas.addEventListener('wheel', stopIntro);
 function fitBoxCorners() {
   // a 3D view: distance and target such that the projected box corners fill the area the heading, the colour bar,
-  // the hint and the axis labels leave free, centred in it (refined a few times: perspective is not linear)
+  // the [A] button and the axis labels leave free, centred in it (refined a few times: perspective is not linear)
   const tan = Math.tan(15 * Math.PI / 180), half = shownSpan().map((v) => 0.5 * v);
   const px = pixelRatio, F = fig.font_size * px, pad = PAD * px, B = barMetrics(), W = canvas.width, H = canvas.height;
   const bar = fig.colorbar, labels = state.axes ? 4.5 * F : F;
@@ -2855,7 +2862,6 @@ function syncSettings() {
   // the contour colour: a word in its select, a colour of its own as 'Custom' with the picker showing it
   $('fs_contour_color').value = FIGURE_COLORS.contour_color.includes(fig.contour_color) ? fig.contour_color : 'custom';
   $('fs_contour_custom').value = '#' + contourRgb().map((v) => Math.round(255 * v).toString(16).padStart(2, '0')).join('');
-  $('hint').style.display = fig.colorbar === 'bottom_left' || fig.colorbar === 'bottom' ? 'none' : '';
 }
 function applySettings(boundsChanged) {
   // after fig changed: remember it, refit unless the view was panned / zoomed by hand (new bounds always refit)
@@ -3384,13 +3390,18 @@ canvas.addEventListener('wheel', (e) => {
   if (mapNavigable()) zoomMap(Math.exp(e.deltaY * 0.0012), e);
   else { cam.dist *= Math.exp(e.deltaY * 0.0012); cam.moved = true; }
 }, { passive: false });
+function resetView() {   // a face-on map: automatic limits and full size; else the camera
+  if (mapNavigable()) { resetMapLimits(); resetCamera(); }
+  else resetCamera();
+}
 canvas.addEventListener('dblclick', (e) => {
-  // on a movable part: that part back to its home place; on a face-on map: automatic limits and full size; else the view
+  // on a movable part: that part back to its home place; elsewhere the view
   const part = partUnder(e);
   if (part) homePart(part);
-  else if (mapNavigable()) { resetMapLimits(); resetCamera(); }
-  else resetCamera();
+  else resetView();
 });
+// the [A] corner button; it gives the focus back (a later Space / key goes to the page's keys, not a second reset)
+$('resetview').addEventListener('click', (e) => { resetView(); e.currentTarget.blur(); });
 
 // ---- waves ----
 // Phase animation of phasor frames (DATA.phasor: each frame carries the partner of its Re / Im values, so the page
@@ -3861,6 +3872,13 @@ function advance(dt, now) {
 readTheme();
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 if (mq.addEventListener) mq.addEventListener('change', () => readTheme());
+// shown inside the web GUI's Results Viewer tab: the app's theme ({open_sol_theme}) from the parent page, not stored
+window.addEventListener('message', (event) => {
+  const theme = event.data && event.data.open_sol_theme;
+  if (event.source !== window.parent || event.origin !== location.origin || (theme !== 'light' && theme !== 'dark')) return;
+  document.documentElement.dataset.theme = theme;
+  readTheme();
+});
 window.addEventListener('resize', () => { resize(); });
 if (gl) { try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; } }
 resize(); resetCamera(); syncControls(); syncSettings(); select(0);

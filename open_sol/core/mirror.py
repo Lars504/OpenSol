@@ -172,7 +172,9 @@ def parity_tag(spec, physics_names) -> str:
 
 def touch_factor(faces, touched) -> float:
     """2 per mirror face of `faces` that is in `touched`: a selection, line, plane or box touching a mirror plane joins
-    its image, so its total over the unfolded model is that many times the drawn one (mirror-even integrands)."""
+    its image, so its total over the unfolded model is that many times the drawn one. Mirror-even integrands only
+    (feature totals of powers, charges, currents); derived values sum the signed images instead
+    (model.field_access FieldAccess._mirror_images)."""
     return float(2 ** sum(1 for face in faces if face in touched))
 
 
@@ -303,8 +305,10 @@ def unfold_field(field_data, faces):
     native_shape = field_data.native_shape
     if native_shape is not None:
         native_shape = (int(native_shape[0]) * copies[0], int(native_shape[1]) * copies[1])
+    display = getattr(field_data, 'display', None)   # cell samples' display image (model FieldData): unfolded alike
+    extra = {} if display is None else {'display': unfold_field(display, faces)}
     return replace(field_data, values=np.ascontiguousarray(values, dtype=np.float32), extent=tuple(extent),
-                   x_centers=centres[0], y_centers=centres[1], native_shape=native_shape, unfolded=True)
+                   x_centers=centres[0], y_centers=centres[1], native_shape=native_shape, unfolded=True, **extra)
 
 
 # ---- parity sectors (symmetry 2.6) ----
@@ -416,7 +420,10 @@ def combine_sector_fields(fields):
                              f"{np.shape(other.values)} vs '{first.component}' {np.shape(first.values)}, or their "
                              'extents): pass the same unfolded component of every sector run')
     values = np.mean([np.asarray(field.values, dtype=np.float64) for field in fields], axis=0)
-    return replace(first, values=np.ascontiguousarray(values, dtype=np.float32))
+    # a sector's display image (a peak of its own field) is no image of the mean: the combination shows its values
+    # (cell samples: their reduction says 'nearest')
+    extra = {} if getattr(first, 'display', None) is None else {'display': None}
+    return replace(first, values=np.ascontiguousarray(values, dtype=np.float32), **extra)
 
 
 def combine_sector_totals(totals):

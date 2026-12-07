@@ -1,0 +1,73 @@
+{
+  "title": "Silica nanobead levitated in an optical trap in vacuum: trap frequencies, photon recoil and the feedback cooling limit (em_fdfd_sphere, analytic)",
+  "description": "A 100 nm silica bead held by a focused laser in vacuum: trap frequencies, gas damping, recoil heating, detection and feedback limits against closed forms.\n\n### Model\n- `em_fdfd_sphere` (the bead's light scattering solved on one radial line per multipole, orders 1-6, cpu): a silica bead (n 1.45, R = 50 nm, 1 nm radial cells) in vacuum at 1064 nm; `wave` (`plane_wave`) gives its scattering coefficients.\n- `trap` (`optical_trap`): an NA 0.9 vacuum objective focuses 0.2 W; the force on the bead in the focused beam gives the stable position and the stiffnesses k_x (along the polarisation), k_y, k_z (along the beam).\n- `levitated` (`levitated_bead`): the bead's centre-of-mass motion along each axis as a quantum oscillator: air at 1e-3 Pa and 300 K damps it (Epstein drag), every scattered photon kicks it (recoil heating), and the light scattered back into the objective (NA 0.9) measures its position. Feedback dampings 1 and 10 kHz are scanned in `occupation_scan`.\n\n### Analytic\nRow 0 of `em.levitated` is the x axis, row 1 y, row 2 z.\n- Trap frequency f = sqrt(k / m) / (2 pi), m = rho 4 pi R^3 / 3; zero-point motion x_zpf = sqrt(hbar / (2 m Omega)).\n- Epstein gas damping (molecules much farther apart than the bead): Gamma_gas = (1 + pi / 8) p sqrt(8 m_gas / (pi k_B T)) / (rho R).\n- Without feedback the gas and the recoil heating balance at n = n_th + Gamma_rec / Gamma_gas phonons (n_th = 1 / (exp(hbar Omega / (k_B T)) - 1)).\n- The recoil is the back-action of the position measurement the scattered light makes: imprecision x back-action noise = hbar^2 / eta (eta the detected share of the position information), measurement rate eta Gamma_rec.\n- Feedback (cold damping: a force against the measured velocity) cannot cool below (1 / sqrt(eta) - 1) / 2 phonons, reached when the measurement dominates the gas.\n- For reading (no tolerance): a point dipole in a plane wave gives Gamma_rec = a omega_L P_scat / (2 m c^2 Omega) with a = 1/5 (x), 2/5 (y), and backward detection shares eta_x = 1/2 - 15 c / 32 - 5 c^3 / 16 + 9 c^5 / 32, eta_y = 1/2 - 45 c / 64 + 5 c^3 / 32 + 3 c^5 / 64 (c = sqrt(1 - NA^2)). The bead size (k R = 0.3) and the tight focus (its field along the beam) move the solved values off these.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `fx_check` | f_x / (sqrt(k_x / m) / (2 pi)) | < 1e-7 (bead radius, below) |\n| `xzpf_check` | x_zpf / sqrt(hbar / (2 m Omega_x)) | < 1e-7 (bead radius, below) |\n| `gas_damping_x` | Gamma_gas / (2 pi) [Hz] against Epstein | < 1e-7: the model's bead ends on the 50th radial cell edge, and the mesh stores cell widths in single precision, so its radius is 50 nm (1 - 2.8e-8) and its mass 8.5e-8 low |\n| `n_eq_check` | equilibrium phonon number / (n_th + Gamma_rec / Gamma_gas) | round-off |\n| `heisenberg_x` | imprecision x back-action x eta / hbar^2 | round-off |\n| `meas_rate_check` | measurement rate / (eta Gamma_rec) | round-off |\n| `n_min_check` | minimum_occupation / ((1 / sqrt(eta) - 1) / 2) | round-off |\n| `recoil_x`, `recoil_y` | recoil heating / (omega_L P_scat / (2 m c^2 Omega)): the weight a against 1/5, 2/5 | no tolerance (see Analytic) |\n| `eta_x`, `eta_y` | backward detection shares against the dipole estimates | no tolerance (see Analytic) |\n\n### Curves & tables tab\n`em.levitated`: per axis trap_frequency (~100-300 kHz), recoil and gas heating [quanta/s], detection_efficiency, equilibrium, feedback and conditional occupations; `em.trap`: stiffnesses and height.\n\n### Notes\nA few seconds on the cpu. Lower `p_gas` until the recoil dominates (gas_heating < recoil_heating): then feedback reaches the measurement limit and ground-state cooling needs eta close to 1. Above about 1 Pa the optimal feedback damping exceeds the trap frequencies: overdamped cold damping, noted under the table.",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda0", "expression": "1.064*um", "description": "laser vacuum wavelength [m]"},
+    {"name": "n_silica", "expression": 1.45, "description": "refractive index of the bead"},
+    {"name": "R_bead", "expression": "50*nm", "description": "bead radius [m]"},
+    {"name": "r_out", "expression": "0.1*um", "description": "outer end of the radial line [m]"},
+    {"name": "dr_cell", "expression": "1*nm", "description": "radial cell size [m]; 50 cells in the bead"},
+    {"name": "rho_bead", "expression": 2200.0, "description": "bead density [kg/m^3]; fused silica"},
+    {"name": "P_trap", "expression": 0.2, "description": "trapping laser power [W]"},
+    {"name": "NA_trap", "expression": 0.9, "description": "numerical aperture of the trapping objective"},
+    {"name": "NA_det", "expression": 0.9, "description": "numerical aperture of the backward detection"},
+    {"name": "p_gas", "expression": 0.001, "description": "residual gas pressure [Pa]"},
+    {"name": "T_gas", "expression": 300.0, "description": "gas temperature [K]"},
+    {"name": "M_gas", "expression": 28.97, "description": "molecular mass of the gas [u]; air"},
+    {"name": "m_bead", "expression": "rho_bead*4*pi*R_bead**3/3", "description": "bead mass [kg]"},
+    {"name": "gas_epstein_hz", "expression": "(1 + pi/8)*p_gas*sqrt(8*M_gas*1e-3/NA_const/(pi*kB_const*T_gas))/(rho_bead*R_bead)/(2*pi)", "description": "Epstein gas damping Gamma_gas / (2 pi) [Hz], diffuse reflection"},
+    {"name": "c_det", "expression": "sqrt(1 - NA_det**2)", "description": "cos of the detection half-angle"},
+    {"name": "eta_x_dip", "expression": "1/2 - 15*c_det/32 - 5*c_det**3/16 + 9*c_det**5/32", "description": "dipole estimate of the backward x detection share"},
+    {"name": "eta_y_dip", "expression": "1/2 - 45*c_det/64 + 5*c_det**3/32 + 3*c_det**5/64", "description": "dipole estimate of the backward y detection share"}
+  ],
+  "domain": {"size_x": "r_out", "size_y": "pi", "coordinates": "spherical", "radius_min": 0.0, "angle_min": 0.0},
+  "geometry": [{"name": "bead", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "R_bead"}}],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silica", "library": null, "properties": {"eps_r": "n_silica**2"}, "dispersion": null, "selection": ["bead"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_sphere",
+      "settings": {"wavelength": "lambda0", "multipole_family": "both", "multipole_orders": [1, 2, 3, 4, 5, 6]},
+      "features": [
+        {"name": "wave", "type": "plane_wave", "selection": [], "params": {"amplitude": 1.0}, "enabled": true},
+        {"name": "trap", "type": "optical_trap", "selection": [],
+         "params": {"numerical_aperture": "NA_trap", "fill_factor": 1.0, "immersion_index": 1.0, "power": "P_trap",
+                    "focus_depths": [2e-06], "lateral_range": "0.3*um"}, "enabled": true},
+        {"name": "levitated", "type": "levitated_bead", "selection": [],
+         "params": {"bead_density": "rho_bead", "gas_pressure": "p_gas", "gas_temperature": "T_gas", "gas_molecular_mass": "M_gas",
+                    "detection_direction": "backward", "detection_na": "NA_det", "feedback_damping": [1000.0, 10000.0]}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "nonuniform", "dx": "dr_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": [],
+           "axes": [{"axis": "y", "max_ratio": null, "bands": [], "edges": [], "segments": [{"cells": 16, "end": null, "profile": "uniform", "ratio": 1.0}]}]},
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false, "memory_check": "error"},
+  "study": {"type": "frequency_domain", "settings": {"wavelengths": [1.064e-06]}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "f_x", "expression": "trap_frequency", "selection": [], "operation": "at", "source": "em.levitated", "at": 0},
+    {"name": "f_y", "expression": "trap_frequency", "selection": [], "operation": "at", "source": "em.levitated", "at": 1},
+    {"name": "f_z", "expression": "trap_frequency", "selection": [], "operation": "at", "source": "em.levitated", "at": 2},
+    {"name": "fx_check", "expression": "trap_frequency/(sqrt(stiffness/m_bead)/(2*pi))", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-07},
+    {"name": "xzpf_check", "expression": "zero_point_motion/sqrt(hbar_const/(2*m_bead*2*pi*trap_frequency))", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-07},
+    {"name": "gas_damping_x", "expression": "gas_damping", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": "gas_epstein_hz", "tolerance": 1e-07},
+    {"name": "n_eq_check", "expression": "equilibrium_occupation/(thermal_occupation + recoil_heating/(2*pi*gas_damping))", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-09},
+    {"name": "heisenberg_x", "expression": "imprecision_noise*backaction_noise*detection_efficiency/hbar_const**2", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-09},
+    {"name": "meas_rate_check", "expression": "measurement_rate/(detection_efficiency*recoil_heating)", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-09},
+    {"name": "n_min_check", "expression": "minimum_occupation/((1/sqrt(detection_efficiency) - 1)/2)", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 1.0, "tolerance": 1e-09},
+    {"name": "n_feedback_x", "expression": "feedback_occupation", "selection": [], "operation": "at", "source": "em.levitated", "at": 0},
+    {"name": "n_conditional_x", "expression": "conditional_occupation", "selection": [], "operation": "at", "source": "em.levitated", "at": 0},
+    {"name": "recoil_x", "expression": "recoil_heating/(scattered_power*2*pi*c_const/lambda0/(2*m_bead*c_const**2*2*pi*trap_frequency))", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": 0.2},
+    {"name": "recoil_y", "expression": "recoil_heating/(scattered_power*2*pi*c_const/lambda0/(2*m_bead*c_const**2*2*pi*trap_frequency))", "selection": [], "operation": "at", "source": "em.levitated", "at": 1, "reference": 0.4},
+    {"name": "eta_x", "expression": "detection_efficiency", "selection": [], "operation": "at", "source": "em.levitated", "at": 0, "reference": "eta_x_dip"},
+    {"name": "eta_y", "expression": "detection_efficiency", "selection": [], "operation": "at", "source": "em.levitated", "at": 1, "reference": "eta_y_dip"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": []
+}

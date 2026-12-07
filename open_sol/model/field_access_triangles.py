@@ -1,13 +1,14 @@
 """TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy
 rasters, quadrature-sample derived values)."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
-from ..core.mirror import mirror_faces, touch_factor
-from .field_access import ElementAccess, mode_volume_ratio
+from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
+from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import FieldData
 from .interface_sampling import interface_selection
 
@@ -34,6 +35,7 @@ class TriangleAccess(ElementAccess):
         self._display_triangulations = {}   # (id(mesh), order) -> read-only (nodes, triangles) shared by every FieldData
         self._raster_points = {}   # (n_u, n_v) -> read-only (n_u n_v, 2) pixel centres of field() / display_field()
         self._window_points = {}   # (x centres, y centres bytes) -> read-only window centres of values_on_window
+        self._display_bins = {}   # (id(mesh), order, (n_u, n_v)) -> (points, PointBins, point areas) of display_field
 
     def window_shape(self):
         return (self.window_element_count(),)
@@ -57,8 +59,23 @@ class TriangleAccess(ElementAccess):
         return self._field_data(physics, component, self.view.renderer(physics),
                                 int(min(high, max(low, 4 * self.domain.n_elements))), plane)
 
-    def display_field(self, physics, component, max_pixels, plane):
-        return self._field_data(physics, component, self.view.renderer(physics), int(max_pixels), plane)
+    def display_field(self, physics, component, max_pixels, plane, mode=None):
+        """The raster of field() at max_pixels, each pixel combined with the display nodes inside it by mode
+        (display_reduce.reduce_points_into; None = the field's default_reduction)."""
+        renderer = self.view.renderer(physics)
+        if mode is None:
+            mode = default_reduction(renderer.field_info(component))
+        return self._field_data(physics, component, renderer, int(max_pixels), plane, mode)
+
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """cells: field(); else the raster at max_pixels (FE values at the pixel centres: cell samples, reduction
+        'nearest' when a pixel holds several display nodes) with display = display_field's node reduction of the
+        same raster (one evaluation)."""
+        if cells:
+            return self.field(physics, component, plane, False)
+        renderer = self.view.renderer(physics)
+        return self._field_data(physics, component, renderer, int(max_pixels), plane,
+                                default_reduction(renderer.field_info(component)), samples=True)
 
     def fem_field(self, renderer, component):
         """(Lagrange DofMap, host float64 coefficients) of a field of a physics on this triangle mesh."""
@@ -74,9 +91,11 @@ class TriangleAccess(ElementAccess):
             raise ValueError(f"field '{component}': fem_field gave complex coefficients; display fields are real")
         return dofs, coefficients.astype(np.float64, copy=False)
 
-    def _field_data(self, physics, component, renderer, max_pixels, plane):
+    def _field_data(self, physics, component, renderer, max_pixels, plane, mode=None, samples=False):
         """FieldData of a triangle-mesh field: uniform pixels over the window (at most max_pixels), each the FE value
-        at its centre (NaN outside the field's elements), plus the display triangulation with node values (P1 / P2)."""
+        at its centre (NaN outside the field's elements), plus the display triangulation with node values (P1 / P2);
+        with mode each pixel also reduces the display nodes (P0: element centroids) inside it (_node_reduced); with
+        samples the centre values stay the values and the reduced raster becomes their display image."""
         if plane is not None:
             raise ValueError(f'plane={plane!r} needs a 3D model; triangle meshes are 2D')
         if max_pixels < 1:
@@ -109,16 +128,62 @@ class TriangleAccess(ElementAccess):
                 self._display_triangulations[key] = (nodes, triangles)
             triangulation = (*self._display_triangulations[key],
                              np.asarray(node_values(dofs, coefficients), dtype=np.float32))
-        return FieldData(physics, component, np.ascontiguousarray(values, dtype=np.float32),
-                         (x_min, x_max, y_min, y_max), renderer.field_info(component), self.view.time,
-                         renderer.time_label(), mesh=self.domain.mesh_name, triangulation=triangulation)
+        info = renderer.field_info(component)
+        field_data = FieldData(physics, component, np.ascontiguousarray(values, dtype=np.float32),
+                               (x_min, x_max, y_min, y_max), info, self.view.time, renderer.time_label(),
+                               mesh=self.domain.mesh_name, triangulation=triangulation)
+        if mode is None:
+            return field_data
+        reduced, reduction = self._node_reduced(values, dofs, coefficients, triangulation, (n_u, n_v), mode,
+                                                info.signed)
+        shown = replace(field_data, values=np.ascontiguousarray(reduced, dtype=np.float32), reduction=reduction)
+        if not samples:
+            return shown
+        if reduction is None:   # no pixel holds several nodes: the samples are the image
+            return field_data
+        return replace(field_data, reduction=replace(reduction, mode='nearest'), display=shown)
+
+    def _node_reduced(self, values, dofs, coefficients, triangulation, shape, mode, signed):
+        """(raster combined per pixel with the display nodes inside it (P0: the element centroids, their element
+        values) by display_reduce.reduce_points_into ('mean': weighted by the area each node stands for, a third of
+        its display triangles', P0 the element areas), DisplayReduction when a pixel holds more than one node)."""
+        from ..fem.sampling import evaluate as fem_evaluate
+        key = (id(dofs.mesh), dofs.order, shape)
+        cached = self._display_bins.get(key)
+        if cached is None:   # node positions are fixed: bin them once per raster
+            mesh_points = np.asarray(dofs.mesh.points, dtype=np.float64)
+            if triangulation is not None:
+                points, triangles = triangulation[0], np.asarray(triangulation[1])
+            else:
+                triangles = np.asarray(dofs.mesh.triangles)
+                points = mesh_points[triangles].mean(axis=1)
+                points.setflags(write=False)   # kept: the domain remembers its location by identity
+            corners = (points if triangulation is not None else mesh_points)[triangles]
+            areas = 0.5 * np.abs((corners[:, 1, 0] - corners[:, 0, 0]) * (corners[:, 2, 1] - corners[:, 0, 1])
+                                 - (corners[:, 2, 0] - corners[:, 0, 0]) * (corners[:, 1, 1] - corners[:, 0, 1]))
+            if triangulation is not None:   # lumped: a third of each display triangle to each of its nodes
+                areas = np.bincount(triangles.ravel(), weights=np.repeat(areas / 3.0, 3), minlength=len(points))
+            cached = self._display_bins[key] = (points, point_bins(points, self.domain.physical_extent(), shape),
+                                                areas)
+            while len(self._display_bins) > KEPT_RASTERS:
+                self._display_bins.pop(next(iter(self._display_bins)))
+        points, bins, areas = cached
+        if triangulation is not None:
+            point_values = triangulation[2]
+        else:
+            point_values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
+        x_min, x_max, y_min, y_max = self.domain.physical_extent()
+        reduced = reduce_points_into(values, point_values, bins, mode, signed, areas,
+                                     (x_max - x_min) * (y_max - y_min) / (shape[0] * shape[1]))
+        unit = 'nodes' if triangulation is not None else 'elements'
+        return reduced, pixel_reduction(mode, (bins.most,), unit, exact=False)
 
     # ---- derived values ----
     def evaluate(self, compiled, selection, operation, point, earlier):
         """Degree-4 quadrature samples of the window elements (or the selected ones, by centroid as the build masks):
         mean / integral weighted by w det J (axisymmetric: x ring_angle r), max / min over the samples, 'at' the value
-        at the point; integrals doubled per mirror face the selection touches. Not yet: interface selections, max /
-        min over mirror images."""
+        at the point; every reduction but 'at' also over the mirror images of the selection (the unfolded model,
+        FieldAccess._mirror_images). Not yet: interface selections."""
         view = self.view
         if interface_selection(view.spec, selection) is not None:
             raise ValueError('interface selections are not evaluated on triangle meshes yet')
@@ -128,32 +193,36 @@ class TriangleAccess(ElementAccess):
         if not elements.any():
             raise ValueError(f'selection {list(selection)} covers no element of the physical window')
         samples, located = self.domain.quadrature_located(4, elements)
-        values = self._values(compiled, np.column_stack([samples.x, samples.y]), earlier, located)
-        faces = mirror_faces(view.spec)
-        touched = self._touched_faces(elements)
-        wants_extreme = operation in ('max', 'min') or (operation == 'mode_volume' and not point)
-        if wants_extreme and any(face in touched for face in faces):
-            raise ValueError('max / min over the mirror images of a triangle mesh are not evaluated yet')
+        points = np.column_stack([samples.x, samples.y])
+        namespace = self._namespace(compiled.names, points, earlier, located)
+        images = self._mirror_images(compiled.names, self._touched_faces(elements), operation, earlier)
+        drawn_and_images = [_evaluated(compiled, sample_namespace, len(points))
+                            for sample_namespace in [namespace] + images.namespaces(namespace)]
+        values = drawn_and_images[0]
         if operation in ('max', 'min'):
-            return float(values.max() if operation == 'max' else values.min())
+            pick = np.max if operation == 'max' else np.min
+            return float(pick([pick(array) for array in drawn_and_images]))
         weights = samples.weight
         if view._has_axisymmetric_solver(compiled.names):
             weights = weights * view._ring_angle(compiled.names) * samples.x   # (r, z): x = r from the window's x_lo edge
-        integral = float(np.sum(values * weights))
+        integral = images.unchanged * float(np.sum(values * weights))   # the unfolded integral
+        integral += sum(float(np.sum(array * weights)) for array in drawn_and_images[1:])
         if operation == 'mean':
-            return integral / float(np.sum(weights))
-        integral *= touch_factor(faces, touched)
+            return integral / (images.count * float(np.sum(weights)))
         if operation == 'integral':
             return integral
         reference = (float(self._values(compiled, np.array([self._point_xy(point)]), earlier)[0]) if point
-                     else float(values.max()))
+                     else float(max(array.max() for array in drawn_and_images)))
         return mode_volume_ratio(integral, reference)
 
     def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
         fem LocatedPoints, reused for this mesh's fields)."""
+        return _evaluated(compiled, self._namespace(compiled.names, points, earlier, location), len(points))
+
+    def _namespace(self, names, points, earlier, location=None):
+        """Evaluation namespace at (n, 2) points [m]: the mesh-free names, x / y and the fields (host float64)."""
         view = self.view
-        names = compiled.names
         namespace = view._plain_namespace(names, earlier)
         for axis, name in enumerate(('x', 'y')):
             if name in names:
@@ -166,8 +235,7 @@ class TriangleAccess(ElementAccess):
             source = view._physics_view(physics)
             namespace[name] = source.access.values_at(physics, field_name, points,
                                                       location if source is view else None, states)
-        values = np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64)
-        return np.broadcast_to(values, (len(points),))
+        return namespace
 
     def values_at(self, physics, field_name, points, location, states):
         """FE evaluation (at the quadrature LocatedPoints when given: geometry order 2 fields, and order 1 fields when no

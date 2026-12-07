@@ -1,5 +1,6 @@
 """Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log
-and error texts) and its model-file entry points: template / load / save, the 3D scene_figure."""
+and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout (fab
+files)."""
 import os
 import time
 import warnings
@@ -8,10 +9,14 @@ from pathlib import Path
 import numpy as np
 
 from ..core.backend import gpu_available
+from ..io.fab_export import GDS_DATABASE_UNIT, SOLID_FORMATS, fab_format, write_layout
+from ..io.fab_import import read_layout
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
 from ..model.expressions import error_message, evaluate_parameters
+from ..model.fab_layout import plane_layout, solid_layout
+from ..model.layout_import import layout_model
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec
@@ -61,6 +66,78 @@ def _save_scene_figure(spec, parameter_values, path, field_planes=(), highlight=
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=200)
     return str(path)
+
+
+_GERBER_TOLERANCE = 1e-6   # [m] default chord tolerance of Gerber (PCB) layouts
+
+
+def export_layout(spec, path, parameters=None, layers='material', z=None, thickness=None, unit=None, tolerance=None,
+                  background=False, unfold=True, clip=False, layer_numbers=None, database_unit=GDS_DATABASE_UNIT,
+                  cell='TOP') -> dict:
+    """CPU-only fabrication file of the model geometry by the suffix of path: .gds (GDSII), .dxf (DXF R12), .svg,
+    .gbr (Gerber RS-274X, one file per layer) or .stl (binary, one file per layer). Layers: 'material' (each
+    material's painted region, the paint order applied; the background material only with background) or 'object'
+    (each top-level domain object as drawn). Plane formats: a 2D model's plane or a 3D model's cut at height z [m];
+    STL: a 2D model extruded to thickness [m], a 3D model's objects. unit [m] = one file length unit (default 1e-6;
+    Gerber: millimetres), tolerance [m] = chord error of curves (default: database_unit for GDS, 1e-6 for Gerber,
+    unit / 1000 otherwise); unfold adds the mirror image on mirror planes, clip cuts to the simulated window; GDS:
+    layer_numbers {layer: number or (number, datatype)}, database_unit [m], cell. Returns {'files', 'layers': [{layer,
+    file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the format cannot take."""
+    suffix = fab_format(path)
+    model_spec = _as_spec(spec)
+    apply_parameters(model_spec, parameters)
+    values = evaluate_parameters(model_spec.parameters)
+    if tolerance is None:
+        tolerance = (database_unit if suffix == '.gds' else _GERBER_TOLERANCE if suffix == '.gbr'
+                     else 1e-3 * (1e-6 if unit is None else unit))
+    options = dict(layers=layers, tolerance=tolerance, background=background, unfold=unfold, clip=clip)
+    if suffix in SOLID_FORMATS:
+        if z is not None:
+            raise ValueError('z cuts plane formats only: an STL file holds the solid')
+        layout = solid_layout(model_spec, values, thickness=thickness, **options)
+    else:
+        if thickness is not None:
+            raise ValueError('thickness extrudes STL solids only: a plane format holds the region')
+        layout = plane_layout(model_spec, values, z=z, **options)
+    records = write_layout(layout, path, unit=unit, database_unit=database_unit, layer_numbers=layer_numbers,
+                           cell=cell)
+    collapsed = [f"layer '{record['layer']}': {record['collapsed']} polygon(s) narrower than the file's grid "
+                 'collapsed to no area: not written' for record in records if record.get('collapsed')]
+    return {'files': list(dict.fromkeys(record['file'] for record in records)), 'layers': records,
+            'notes': list(layout.notes) + collapsed}
+
+
+def import_layout(files, model=None, out=None, materials=None, stack=None, unit=None, cell=None, offset=None,
+                  margin=None, slices=None, tolerance=None, title='Imported layout', layout=None) -> dict:
+    """CPU-only model geometry from fabrication files (one path or a list): .gds (GDSII; layers named
+    'layer/datatype'), .dxf, .svg (top-level groups), .gbr / .ger (Gerber, one layer per file) and .stl (one solid
+    layer per file). Each layer becomes polygon objects (outer loops with holes: differences) painted by one material
+    (materials {layer: name, or None to leave it out}; default: the layer name as an identifier). model: the model to
+    add to (ModelSpec, dict or model file; its materials keep their place, the new ones paint after them), default a
+    new model sized around the layout (margin [m] on every side, default a tenth of the largest extent). 3D: stack
+    {layer: (z0, z1) [m]} extrudes plane layers (required for each of them in a 3D model; with no model a stack or an
+    STL layer makes a new 3D one); STL solids are cut into z prisms, exactly when their faces are horizontal or
+    vertical, else into slices steps. offset (dx, dy[, dz]) [m] moves the layout (default: a new model puts its lower
+    corner at the margin, a given model keeps the file coordinates). unit [m] = one DXF / SVG / STL file unit (GDS
+    and Gerber carry theirs), cell = the GDS top cell, tolerance [m] = chord error of curves. layout: the
+    (Layout, sources) io.fab_import.read_layout already returned for these files, used instead of reading them again
+    (then unit, cell and tolerance must be None). out: also save the model there. Returns {'model', 'layers': [{layer, material, objects, file}], 'notes', 'file'}; ValueError for a
+    file or option that does not fit."""
+    base = None if model is None else _as_spec(model)
+    if layout is None:
+        layout, sources = read_layout(files, unit=unit, cell=cell, tolerance=tolerance)
+    elif unit is not None or cell is not None or tolerance is not None:
+        raise ValueError('import_layout: unit, cell and tolerance are read options: with a layout already read, '
+                         'leave them out')
+    else:
+        layout, sources = layout
+    spec, records, notes = layout_model(layout, base=base, materials=materials, stack=stack, offset=offset,
+                                        margin=margin, slices=slices, title=title)
+    for record in records:
+        record['file'] = sources[record['layer']]
+    if out is not None:
+        save_model(spec, out)
+    return {'model': spec, 'layers': records, 'notes': notes, 'file': None if out is None else str(out)}
 
 
 # ---- shared helpers ----

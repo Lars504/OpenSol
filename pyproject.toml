@@ -18,6 +18,7 @@ dependencies = ["numpy>=2.0", "scipy", "matplotlib", "threadpoolctl"]
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
 cuda11 = ["cupy-cuda11x"]
+# the Qt GUI (python -m open_sol.gui, being retired); the browser GUI (python -m open_sol.web) needs no extra
 gui = ["PySide6", "pyqtgraph"]
 # cuDSS sparse direct solver on the GPU (back ends / factorizations 'cudss', 'cudss_mixed'); [cu13] for CUDA 13
 cudss = ["nvmath-python[cu12]"]
@@ -37,4 +38,4 @@ include = ["open_sol*"]
 
 [tool.setuptools.package-data]
 open_sol = ["api_reference.md", "api_templates.md", "mesh_study/models/*.json", "viz/mode_player.html", "viz/field_viewer.html",
-            "viz/page_common.js"]
+            "viz/page_common.js", "web/static/*"]

@@ -4,24 +4,35 @@ ResultPlotView fed from GUI-thread data; session access only via bridge.call (CP
 Spectra / Far field / DFT, Sweep, Line profile and Convergence tabs are mixins (results_field, results_spectra,
 results_sweep, results_profile, results_convergence); Estimation is its own widget (estimation_results)."""
 import copy
-import math
 import os
 
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import preview_cut_planes
+from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, cut_planes_title
+from ..app_state.results_field import DERIVED_HEADERS, EXPORT_TABLE_TIP, curves_by_name as _curves_by_name
+from ..app_state.results_field import derived_definition as _derived_definition
+from ..app_state.results_field import (derived_export_table, derived_rows, labelled_field, raw_result_problem,
+                                       evaluate_derived_with_definitions as _evaluate_derived_values)
+from ..app_state.results_plots import feature_curve_lines
+from ..app_state.results_tabs import (TABLE_X_TIP, XY_SERIES_TIP, curve_result_keys, keys_by_kind, table_headers,
+                                      table_overlay_column,
+                                      table_x_columns, xy_table_view_xy)
+from ..app_state.results_text import (BUILD_FAILED_REASON as _BUILD_FAILED_REASON, RUN_DROPPED_REASON,
+                                      RUN_NOTE as _RUN_NOTE, SECTORS_TIP, built_text, out_of_date_text,
+                                      refinement_text, sectors_table, study_finished_text, study_lost_reason,
+                                      sweep_step_text)
 from ..io.model_io import export_result
-from ..model.analytic import (DEGREE_FIT_OPERATIONS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
-                              feature_curve, is_curve_source, is_wavelength_xy, numeric_table_columns, relative_error,
-                              split_key, table_xy)
-from ..model.expressions import evaluate_scalar, error_message
+from ..model.analytic import built_parameters, is_wavelength_xy
+from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.result_plots import table_cell_text
 from .estimation_results import EstimationTab, estimation_curve_options, estimation_plots, estimation_report
 from .forms import derived_operation_text, fill_table, read_only_table, rich_tooltip, wrapped_label
-from .helpers import USER_ERRORS, ask_save_path, evaluation_mesh, format_duration, several_meshes, study_summary_text
+from .helpers import ask_save_path
 from .plot_view import (PLOT_FILE_TYPES, POINT_OPTIONS, SERIES_COLORS, TABLE_FILE_TYPES, ResultPlotView, dashed_pen,
                         file_stem, fill_combo, write_export)
-from .results_common import _CURVE_ERRORS, _PROFILE_HINT, _REFERENCE_PEN, _error_text, _key_text
+from .results_common import _PROFILE_HINT, _REFERENCE_PEN, _error_text, _key_text
 from .results_convergence import ConvergenceTabMixin
 from .results_field import FieldTabMixin
 from .results_profile import ProfileTabMixin
@@ -30,120 +41,9 @@ from .results_sweep import SweepTabMixin
 
 _DERIVED_TABLE_SECTIONS = ('all', 'results', 'physics', 'mesh', 'parameters')   # document edits that change its rows
 _CSV_FIRST_FILE_TYPES = TABLE_FILE_TYPES[::-1]   # table results: their .npz holds metadata only
-_DERIVED_EXPORT_COLUMNS = ('name', 'expression', 'operation', 'value', 'reference', 'relative_error', 'tolerance')
-_RUN_NOTE = 'Study running: this plot shows earlier results (or none) until the run ends.'
-_BUILD_FAILED_REASON = 'the last build failed'   # banner cause after BuildFailed (kept by the StudyFailed that follows)
-
-
-# ---- worker-side helpers (run inside bridge.call on the worker thread; return CPU data) ----
-def _fetch_feature_results(session, keys):
-    """{(physics, feature): 1D result dict (dft_fields: metadata only) or error text} of the given features."""
-    results = {}
-    for physics, feature in keys:
-        try:
-            results[(physics, feature)] = session.feature_result(physics, feature)
-        except Exception as exc:   # one failing feature must not hide the others; reported in the panel
-            results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
-    return results
-
-
-def _evaluate_derived_values(session, derived_specs, curves):
-    """{name: (_derived_definition, value, error text or None)} of DerivedValueSpec copies; NaN for a failing one. A
-    derived-curve source is built from `curves` (the document's DerivedCurveSpec copies, not the built spec's)."""
-    curves_by_name = {curve.name: curve for curve in curves}
-    fetch = _feature_fetcher(session)
-    values = {}
-    for derived in derived_specs:
-        definition = _derived_definition(derived, curves_by_name)
-        earlier = {name: entry[1] for name, entry in values.items()}   # names of the derived values listed above
-        try:
-            value = session.derived_value(derived, fetch, earlier, curves_by_name)
-            values[derived.name] = (definition, value, None)
-        except Exception as exc:   # one failing value must not hide the others; shown in the table
-            values[derived.name] = (definition, math.nan, f'{type(exc).__name__}: {exc}')
-    return values
-
-
-def _evaluate_derived_curves(session, curves):
-    """analytic.derived_curve_plots of DerivedCurveSpec copies over the session's feature results (each fetched once)
-    and parameters."""
-    return derived_curve_plots(curves, _feature_fetcher(session), session.parameters)
-
-
-def _feature_fetcher(session):
-    """fetch('physics.feature') -> the session's feature result, each fetched once."""
-    fetched = {}
-
-    def fetch(key):
-        if key not in fetched:
-            fetched[key] = session.feature_result(*split_key(key))
-        return fetched[key]
-    return fetch
 
 
 # ---- shared helpers ----
-def _derived_definition(derived, curves):
-    """What a DerivedValueSpec's value depends on (expression, selection, operation, source, at, window, wavelength,
-    fit, degree; a derived-curve source adds that curve's expression and inputs, curves = {name: DerivedCurveSpec}):
-    a stored value is shown only while it is unchanged (reference / tolerance are judged on the GUI thread)."""
-    curve = curves.get(derived.source) if is_curve_source(derived.source) else None
-    curve_definition = None
-    if curve is not None:   # input order matters: the first array input gives the abscissa
-        curve_definition = (str(curve.expression),
-                            tuple((str(alias), str(key)) for alias, key in curve.inputs.items()))
-    return (str(derived.expression), tuple(derived.selection), str(derived.operation), derived.source,
-            _optional_text(derived.at), tuple(str(bound) for bound in derived.window or ()),
-            _optional_text(derived.wavelength), str(derived.fit), str(derived.degree), str(derived.point),
-            curve_definition)
-
-
-def _optional_text(value):
-    return None if value is None else str(value)
-
-
-def _curves_by_name(spec):
-    """{name: DerivedCurveSpec} of a spec (derived-value curve sources)."""
-    return {curve.name: curve for curve in spec.derived_curves}
-
-
-def _operation_text(derived, labelled=False):
-    """Text of the operation with its at / point / fit / degree / window / wavelength; labelled: the settings
-    drop-down text of the operation (table), else its key (CSV export)."""
-    text = derived_operation_text(derived.operation) if labelled else str(derived.operation)
-    if derived.operation == 'at':   # a source abscissa, or a field's point object
-        text += f' {derived.at if derived.at is not None else derived.point}'
-    if derived.fit:
-        text += f' {derived.fit}'
-    if derived.operation in DEGREE_FIT_OPERATIONS:
-        text += f' (degree {derived.degree})'
-    if derived.window:
-        text += f" over [{', '.join(str(bound) for bound in derived.window)}]"
-    if derived.wavelength is not None:
-        text += f' at λ = {derived.wavelength}'
-    return text
-
-
-def _sector_number(values, index):
-    """'%.6g' text of values[index] for the Parity sectors table ('' when missing, 'NaN' when not finite)."""
-    try:
-        value = float(values[index])
-    except (IndexError, TypeError, ValueError):
-        return ''
-    return f'{value:.6g}' if math.isfinite(value) else 'NaN'
-
-
-def _built_cells_text(summary):
-    """'412 × 210 cells' of a BuildSummary; with several meshes "mesh 'm' 412 × 210 cells; mesh 'h' 1,200 elements"."""
-    mesh_records = getattr(summary, 'meshes', None) or []
-    if len(mesh_records) > 1:   # S7.2: one size per built mesh
-        return '; '.join(f"mesh '{record['name']}' " + (f"{record['elements']:,} elements"
-                                                        if record.get('elements') is not None else
-                                                        ' × '.join(map(str, record.get('shape') or ())) + ' cells')
-                         for record in mesh_records)
-    z_count = f' × {summary.nz}' if summary.nz > 1 else ''
-    return f'{summary.nx} × {summary.ny}{z_count} cells'
-
-
 class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMixin, ConvergenceTabMixin,
                    QtWidgets.QWidget):
     """Results dock: field display / snapshots / export and 1D result tabs; data arrives through the WorkerBridge."""
@@ -290,7 +190,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         keys = tuple((physics, feature) for physics, feature, kind in self._summary.feature_results
                      if kind != 'mode_shapes')
         if keys:
-            self._call(lambda session, keys=keys: _fetch_feature_results(session, keys), self._on_feature_results)
+            self._call(lambda session, keys=keys: fetch_feature_results(session, keys), self._on_feature_results)
 
     def show_selected_field(self):
         """Fetch the selected field of the current session and show it on the canvas."""
@@ -306,19 +206,19 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
 
     def fetch_cut_planes(self, on_result, on_error, max_pixels) -> str:
         """3D preview: fetch the selected field of the current session on the x, y and z cuts (the chosen cut on its
-        axis, the middle window cell on the others) -> on_result([FieldData]); '' when sent, else why not."""
+        axis, the middle window cell on the others) -> on_result(([FieldData], title)) labelled and titled as the
+        canvas names the field (canvas_texts.cut_planes_title); '' when sent, else why not."""
         selection, chosen = self._selected_field(), self._selected_plane()
         if self._summary is None or self._bridge.results_spec is None or selection is None or chosen is None:
-            return 'Field cut planes: build (and run) the 3D model, then choose the field in Results.'
+            return CUT_PLANES_NO_FIELD_TEXT
         if self._bridge.busy:
-            return 'Field cut planes: drawn again when the running job has finished.'
+            return CUT_PLANES_BUSY_TEXT
         physics, component = selection
-        planes = [chosen if axis == chosen[0] else (axis, centres[len(centres) // 2])
-                  for axis in 'xyz' for centres in (self._plane_centres.get(axis) or [],)
-                  if centres or axis == chosen[0]]
+        planes = preview_cut_planes(chosen, self._plane_centres)
         self._call(lambda session, physics=physics, component=component, planes=planes:
                    [session.display_field(component, physics, max_pixels=max_pixels, plane=plane) for plane in planes],
-                   on_result, on_error=on_error)
+                   lambda read: on_result(cut_planes_title(read, self._study_summary, self._document.spec)),
+                   on_error=on_error)
         return ''
 
     def cut_plane_colors(self) -> tuple:
@@ -342,7 +242,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             physics, component, plane = field_data.physics, field_data.component, getattr(field_data, 'plane', None)
             self._call(lambda session, physics=physics, component=component, plane=plane:
                        session.field(component, physics, plane=plane, native=True),
-                       lambda native_field, path=path: self._write_field_export(native_field, path),
+                       lambda native_field, path=path: self._write_field_export(
+                           labelled_field(native_field, self._study_summary, None), path),
                        on_error=lambda error: self._show_message(f'Export failed: {_error_text(error)}'))
             return
         self._write_field_export(field_data, path)
@@ -400,8 +301,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         self._xy_table_combo = QtWidgets.QComboBox()
         self._xy_table_combo.currentIndexChanged.connect(lambda index: self._update_xy_table_controls())
         self._table_x_combo = QtWidgets.QComboBox()   # tables: abscissa column of the plot ('' = row index)
-        self._table_x_combo.setToolTip(rich_tooltip('Column plotted along the horizontal axis; the other number '
-                                                    'columns are plotted against it'))
+        self._table_x_combo.setToolTip(rich_tooltip(TABLE_X_TIP))
         self._table_x_combo.currentIndexChanged.connect(lambda index: self._update_xy_plot())
         self._table_x_columns = []   # parallel to _table_x_combo
         self._xy_view = self._plot_view(
@@ -413,10 +313,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
                 menu, [key for key in (self._current_key(self._xy_table_combo, self._xy_table_keys),)
                        if key is not None]),
             leading_widgets=(self._xy_table_combo, self._table_x_combo))
-        self._xy_view.series_combo.setToolTip(rich_tooltip(
-            'Plot every series of the chosen unit, or one of them alone.\n\n'
-            'For a thermal noise spectrum over several materials, psd is the combined noise and psd_<material> the '
-            'share of one material.'))
+        self._xy_view.series_combo.setToolTip(rich_tooltip(XY_SERIES_TIP))
         self._result_table = QtWidgets.QTableWidget(0, 0)
         self._result_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self._result_table_source = None   # the table result _result_table shows (refilled only when it changes)
@@ -427,16 +324,13 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         tab = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(tab)
         self._derived_table = QtWidgets.QTableWidget(0, 7)
-        self._derived_table.setHorizontalHeaderLabels(['Name', 'Expression', 'Operation', 'Value', 'Reference',
-                                                       'Relative error', 'Tolerance'])
+        self._derived_table.setHorizontalHeaderLabels(list(DERIVED_HEADERS))
         self._derived_table.horizontalHeader().setStretchLastSection(True)
         self._derived_table.verticalHeader().hide()
         evaluate_button = QtWidgets.QPushButton('Evaluate')
         evaluate_button.clicked.connect(lambda checked=False: self._evaluate_derived())
         export_button = QtWidgets.QPushButton('Export table…')
-        export_button.setToolTip(rich_tooltip('Save the table (values of the last Evaluate, references, relative '
-                                              'errors and tolerances) with the model title and the parameter values '
-                                              'of the run, as CSV by default.'))
+        export_button.setToolTip(rich_tooltip(EXPORT_TABLE_TIP))
         export_button.clicked.connect(lambda checked=False: self._export_derived_table())
         layout.addWidget(self._derived_table, 1)
         layout.addWidget(self._row(None, evaluate_button, export_button, None))
@@ -462,46 +356,23 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         its derived values) and the combined row."""
         tab = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(tab)
-        self._sectors_info = wrapped_label('No parity sectors in the last study.')
-        self._sectors_table = read_only_table((), (
-            'Each row is one run of the drawn part with the mirror planes set to one combination of even and odd. '
-            'The combined row is what the drawn sources give alone on the whole structure: powers, fluxes and '
-            'absorbed powers are averaged over the runs and divided by their number, values linear in the field '
-            '(a real or imaginary part) are averaged, and values without a valid combination (maximum, minimum, '
-            'phase) show NaN.\n\n'
-            'Mode and resonance studies list every run separately; nothing is combined.'))
+        self._sectors_info = wrapped_label(sectors_table(None)[0])
+        self._sectors_table = read_only_table((), SECTORS_TIP)
         layout.addWidget(self._sectors_info)
         layout.addWidget(self._sectors_table, 1)
         return tab
 
     def _update_sectors_tab(self):
         """Fill the Parity sectors table from the study summary (empty without parity sectors)."""
-        summary = self._study_summary or {}
-        sectors = summary.get('parity_sectors')
+        info, headers, rows = sectors_table(self._study_summary)
         table = self._sectors_table
         table.setRowCount(0)
-        if not sectors:
-            self._sectors_info.setText('No parity sectors in the last study.')
+        self._sectors_info.setText(info)
+        if not headers:
             return
-        names = list(sectors.get('derived') or {})
-        table.setColumnCount(3 + len(names))
-        table.setHorizontalHeaderLabels(['Sector', 'Status', 'Snapshots', *names])
-        snapshot_sectors = list(sectors.get('snapshot_sectors') or [])
-        labels = list(sectors.get('labels') or [])
-        rows = [[label, status, str(snapshot_sectors.count(label)),
-                 *(_sector_number(sectors['derived'][name], index) for name in names)]
-                for index, (label, status) in enumerate(zip(labels, sectors.get('status') or []))]
-        if sectors.get('combined'):
-            derived = summary.get('derived') or {}
-            rows.append(['combined', summary.get('status', ''), str(snapshot_sectors.count('')),
-                         *(_sector_number([derived.get(name, math.nan)], 0) for name in names)])
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
         fill_table(table, rows)
-        sweep = summary.get('sweep')
-        sweep_text = (f"; sweep: the last value ({sweep['parameter']} = {float(sweep['values'][-1]):.6g}), every "
-                      'value in the Sweep tab') if sweep and sweep.get('values') else ''
-        self._sectors_info.setText(f"{len(labels)} sector runs over the mirror faces "
-                                   f"{', '.join(sectors.get('faces') or [])}"
-                                   f"{'' if sectors.get('combined') else ' (not combined)'}{sweep_text}")
 
     @staticmethod
     def _row(*widgets):
@@ -621,8 +492,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         self._populate_field_combo()
         self._fetch_mesh_cut_centres(show=False)   # 3D, several meshes: the shown physics' own cut positions
         self._reset_result_views(summary.feature_results)
-        self._show_message(f'Built: {_built_cells_text(summary)}, {len(summary.fields)} fields, '
-                           f'{len(summary.feature_results)} feature results', error=False)
+        self._show_message(built_text(summary), error=False)
         self._update_availability()
         if self._run_active and self._refinement_level is not None:   # the next mesh refinement level was built
             self._refinement_level += 1
@@ -635,9 +505,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         adaptation = spec.study.adaptation if spec is not None else None
         if self._refinement_level is None or adaptation is None or self._summary is None:
             return
-        level = self._refinement_level
-        self._sweep_label.setText(f"Mesh refinement level {level}{' (the model meshes)' if level == 0 else ''} of at "
-                                  f'most {adaptation.max_levels}: {_built_cells_text(self._summary)}')
+        self._sweep_label.setText(refinement_text(self._refinement_level, adaptation.max_levels, self._summary))
         self._sweep_label.show()
 
     def _fetch_session_parameters(self):
@@ -674,9 +542,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         self._fft_cache.clear()
         self._derived_values = {}
         self._feature_kinds = list(feature_results)
-        by_kind = {}
-        for physics, feature, result_kind in feature_results:
-            by_kind.setdefault(result_kind, []).append((physics, feature))
+        by_kind = keys_by_kind(feature_results)
         self._probe_keys = by_kind.get('timeseries', [])
         self._far_field_keys = by_kind.get('far_field', [])
         self._dft_keys = by_kind.get('dft_fields', [])
@@ -700,13 +566,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
     def _sort_curve_results(self):
         """Spectra = flux spectra + xy results known to be versus wavelength; Curves & tables = tables + the other xy
         results. Refills only a list whose keys changed (selection / reference kept otherwise)."""
-        spectrum_keys, xy_table_keys = [], []
-        for physics, feature, result_kind in self._feature_kinds:
-            key = (physics, feature)
-            if result_kind == 'flux_spectrum' or (result_kind == 'xy' and key in self._wavelength_xy_keys):
-                spectrum_keys.append(key)
-            elif result_kind in ('xy', 'table'):
-                xy_table_keys.append(key)
+        spectrum_keys, xy_table_keys = curve_result_keys(self._feature_kinds, self._wavelength_xy_keys)
         if spectrum_keys != self._spectrum_keys:
             reference_key = self._current_key(self._reference_combo, self._spectrum_keys, offset=1)
             self._spectrum_keys = spectrum_keys
@@ -799,15 +659,12 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         self._update_tab_visibility()
         self._update_availability()
         session_live = summary.get('session_live', True)
-        lost = ('the last mesh refinement level failed, only the convergence table is available'
-                if summary.get('convergence') else 'the last sweep value failed, only the sweep table is available')
         if not session_live:
-            self._session_lost_reason = lost
+            self._session_lost_reason = study_lost_reason(summary)
         self._set_run_active(False)
         self._schedule_derived_curves()
         self._update_out_of_date()
-        self._show_message(study_summary_text(summary, format_duration(summary.get('wall_time')))
-                           + ('' if session_live else f'; {lost}'), error=not session_live)
+        self._show_message(study_finished_text(summary), error=not session_live)
         if not session_live:
             self._session_parameters = None
             return                     # no session to fetch from: refresh / show_selected_field would only fail
@@ -833,7 +690,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         build_failure = self._bridge.results_spec is None and self._session_lost_reason == _BUILD_FAILED_REASON
         if self._bridge.results_spec is None:   # cleared by the bridge before it emits: e.g. a GPU OOM closed it
             if not build_failure:
-                self._session_lost_reason = 'the last run failed and its results were dropped, build again'
+                self._session_lost_reason = RUN_DROPPED_REASON
             self._session_parameters = None
         self._set_run_active(False)
         self._schedule_derived_curves()
@@ -842,7 +699,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             self._show_message(f'Study failed: {message}')
 
     def _on_sweep_step(self, step):
-        self._sweep_label.setText(f'Sweep {step.index + 1}/{step.count}: {step.parameter} = {float(step.value):.6g}')
+        self._sweep_label.setText(sweep_step_text(step.index, step.count, step.parameter, step.value))
         self._sweep_label.show()
         self._canvas.set_sweep_value(step.parameter, step.value)   # the geometry of this value until the study ends
         if step.index == 0 and self._live_sweep is not None:   # a new sweep: drop the previous run's partial table
@@ -927,9 +784,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
                          or self._canvas.current_field is not None)
         built_spec = self._bridge.results_spec
         stale = not self._document.results_current(built_spec)
-        cause = (self._session_lost_reason if built_spec is None and self._session_lost_reason
-                 else 'the model changed after the last build / run')
-        self._stale_label.setText(f'Results out of date: {cause}.')
+        self._stale_label.setText(out_of_date_text(built_spec, self._session_lost_reason))
         self._stale_label.setVisible(shows_results and stale)
 
     # ---- raw result export ----
@@ -939,12 +794,9 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         result = self._results.get(key)
         if result is None:
             result = self._live_series.get(key)
-        if not isinstance(result, dict):
-            self._show_message('No result to export yet: compute first.')
-            return
-        if result.get('decimation_stride', 1) > 1:
-            self._show_message(f'{_key_text(key)} is a live preview (min / max per display bin), not the result: '
-                               'export after the run.')
+        problem = raw_result_problem(_key_text(key), result)
+        if problem:
+            self._show_message(problem)
             return
         stem = file_stem(_key_text(key))
         if result.get('kind') == 'table':
@@ -981,12 +833,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         chosen column; result / xy None before a fetch."""
         key = self._current_key(self._xy_table_combo, self._xy_table_keys)
         result = self._xy_table_result()
-        if result is None or result.get('kind') != 'table':
-            return key, result, result
-        try:
-            return key, result, table_xy(result, self._current_table_x_column())
-        except ValueError:
-            return key, result, None
+        return key, result, xy_table_view_xy(result, self._current_table_x_column())
 
     def _xy_plots(self):
         key, _result, xy = self._xy_view_data()
@@ -997,17 +844,12 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         column), its rows in the table view, then the plot."""
         result = self._xy_table_result()
         is_table = result is not None and result.get('kind') == 'table'
-        columns = list(numeric_table_columns(result)) if is_table else []
         key = self._current_key(self._xy_table_combo, self._xy_table_keys)
         curve_columns = [] if key is None else [curve.x_column for curve in self._analytic_curves(_key_text(key))]
-        choices = [''] + columns
-        if choices == self._table_x_columns:   # same columns: keep the choice
-            preferred = self._current_table_x_column()
-        else:
-            preferred = next((column for column in curve_columns if column in choices),
-                             columns[0] if len(columns) > 1 else '')
+        choices, preferred = (table_x_columns(result, curve_columns, self._table_x_columns,
+                                              self._current_table_x_column()) if is_table else ([''], ''))
         self._table_x_columns = choices
-        self._fill_combo(self._table_x_combo, ['(row)'] + columns, select=choices.index(preferred))
+        self._fill_combo(self._table_x_combo, ['(row)'] + choices[1:], select=choices.index(preferred))
         self._table_x_combo.setVisible(is_table)
         self._result_table.setVisible(is_table)
         self._fill_result_table(result if is_table else None)
@@ -1024,7 +866,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         """Dashed analytic curves of each drawn series (a table's: of the chosen x_column) and, with the first unit
         group, the curves of no particular series in the first series colour."""
         key, result, _xy = self._xy_view_data()
-        x_column = self._current_table_x_column() if result.get('kind') == 'table' else None
+        x_column = table_overlay_column(result, self._current_table_x_column())
         report = self._xy_view.add_error
         for series, color in drawn.drawn:
             self._draw_feature_curves(plot, key, result, color, series, drawn.x_scale, any_series=False,
@@ -1039,15 +881,13 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         if result is self._result_table_source:
             return
         self._result_table_source = result
-        columns = [] if result is None else [str(column) for column in result['columns']]
-        units = [] if result is None else [str(unit) for unit in result.get('units') or [''] * len(columns)]
+        headers = [] if result is None else table_headers(result)
         rows = [] if result is None else result['rows']
         table = self._result_table
         table.clear()
-        table.setColumnCount(len(columns))
+        table.setColumnCount(len(headers))
         table.setRowCount(len(rows))
-        table.setHorizontalHeaderLabels([column if unit in ('', '1') else f'{column} [{unit}]'
-                                         for column, unit in zip(columns, units)])
+        table.setHorizontalHeaderLabels(headers)
         for row_index, row in enumerate(rows):
             for column_index, value in enumerate(row):
                 table.setItem(row_index, column_index, QtWidgets.QTableWidgetItem(table_cell_text(value)))
@@ -1060,63 +900,17 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             QtCore.QTimer.singleShot(0, self._rebuild_derived_table)
 
     def _derived_rows(self):
-        """[(texts, tips, numbers)] per document derived value: the seven table texts, column -> tooltip and the export
-        row (name, expression, operation, value, reference, relative error, tolerance; None where unknown)."""
-        parameters = self._curve_parameters()
-        curves = _curves_by_name(self._document.spec)
-        rows = []
-        for derived in self._document.spec.derived_values:
-            definition = _derived_definition(derived, curves)
-            stored = self._derived_values.get(derived.name)
-            value, value_tip = math.nan, ''
-            if stored is None or stored[0] != definition:   # never evaluated, or edited since
-                value_text = ''
-                value_tip = 'Not evaluated for this definition: press Evaluate.'
-            elif not math.isfinite(float(stored[1])):
-                value_text = 'failed'
-                value_tip = stored[2] or 'Not a finite number. Any failure is logged as a warning in the Messages tab.'
-            else:
-                value = float(stored[1])
-                value_text = f'{value:.6g}'
-            reference, error = math.nan, math.nan
-            reference_text, reference_tip, error_text = '', '', ''
-            tolerance_text = '' if derived.tolerance is None else f'{float(derived.tolerance):.3g}'
-            if derived.reference is not None:
-                try:
-                    reference = evaluate_scalar(derived.reference, parameters)
-                except USER_ERRORS as exc:
-                    reference_text, reference_tip = 'failed', error_message(exc)
-                else:
-                    reference_text = f'{reference:.6g}'
-                    error = relative_error(value, reference)
-                    error_text = f'{error:.3g}' if math.isfinite(error) else ''
-                    if error_text and derived.tolerance is not None:   # the headless self-test gate
-                        tolerance_text += ': passes' if error <= float(derived.tolerance) else ': fails'
-            expression_text = definition[0] if derived.source is None else f'{definition[0]} of {derived.source}'
-            texts = (derived.name, expression_text, _operation_text(derived, labelled=True), value_text,
-                     reference_text, error_text, tolerance_text)
-            numbers = (derived.name, expression_text, _operation_text(derived),
-                       *(float(number) if math.isfinite(number) else None for number in (value, reference, error)),
-                       None if derived.tolerance is None else float(derived.tolerance))
-            mesh_tip = ''
-            if derived.source is None and several_meshes(self._document.spec):   # S7.2 D3
-                mesh_name = evaluation_mesh(self._document.spec, self._document.registry, derived.expression)
-                mesh_tip = (f"Evaluated on mesh '{mesh_name}' (the mesh of the first physics the expression names); "
-                            'fields of other meshes are interpolated onto it.')
-            rows.append((texts, {1: mesh_tip, 3: value_tip, 4: reference_tip}, numbers))
-        return rows
+        """app_state.results_field.derived_rows of the document's derived values (labelled operations)."""
+        return derived_rows(self._document.spec, self._document.registry, self._derived_values,
+                            self._curve_parameters(), derived_operation_text)
 
     def _export_derived_table(self):
         """The Derived values table as a 'table' result (.csv by default): the values of the last Evaluate."""
-        rows = self._derived_rows()
-        if not rows:
-            self._show_message('No derived values to export: add one under Result settings.')
+        try:
+            table = derived_export_table(self._derived_rows())
+        except ValueError as exc:
+            self._show_message(str(exc))
             return
-        if not any(numbers[3] is not None for _texts, _tips, numbers in rows):
-            self._show_message('No derived value evaluated for the current definitions: press Evaluate first.')
-            return
-        table = {'kind': 'table', 'columns': list(_DERIVED_EXPORT_COLUMNS),
-                 'rows': [list(numbers) for _texts, _tips, numbers in rows]}
         self._write_result(table, 'derived_values.csv', _CSV_FIRST_FILE_TYPES)
 
     def _rebuild_derived_table(self):
@@ -1161,7 +955,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             return
         if self._bridge.busy:
             return
-        self._call(lambda session: _evaluate_derived_curves(session, curves), self._on_derived_curves)
+        self._call(lambda session: evaluate_derived_curves(session, curves), self._on_derived_curves)
 
     def _on_derived_curves(self, plots):
         """Keep the evaluated plots, name failing curves in the view's error line and redraw."""
@@ -1180,21 +974,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         """Run note, then the error (max / rms of curve_error) of each curve of the plot with a reference, judged
         against its self-test tolerance from the document."""
         tolerances = {curve.name: curve.tolerance for curve in self._document.spec.derived_curves}
-        parts = []
-        for curve_name, record in ((xy or {}).get('curve_error') or {}).items():
-            if record.get('note'):
-                parts.append(f"{curve_name}: {record['note']}")
-                continue
-            if not record.get('n_points'):
-                parts.append(f'{curve_name}: no point to compare with its reference')
-                continue
-            text = f"{curve_name}: error to reference max {record['max']:.3g}, rms {record['rms']:.3g}"
-            tolerance = tolerances.get(curve_name)
-            if tolerance is not None:
-                verdict = 'passes' if record['max'] <= float(tolerance) else 'fails'
-                text += f' (tolerance {float(tolerance):.3g}: {verdict})'
-            parts.append(text)
-        return self._run_note('; '.join(parts))
+        return self._run_note('; '.join(curve_error_notes(xy, tolerances)))
 
     def _update_derived_series(self):
         """Derived values tab plot of the last run's derived_series (the source-free derived values along its time or
@@ -1227,20 +1007,13 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         """Dashed analytic curves on result key whose series is `series` (any_series: also those with series '',
         except on the ratio / FFT plot) and, unless None, whose x_column is x_column; x divided by x_scale after
         transform(x, y); parameters None = the session's; failures go to report(text)."""
-        if key is None or not isinstance(result, dict):
+        if key is None:
             return
-        for curve in self._analytic_curves(_key_text(key)):
-            matches = curve.series == series or (any_series and curve.series == ''
-                                                 and series not in (RATIO_SERIES, FFT_SERIES))
-            if not matches or (x_column is not None and curve.x_column != x_column):
-                continue
-            try:
-                x, y = feature_curve(curve, result, self._curve_parameters() if parameters is None else parameters,
-                                     wavelength, frequency)
-            except _CURVE_ERRORS as exc:
-                report(f"Analytic curve '{curve.name}': {error_message(exc)}")
-                continue
-            if transform is not None:
-                x, y = transform(x, y)
-            plot.plot(np.asarray(x) / x_scale, y, pen=dashed_pen(color),
-                      name=f'{curve.name} (analytic)' if legend else None, connect='finite')
+        lines, errors = feature_curve_lines(
+            self._analytic_curves(_key_text(key)), result,
+            self._curve_parameters() if parameters is None else parameters, series, x_scale, wavelength, transform,
+            any_series, frequency, x_column, legend)
+        for text in errors:
+            report(text)
+        for name, x, y in lines:
+            plot.plot(x, y, pen=dashed_pen(color), name=name, connect='finite')
