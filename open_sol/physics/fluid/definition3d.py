@@ -291,8 +291,7 @@ def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
 
 def _apply_porous_medium(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask)
-                                     for name in ('permeability', 'porosity', 'forchheimer')))
+    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask) for name in _POROUS_PARAMS))
     return None
 
 
@@ -450,14 +449,20 @@ def _porous_issues(physics_spec, settings_values):
             for feature in physics_spec.features if feature.enabled and feature.type == 'porous_medium']
 
 
+_POROUS_PARAMS = ('permeability', 'porosity', 'forchheimer', 'permeability_x', 'permeability_y', 'permeability_z')
+
+
 def _validate_porous(vctx, physics_spec, feature_spec, values):
-    """Plain-number permeability > 0, porosity in (0, 1], forchheimer >= 0."""
+    """Plain-number permeability > 0, porosity in (0, 1], forchheimer >= 0, permeability_x / _y / _z >= 0 (0 = the
+    isotropic permeability)."""
     checks = (('permeability', lambda value: value > 0.0, '> 0'),
               ('porosity', lambda value: 0.0 < value <= 1.0, 'in (0, 1]'),
-              ('forchheimer', lambda value: value >= 0.0, '>= 0'))
+              ('forchheimer', lambda value: value >= 0.0, '>= 0'),
+              *((name, lambda value: value >= 0.0, '>= 0 (0 = the isotropic permeability)')
+                for name in _POROUS_PARAMS[3:]))
     issues = []
     for name, good, text in checks:
-        value = plain_number(values[name], vctx.parameters)
+        value = plain_number(values.get(name, 0.0), vctx.parameters)
         if value is not None and not good(value):
             issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                                 f'{name} = {value:g} must be {text}'))
@@ -749,7 +754,8 @@ def _memory_estimate(settings_values, mesh, context):
     kinematic = multiphase_kinematic(settings_values, context,
                                      kinematic_viscosities(context, fluid_materials(context)))
     porous = any(feature.enabled and feature.type == 'porous_medium' for feature in context.physics_spec.features)
-    porous_items = ((('porous medium K, eps, c_F and lattice D, E, eps (6 x float32)', 6 * FLOAT32_BYTES),)
+    porous_items = ((('porous medium K_x, K_y, K_z, eps, c_F and lattice D_x, D_y, D_z, E, eps (10 x float32)',
+                      10 * FLOAT32_BYTES),)
                     if porous else ())
     return lattice_memory_3d(settings_values, mesh, context, kinematic,
                              extra_items=turbulence_memory_items(settings_values)
@@ -879,7 +885,14 @@ POROUS_FEATURE_3D = FeatureType(
             Param('forchheimer', 'float', 0.0, label='Forchheimer coefficient', unit='1', field_dependent=True,
                   help='Dimensionless c_F >= 0 of the inertial drag eps c_F rho / sqrt(K) |u| u (Ergun: c_F = 1.75 / '
                        'sqrt(150 eps^3)); 0 = Darcy-Brinkman.',
-                  tip='Extra drag at higher flow speeds; 0 for slow (Darcy) flow.')),
+                  tip='Extra drag at higher flow speeds; 0 for slow (Darcy) flow.'),
+            *(Param(f'permeability_{axis}', 'float', 0.0, label=f'Permeability along {axis}', unit='m^2',
+                    field_dependent=True,
+                    help=f'K_{axis} of a diagonal (anisotropic) permeability with principal axes x, y, z: the Darcy '
+                         f'drag along {axis} is eps mu / K_{axis} u_{axis}; 0 = the isotropic permeability. The '
+                         'Forchheimer term uses the geometric mean (K_x K_y K_z)^(1/3). No rotated tensor.',
+                    tip=f'Permeability for flow along {axis} (layered soil, fibre mats); 0 uses Permeability.')
+              for axis in _AXES)),
     summary='Makes the selected domains a porous material (packed bed, foam, filter, soil) the fluid seeps through.',
     description='Brinkman-Darcy-Forchheimer flow by the Guo-Zhao generalized lattice Boltzmann model: the drag eps mu '
                 '/ K u + eps c_F rho / sqrt(K) |u| u is solved implicitly in each step (any permeability is stable), '
@@ -888,7 +901,8 @@ POROUS_FEATURE_3D = FeatureType(
                 'pressure output in a porous cell is the Guo-Zhao lattice pressure eps p (p = pore pressure), '
                 'continuous across the interface with open fluid. A later feature wins its cells; solid cells stay '
                 'solid. Not with a turbulence closure, a viscosity model or a phase field. A pressure face on porous '
-                'cells prescribes eps p.',
+                'cells prescribes eps p. Anisotropic: permeability_x / _y / _z give a diagonal tensor along the axes '
+                '(the implicit velocity takes four Newton passes on |u| when the Forchheimer term is on).',
     apply=_apply_porous_medium, validate=_validate_porous)
 PROBE_FEATURE_3D = FeatureType(
     'flow_probe', 'Flow probe', 'probe', 'point', object_kinds=('point',), max_entities=1, result_kind='timeseries',
@@ -943,8 +957,8 @@ FLUID_FLOW_3D = PhysicsType(
                 'pressure faces with a density ratio; no VOF / level set, no phase change. Porous media (porous_medium '
                 'feature): '
                 'Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized model in the step kernel (implicit drag, '
-                'superficial velocity, mu_eff = mu); no anisotropic permeability tensor, no local thermal '
-                'non-equilibrium.',
+                'superficial velocity, mu_eff = mu, diagonal anisotropic permeability); no rotated permeability '
+                'tensor, no local thermal non-equilibrium.',
     settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,

@@ -3,9 +3,9 @@ sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow
 inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
 (power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, the phase field (Laplace
 pressure of a drop, two-layer Couette flow with a viscosity contrast; with a water / air density ratio: a hydrostatic
-column, a standing gravity wave against the linear dispersion relation, a sessile drop's contact angle), porous media (Brinkman channel, uniform
-Darcy-Forchheimer flow), and their cpu-vs-gpu parity; registered by
-definition3d.register."""
+column, a standing gravity wave against the linear dispersion relation, a sessile drop's contact angle), porous media
+(Brinkman channel, uniform Darcy-Forchheimer flow, isotropic and anisotropic), and their cpu-vs-gpu parity; registered
+by definition3d.register."""
 import dataclasses
 import math
 
@@ -743,6 +743,10 @@ _FORCHHEIMER_K = 2.0 * _TURBULENT_CELL ** 2                                 # m^
 _FORCHHEIMER_C = 5.0
 _FORCHHEIMER_G = 1e-3 * DENSITY * _TURBULENT_CELL / _POROUS_DT ** 2         # N/m^3 (1e-3 lattice)
 _FORCHHEIMER_TOLERANCE = 1e-4  # uniform flow: the implicit drag balance holds exactly (float32 noise)
+_ANISOTROPIC_K = tuple(value * _TURBULENT_CELL ** 2 for value in (4.0, 0.5, 1.5))   # m^2 (4, 0.5, 1.5 lattice)
+_ANISOTROPIC_C = 3.0
+_ANISOTROPIC_G = tuple(value * DENSITY * _TURBULENT_CELL / _POROUS_DT ** 2 for value in (6e-4, 6e-4, -3e-4))
+_ANISOTROPIC_TOLERANCE = 2e-4  # uniform flow: the Newton passes on |u| converge to float32 rounding
 
 
 def brinkman_profile(y, height, acceleration, permeability, porosity, kinematic=_KINEMATIC):
@@ -759,9 +763,29 @@ def darcy_forchheimer_speed(acceleration, permeability, forchheimer, kinematic=_
     return 2.0 * acceleration / (a + math.sqrt(a * a + 4.0 * b * acceleration))
 
 
-def _porous_feature(permeability, porosity, forchheimer=0.0):
+def anisotropic_darcy_forchheimer_velocity(acceleration, permeabilities, forchheimer, kinematic=_KINEMATIC):
+    """Uniform velocity of (nu / K_a + c_F / sqrt(K) |u|) u_a = g_a (diagonal K, K = (K_x K_y K_z)^(1/3) in the
+    Forchheimer term; the porosity cancels): |u| by bisection of |u(s)| = s (float64)."""
+    mean = (permeabilities[0] * permeabilities[1] * permeabilities[2]) ** (1.0 / 3.0)
+    inertial = forchheimer / math.sqrt(mean)
+
+    def velocity(speed):
+        return [g / (kinematic / k + inertial * speed) for g, k in zip(acceleration, permeabilities)]
+
+    low, high = 0.0, math.sqrt(sum((g * k / kinematic) ** 2 for g, k in zip(acceleration, permeabilities)))
+    for _ in range(200):
+        middle = 0.5 * (low + high)
+        if math.sqrt(sum(value * value for value in velocity(middle))) > middle:
+            low = middle
+        else:
+            high = middle
+    return velocity(0.5 * (low + high))
+
+
+def _porous_feature(permeability, porosity, forchheimer=0.0, axes=(0.0, 0.0, 0.0)):
     return FeatureSpec('bed', 'porous_medium', ['all'],
-                       {'permeability': permeability, 'porosity': porosity, 'forchheimer': forchheimer})
+                       {'permeability': permeability, 'porosity': porosity, 'forchheimer': forchheimer,
+                        'permeability_x': axes[0], 'permeability_y': axes[1], 'permeability_z': axes[2]})
 
 
 def _brinkman_specs():
@@ -790,6 +814,36 @@ def _forchheimer_specs():
         FeatureSpec('drive', 'body_force', ['all'], {'f_x': _FORCHHEIMER_G, 'f_y': 0.0, 'f_z': 0.0}),
         _porous_feature(_FORCHHEIMER_K, _FORCHHEIMER_POROSITY, _FORCHHEIMER_C)],
         settings={'tolerance': 1e-6, 'relaxation_time': 1.0}, cell=_TURBULENT_CELL)}
+
+
+def _anisotropic_specs():
+    return {RUN: box_model('Self-test: anisotropic Darcy-Forchheimer flow (3D flow, porous medium)', _FORCHHEIMER_BOX, [
+        FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+        FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi']),
+        FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+        FeatureSpec('drive', 'body_force', ['all'],
+                    {'f_x': _ANISOTROPIC_G[0], 'f_y': _ANISOTROPIC_G[1], 'f_z': _ANISOTROPIC_G[2]}),
+        _porous_feature(1.0, _FORCHHEIMER_POROSITY, _ANISOTROPIC_C, _ANISOTROPIC_K)],
+        settings={'tolerance': 1e-6, 'relaxation_time': 1.0}, cell=_TURBULENT_CELL)}
+
+
+def _check_anisotropic(results_by_name):
+    """Every velocity component against the anisotropic Darcy-Forchheimer balance (relative to the speed)."""
+    results = results_by_name[RUN]
+    expected = anisotropic_darcy_forchheimer_velocity([g / DENSITY for g in _ANISOTROPIC_G], _ANISOTROPIC_K,
+                                                      _ANISOTROPIC_C)
+    speed = math.sqrt(sum(value * value for value in expected))
+    errors, means = {}, {}
+    for component, reference in zip(('u_x', 'u_y', 'u_z'), expected):
+        values, _ = volume(results, component)
+        errors[component] = float(np.max(np.abs(values - reference))) / speed
+        means[component] = float(np.mean(values))
+    isotropic = anisotropic_darcy_forchheimer_velocity([g / DENSITY for g in _ANISOTROPIC_G], (_ANISOTROPIC_K[0],) * 3,
+                                                       _ANISOTROPIC_C)
+    return {'measured': means['u_y'], 'expected': expected[1], 'error': max(errors.values()),
+            'tolerance': _ANISOTROPIC_TOLERANCE,
+            'details': {'errors': errors, 'means_m_per_s': means, 'expected_m_per_s': expected,
+                        'isotropic_K_x_velocity_m_per_s': isotropic}}
 
 
 def _check_forchheimer(results_by_name):
@@ -983,6 +1037,18 @@ FLUID_3D_CASES = (
                      f'|u_z| / u); tolerance {_FORCHHEIMER_TOLERANCE:g}. The Darcy speed g K / nu (details) shows the '
                      'Forchheimer term matters.'),
         specs=_forchheimer_specs, check=_check_forchheimer),
+    SelfTestCase(
+        name='fluid3d_anisotropic_porous', label='3D flow: anisotropic Darcy-Forchheimer flow (porous medium)',
+        description=(f'fluid_flow_3d in a fully periodic {_FORCHHEIMER_BOX[0] * 1e3:g} mm cube of '
+                     f'{_TURBULENT_CELL * 1e3:g} mm cells filled with a porous_medium of diagonal permeability '
+                     f'(K_x, K_y, K_z) = (4, 0.5, 1.5) dx^2, porosity {_FORCHHEIMER_POROSITY:g}, Forchheimer c_F = '
+                     f'{_ANISOTROPIC_C:g}, body force ({_ANISOTROPIC_G[0]:.4g}, {_ANISOTROPIC_G[1]:.4g}, '
+                     f'{_ANISOTROPIC_G[2]:.4g}) N/m^3, stationary march. Exact: (nu / K_a + c_F / sqrt(K) |u|) u_a = '
+                     'g_a with K = (K_x K_y K_z)^(1/3) (uniform flow; the porosity cancels; |u| by bisection): the '
+                     'flow turns away from the force towards the more permeable axis. Tests the per-axis drag and '
+                     'the Newton passes of the implicit velocity. error = max |u_a - u_a,ref| / |u_ref|; tolerance '
+                     f'{_ANISOTROPIC_TOLERANCE:g}. The isotropic (K_x everywhere) velocity is in the details.'),
+        specs=_anisotropic_specs, check=_check_anisotropic),
 )
 
 
@@ -1003,6 +1069,7 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
                                                'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
                                                'fluid3d_bingham_channel', 'fluid3d_two_layer_couette',
-                                               'fluid3d_hydrostatic_column', 'fluid3d_brinkman_channel')),
+                                               'fluid3d_hydrostatic_column', 'fluid3d_brinkman_channel',
+                                               'fluid3d_anisotropic_porous')),
                         max_wall_time=1800.0),
 )

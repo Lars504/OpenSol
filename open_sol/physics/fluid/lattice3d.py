@@ -2,7 +2,8 @@
 incompressible equilibrium on shifted populations g = f - w, Guo forcing, pull streaming with the face rules fused in;
 every kernel a core.kernels twin (numpy twin of the same call on the cpu backend; no numba twin). The step compiles per
 local-relaxation model: turbulence closures (Smagorinsky, mixing length) or generalized Newtonian viscosities; and per
-porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, Darcy and Forchheimer drag) and a two-phase
+porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, diagonal (anisotropic) Darcy and
+Forchheimer drag) and a two-phase
 field with a density ratio (MULTIPHASE: velocity-based phase-field LBM, phase_field3d supplies the phase derivatives)."""
 import numpy as np
 
@@ -32,6 +33,8 @@ N_FACE_VALUES = 4   # per face position: lattice u_x, u_y, u_z (wall / velocity 
 FACE_RANK = {FACE_WALL: 0, FACE_VELOCITY: 1, FACE_PRESSURE: 2, FACE_SLIP: 3, FACE_PERIODIC: 99}
 _FACE_RANK_TABLE = tuple(FACE_RANK[kind] for kind in range(5))
 VELOCITY_CHECK_BLOCKS_3D = 64
+N_POROUS_VALUES = 5         # porous argument per cell: lattice drag D_x, D_y, D_z, Forchheimer E, porosity eps
+POROUS_NEWTON_PASSES = 4    # Newton passes on |u| of an anisotropic Forchheimer drag (exact at once when isotropic)
 _ZERO = np.float32(0.0)
 _AXES = (0, 1, 2)
 
@@ -316,29 +319,45 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     }
     const int force_component = force_stride ? n_cells : 1;
 #if POROUS
-    // Guo-Zhao generalized LBM (porosity eps, drag D = eps nu / K, Forchheimer E = eps F / sqrt(K), lattice units;
-    // eps = 1, D = E = 0 outside porous regions): v = m + eps G / 2, u = v / (c0 + sqrt(c0^2 + c1 |v|)), c0 = (1 +
-    // D / 2) / 2, c1 = E / 2 (the drag implicit in u), total force a = eps G - (D + E |u|) u, 1/eps in the
-    // second-order equilibrium and forcing terms
-    const float eps = porous[2 * n_cells + n];
-    const float drag = porous[n];
-    const float inertial = porous[n_cells + n];
+    // Guo-Zhao generalized LBM with a diagonal permeability (porosity eps, drag D_a = eps nu / K_a per axis,
+    // Forchheimer E = eps F / sqrt(K), lattice units; eps = 1, D = E = 0 outside porous regions): v = m + eps G / 2,
+    // u_a = v_a / (b_a + c s), b_a = 1 + D_a / 2, c = E / 2, s = |u| (the drag implicit in u): s from the isotropic
+    // closed form of the mean b, then POROUS_NEWTON Newton passes on s - |u(s)| (exact at once for isotropic D or E =
+    // 0); total force a_a = eps G_a - (D_a + E s) u_a, 1/eps in the second-order equilibrium and forcing terms
+    const float eps = porous[4 * n_cells + n];
+    const float drag_x = porous[n];
+    const float drag_y = porous[n_cells + n];
+    const float drag_z = porous[2 * n_cells + n];
+    const float bx = 1.f + 0.5f * drag_x;
+    const float by = 1.f + 0.5f * drag_y;
+    const float bz = 1.f + 0.5f * drag_z;
+    const float half_inertial = 0.5f * porous[3 * n_cells + n];
     const float gx = force[n * force_stride];
     const float gy = force[force_component + n * force_stride];
     const float gz = force[2 * force_component + n * force_stride];
     const float vx = momentum_x + 0.5f * eps * gx;
     const float vy = momentum_y + 0.5f * eps * gy;
     const float vz = momentum_z + 0.5f * eps * gz;
-    const float c0 = 0.5f * (1.f + 0.5f * drag);
     const float v_norm = sqrtf(vx * vx + vy * vy + vz * vz);
-    const float factor = 1.f / (c0 + sqrtf(c0 * c0 + 0.5f * inertial * v_norm));
-    const float ux = vx * factor;
-    const float uy = vy * factor;
-    const float uz = vz * factor;
-    const float resistance = drag + inertial * v_norm * factor;
-    const float ax = eps * gx - resistance * ux;
-    const float ay = eps * gy - resistance * uy;
-    const float az = eps * gz - resistance * uz;
+    const float b_mean = (bx + by + bz) / 3.f;
+    float speed = 2.f * v_norm / (b_mean + sqrtf(b_mean * b_mean + 4.f * half_inertial * v_norm));
+#pragma unroll
+    for (int pass = 0; pass < POROUS_NEWTON; ++pass) {
+        const float qx = 1.f / (bx + half_inertial * speed);
+        const float qy = 1.f / (by + half_inertial * speed);
+        const float qz = 1.f / (bz + half_inertial * speed);
+        const float wx2 = vx * vx * qx * qx, wy2 = vy * vy * qy * qy, wz2 = vz * vz * qz * qz;
+        const float u_norm = sqrtf(wx2 + wy2 + wz2);
+        const float slope = u_norm > 0.f ? 1.f + half_inertial * (wx2 * qx + wy2 * qy + wz2 * qz) / u_norm : 1.f;
+        speed = fmaxf(speed - (speed - u_norm) / slope, 0.f);
+    }
+    const float ux = vx / (bx + half_inertial * speed);
+    const float uy = vy / (by + half_inertial * speed);
+    const float uz = vz / (bz + half_inertial * speed);
+    const float inertial_drag = 2.f * half_inertial * speed;
+    const float ax = eps * gx - (drag_x + inertial_drag) * ux;
+    const float ay = eps * gy - (drag_y + inertial_drag) * uy;
+    const float az = eps * gz - (drag_z + inertial_drag) * uz;
     const float inverse_porosity = 1.f / eps;
 #elif MULTIPHASE
     // velocity-based phase-field LBM (Fakhari et al. 2017; deviation = p* = p / (rho c_s^2)): force density F = the
@@ -645,19 +664,31 @@ def _moments_host(gathered):
 
 
 def porous_macros_host(gathered, force, porous, shape):
-    """(deviation, velocity, total force, 1 / porosity) of the POROUS kernel branch (Guo-Zhao): v = m + eps G / 2, u =
-    v / (c0 + sqrt(c0^2 + c1 |v|)), a = eps G - (D + E |u|) u; porous = (D, E, eps) per cell."""
+    """(deviation, velocity, total force, 1 / porosity) of the POROUS kernel branch (Guo-Zhao, diagonal permeability):
+    v = m + eps G / 2, u_a = v_a / (b_a + c s) with s = |u| (closed form of the mean b, then POROUS_NEWTON_PASSES Newton
+    passes), a_a = eps G_a - (D_a + E s) u_a; porous = (D_x, D_y, D_z, E, eps) per cell."""
     deviation, momentum = _moments_host(gathered)
-    drag, inertial, eps = (values.reshape(shape) for values in porous.reshape((3, -1)))
-    half = np.float32(0.5)
+    porous = porous.reshape((N_POROUS_VALUES,) + tuple(shape))
+    one, half, two = np.float32(1.0), np.float32(0.5), np.float32(2.0)
+    b = [one + half * porous[a] for a in _AXES]
+    half_inertial = half * porous[3]
+    eps = porous[4]
     v = [momentum[a] + half * eps * force[a] for a in _AXES]
-    c0 = half * (np.float32(1.0) + half * drag)
     v_norm = np.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-    factor = np.float32(1.0) / (c0 + np.sqrt(c0 * c0 + half * inertial * v_norm))
-    velocity = tuple(component * factor for component in v)
-    resistance = drag + inertial * v_norm * factor
-    total = tuple(eps * force[a] - resistance * velocity[a] for a in _AXES)
-    return deviation, velocity, total, np.float32(1.0) / eps
+    b_mean = (b[0] + b[1] + b[2]) / np.float32(3.0)
+    speed = two * v_norm / (b_mean + np.sqrt(b_mean * b_mean + np.float32(4.0) * half_inertial * v_norm))
+    for _ in range(POROUS_NEWTON_PASSES):
+        q = [one / (b[a] + half_inertial * speed) for a in _AXES]
+        w2 = [v[a] * v[a] * q[a] * q[a] for a in _AXES]
+        u_norm = np.sqrt(w2[0] + w2[1] + w2[2])
+        with np.errstate(divide='ignore', invalid='ignore'):
+            slope = np.where(u_norm > 0.0, one + half_inertial * (w2[0] * q[0] + w2[1] * q[1] + w2[2] * q[2])
+                             / u_norm, one)
+        speed = np.maximum(speed - (speed - u_norm) / slope, np.float32(0.0))
+    velocity = tuple(v[a] / (b[a] + half_inertial * speed) for a in _AXES)
+    inertial_drag = two * half_inertial * speed
+    total = tuple(eps * force[a] - (porous[a] + inertial_drag) * velocity[a] for a in _AXES)
+    return deviation, velocity, total, one / eps
 
 
 def non_equilibrium_host(gathered, deviation, velocity, force):
@@ -853,8 +884,8 @@ _STEP_KERNELS_3D = {}
 def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0):
     """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
     model_params[0], 2 mixing length with the per-cell l^2) or a generalized Newtonian viscosity (0 Newtonian, 1 power
-    law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D, E, eps) of
-    the porous argument), or a two-phase field (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of
+    law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D_x, D_y,
+    D_z, E, eps) of the porous argument), or a two-phase field (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of
     the last two arguments, model_params[6:14]); porous media and multiphase take no local relaxation and not each
     other. Built and registered on first use."""
     key = (int(turbulence), int(viscosity_model), int(bool(porous_media)), int(bool(multiphase)))
@@ -866,7 +897,7 @@ def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0
     if key not in _STEP_KERNELS_3D:
         defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
                    f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n'
-                   f'#define MULTIPHASE {key[3]}\n')
+                   f'#define MULTIPHASE {key[3]}\n#define POROUS_NEWTON {POROUS_NEWTON_PASSES}\n')
         name = f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '') + ('_m1' if key[3] else '')
         _STEP_KERNELS_3D[key] = raw_twin(name, cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'),
                                          _step_host(*key))

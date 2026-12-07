@@ -18,8 +18,8 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, force_to_lattice)
-from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, VELOCITY_CHECK_BLOCKS_3D, equilibrium_directions_3d,
-                        step_kernel_3d, to_physical_3d, velocity_check_3d)
+from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
+                        equilibrium_directions_3d, step_kernel_3d, to_physical_3d, velocity_check_3d)
 from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
                             phase_extend)
 from .renderer import FluidRenderer3D
@@ -142,8 +142,9 @@ class FluidPhysics3D(PhysicsSolver):
         self._initial_phase = None    # window phase of set_initial_phase until finalize applies it
         self._phase_viscosities = None   # kinematic viscosity (phase 1, phase 2) [m^2/s] (lattice refresh)
         self._density_ratio = 1.0        # rho2 / rho1 of the phase field (lattice refresh)
-        # porous media: window (permeability K [m^2] (inf = open), porosity eps, Forchheimer c_F) of the
-        # porous_medium features (first add allocates) and their lattice (D, E, eps) per cell for the POROUS kernel
+        # porous media: window (permeability K_x, K_y, K_z [m^2] (inf = open), porosity eps, Forchheimer c_F) of the
+        # porous_medium features (first add allocates) and their lattice (D_x, D_y, D_z, E, eps) per cell for the
+        # POROUS kernel
         self._porous_fields = None
         self._porous = None
         self._porous_dirty = False
@@ -247,7 +248,8 @@ class FluidPhysics3D(PhysicsSolver):
         if self._porous_fields is not None and (self._porous_fields[0].shape != shape
                                                 or array_module_of(self._porous_fields[0]) is not xp):
             self._porous_fields = None
-        self._porous = (xp.zeros((3,) + shape, dtype=DTYPE) if self._porous_fields is not None else placeholder)
+        self._porous = (xp.zeros((N_POROUS_VALUES,) + shape, dtype=DTYPE) if self._porous_fields is not None
+                        else placeholder)
         self._porous_dirty = self._porous_fields is not None
         self._edge_density = None
         self._grid_args = (np.int32(wx), np.int32(wy), np.int32(wz), np.int32(self.face_length))
@@ -422,12 +424,15 @@ class FluidPhysics3D(PhysicsSolver):
         else:
             xp.copyto(self._initial_phase, xp.asarray(self._window_values(phase), dtype=DTYPE), where=mask_window)
 
-    def add_porous_medium(self, mask, permeability, porosity=1.0, forchheimer=0.0) -> None:
+    def add_porous_medium(self, mask, permeability, porosity=1.0, forchheimer=0.0, permeability_x=0.0,
+                          permeability_y=0.0, permeability_z=0.0) -> None:
         """Porous medium on the window fluid cells under the full-grid mask (later calls win their cells): permeability
-        K [m^2] > 0, porosity eps in (0, 1], Forchheimer coefficient c_F >= 0 (scalars, arrays or BoxValues). Guo-Zhao
-        generalized lattice Boltzmann: the published velocity is the superficial (Darcy) velocity, the drag eps nu / K u
-        + eps c_F / sqrt(K) |u| u is implicit in the step; the Brinkman viscosity is the fluid's. Not with a
-        turbulence closure, a viscosity model or a phase field."""
+        K [m^2] > 0, porosity eps in (0, 1], Forchheimer coefficient c_F >= 0 (scalars, arrays or BoxValues);
+        permeability_x / _y / _z: a diagonal (anisotropic) permeability along the axes (a plain 0 takes the isotropic
+        permeability for that axis). Guo-Zhao generalized lattice Boltzmann: the published velocity is the superficial
+        (Darcy) velocity, the drag eps nu / K_a u_a + eps c_F / sqrt(K) |u| u_a (K = (K_x K_y K_z)^(1/3) in the
+        Forchheimer term) is implicit in the step; the Brinkman viscosity is the fluid's. Principal axes along x, y, z
+        only (no rotated tensor). Not with a turbulence closure, a viscosity model or a phase field."""
         if self._local_relaxation or self._multiphase:
             model = self._local_model_label if self._local_relaxation else f'multiphase {self.multiphase!r}'
             raise ValueError(f"{self.type_label} '{self.name}': a porous medium takes no {model} (the porous step "
@@ -436,22 +441,28 @@ class FluidPhysics3D(PhysicsSolver):
         mask_window = self._window_mask(mask, 'porous medium')
         if self._porous_fields is None:
             shape = self.window_shape
-            self._porous_fields = (xp.full(shape, np.inf, dtype=DTYPE), xp.ones(shape, dtype=DTYPE),
-                                   xp.zeros(shape, dtype=DTYPE))
-            self._porous = xp.zeros((3,) + shape, dtype=DTYPE)
-        for target, value in zip(self._porous_fields, (permeability, porosity, forchheimer)):
+            self._porous_fields = (*(xp.full(shape, np.inf, dtype=DTYPE) for _ in range(3)),
+                                   xp.ones(shape, dtype=DTYPE), xp.zeros(shape, dtype=DTYPE))
+            self._porous = xp.zeros((N_POROUS_VALUES,) + shape, dtype=DTYPE)
+
+        def isotropic_axis(value):
+            return (np.ndim(value) == 0 and not isinstance(value, BoxValues) and array_module_of(value) is np
+                    and float(value) == 0.0)
+        axes = tuple(permeability if isotropic_axis(value) else value
+                     for value in (permeability_x, permeability_y, permeability_z))
+        for target, value in zip(self._porous_fields, (*axes, porosity, forchheimer)):
             if isinstance(value, BoxValues):
                 value.copy_masked_to(target, mask_window, self.window)
             else:
                 xp.copyto(target, xp.asarray(self._window_values(value), dtype=DTYPE), where=mask_window)
-        permeability_w, porosity_w, forchheimer_w = self._porous_fields
+        *permeabilities, porosity_w, forchheimer_w = self._porous_fields
         bad = [int(value) for value in to_host(xp.stack([
-            (mask_window & ~(permeability_w > 0.0)).sum(),
+            sum((mask_window & ~(values > 0.0)).sum() for values in permeabilities),
             (mask_window & ~((porosity_w > 0.0) & (porosity_w <= 1.0))).sum(),
             (mask_window & ~(forchheimer_w >= 0.0)).sum()]))]
         if any(bad):
             raise ValueError(f"{self.type_label} '{self.name}': porous medium values out of range on "
-                             f'{bad[0]} cells (permeability <= 0), {bad[1]} cells (porosity outside (0, 1]), '
+                             f'{bad[0]} cell-axes (permeability <= 0), {bad[1]} cells (porosity outside (0, 1]), '
                              f'{bad[2]} cells (forchheimer < 0)')
         self._porous_dirty = self._solution_dirty = True
 
@@ -534,7 +545,9 @@ class FluidPhysics3D(PhysicsSolver):
                         f'contact angle {self.contact_angle:g} deg, density ratio {self._density_ratio:.4g}, gravity '
                         f'{self.gravity} m/s^2)')
         if self._porous_fields is not None:
-            n_porous = int((self._fluid & self.xp.isfinite(self._porous_fields[0])).sum())
+            finite = self.xp.isfinite
+            n_porous = int((self._fluid & (finite(self._porous_fields[0]) | finite(self._porous_fields[1])
+                                           | finite(self._porous_fields[2]))).sum())
             closure += f', porous media (Guo-Zhao) on {n_porous} cells'
         clamped = f', {self.n_clamped} clamped cell-steps' if self.n_clamped else ''
         return (f'lattice Boltzmann D3Q19 TRT{closure}, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} '
@@ -840,18 +853,21 @@ class FluidPhysics3D(PhysicsSolver):
         self._relaxation_dt = dt
 
     def _refresh_porous(self, dt):
-        """Lattice (D, E, eps) per cell of the POROUS kernel for time step dt: D = eps nu dt / K (nu the cell's
-        kinematic viscosity), E = eps c_F dx / sqrt(K); open cells (K = inf) D = E = 0, eps = 1."""
+        """Lattice (D_x, D_y, D_z, E, eps) per cell of the POROUS kernel for time step dt: D_a = eps nu dt / K_a (nu
+        the cell's kinematic viscosity), E = eps c_F dx / sqrt(K), K = (K_x K_y K_z)^(1/3); open cells (K = inf) D = E =
+        0, eps = 1."""
         xp = self.xp
-        permeability, porosity, forchheimer = self._porous_fields
+        *permeabilities, porosity, forchheimer = self._porous_fields
         kinematic = self._kinematic_viscosity()
         kinematic *= dt
-        kinematic /= permeability
         kinematic *= porosity
-        xp.copyto(self._porous[0], kinematic.astype(DTYPE))
+        for axis, values in enumerate(permeabilities):
+            xp.copyto(self._porous[axis], (kinematic / values).astype(DTYPE))
         del kinematic
-        xp.copyto(self._porous[1], porosity * forchheimer * DTYPE(self.dx) / xp.sqrt(permeability))
-        xp.copyto(self._porous[2], porosity)
+        mean = xp.cbrt(permeabilities[0].astype(np.float64) * permeabilities[1] * permeabilities[2])
+        xp.copyto(self._porous[3], (porosity * forchheimer * self.dx / xp.sqrt(mean)).astype(DTYPE))
+        del mean
+        xp.copyto(self._porous[4], porosity)
         self._porous_dirty = False
 
     def _check_tau_offset(self, dt, smallest):
