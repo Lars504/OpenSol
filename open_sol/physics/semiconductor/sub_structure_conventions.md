@@ -36,6 +36,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.
+- thermionic_emission (`_prepare_thermionic`, tensor only, band_edges only) replaces the SG flux and its Jacobian on
+  the faces of a band edge step (per carrier, faces touching a contact excluded): `_coupled_system` overwrites the
+  flux and derivative arrays of those faces after the SG / lam blocks, and `_carrier_fluxes` does the same for
+  `_scaled_fluxes` / `_face_fluxes`. A new consumer of the face currents must go through `_carrier_fluxes`, never the
+  bare SG expression, or it disagrees with the Newton residual on interface faces.
 - Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
 - Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in

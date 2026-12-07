@@ -289,6 +289,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                           coefficients)
         self._dirty = True
 
+    def set_thermionic_emission(self, mask, richardson_n, richardson_p) -> None:
+        """Thermionic emission (Richardson constants A*_n, A*_p [A/(m^2 K^2)]) instead of the SG face term across the
+        heterointerface faces between free cells under mask; tensor meshes, band_model band_edges."""
+        self.system.set_thermionic_emission(self._host_window_mask(mask, 'thermionic_emission').ravel(),
+                                            richardson_n, richardson_p)
+        self._dirty = True
+
     def set_band_to_band_tunneling(self, mask, prefactor, field, power) -> None:
         """Hurkx band-to-band tunnelling R = A D (E / 1 V/m)^P exp(-B / E) on the faces between free cells under mask;
         tensor meshes."""

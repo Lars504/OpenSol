@@ -13,9 +13,9 @@ from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .carrier_models import (CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN, CarrierModels,
-                             CarrierStatistics, band_parameters, doping_mobility, impact_coefficients, ionization_rate,
-                             saturation_factor, tunneling_field_factor)
+from .carrier_models import (BAND_EDGES, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN,
+                             CarrierModels, CarrierStatistics, band_parameters, doping_mobility, impact_coefficients,
+                             ionization_rate, saturation_factor, tunneling_field_factor)
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -26,6 +26,7 @@ _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Tay
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
 _CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
 _UNIFORM_LOG_RATIO = 1e-12        # |band offset| below which a face counts as one material (round-off of node means)
+_THERMIONIC_MIN_STEP = 1e-6       # |theta step| [V_T] above which a thermionic_emission face is a heterointerface
 # secant predictor of a continuation step: carriers extrapolate in ln n (clipped: no overflow / underflow); Newton from
 # the prediction gets this share of the iteration limit before the step restarts from the last converged state
 _PREDICTOR_MAX_LOG_CHANGE = 200.0
@@ -150,6 +151,9 @@ class DriftDiffusionCore:
         self.tunneling_features = []
         self._impact = None
         self._tunneling = None
+        # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
+        self.thermionic_features = []
+        self._thermionic = None
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -194,6 +198,7 @@ class DriftDiffusionCore:
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
         self._prepare_saturation()
         self._prepare_field_generation()
+        self._prepare_thermionic()
         # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
                               + (_TUNNELING_BLOCKS if self._tunneling is not None else ()))
@@ -502,6 +507,9 @@ class DriftDiffusionCore:
         shape_p = p_lo * bp_plus - p_hi * bp_minus
         flux_n = c_n * shape_n
         flux_p = c_p * shape_p
+        # thermionic emission replaces the SG term on heterointerface faces (fluxes here, derivatives below)
+        thermionic = (None if self._thermionic is None
+                      else self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p))
         recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
@@ -532,6 +540,17 @@ class DriftDiffusionCore:
             dn_dnhi = dn_dnhi - k_n * terms.lam_n[hi]
             dp_dplo = dp_dplo + k_p * terms.lam_p[lo]
             dp_dphi = dp_dphi - k_p * terms.lam_p[hi]
+        if thermionic is not None:   # d_n: + g_n,hi - g_n,lo; d_p: - (g_p,hi - g_p,lo) (lam = dg / d carrier)
+            (faces_n, n_lower, n_upper, n_slope), (faces_p, p_lower, p_upper, p_slope) = thermionic
+            dn_dnlo, dn_dnhi, dn_duhi = (np.array(values, dtype=np.float64) for values in (dn_dnlo, dn_dnhi, dn_duhi))
+            dp_dplo, dp_dphi, dp_duhi = (np.array(values, dtype=np.float64) for values in (dp_dplo, dp_dphi, dp_duhi))
+            dn_dnlo[faces_n], dn_dnhi[faces_n], dn_duhi[faces_n] = n_lower, n_upper, n_slope
+            dp_dplo[faces_p], dp_dphi[faces_p], dp_duhi[faces_p] = p_lower, p_upper, p_slope
+            if terms is not None and terms.lam_n is not None:
+                dn_dnlo[faces_n] -= n_slope * terms.lam_n[lo[faces_n]]
+                dn_dnhi[faces_n] += n_slope * terms.lam_n[hi[faces_n]]
+                dp_dplo[faces_p] += p_slope * terms.lam_p[lo[faces_p]]
+                dp_dphi[faces_p] -= p_slope * terms.lam_p[hi[faces_p]]
         # Poisson charge p - n + N_D+ - N_A-: d / dn = -(1 - dN_D+ / dn), d / dp = 1 - dN_A- / dp (residual -fraction x)
         charge_n, charge_p = fraction, -fraction
         if terms is not None and terms.d_donors_dn is not None:
@@ -690,6 +709,69 @@ class DriftDiffusionCore:
         self.tunneling_features.append((np.asarray(mask, dtype=bool).copy(), *values))
 
     supports_field_generation = False   # the edge-volume weighting of the field-driven terms holds on tensor meshes
+    # thermionic emission replaces the face term between two cell-centred materials (tensor meshes); the box method's
+    # nodes sit on the interface (one node, mixed material: no face across it)
+    supports_interface_emission = False
+
+    def set_thermionic_emission(self, mask, richardson_n, richardson_p):
+        """A thermionic_emission feature on the mask (per cell; a later feature takes shared cells): Richardson
+        constants A*_n, A*_p [A/(m^2 K^2)] > 0 of the selected materials."""
+        values = (float(richardson_n), float(richardson_p))
+        if not all(math.isfinite(value) and value > 0.0 for value in values):
+            raise ValueError(f'{self.label()}: thermionic_emission needs Richardson constants > 0, got {values}')
+        self.thermionic_features.append((np.asarray(mask, dtype=bool).copy(), *values))
+
+    def _prepare_thermionic(self):
+        """Per carrier (faces, c) of thermionic_emission (None without the feature): faces between two free semiconductor
+        sites of the features whose band edge steps (|d theta| > _THERMIONIC_MIN_STEP: a heterointerface for that
+        carrier), c = v face_length with the Richardson velocity v = A* T^2 / (q N) of the barrier side (the higher band
+        edge for the carrier: smaller theta_n / theta_p, the carrier_models conventions). Faces touching a contact keep
+        Scharfetter-Gummel. ValueError off tensor meshes, without band_model band_edges or without any such face."""
+        self._thermionic = None
+        if not self.thermionic_features:
+            return
+        if not self.supports_interface_emission:
+            raise ValueError(f'{self.label()}: thermionic_emission runs on tensor meshes only (a face between two '
+                             'cell-centred materials)')
+        if self.models.band_model != BAND_EDGES:
+            raise ValueError(f"{self.label()}: thermionic_emission needs band_model 'band_edges' (the band offsets and "
+                             'N_c / N_v of each material)')
+        richardson = np.zeros((2, self.n_cells))
+        for mask, richardson_n, richardson_p in self.thermionic_features:
+            richardson[:, mask] = np.array([[richardson_n], [richardson_p]])
+        lo, hi = self.face_lo, self.face_hi
+        free = self.semiconductor & ~self.contact_cells
+        candidate = free[lo] & free[hi] & (richardson[0, lo] > 0.0) & (richardson[0, hi] > 0.0)
+        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        parts = []
+        for carrier, band, dos in ((0, self.statistics.band_n, self.bands['dos_n']),
+                                   (1, self.statistics.band_p, self.bands['dos_p'])):
+            step = band[hi] - band[lo]
+            faces = np.flatnonzero(candidate & (np.abs(step) > _THERMIONIC_MIN_STEP))
+            barrier = np.where(step[faces] < 0.0, hi[faces], lo[faces])
+            velocity = richardson[carrier, barrier] * temperature ** 2 / (ELEMENTARY_CHARGE * dos[barrier])
+            parts.append((faces, velocity * self.face_length[faces]))
+        if not any(faces.size for faces, _ in parts):
+            raise ValueError(f'{self.label()}: thermionic_emission finds no heterointerface (a band edge step between two '
+                             'free semiconductor cells of its selection, contacts excluded)')
+        self._thermionic = tuple(parts)
+
+    def _thermionic_override(self, n, p, d_n, d_p, flux_n, flux_p):
+        """Write the thermionic-emission face terms into flux_n / flux_p (scaled or physical carriers alike: linear in
+        them) on the thermionic faces; returns per carrier (faces, dS/dlo, dS/dhi, dS/dd) with d the SG argument (the
+        electron d_n, the hole d_p). Electrons: S = c (n_lo e^min(a, 0) - n_hi e^min(-a, 0)), a = d_n (n_hi / n_lo =
+        e^a at a flat quasi-Fermi level, as the SG term); holes the same in p with a = -d_p."""
+        lo, hi = self.face_lo, self.face_hi
+        parts = []
+        for (faces, coefficient), carriers, argument, flux, sign in (
+                (self._thermionic[0], n, d_n, flux_n, 1.0), (self._thermionic[1], p, d_p, flux_p, -1.0)):
+            a = sign * argument[faces]
+            forward, backward = np.exp(np.minimum(a, 0.0)), np.exp(np.minimum(-a, 0.0))
+            lower, upper = carriers[lo[faces]], carriers[hi[faces]]
+            flux[faces] = coefficient * (lower * forward - upper * backward)
+            slope = coefficient * np.where(a < 0.0, lower * forward, upper * backward)   # dS / da
+            parts.append((faces, coefficient * forward, -coefficient * backward, sign * slope))
+        return tuple(parts)
 
     def _prepare_field_generation(self):
         """Face data of the impact_ionization / band_to_band_tunneling features (None without): faces between two free
@@ -814,12 +896,20 @@ class DriftDiffusionCore:
         return source
 
     def _scaled_fluxes(self, u, n, p, terms):
-        """Scaled SG face terms (S_n, S_p) of a scaled state (the continuity rows' face fluxes)."""
+        """Scaled face terms (S_n, S_p) of a scaled state (the continuity rows' face fluxes: SG, thermionic emission on
+        its faces)."""
+        return self._carrier_fluxes(u, n, p, terms)
+
+    def _carrier_fluxes(self, u, n, p, terms):
+        """Face terms (S_n, S_p) of scaled u and carriers n, p (scaled or physical: the terms are linear in them)."""
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         lo, hi = self.face_lo, self.face_hi
         c_n, c_p, _, _ = self._face_coefficients(u)
-        return c_n * (n[lo] * bn_minus - n[hi] * bn_plus), c_p * (p[lo] * bp_plus - p[hi] * bp_minus)
+        flux_n, flux_p = c_n * (n[lo] * bn_minus - n[hi] * bn_plus), c_p * (p[lo] * bp_plus - p[hi] * bp_minus)
+        if self._thermionic is not None:
+            self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p)
+        return flux_n, flux_p
 
     def _carrier_terms(self, n, p):
         """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
@@ -970,16 +1060,12 @@ class DriftDiffusionCore:
     # --- outputs --------------------------------------------------------------------
 
     def _face_fluxes(self):
-        """Physical SG face terms (T_n, T_p) [1/(m s) per unit z length; 1/s per ring in (r, z)] of the last state: the
-        electron current out of the lower site is -q T_n, the hole current q T_p."""
+        """Physical face terms (T_n, T_p) [1/(m s) per unit z length; 1/s per ring in (r, z); 1/s in 3D] of the last
+        state (SG, thermionic emission on its faces): the electron current out of the lower site is -q T_n, the hole
+        current q T_p."""
         state = self._require_state()
-        u, n, p = state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale
-        d_n, d_p = self._sg_arguments(u, self._carrier_terms(state[:, 1], state[:, 2]))
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
-        lo, hi = self.face_lo, self.face_hi
-        c_n, c_p, _, _ = self._face_coefficients(u)
-        return (c_n * (n[lo] * bn_minus - n[hi] * bn_plus),
-                c_p * (p[lo] * bp_plus - p[hi] * bp_minus))
+        return self._carrier_fluxes(state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale,
+                                    self._carrier_terms(state[:, 1], state[:, 2]))
 
     def face_arguments(self):
         """(d_n, d_p) per face of the last state (the SG arguments of _sg_arguments)."""
@@ -1069,6 +1155,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
     # x faces and y faces each tile the window once with their edge volumes (face distance x face area), so the
     # edge-based field-driven terms are exact for fields / currents along a grid axis
     supports_field_generation = True
+    supports_interface_emission = True   # a material interface lies on cell faces (3D: inherited)
 
     def __init__(self, dx_window, dy_window, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1,
                  axisymmetric=False, linear_solver=None):

@@ -15,8 +15,8 @@ Arora, Masetti) and field-dependent (Caughey-Thomas high-field) mobilities, the 
 # needed). Band-edge model ('band_edges'): E_c = E_vac - chi, E_v = E_c - E_g with E_vac = -q psi + W_ref, i.e. theta_n =
 # (chi - W_ref) / V_T, theta_p = (W_ref - chi - E_g) / V_T (energies in eV = volts): a heterojunction is a step in
 # chi / E_g / N_c / N_v between sites, graded over the face (the Scharfetter-Gummel offset: continuous quasi-Fermi
-# levels, no thermionic emission). With W_ref = the intrinsic work function chi + E_g / 2 + (V_T / 2) ln(N_c / N_v) of
-# a material, -q psi is its intrinsic level (the homojunction meaning there).
+# levels; the thermionic_emission feature replaces it on abrupt faces). With W_ref = the intrinsic work function chi +
+# E_g / 2 + (V_T / 2) ln(N_c / N_v) of a material, -q psi is its intrinsic level (the homojunction meaning there).
 # Electrons drift in u + theta_n + ln N_c + g_n and holes in u - theta_p - ln N_v - g_p (g = ln of the Fermi-Dirac
 # degeneracy factor, 0 for Boltzmann): the Scharfetter-Gummel face term with these effective potentials carries exactly
 # no current at a flat quasi-Fermi level, and J_n = -q mu n grad phi_n holds in the continuum (the generalised Einstein

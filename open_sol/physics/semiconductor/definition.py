@@ -29,6 +29,7 @@ from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, C
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
 from .definition_field_generation import IMPACT_FEATURE, TUNNELING_FEATURE
+from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .drift_diffusion import COMPONENTS
@@ -107,8 +108,8 @@ _SETTINGS = (
                'the materials electron_affinity chi, band_gap E_g, dos_conduction N_c and dos_valence N_v (n_i = sqrt(N_c '
                'N_v) exp(-E_g / 2 kT) replaces n_intrinsic, which still marks the semiconductor): heterojunctions as '
                'graded bands over the face between two materials (Scharfetter-Gummel band offsets: continuous '
-               'quasi-Fermi levels, no thermionic-emission barrier limit; resolve a spike with a fine mesh). Gate '
-               'work_function_difference is then gate work function - reference_work_function.',
+               'quasi-Fermi levels; resolve a spike with a fine mesh, or add the thermionic_emission feature for an '
+               'abrupt barrier). Gate work_function_difference is then gate work function - reference_work_function.',
           tip='How the band edges are placed. Choose band edges for heterostructures of different materials (electron '
               'affinity, band gap and densities of states per material).'),
     Param('reference_work_function', 'float', DEFAULT_REFERENCE_WORK_FUNCTION, label='Reference work function',
@@ -352,6 +353,15 @@ def _material_issues(vctx, physics_spec, path):
     return issues
 
 
+def _interface_issues(physics_spec, settings_values, path):
+    """thermionic_emission needs band_model band_edges (the offsets and densities of states of each material)."""
+    if settings_values['band_model'] == BAND_EDGES or not any(
+            feature.enabled and feature.type == THERMIONIC_FEATURE_TYPE for feature in physics_spec.features):
+        return []
+    return [Issue('error', path, "thermionic_emission needs the setting band_model 'band_edges' (the band offsets and "
+                                 'N_c / N_v of each material set the barrier and the Richardson velocity)')]
+
+
 def _carrier_model_issues(vctx, settings_values, path):
     """Error per semiconductor material (n_intrinsic > 0) that leaves a property the carrier models read unset
     (CarrierModels.required_arrays: the optional arrays would hold their defaults there)."""
@@ -421,6 +431,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(held_object_conflicts(vctx, physics_spec, _HELD_FEATURES, frozenset(), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
+    issues.extend(_interface_issues(physics_spec, settings_values, path))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     if vctx.spec.is_3d:
         issues.extend(_three_d_issues(vctx, settings_values, path))
@@ -930,8 +941,8 @@ _DESCRIPTION = (
     'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
     'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
-    'LIMITS: heterojunctions only as graded bands (no '
-    'thermionic-emission or tunnelling interface condition), mobility models: doping (Arora / Masetti / Caughey-Thomas) '
+    'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
+    'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation and local '
     'band-to-band tunnelling (Hurkx) edge-based on tensor meshes only, no trap-assisted tunnelling, '
     'no impurity-band transition, '
@@ -1153,6 +1164,7 @@ def _features():
                     apply=_apply_generation, grids=_BOTH_GRIDS),
         IMPACT_FEATURE,
         TUNNELING_FEATURE,
+        THERMIONIC_FEATURE,
         ADMITTANCE_FEATURE,
     )
 
@@ -1201,10 +1213,12 @@ def _selftest_cases():
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_generation import GENERATION_SELFTEST_CASES
+    from .selftests_interfaces import INTERFACE_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
-            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES)
+            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
+            + INTERFACE_SELFTEST_CASES)
 
 
 def register(registry):

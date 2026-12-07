@@ -115,11 +115,12 @@ def _check_neutrality(results_by_name):
     return _scaled(errors, tolerances)
 
 
-def _test_system(models, mobility=False, field_generation=False):
+def _test_system(models, mobility=False, field_generation=False, thermionic=False):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
     impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
-    SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them)."""
+    SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them). thermionic:
+    thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux)."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .carrier_models import CHYNOWETH
     from .drift_diffusion import DriftDiffusionSystem
@@ -133,7 +134,9 @@ def _test_system(models, mobility=False, field_generation=False):
     if field_generation:
         system.set_impact_ionization(np.ones(cells, dtype=bool), CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
         system.set_band_to_band_tunneling(np.ones(cells, dtype=bool), 1e15, 1e7, 2.5)
-    left = np.arange(cells) < cells // 2
+    if thermionic:
+        system.set_thermionic_emission(np.ones(cells, dtype=bool), 1.12e6, 3.2e5)
+    left =np.arange(cells) < cells // 2
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
     system.set_auger(np.ones(cells, dtype=bool), 2.8e-43, 9.9e-44)
     contact = np.zeros(cells, dtype=bool)
@@ -202,6 +205,8 @@ def _jacobian_cases():
         ('fermi_dirac_impact_tunneling', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'mobility': True, 'field_generation': True}),
         ('boltzmann_impact_tunneling', CarrierModels(), {'field_generation': True}),
+        ('fermi_dirac_thermionic', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'thermionic': True}),
+        ('boltzmann_band_edges_thermionic', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'thermionic': True}),
     )
 
 
