@@ -1,7 +1,8 @@
 """Analytic self-tests of fluid_flow_3d (D3Q19 lattice Boltzmann): force- and pressure-driven Poiseuille channels, a
 sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
-inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) in a channel against a quadrature of
-the stress balance, and their cpu-vs-gpu parity; registered by definition3d.register."""
+inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
+(power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, and their cpu-vs-gpu parity;
+registered by definition3d.register."""
 import dataclasses
 import math
 
@@ -276,6 +277,123 @@ _TURBULENT_REFERENCE = ('Reference: the stress balance (mu + rho l^2 g) g = G (H
                         f'at the cell centres; tolerance {_TURBULENT_TOLERANCE:g}. The laminar peak (details) shows the '
                         'closure matters (well above the reference).')
 
+
+# ---- generalized Newtonian (non-Newtonian) channels ----
+def rate_of_stress(stress, viscosity_of_rate, iterations=200):
+    """Shear rate g >= 0 with viscosity_of_rate(g) g = stress (arrays; mu(g) g increasing): bracket by doubling, then
+    bisection."""
+    stress = np.asarray(stress, dtype=np.float64)
+    low, high = np.zeros_like(stress), np.ones_like(stress)
+    for _ in range(400):
+        short = viscosity_of_rate(high) * high < stress
+        if not short.any():
+            break
+        high = np.where(short, 2.0 * high, high)
+    else:
+        raise ValueError('rate_of_stress: no bracket (viscosity_of_rate(g) g does not reach the stress)')
+    for _ in range(iterations):
+        middle = 0.5 * (low + high)
+        below = viscosity_of_rate(middle) * middle < stress
+        low, high = np.where(below, middle, low), np.where(below, high, middle)
+    return 0.5 * (low + high)
+
+
+def _lattice_dt(relaxation_time, viscosity=VISCOSITY, cell=_TURBULENT_CELL):
+    """dt_lbm [s] of the material viscosity at relaxation_time."""
+    return (relaxation_time - 0.5) * cell ** 2 * DENSITY / (3.0 * viscosity)
+
+
+def power_law_viscosity(rate, consistency, index, cap):
+    with np.errstate(divide='ignore'):
+        return np.minimum(consistency * np.maximum(rate, 1e-300) ** (index - 1.0), cap)
+
+
+def carreau_viscosity(rate, mu0, mu_inf, time_constant, index):
+    return mu_inf + (mu0 - mu_inf) * (1.0 + (time_constant * rate) ** 2) ** (0.5 * (index - 1.0))
+
+
+def bingham_viscosity(rate, plastic, yield_stress, regularisation):
+    x = regularisation * rate
+    with np.errstate(divide='ignore', invalid='ignore'):
+        regularised = np.where(x > 1e-8, -np.expm1(-x) / np.where(rate > 0.0, rate, 1.0),
+                               regularisation * (1.0 - 0.5 * x))
+    return plastic + yield_stress * regularised
+
+
+# lattice choices (cells of _TURBULENT_CELL, H = 16 cells, density DENSITY, material viscosity VISCOSITY): wall tau+
+# ~0.59, lattice peaks ~0.02 - 0.04
+_GNF_MAX_STEPS = 60000          # the auto step limit assumes the material viscosity (the cap / mu0): thinning is slower
+_GNF_TOLERANCE = 3e-2
+_BINGHAM_TOLERANCE = 5e-2       # the yield transition (regularised) spans a few cells
+_POWER_TAU = 1.0                # the cap (material viscosity) at tau 1
+_POWER_DT = _lattice_dt(_POWER_TAU)
+_POWER_INDEX = 0.5
+_POWER_K = 3.67e-3 * DENSITY * _TURBULENT_CELL ** 2 / _POWER_DT ** (2.0 - _POWER_INDEX)   # Pa s^n (3.67e-3 lattice)
+_POWER_G = 5.6e-5 * DENSITY * _TURBULENT_CELL / _POWER_DT ** 2                           # N/m^3 (5.6e-5 lattice)
+_CARREAU_TAU = 1.0              # mu0 (material viscosity) at tau 1
+_CARREAU_DT = _lattice_dt(_CARREAU_TAU)
+_CARREAU_INDEX = 0.4
+_CARREAU_TIME = 2000.0 * _CARREAU_DT                                                    # s (2000 lattice steps)
+_CARREAU_MU_INF = 0.01 * DENSITY * _TURBULENT_CELL ** 2 / _CARREAU_DT                    # Pa s (nu_inf 0.01 lattice)
+_CARREAU_G = 4.5e-5 * DENSITY * _TURBULENT_CELL / _CARREAU_DT ** 2
+_BINGHAM_TAU = 0.56             # plastic viscosity (material) at nu 0.02 lattice
+_BINGHAM_DT = _lattice_dt(_BINGHAM_TAU)
+_BINGHAM_YIELD = 1e-4 * DENSITY * _TURBULENT_CELL ** 2 / _BINGHAM_DT ** 2                # Pa (1e-4 lattice)
+_BINGHAM_M = 1000.0 * _BINGHAM_DT                                                       # s (1000 lattice steps)
+_BINGHAM_G = 3e-5 * DENSITY * _TURBULENT_CELL / _BINGHAM_DT ** 2                         # wall stress 2.4 x yield
+
+
+def _gnf_specs(title, gradient, settings):
+    def specs():
+        return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((gradient, 0.0, 0.0)),
+                               settings={'tolerance': 1e-6, **settings}, cell=_TURBULENT_CELL)}
+    return specs
+
+
+def _gnf_check(gradient, viscosity_of_rate, tolerance):
+    """Velocity profile and effective viscosity of a generalized Newtonian channel against the quadrature of the shear
+    rate of the local stress."""
+    def strain_rate(stress, distance):
+        return rate_of_stress(stress, viscosity_of_rate)
+
+    def expected_profile(y):
+        return shear_channel_profile(y, gradient, _TURBULENT_HEIGHT, strain_rate, points=4001)
+
+    def check(results_by_name):
+        results = results_by_name[RUN]
+        peak = float(expected_profile(np.array([0.5 * _TURBULENT_HEIGHT]))[0])
+        errors, velocity_x = channel_errors(results, expected_profile, peak)
+        effective, (_, y, _) = volume(results, 'effective_viscosity')
+        stress = gradient * np.abs(0.5 * _TURBULENT_HEIGHT - y)
+        expected_viscosity = viscosity_of_rate(rate_of_stress(stress, viscosity_of_rate))
+        errors['effective_viscosity'] = float(np.max(np.abs(effective - expected_viscosity[None, :, None]))
+                                              / np.max(expected_viscosity))
+        newtonian_peak = gradient * _TURBULENT_HEIGHT ** 2 / (8.0 * VISCOSITY)
+        return {'measured': float(np.max(velocity_x)), 'expected': peak, 'error': max(errors.values()),
+                'tolerance': tolerance, 'details': {'errors': errors, 'newtonian_peak': newtonian_peak}}
+    return check
+
+
+def _power_viscosity(rate):
+    return power_law_viscosity(rate, _POWER_K, _POWER_INDEX, VISCOSITY)
+
+
+def _carreau_viscosity(rate):
+    return carreau_viscosity(rate, VISCOSITY, _CARREAU_MU_INF, _CARREAU_TIME, _CARREAU_INDEX)
+
+
+def _bingham_viscosity(rate):
+    return bingham_viscosity(rate, VISCOSITY, _BINGHAM_YIELD, _BINGHAM_M)
+
+
+_GNF_TEXT = (f'{_TURBULENT_BOX[0] * 1e3:g} x {_TURBULENT_BOX[1] * 1e3:g} x {_TURBULENT_BOX[2] * 1e3:g} mm box of '
+             f'{_TURBULENT_CELL * 1e3:g} mm cells (material viscosity {VISCOSITY:g} Pa s, density {DENSITY:g} kg/m^3), '
+             f'periodic x and z, walls on y, body force along x, stationary march (max_steps {_GNF_MAX_STEPS})')
+_GNF_REFERENCE = ('Reference: the shear rate of the local stress G (H/2 - d) (mu(g) g = s by bisection) integrated '
+                  'across the channel; error = max(|u - u_ref| / u_ref(centre), |u_y|, |u_z| / u_ref(centre), |mu_eff - '
+                  'mu_eff,ref| / max mu_eff,ref) at the cell centres. The Newtonian peak (details) shows the model '
+                  'matters.')
+
 _CHANNEL_TEXT = (f'uniform {CELL * 1e6:g} um cubic cells, a liquid of viscosity {VISCOSITY:g} Pa s and density '
                  f'{DENSITY:g} kg/m^3, steady tolerance {STEADY_SETTINGS["tolerance"]:g}, stationary study')
 
@@ -338,6 +456,37 @@ FLUID_3D_CASES = (
                      f'{_TURBULENT_REFERENCE}'),
         specs=_turbulent_specs('Self-test: mixing-length channel (3D flow)', {'turbulence_model': 'mixing_length'}),
         check=_turbulent_check(_mixing_length)),
+    SelfTestCase(
+        name='fluid3d_power_law_channel', label='3D flow: power-law fluid in a channel',
+        description=(f"fluid_flow_3d with viscosity_model 'power_law' (n = {_POWER_INDEX:g}, K = {_POWER_K:.4g} Pa s^n, "
+                     f'capped at the material viscosity: the centre of the channel; relaxation_time {_POWER_TAU:g}) '
+                     f'in a {_GNF_TEXT}, G = {_POWER_G:.4g} N/m^3. {_GNF_REFERENCE} Tolerance {_GNF_TOLERANCE:g}.'),
+        specs=_gnf_specs('Self-test: power-law channel (3D flow)', _POWER_G,
+                         {'relaxation_time': _POWER_TAU, 'max_steps': _GNF_MAX_STEPS, 'viscosity_model': 'power_law',
+                          'consistency_index': _POWER_K, 'flow_index': _POWER_INDEX}),
+        check=_gnf_check(_POWER_G, _power_viscosity, _GNF_TOLERANCE)),
+    SelfTestCase(
+        name='fluid3d_carreau_channel', label='3D flow: Carreau fluid in a channel',
+        description=(f"fluid_flow_3d with viscosity_model 'carreau' (mu0 = the material viscosity, mu_inf = "
+                     f'{_CARREAU_MU_INF:.4g} Pa s, lambda = {_CARREAU_TIME:.4g} s, n = {_CARREAU_INDEX:g}; '
+                     f'relaxation_time {_CARREAU_TAU:g}) in a {_GNF_TEXT}, G = {_CARREAU_G:.4g} N/m^3. '
+                     f'{_GNF_REFERENCE} Tolerance {_GNF_TOLERANCE:g}.'),
+        specs=_gnf_specs('Self-test: Carreau channel (3D flow)', _CARREAU_G,
+                         {'relaxation_time': _CARREAU_TAU, 'max_steps': _GNF_MAX_STEPS, 'viscosity_model': 'carreau',
+                          'carreau_time': _CARREAU_TIME, 'viscosity_infinity': _CARREAU_MU_INF,
+                          'flow_index': _CARREAU_INDEX}),
+        check=_gnf_check(_CARREAU_G, _carreau_viscosity, _GNF_TOLERANCE)),
+    SelfTestCase(
+        name='fluid3d_bingham_channel', label='3D flow: Bingham (Papanastasiou) fluid in a channel',
+        description=(f"fluid_flow_3d with viscosity_model 'bingham' (mu_p = the material viscosity, tau_y = "
+                     f'{_BINGHAM_YIELD:.4g} Pa, m = {_BINGHAM_M:.4g} s; relaxation_time {_BINGHAM_TAU:g}) in a '
+                     f'{_GNF_TEXT}, G = {_BINGHAM_G:.4g} N/m^3 (wall stress 2.4 tau_y: a plug over the middle ~40 % '
+                     f'of the channel). {_GNF_REFERENCE} Tolerance {_BINGHAM_TOLERANCE:g} (the regularised yield '
+                     'transition over a few cells).'),
+        specs=_gnf_specs('Self-test: Bingham channel (3D flow)', _BINGHAM_G,
+                         {'relaxation_time': _BINGHAM_TAU, 'max_steps': _GNF_MAX_STEPS, 'viscosity_model': 'bingham',
+                          'yield_stress': _BINGHAM_YIELD, 'regularisation_time': _BINGHAM_M}),
+        check=_gnf_check(_BINGHAM_G, _bingham_viscosity, _BINGHAM_TOLERANCE)),
 )
 
 
@@ -356,6 +505,7 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
     fluid3d_parity_case('fluid3d_cpu_gpu', '3D flow: CPU backend vs GPU',
                         tuple(case for case in FLUID_3D_CASES
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
-                                               'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel')),
+                                               'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
+                                               'fluid3d_bingham_channel')),
                         max_wall_time=1800.0),
 )

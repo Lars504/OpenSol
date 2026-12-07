@@ -1,6 +1,7 @@
 """D3Q19 lattice-Boltzmann kernels of FluidPhysics3D (fluid_flow_3d): TRT collision (magic parameter 3/16), He-Luo
 incompressible equilibrium on shifted populations g = f - w, Guo forcing, pull streaming with the face rules fused in;
-every kernel a core.kernels twin (numpy twin of the same call on the cpu backend; no numba twin)."""
+every kernel a core.kernels twin (numpy twin of the same call on the cpu backend; no numba twin). The step compiles per
+local-relaxation model: turbulence closures (Smagorinsky, mixing length) or generalized Newtonian viscosities."""
 import numpy as np
 
 from ...core.backend import cp
@@ -309,6 +310,33 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
         const float length_sq = TURBULENCE == 1 ? model_params[0] : mixing_length_sq[n];
         tau = 0.5f * (tau + sqrtf(tau * tau + 25.455844f * length_sq * pi_norm));
 #endif
+#if VISCOSITY_MODEL
+        {
+            // generalized Newtonian nu(|S|), |S| = 3 Q / (sqrt(2) tau), tau = 1/2 + 3 nu: two fixed-point passes from
+            // the previous step's tau; nu_base = the material viscosity (power-law cap, Carreau mu0, Bingham mu_p);
+            // model_params [3] power-law K / Carreau nu_inf / Bingham yield stress, [4] n, [5] Carreau lambda /
+            // Papanastasiou m (lattice units)
+            const float nu_base = (tau - 0.5f) / 3.f;
+            float tau_guess = 1.f / face_omega;
+#pragma unroll
+            for (int pass = 0; pass < 2; ++pass) {
+                const float rate = 2.12132034f * pi_norm / tau_guess;
+#if VISCOSITY_MODEL == 1
+                const float nu = fminf(model_params[3] * powf(fmaxf(rate, 1e-30f), model_params[4] - 1.f), nu_base);
+#elif VISCOSITY_MODEL == 2
+                const float lr = model_params[5] * rate;
+                const float nu = model_params[3] + (nu_base - model_params[3])
+                                 * powf(1.f + lr * lr, 0.5f * (model_params[4] - 1.f));
+#else
+                const float x = model_params[5] * rate;
+                const float nu = nu_base + model_params[3] * (x > 1e-6f ? -expm1f(-x) / rate
+                                                                        : model_params[5] * (1.f - 0.5f * x));
+#endif
+                tau_guess = 0.5f + 3.f * nu;
+            }
+            tau = tau_guess;
+        }
+#endif
         if (tau < model_params[1]) { tau = model_params[1]; atomicAdd(clamped, 1u); }
         if (tau > model_params[2]) { tau = model_params[2]; atomicAdd(clamped, 1u); }
         wp = 1.f / tau;
@@ -539,13 +567,37 @@ def strain_norm_host(gathered, deviation, velocity, force):
     return np.sqrt(norm_squared)
 
 
-def _local_rates_host(turbulence, omega_plus, pi_norm, mixing_length_sq, model_params, clamped, fluid):
-    """(omega+, omega-) of the local relaxation time (eddy viscosity), clamped to model_params[1:3] (clamped counts
-    the fluid cells clamped, as the kernel's atomics)."""
+def _model_viscosity_host(viscosity_model, rate, nu_base, model_params):
+    """Lattice kinematic viscosity of a generalized Newtonian model at the lattice shear rate (the kernel's
+    VISCOSITY_MODEL branches)."""
+    one, half = np.float32(1.0), np.float32(0.5)
+    if viscosity_model == 1:
+        return np.minimum(model_params[3] * np.maximum(rate, np.float32(1e-30)) ** (model_params[4] - one), nu_base)
+    if viscosity_model == 2:
+        lr = model_params[5] * rate
+        return model_params[3] + (nu_base - model_params[3]) * (one + lr * lr) ** (half * (model_params[4] - one))
+    x = model_params[5] * rate
+    with np.errstate(divide='ignore', invalid='ignore'):
+        regularised = np.where(x > np.float32(1e-6), -np.expm1(-x) / rate, model_params[5] * (one - half * x))
+    return nu_base + model_params[3] * regularised.astype(np.float32)
+
+
+def _local_rates_host(turbulence, viscosity_model, omega_plus, previous_omega, pi_norm, mixing_length_sq, model_params,
+                      clamped, fluid):
+    """(omega+, omega-) of the local relaxation time (eddy viscosity or generalized Newtonian viscosity), clamped to
+    model_params[1:3] (clamped counts the fluid cells clamped, as the kernel's atomics)."""
     tau = np.float32(1.0) / omega_plus * np.ones_like(pi_norm)
     if turbulence:
         length_sq = model_params[0] if turbulence == 1 else mixing_length_sq
         tau = np.float32(0.5) * (tau + np.sqrt(tau * tau + np.float32(25.455844) * length_sq * pi_norm))
+    if viscosity_model:
+        nu_base = (tau - np.float32(0.5)) / np.float32(3.0)
+        tau_guess = np.float32(1.0) / previous_omega
+        for _ in range(2):
+            rate = np.float32(2.12132034) * pi_norm / tau_guess
+            tau_guess = np.float32(0.5) + np.float32(3.0) * _model_viscosity_host(viscosity_model, rate, nu_base,
+                                                                                  model_params)
+        tau = tau_guess
     low, high = model_params[1], model_params[2]
     clamped[0] += int(np.count_nonzero(fluid & ((tau < low) | (tau > high))))
     tau = np.minimum(np.maximum(tau, low), high)
@@ -594,9 +646,10 @@ def _force_host(force, force_stride, shape):
     return flat[0], flat[1], flat[2]
 
 
-def _step_host(turbulence):
-    """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length)."""
-    local = bool(turbulence)
+def _step_host(turbulence, viscosity_model):
+    """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length) and
+    VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou)."""
+    local = bool(turbulence or viscosity_model)
 
     def lbm3d_trt_step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force,
                             face_kind, face_values, wx, wy, wz, face_length, relaxation_stride, force_stride,
@@ -616,7 +669,7 @@ def _step_host(turbulence):
         deviation, velocity = _macros_host(gathered, force_values)
         if local:
             pi_norm = strain_norm_host(gathered, deviation, velocity, force_values)
-            wp, wm = _local_rates_host(turbulence, wp, pi_norm,
+            wp, wm = _local_rates_host(turbulence, viscosity_model, wp, effective, pi_norm,
                                        mixing_length_sq.reshape(shape) if turbulence == 2 else None, model_params,
                                        clamped, fluid)
             np.copyto(effective, wp, where=fluid)
@@ -633,13 +686,17 @@ def _step_host(turbulence):
 _STEP_KERNELS_3D = {}
 
 
-def step_kernel_3d(turbulence=0):
-    """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence model (0 none, 1 Smagorinsky LES with l^2 =
-    model_params[0], 2 mixing length with the per-cell l^2), built and registered on first use."""
-    key = (int(turbulence),)
+def step_kernel_3d(turbulence=0, viscosity_model=0):
+    """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
+    model_params[0], 2 mixing length with the per-cell l^2) or a generalized Newtonian viscosity (0 Newtonian, 1 power
+    law, 2 Carreau, 3 Bingham-Papanastasiou; not both), built and registered on first use."""
+    key = (int(turbulence), int(viscosity_model))
+    if key[0] and key[1]:
+        raise ValueError(f'a step kernel takes a turbulence closure or a viscosity model, not both: got {key}')
     if key not in _STEP_KERNELS_3D:
-        defines = f'#define TURBULENCE {key[0]}\n#define LOCAL_RELAXATION {int(bool(key[0]))}\n'
-        _STEP_KERNELS_3D[key] = raw_twin(f'fluid.lbm3d_trt_step_t{key[0]}',
+        defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
+                   f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n')
+        _STEP_KERNELS_3D[key] = raw_twin(f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}',
                                          cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'), _step_host(*key))
     return _STEP_KERNELS_3D[key]
 

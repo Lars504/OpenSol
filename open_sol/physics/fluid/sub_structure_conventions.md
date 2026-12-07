@@ -65,8 +65,13 @@ and docstrings; settings: their help texts.
   `effective_viscosity` output read it (lagged one step). Honest labels: les_smagorinsky is LES only when transient on
   an eddy-resolving mesh (a steady march = a strain-dependent viscosity, validation info); mixing_length is an algebraic
   RANS closure without van Driest damping / wall functions (wall distance: host scipy EDT at each lattice refresh,
-  inlet / pressure faces open, slip mirrors, periodic wraps). Later local-viscosity models (non-Newtonian) reuse the
-  same kernel block, model_params slots [3:] and `_omega_effective`.
+  inlet / pressure faces open, slip mirrors, periodic wraps).
+- viscosity_model (non-Newtonian, `VISCOSITY_MODEL` macro, exclusive with a closure: `step_kernel_3d` raises on
+  both): two fixed-point passes per step from `_omega_effective` (not a closed form: |S| depends on tau), constants in
+  model_params[3:6] rebuilt per dt (`_viscosity_model_params`). The material viscosity is the power-law cap / Carreau
+  mu0 / Bingham mu_p and sets dt_lbm and the automatic step limit, so shear thinning marches slower than that limit
+  assumes (set max_steps; the selftests do). One fluid only (`_check_one_fluid`: the constants are scalars, no per-cell
+  density in the kernel).
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).

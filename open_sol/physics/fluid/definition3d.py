@@ -16,7 +16,7 @@ from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
 from .lattice3d import N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
-from .solver3d import PROBE_QUANTITIES_3D, TURBULENCE_MODELS, FluidPhysics3D
+from .solver3d import PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
 STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
@@ -91,6 +91,48 @@ TURBULENCE_SETTINGS = (
           help='Cap of l in mixing_length (Escudier 0.09 delta; Nikuradse ~0.14 h at a channel / pipe centre); 0 = no '
                'cap. Also the length everywhere when the '
                'fluid touches no no-slip surface (otherwise an error). Ignored by the other models.'),
+)
+_GNF_TEXT = ' Ignored unless viscosity_model is '
+VISCOSITY_MODEL_SETTINGS = (
+    Param('viscosity_model', 'choice', 'newtonian', label='Viscosity model', choices=tuple(VISCOSITY_MODELS),
+          choice_labels=(('newtonian', 'Newtonian'), ('power_law', 'Power law'), ('carreau', 'Carreau'),
+                         ('bingham', 'Bingham (regularised)')),
+          tip='How the viscosity depends on how fast the fluid is sheared.\n\n'
+              '- Newtonian: constant, the material viscosity (water, oils, gases).\n'
+              '- Power law: thins (n < 1, polymer melts, blood) or thickens (n > 1) with shear; the material viscosity '
+              'is the largest value.\n'
+              '- Carreau: the material viscosity at rest, thinning towards a high-shear limit.\n'
+              '- Bingham: a yield stress below which the fluid barely flows (paste, mud, toothpaste); the material '
+              'viscosity is the plastic viscosity above it.',
+          help='Generalized Newtonian viscosity mu(|S|) of the local shear rate |S| = sqrt(2 S:S), from the '
+               'non-equilibrium stress of each cell with two fixed-point passes per lattice step from the previous '
+               "step's viscosity (exact at a steady state). The material viscosity is the power-law cap, the Carreau "
+               'zero-shear mu0 or the Bingham plastic viscosity mu_p and sets dt_lbm (relaxation_time is tau at that '
+               'viscosity). power_law: mu = min(K |S|^(n-1), mu_material); carreau: mu = mu_inf + (mu0 - mu_inf) (1 + '
+               '(lambda |S|)^2)^((n-1)/2); bingham: Papanastasiou mu = mu_p + tau_y (1 - exp(-m |S|)) / |S| (no '
+               'true unyielded plug: the plug is a fluid of viscosity mu_p + tau_y m). One fluid (uniform viscosity '
+               'and density; several fluid materials are an error); no turbulence closure with it; no thixotropy or '
+               'viscoelasticity. Viscosities below the lattice limit (tau+ < 0.5 + 1e-3) are clamped with a warning: '
+               'a strongly thinning fluid needs a larger relaxation_time.'),
+    Param('consistency_index', 'float', 0.0, label='Consistency index K', unit='Pa s^n', min=0.0,
+          tip='Viscosity of the power-law fluid at a shear rate of 1 per second.',
+          help='K of power_law: mu = K |S|^(n-1).' + _GNF_TEXT + 'power_law.'),
+    Param('flow_index', 'float', 1.0, label='Flow index n', unit='1', min=0.0, min_exclusive=True, max=2.0,
+          tip='Below 1 the fluid thins with shear, above 1 it thickens; 1 is Newtonian.',
+          help='n of power_law and carreau.' + _GNF_TEXT + 'power_law or carreau.'),
+    Param('carreau_time', 'float', 0.0, label='Carreau time constant', unit='s', min=0.0,
+          tip='One over the shear rate at which the Carreau fluid starts to thin.',
+          help='lambda of carreau.' + _GNF_TEXT + 'carreau.'),
+    Param('viscosity_infinity', 'float', 0.0, label='High-shear viscosity', unit='Pa s', min=0.0,
+          tip='Viscosity of the Carreau fluid at very high shear rates (below the material viscosity).',
+          help='mu_inf of carreau (< the material viscosity mu0).' + _GNF_TEXT + 'carreau.'),
+    Param('yield_stress', 'float', 0.0, label='Yield stress', unit='Pa', min=0.0,
+          tip='Stress the Bingham fluid needs before it flows freely.',
+          help='tau_y of bingham.' + _GNF_TEXT + 'bingham.'),
+    Param('regularisation_time', 'float', 0.0, label='Regularisation time', unit='s', min=0.0,
+          tip='Papanastasiou parameter m: larger is closer to an ideal Bingham fluid but stiffer for the solver.',
+          help='m of the Papanastasiou bingham law: the viscosity at rest is mu_p + tau_y m (keep tau_y m / mu_p '
+               '<~ 1e3: a larger ratio slows the steady march).' + _GNF_TEXT + 'bingham.'),
 )
 
 
@@ -313,33 +355,54 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
         issues.append(Issue('warning', path, 'velocity inlets without any pressure face: the inflow must balance the '
                                              'outflow exactly, else mass accumulates (add a pressure outlet)'))
     issues.extend(_mach_issues(vctx, physics_spec, settings_values, kinematic_viscosities(vctx, fluids), path))
-    issues.extend(_turbulence_issues(vctx, settings_values, path))
+    issues.extend(_turbulence_issues(vctx, settings_values, path, len(fluids)))
     return issues
 
 
-def _turbulence_issues(vctx, settings_values, path):
-    """LES in a steady march resolves no eddies (info)."""
-    model = (settings_values or {}).get('turbulence_model', 'none')
+_GNF_NEEDS = {'power_law': ('consistency_index', 'flow_index'), 'carreau': ('carreau_time', 'flow_index'),
+              'bingham': ('yield_stress', 'regularisation_time'), 'newtonian': ()}
+
+
+def _turbulence_issues(vctx, settings_values, path, n_fluids):
+    """LES in a steady march resolves no eddies (info); a viscosity model takes no closure, needs its constants > 0 and
+    one fluid material (errors)."""
+    settings_values = settings_values or {}
+    model = settings_values.get('turbulence_model', 'none')
+    viscosity_model = settings_values.get('viscosity_model', 'newtonian')
+    issues = []
     if model == 'les_smagorinsky' and _time_mode(vctx, settings_values) == 'stationary':
-        return [Issue('info', path, "turbulence_model 'les_smagorinsky' in a steady march resolves no eddies: the "
-                                    'result is the steady flow of a strain-dependent viscosity, not a time-averaged '
-                                    "turbulent flow (run transient in a time-dependent study, or use 'mixing_length' "
-                                    'for a RANS mean flow)')]
-    return []
+        issues.append(Issue('info', path, "turbulence_model 'les_smagorinsky' in a steady march resolves no eddies: "
+                                          'the result is the steady flow of a strain-dependent viscosity, not a '
+                                          'time-averaged turbulent flow (run transient in a time-dependent study, or '
+                                          "use 'mixing_length' for a RANS mean flow)"))
+    if viscosity_model == 'newtonian':
+        return issues
+    if model != 'none':
+        issues.append(Issue('error', path, f"viscosity_model '{viscosity_model}' with turbulence_model '{model}': a "
+                                           'generalized Newtonian fluid takes no turbulence closure (pick one)'))
+    missing = [name for name in _GNF_NEEDS[viscosity_model] if not settings_values.get(name, 0.0) > 0.0]
+    if missing:
+        issues.append(Issue('error', path, f"viscosity_model '{viscosity_model}' needs {', '.join(missing)} > 0"))
+    if n_fluids > 1:
+        issues.append(Issue('error', path, f"viscosity_model '{viscosity_model}' needs one fluid material (its "
+                                           'constants are model settings), got '
+                                           f'{n_fluids}'))
+    return issues
 
 
 def turbulence_arguments(values):
-    """FluidPhysics3D keyword arguments of the TURBULENCE_SETTINGS values."""
-    return {'turbulence_model': values['turbulence_model'], 'smagorinsky_constant': values['smagorinsky_constant'],
-            'mixing_length_max': values['mixing_length_max']}
+    """FluidPhysics3D keyword arguments of the TURBULENCE_SETTINGS and VISCOSITY_MODEL_SETTINGS values."""
+    return {name: values[name] for name in ('turbulence_model', 'smagorinsky_constant', 'mixing_length_max',
+                                            'viscosity_model', 'consistency_index', 'flow_index', 'carreau_time',
+                                            'viscosity_infinity', 'yield_stress', 'regularisation_time')}
 
 
 def turbulence_memory_items(settings_values):
-    """(label, bytes per window cell) of the turbulence closure's arrays."""
+    """(label, bytes per window cell) of the local relaxation's arrays (turbulence closure, viscosity model)."""
     model = settings_values.get('turbulence_model', 'none')
-    if model == 'none':
+    if model == 'none' and settings_values.get('viscosity_model', 'newtonian') == 'newtonian':
         return ()
-    items = (('local relaxation rate of the turbulence closure (float32)', FLOAT32_BYTES),)
+    items = (('local relaxation rate (turbulence / viscosity model, float32)', FLOAT32_BYTES),)
     if model == 'mixing_length':
         items += (('mixing length^2 (float32)', FLOAT32_BYTES),)
     return items
@@ -647,8 +710,10 @@ FLUID_FLOW_3D = PhysicsType(
                 '(turbulence_model): les_smagorinsky is LES (constant C_s, cell filter width, no wall damping); '
                 'mixing_length is an algebraic zero-equation RANS closure (Prandtl, no van Driest damping, no wall '
                 'functions); no k-epsilon / k-omega transport models. Both set a per-cell relaxation rate from the '
-                'local strain rate in the same lattice step (effective_viscosity output).',
-    settings=_SETTINGS + TURBULENCE_SETTINGS,
+                'local strain rate in the same lattice step (effective_viscosity output). Non-Newtonian '
+                '(viscosity_model, one fluid, no closure with it): power_law (capped at the material viscosity), '
+                'carreau, bingham (Papanastasiou-regularised: no rigid plug); no viscoelasticity or thixotropy.',
+    settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
     material_schema=dict(FLUID_SCHEMA),

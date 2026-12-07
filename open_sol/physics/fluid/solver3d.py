@@ -29,8 +29,13 @@ _AXIS_FACES_3D = {'x': ('x_lo', 'x_hi'), 'y': ('y_lo', 'y_hi'), 'z': ('z_lo', 'z
 # turbulence closures: name -> the step kernel's TURBULENCE code (lattice3d.step_kernel_3d)
 TURBULENCE_MODELS = {'none': 0, 'les_smagorinsky': 1, 'mixing_length': 2}
 KARMAN_CONSTANT = 0.41
-TAU_CEILING = 1e30            # local tau+ cap of the turbulence closures (no physical cap: reaching it is a blow-up)
-N_MODEL_PARAMS = 8            # model_params: [0] Smagorinsky (C_s dx)^2 [cells^2], [1] / [2] tau+ clamp, [3:] reserved
+# generalized Newtonian viscosities: name -> the step kernel's VISCOSITY_MODEL code; the material viscosity is the
+# power-law cap, the Carreau zero-shear mu0 or the Bingham plastic viscosity mu_p
+VISCOSITY_MODELS = {'newtonian': 0, 'power_law': 1, 'carreau': 2, 'bingham': 3}
+TAU_CEILING = 1e30            # local tau+ cap (no physical cap: reaching it is a blow-up)
+# model_params: [0] Smagorinsky C_s^2 [cells^2], [1] / [2] tau+ clamp, [3] power-law K / Carreau nu_inf / Bingham yield
+# stress, [4] n, [5] Carreau lambda / Papanastasiou m (lattice units), [6:] reserved
+N_MODEL_PARAMS = 8
 
 
 def face_axis(face) -> int:
@@ -56,14 +61,23 @@ class FluidPhysics3D(PhysicsSolver):
     smagorinsky_constant, no wall damping) or 'mixing_length' (algebraic RANS: nu_t = l^2 |S|, l = min(kappa d,
     mixing_length_max) with d the distance to the nearest solid cell or wall face, no van Driest damping; 0 = no cap).
     |S| = sqrt(2 S:S) comes from the local non-equilibrium stress, so tau+ solves tau = tau0 + 3 nu_t(tau) per cell and
-    step (no extra launch)."""
+    step (no extra launch).
+
+    viscosity_model (not with a turbulence model; one fluid: uniform viscosity and density): 'newtonian', 'power_law'
+    (mu = K |S|^(n-1) [consistency_index K Pa s^n, flow_index n], capped at the material viscosity), 'carreau' (mu =
+    mu_inf + (mu0 - mu_inf) (1 + (lambda |S|)^2)^((n-1)/2), mu0 = the material viscosity [viscosity_infinity,
+    carreau_time lambda s, flow_index n]) or 'bingham' (Papanastasiou: mu = mu_p + tau_y (1 - exp(-m |S|)) / |S|, mu_p =
+    the material viscosity [yield_stress tau_y Pa, regularisation_time m s]); |S| from the local non-equilibrium stress
+    with two fixed-point passes per step from the previous step's viscosity. dt_lbm follows the material viscosity."""
 
     name = 'fluid'
     type_label = 'fluid flow 3D'
 
     def __init__(self, domain, time_mode: str = 'stationary', relaxation_time: float = 1.0, tolerance: float = 1e-6,
                  max_steps: int = 0, turbulence_model: str = 'none', smagorinsky_constant: float = 0.17,
-                 mixing_length_max: float = 0.0):
+                 mixing_length_max: float = 0.0, viscosity_model: str = 'newtonian', consistency_index: float = 0.0,
+                 flow_index: float = 1.0, carreau_time: float = 0.0, viscosity_infinity: float = 0.0,
+                 yield_stress: float = 0.0, regularisation_time: float = 0.0):
         if time_mode not in TIME_MODES:
             raise ValueError(f"time_mode must be one of {TIME_MODES}, got {time_mode!r}")
         if not 0.5 < relaxation_time:
@@ -79,7 +93,18 @@ class FluidPhysics3D(PhysicsSolver):
         self.smagorinsky_constant = float(smagorinsky_constant)
         self.mixing_length_max = float(mixing_length_max)
         self._turbulence_code = TURBULENCE_MODELS[turbulence_model]
-        self._local_relaxation = self._turbulence_code != 0
+        self._check_viscosity_model(viscosity_model, consistency_index, flow_index, carreau_time, viscosity_infinity,
+                                    yield_stress, regularisation_time)
+        self.viscosity_model = viscosity_model
+        self.consistency_index = float(consistency_index)
+        self.flow_index = float(flow_index)
+        self.carreau_time = float(carreau_time)
+        self.viscosity_infinity = float(viscosity_infinity)
+        self.yield_stress = float(yield_stress)
+        self.regularisation_time = float(regularisation_time)
+        self._viscosity_code = VISCOSITY_MODELS[viscosity_model]
+        self._local_relaxation = bool(self._turbulence_code or self._viscosity_code)
+        self._fluid_density = None    # the one fluid density of a viscosity model [kg/m^3] (lattice refresh)
         self.n_clamped = 0            # cell-steps whose local tau+ hit a clamp (read at the velocity checks)
         self._clamp_warned = False
         self.time_mode = time_mode
@@ -377,13 +402,36 @@ class FluidPhysics3D(PhysicsSolver):
     def solve_summary(self) -> str:
         dt_text = 'not set (before finalize)' if self.dt_lbm is None else f'{self.dt_lbm:.4g} s'
         n_fluid = 0 if self._fluid is None else int(self._fluid.sum())
-        closure = '' if not self._turbulence_code else f', turbulence {self.turbulence_model}'
+        closure = '' if not self._local_relaxation else f', {self._local_model_label}'
         clamped = f', {self.n_clamped} clamped cell-steps' if self.n_clamped else ''
         return (f'lattice Boltzmann D3Q19 TRT{closure}, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} '
                 f'lattice steps (last steady march {self.last_march_steps}), peak lattice Mach '
                 f'{self.peak_mach:.3g}{clamped}')
 
     # --- internals ------------------------------------------------------------
+
+    @property
+    def _local_model_label(self):
+        if self._turbulence_code:
+            return f'turbulence {self.turbulence_model}'
+        return f'viscosity model {self.viscosity_model}'
+
+    def _check_viscosity_model(self, model, consistency_index, flow_index, carreau_time, viscosity_infinity,
+                               yield_stress, regularisation_time):
+        if model not in VISCOSITY_MODELS:
+            raise ValueError(f"viscosity_model must be one of {tuple(VISCOSITY_MODELS)}, got {model!r}")
+        if model != 'newtonian' and self._turbulence_code:
+            raise ValueError(f"viscosity_model {model!r} and turbulence_model {self.turbulence_model!r}: a "
+                             'generalized Newtonian fluid takes no turbulence closure (pick one)')
+        needs = {'power_law': (('consistency_index', consistency_index, 0.0), ('flow_index', flow_index, 0.0)),
+                 'carreau': (('carreau_time', carreau_time, 0.0), ('flow_index', flow_index, 0.0)),
+                 'bingham': (('yield_stress', yield_stress, 0.0), ('regularisation_time', regularisation_time, 0.0)),
+                 'newtonian': ()}[model]
+        bad = [f'{name} = {value}' for name, value, low in needs if not value > low]
+        if model == 'carreau' and not viscosity_infinity >= 0.0:
+            bad.append(f'viscosity_infinity = {viscosity_infinity}')
+        if bad:
+            raise ValueError(f"viscosity_model {model!r} needs positive {', '.join(bad)}")
 
     def _check_face(self, face):
         if face not in FACES_3D:
@@ -455,6 +503,8 @@ class FluidPhysics3D(PhysicsSolver):
         nu_max, nu_min = (float(value) for value in to_host(xp.stack([nu_max, kinematic.min()])))
         del kinematic
         self._uniform_viscosity = nu_max if nu_max == nu_min else None
+        if self._viscosity_code:
+            self._check_one_fluid(nu_max, nu_min)
         self.dt_lbm = (self.relaxation_time - 0.5) * self.dx ** 2 / (3.0 * nu_max)
         periodic_axes = tuple(self.faces[lo].kind == FACE_PERIODIC for lo, _ in _AXIS_FACES_3D.values())
         self._check_interval, self._largest_check_interval, self._max_steps = steady_march_steps(
@@ -466,6 +516,23 @@ class FluidPhysics3D(PhysicsSolver):
         self._lattice_dirty = False
         self._relaxation_dt = None
         self._force_dirty = self._faces_dirty = True
+
+    def _check_one_fluid(self, nu_max, nu_min):
+        """A viscosity model needs one fluid (uniform viscosity and density: the model constants are scalars); sets
+        _fluid_density. Carreau needs viscosity_infinity below the material viscosity mu0."""
+        xp = self.xp
+        density = self._mass_density
+        rho_min, rho_max = (float(value) for value in to_host(xp.stack([
+            xp.where(self._fluid, density, DTYPE(np.inf)).min(), density.max()])))
+        if nu_max != nu_min or rho_min != rho_max:
+            raise ValueError(f"{self.type_label} '{self.name}': viscosity_model {self.viscosity_model!r} needs one "
+                             f'fluid (uniform viscosity and density), got kinematic viscosity {nu_min:.4g} .. '
+                             f'{nu_max:.4g} m^2/s and density {rho_min:.4g} .. {rho_max:.4g} kg/m^3')
+        self._fluid_density = rho_max
+        if self.viscosity_model == 'carreau' and not self.viscosity_infinity < nu_max * rho_max:
+            raise ValueError(f"{self.type_label} '{self.name}': carreau viscosity_infinity {self.viscosity_infinity:.4g} "
+                             f'Pa s must lie below the zero-shear viscosity mu0 = the material viscosity '
+                             f'{nu_max * rho_max:.4g} Pa s')
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing-length closure: l = kappa d (capped at mixing_length_max), d the
@@ -593,8 +660,22 @@ class FluidPhysics3D(PhysicsSolver):
             params[0] = self.smagorinsky_constant ** 2
             params[1] = 0.5 + MIN_TAU_OFFSET
             params[2] = TAU_CEILING
+            params[3:6] = self._viscosity_model_params(dt)
             write_host_into(self._model_params, params)
         self._relaxation_dt = dt
+
+    def _viscosity_model_params(self, dt):
+        """model_params[3:6] of the viscosity model in lattice units for time step dt (nu_lat = nu dt / dx^2, rate_lat
+        = rate dt): power law (K / rho dt^(2-n) / dx^2, n, 0), Carreau (mu_inf / rho dt / dx^2, n, lambda / dt), Bingham
+        (tau_y / rho dt^2 / dx^2, 0, m / dt)."""
+        if not self._viscosity_code:
+            return (0.0, 0.0, 0.0)
+        rho, dx2 = self._fluid_density, self.dx ** 2
+        if self.viscosity_model == 'power_law':
+            return (self.consistency_index / rho * dt ** (2.0 - self.flow_index) / dx2, self.flow_index, 0.0)
+        if self.viscosity_model == 'carreau':
+            return (self.viscosity_infinity / rho * dt / dx2, self.flow_index, self.carreau_time / dt)
+        return (self.yield_stress / rho * dt * dt / dx2, 0.0, self.regularisation_time / dt)
 
     def _refresh_forces(self, dt):
         """Lattice acceleration a = F dt^2 / (rho dx) of the coupled and applied force densities on the fluid cells:
@@ -704,7 +785,7 @@ class FluidPhysics3D(PhysicsSolver):
     def _run_steps(self, n_steps):
         """n_steps lattice steps (one launch each); the populations and velocities swap buffers after each."""
         launch = self._launch
-        kernel = step_kernel_3d(self._turbulence_code)
+        kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code)
         for _ in range(n_steps):
             kernel(*launch, self._step_arguments())
             self._populations.reverse()
@@ -728,9 +809,10 @@ class FluidPhysics3D(PhysicsSolver):
             if not self._clamp_warned:
                 self._clamp_warned = True
                 self.runtime_warnings.append(
-                    f'{int(counters[2])} cell-steps of the {self.turbulence_model} closure had their local relaxation '
-                    f'time clamped to [0.5 + {MIN_TAU_OFFSET:g}, {TAU_CEILING:g}] (an eddy-viscosity blow-up or a '
-                    'negative molecular rate): the flow there is not the model\'s; refine the mesh or lower the drive')
+                    f'{int(counters[2])} cell-steps of the {self._local_model_label} had their local relaxation time '
+                    f'clamped to [0.5 + {MIN_TAU_OFFSET:g}, {TAU_CEILING:g}] (a local viscosity too small for the '
+                    'lattice, e.g. a power law thinning below the stable limit, or a blow-up): the flow there is not '
+                    "the model's; raise relaxation_time, lower the drive or refine the mesh")
         if not (math.isfinite(change) and math.isfinite(speed_squared)):
             raise RuntimeError(f"{self.type_label} '{self.name}' diverged (NaN / inf velocity after {self.total_steps} "
                                'lattice steps): lower the inlet velocities, pressures or forces, or relaxation_time')
