@@ -37,7 +37,7 @@ open_sol/
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
-│                    # pde (coefficient_form_pde: equations written as coefficient expressions)
+│                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
@@ -544,6 +544,8 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
   derivatives, time schemes per field, coupled slots, moving-mesh views.
+- `open_sol/physics/ale/`: moving_mesh contracts (reference mesh kept, hook couplings), one factor, constraint
+  owners, inverted-element error, no mesh-velocity term.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), couplings, not built / open (incl. pressure_acoustics).
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
