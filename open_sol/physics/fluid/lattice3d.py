@@ -1,7 +1,8 @@
 """D3Q19 lattice-Boltzmann kernels of FluidPhysics3D (fluid_flow_3d): TRT collision (magic parameter 3/16), He-Luo
 incompressible equilibrium on shifted populations g = f - w, Guo forcing, pull streaming with the face rules fused in;
 every kernel a core.kernels twin (numpy twin of the same call on the cpu backend; no numba twin). The step compiles per
-local-relaxation model: turbulence closures (Smagorinsky, mixing length) or generalized Newtonian viscosities."""
+local-relaxation model: turbulence closures (Smagorinsky, mixing length) or generalized Newtonian viscosities; and per
+porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, Darcy and Forchheimer drag)."""
 import numpy as np
 
 from ...core.backend import cp
@@ -225,7 +226,8 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                     const float* __restrict__ face_values, const int wx, const int wy, const int wz,
                     const int face_length, const int relaxation_stride, const int force_stride,
                     float* __restrict__ omega_effective, const float* __restrict__ mixing_length_sq,
-                    const float* __restrict__ model_params, unsigned int* __restrict__ clamped)
+                    const float* __restrict__ model_params, unsigned int* __restrict__ clamped,
+                    const float* __restrict__ porous)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -274,12 +276,40 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
         momentum_z += cz[q] * g[q];
     }
     const int force_component = force_stride ? n_cells : 1;
+#if POROUS
+    // Guo-Zhao generalized LBM (porosity eps, drag D = eps nu / K, Forchheimer E = eps F / sqrt(K), lattice units;
+    // eps = 1, D = E = 0 outside porous regions): v = m + eps G / 2, u = v / (c0 + sqrt(c0^2 + c1 |v|)), c0 = (1 +
+    // D / 2) / 2, c1 = E / 2 (the drag implicit in u), total force a = eps G - (D + E |u|) u, 1/eps in the
+    // second-order equilibrium and forcing terms
+    const float eps = porous[2 * n_cells + n];
+    const float drag = porous[n];
+    const float inertial = porous[n_cells + n];
+    const float gx = force[n * force_stride];
+    const float gy = force[force_component + n * force_stride];
+    const float gz = force[2 * force_component + n * force_stride];
+    const float vx = momentum_x + 0.5f * eps * gx;
+    const float vy = momentum_y + 0.5f * eps * gy;
+    const float vz = momentum_z + 0.5f * eps * gz;
+    const float c0 = 0.5f * (1.f + 0.5f * drag);
+    const float v_norm = sqrtf(vx * vx + vy * vy + vz * vz);
+    const float factor = 1.f / (c0 + sqrtf(c0 * c0 + 0.5f * inertial * v_norm));
+    const float ux = vx * factor;
+    const float uy = vy * factor;
+    const float uz = vz * factor;
+    const float resistance = drag + inertial * v_norm * factor;
+    const float ax = eps * gx - resistance * ux;
+    const float ay = eps * gy - resistance * uy;
+    const float az = eps * gz - resistance * uz;
+    const float inverse_porosity = 1.f / eps;
+#else
     const float ax = force[n * force_stride];
     const float ay = force[force_component + n * force_stride];
     const float az = force[2 * force_component + n * force_stride];
     const float ux = momentum_x + 0.5f * ax;
     const float uy = momentum_y + 0.5f * ay;
     const float uz = momentum_z + 0.5f * az;
+    const float inverse_porosity = 1.f;
+#endif
     const float u_squared = ux * ux + uy * uy + uz * uz;
     const float u_dot_force = ux * ax + uy * ay + uz * az;
 #if LOCAL_RELAXATION
@@ -346,17 +376,19 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
 #endif
     const float force_scale_plus = 1.f - 0.5f * wp;
     const float force_scale_minus = 1.f - 0.5f * wm;
-    g_out[n] = g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared)) + force_scale_plus * w[0] * (-3.f * u_dot_force);
+    g_out[n] = g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared * inverse_porosity))
+               + force_scale_plus * w[0] * (-3.f * u_dot_force * inverse_porosity);
 #pragma unroll
     for (int p = 0; p < 9; ++p) {
         const int q = 2 * p + 1;
         const int o = q + 1;
         const float cu = cx[q] * ux + cy[q] * uy + cz[q] * uz;
         const float cf = cx[q] * ax + cy[q] * ay + cz[q] * az;
-        const float equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu - 1.5f * u_squared);
+        const float equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu * inverse_porosity
+                                               - 1.5f * u_squared * inverse_porosity);
         const float equilibrium_minus = w[q] * 3.f * cu;
         const float relax_plus = -wp * (0.5f * (g[q] + g[o]) - equilibrium_plus)
-                                 + force_scale_plus * w[q] * (9.f * cu * cf - 3.f * u_dot_force);
+                                 + force_scale_plus * w[q] * (9.f * cu * cf - 3.f * u_dot_force) * inverse_porosity;
         const float relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
                                   + force_scale_minus * w[q] * 3.f * cf;
         g_out[q * n_cells + n] = g[q] + relax_plus + relax_minus;
@@ -541,11 +573,33 @@ def _pull_host(g_in, vel, fluid, kinds, face_values, omega_plus, shape, periodic
 
 def _macros_host(gathered, force):
     """(density deviation, lattice velocity (ux, uy, uz)) of the gathered populations: u = sum c g + a / 2."""
+    deviation, momentum = _moments_host(gathered)
+    half = np.float32(0.5)
+    return deviation, tuple(momentum[a] + half * force[a] for a in _AXES)
+
+
+def _moments_host(gathered):
+    """(density deviation, momentum sum c g (3 arrays)) of the gathered populations."""
     deviation = gathered.sum(axis=0, dtype=np.float32)
     momentum = [sum(np.float32(DIRECTIONS_3D[q, a]) * gathered[q] for q in range(1, N_DIRECTIONS_3D)
                     if DIRECTIONS_3D[q, a]) for a in _AXES]
+    return deviation, momentum
+
+
+def porous_macros_host(gathered, force, porous, shape):
+    """(deviation, velocity, total force, 1 / porosity) of the POROUS kernel branch (Guo-Zhao): v = m + eps G / 2, u =
+    v / (c0 + sqrt(c0^2 + c1 |v|)), a = eps G - (D + E |u|) u; porous = (D, E, eps) per cell."""
+    deviation, momentum = _moments_host(gathered)
+    drag, inertial, eps = (values.reshape(shape) for values in porous.reshape((3, -1)))
     half = np.float32(0.5)
-    return deviation, tuple(momentum[a] + half * force[a] for a in _AXES)
+    v = [momentum[a] + half * eps * force[a] for a in _AXES]
+    c0 = half * (np.float32(1.0) + half * drag)
+    v_norm = np.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    factor = np.float32(1.0) / (c0 + np.sqrt(c0 * c0 + half * inertial * v_norm))
+    velocity = tuple(component * factor for component in v)
+    resistance = drag + inertial * v_norm * factor
+    total = tuple(eps * force[a] - resistance * velocity[a] for a in _AXES)
+    return deviation, velocity, total, np.float32(1.0) / eps
 
 
 def strain_norm_host(gathered, deviation, velocity, force):
@@ -604,8 +658,9 @@ def _local_rates_host(turbulence, viscosity_model, omega_plus, previous_omega, p
     return np.float32(1.0) / tau, np.float32(1.0) / (np.float32(0.5) + np.float32(0.1875) / (tau - np.float32(0.5)))
 
 
-def _collide_host(gathered, deviation, velocity, force, omega_plus, omega_minus):
-    """Post-collision populations (19, *shape) of the TRT collision with Guo forcing (the kernel's arithmetic)."""
+def _collide_host(gathered, deviation, velocity, force, omega_plus, omega_minus, inverse_porosity=np.float32(1.0)):
+    """Post-collision populations (19, *shape) of the TRT collision with Guo forcing (the kernel's arithmetic;
+    inverse_porosity: the POROUS branch's 1 / eps on the second-order terms)."""
     ux, uy, uz = velocity
     ax, ay, az = force
     half = np.float32(0.5)
@@ -615,18 +670,21 @@ def _collide_host(gathered, deviation, velocity, force, omega_plus, omega_minus)
     scale_minus = np.float32(1.0) - half * omega_minus
     out = np.empty_like(gathered)
     w0 = np.float32(WEIGHTS_3D[0])
-    out[0] = (gathered[0] - omega_plus * (gathered[0] - w0 * (deviation - np.float32(1.5) * u_squared))
-              + scale_plus * w0 * (np.float32(-3.0) * u_dot_force))
+    out[0] = (gathered[0] - omega_plus * (gathered[0] - w0 * (deviation - np.float32(1.5) * u_squared
+                                                                * inverse_porosity))
+              + scale_plus * w0 * (np.float32(-3.0) * u_dot_force * inverse_porosity))
     for q in PAIR_FIRST_3D:
         o = q + 1
         cx, cy, cz = (float(value) for value in DIRECTIONS_3D[q])
         weight = np.float32(WEIGHTS_3D[q])
         cu = cx * ux + cy * uy + cz * uz
         cf = cx * ax + cy * ay + cz * az
-        equilibrium_plus = weight * (deviation + np.float32(4.5) * cu * cu - np.float32(1.5) * u_squared)
+        equilibrium_plus = weight * (deviation + np.float32(4.5) * cu * cu * inverse_porosity
+                                     - np.float32(1.5) * u_squared * inverse_porosity)
         equilibrium_minus = weight * np.float32(3.0) * cu
         relax_plus = (-omega_plus * (half * (gathered[q] + gathered[o]) - equilibrium_plus)
-                      + scale_plus * weight * (np.float32(9.0) * cu * cf - np.float32(3.0) * u_dot_force))
+                      + scale_plus * weight * (np.float32(9.0) * cu * cf - np.float32(3.0) * u_dot_force)
+                      * inverse_porosity)
         relax_minus = (-omega_minus * (half * (gathered[q] - gathered[o]) - equilibrium_minus)
                        + scale_minus * weight * np.float32(3.0) * cf)
         out[q] = gathered[q] + relax_plus + relax_minus
@@ -646,14 +704,15 @@ def _force_host(force, force_stride, shape):
     return flat[0], flat[1], flat[2]
 
 
-def _step_host(turbulence, viscosity_model):
-    """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length) and
-    VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou)."""
+def _step_host(turbulence, viscosity_model, porous_media=0):
+    """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length),
+    VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou) and POROUS =
+    porous_media (0 / 1)."""
     local = bool(turbulence or viscosity_model)
 
     def lbm3d_trt_step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force,
                             face_kind, face_values, wx, wy, wz, face_length, relaxation_stride, force_stride,
-                            omega_effective, mixing_length_sq, model_params, clamped):
+                            omega_effective, mixing_length_sq, model_params, clamped, porous):
         shape = (int(wx), int(wy), int(wz))
         kinds = [int(value) for value in face_kind]
         periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
@@ -666,14 +725,19 @@ def _step_host(turbulence, viscosity_model):
         effective = omega_effective.reshape(shape) if local else None
         gathered = _pull_host(g_in, vel, fluid, kinds, values, effective if local else wp, shape, periodic)
         force_values = _force_host(force, force_stride, shape)
-        deviation, velocity = _macros_host(gathered, force_values)
+        inverse_porosity = np.float32(1.0)
+        if porous_media:
+            deviation, velocity, force_values, inverse_porosity = porous_macros_host(gathered, force_values, porous,
+                                                                                     shape)
+        else:
+            deviation, velocity = _macros_host(gathered, force_values)
         if local:
             pi_norm = strain_norm_host(gathered, deviation, velocity, force_values)
             wp, wm = _local_rates_host(turbulence, viscosity_model, wp, effective, pi_norm,
                                        mixing_length_sq.reshape(shape) if turbulence == 2 else None, model_params,
                                        clamped, fluid)
             np.copyto(effective, wp, where=fluid)
-        out = _collide_host(gathered, deviation, velocity, force_values, wp, wm)
+        out = _collide_host(gathered, deviation, velocity, force_values, wp, wm, inverse_porosity)
         g_out = g_out.reshape((N_DIRECTIONS_3D,) + shape)
         vel_out = vel_out.reshape((3,) + shape)
         np.copyto(g_out, out, where=fluid)
@@ -686,18 +750,22 @@ def _step_host(turbulence, viscosity_model):
 _STEP_KERNELS_3D = {}
 
 
-def step_kernel_3d(turbulence=0, viscosity_model=0):
+def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0):
     """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
     model_params[0], 2 mixing length with the per-cell l^2) or a generalized Newtonian viscosity (0 Newtonian, 1 power
-    law, 2 Carreau, 3 Bingham-Papanastasiou; not both), built and registered on first use."""
-    key = (int(turbulence), int(viscosity_model))
+    law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D, E, eps) of
+    the last argument; no local relaxation with it), built and registered on first use."""
+    key = (int(turbulence), int(viscosity_model), int(bool(porous_media)))
     if key[0] and key[1]:
         raise ValueError(f'a step kernel takes a turbulence closure or a viscosity model, not both: got {key}')
+    if key[2] and (key[0] or key[1]):
+        raise ValueError(f'a porous step kernel takes no turbulence closure or viscosity model: got {key}')
     if key not in _STEP_KERNELS_3D:
         defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
-                   f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n')
-        _STEP_KERNELS_3D[key] = raw_twin(f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}',
-                                         cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'), _step_host(*key))
+                   f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n')
+        name = f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '')
+        _STEP_KERNELS_3D[key] = raw_twin(name, cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'),
+                                         _step_host(*key))
     return _STEP_KERNELS_3D[key]
 
 

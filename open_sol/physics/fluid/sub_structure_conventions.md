@@ -83,6 +83,14 @@ and docstrings; settings: their help texts.
   phi + cos(theta) 4/W phi (1 - phi) on wall faces, the D3Q19-weighted mean over fluid neighbours on solid cells
   (stair-stepped; no analytic self-test yet: a sessile-drop cap height is the next one). `phase` and the phase-
   interpolated `effective_viscosity` are render-only outputs.
+- porous_medium (`POROUS` kernel macro, key `step_kernel_3d(t, v, porous)`, twin name suffix `_p1`): Guo-Zhao in
+  the step itself (implicit velocity u = v / (c0 + sqrt(c0^2 + c1 |v|)), total force eps G - (D + E |u|) u, 1/eps on
+  the second-order equilibrium and forcing terms; numpy twin `porous_macros_host`). Per-cell (D, E, eps) in
+  `_porous`, rebuilt by `_refresh_porous` at each new dt / lattice refresh from (K, eps, c_F) (K = inf = open cell,
+  so open and porous cells share one kernel). Every kernel variant takes the `porous` argument (1-element placeholder
+  otherwise). No local relaxation or phase field with it (kernel factory, solver and validation all refuse). The
+  pressure output is the lattice eps p; equilibrium starts (initial_velocity, dt rescale) ignore eps (a short
+  transient). Open: anisotropic K, a porous heat model.
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).

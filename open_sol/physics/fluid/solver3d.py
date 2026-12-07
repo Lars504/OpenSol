@@ -4,7 +4,8 @@ arrays on the Domain's array module (gpu and cpu backends). Optional turbulence 
 rate (molecular + eddy viscosity from the local strain rate): 'les_smagorinsky' (LES, filter width = the cell) and
 'mixing_length' (zero-equation RANS, Prandtl mixing length kappa d to the nearest no-slip surface). multiphase
 'phase_field': two density-matched immiscible fluids (conservative Allen-Cahn phase field, phase_field3d) with surface
-tension, a viscosity contrast and a wetting contact angle (transient only)."""
+tension, a viscosity contrast and a wetting contact angle (transient only). Porous media (add_porous_medium):
+Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized lattice Boltzmann model (POROUS step kernel)."""
 import math
 
 import numpy as np
@@ -131,6 +132,11 @@ class FluidPhysics3D(PhysicsSolver):
         self._multiphase = multiphase == 'phase_field'
         self._initial_phase = None    # window phase of set_initial_phase until finalize applies it
         self._phase_viscosities = None   # kinematic viscosity (phase 1, phase 2) [m^2/s] (lattice refresh)
+        # porous media: window (permeability K [m^2] (inf = open), porosity eps, Forchheimer c_F) of the
+        # porous_medium features (first add allocates) and their lattice (D, E, eps) per cell for the POROUS kernel
+        self._porous_fields = None
+        self._porous = None
+        self._porous_dirty = False
         self._fluid_density = None    # the one fluid density of a viscosity model / phase field [kg/m^3] (refresh)
         self.n_clamped = 0            # cell-steps whose local tau+ hit a clamp (read at the velocity checks)
         self._clamp_warned = False
@@ -228,6 +234,11 @@ class FluidPhysics3D(PhysicsSolver):
         if self._initial_phase is not None and (self._initial_phase.shape != shape
                                                 or array_module_of(self._initial_phase) is not xp):
             self._initial_phase = None
+        if self._porous_fields is not None and (self._porous_fields[0].shape != shape
+                                                or array_module_of(self._porous_fields[0]) is not xp):
+            self._porous_fields = None
+        self._porous = (xp.zeros((3,) + shape, dtype=DTYPE) if self._porous_fields is not None else placeholder)
+        self._porous_dirty = self._porous_fields is not None
         self._edge_density = None
         self._grid_args = (np.int32(wx), np.int32(wy), np.int32(wz), np.int32(self.face_length))
         self._launch = ((self.n_cells + BLOCK_SIZE - 1) // BLOCK_SIZE,), (BLOCK_SIZE,)
@@ -401,6 +412,39 @@ class FluidPhysics3D(PhysicsSolver):
         else:
             xp.copyto(self._initial_phase, xp.asarray(self._window_values(phase), dtype=DTYPE), where=mask_window)
 
+    def add_porous_medium(self, mask, permeability, porosity=1.0, forchheimer=0.0) -> None:
+        """Porous medium on the window fluid cells under the full-grid mask (later calls win their cells): permeability
+        K [m^2] > 0, porosity eps in (0, 1], Forchheimer coefficient c_F >= 0 (scalars, arrays or BoxValues). Guo-Zhao
+        generalized lattice Boltzmann: the published velocity is the superficial (Darcy) velocity, the drag eps nu / K u
+        + eps c_F / sqrt(K) |u| u is implicit in the step; the Brinkman viscosity is the fluid's. Not with a
+        turbulence closure, a viscosity model or a phase field."""
+        if self._local_relaxation or self._multiphase:
+            model = self._local_model_label if self._local_relaxation else f'multiphase {self.multiphase!r}'
+            raise ValueError(f"{self.type_label} '{self.name}': a porous medium takes no {model} (the porous step "
+                             'kernel has no local relaxation or phase field)')
+        xp = self.xp
+        mask_window = self._window_mask(mask, 'porous medium')
+        if self._porous_fields is None:
+            shape = self.window_shape
+            self._porous_fields = (xp.full(shape, np.inf, dtype=DTYPE), xp.ones(shape, dtype=DTYPE),
+                                   xp.zeros(shape, dtype=DTYPE))
+            self._porous = xp.zeros((3,) + shape, dtype=DTYPE)
+        for target, value in zip(self._porous_fields, (permeability, porosity, forchheimer)):
+            if isinstance(value, BoxValues):
+                value.copy_masked_to(target, mask_window, self.window)
+            else:
+                xp.copyto(target, xp.asarray(self._window_values(value), dtype=DTYPE), where=mask_window)
+        permeability_w, porosity_w, forchheimer_w = self._porous_fields
+        bad = [int(value) for value in to_host(xp.stack([
+            (mask_window & ~(permeability_w > 0.0)).sum(),
+            (mask_window & ~((porosity_w > 0.0) & (porosity_w <= 1.0))).sum(),
+            (mask_window & ~(forchheimer_w >= 0.0)).sum()]))]
+        if any(bad):
+            raise ValueError(f"{self.type_label} '{self.name}': porous medium values out of range on "
+                             f'{bad[0]} cells (permeability <= 0), {bad[1]} cells (porosity outside (0, 1]), '
+                             f'{bad[2]} cells (forchheimer < 0)')
+        self._porous_dirty = self._solution_dirty = True
+
     def add_body_force(self, mask, f_x=0.0, f_y=0.0, f_z=0.0) -> None:
         """Add a body force density [N/m^3] (scalars, (nx, ny, 1) / full-grid arrays or BoxValues) on the window cells
         under the full-grid mask."""
@@ -478,6 +522,9 @@ class FluidPhysics3D(PhysicsSolver):
         if self._multiphase:
             closure += (f', phase field (sigma {self.surface_tension:.4g} N/m, W {self.interface_width:g} cells, '
                         f'contact angle {self.contact_angle:g} deg)')
+        if self._porous_fields is not None:
+            n_porous = int((self._fluid & self.xp.isfinite(self._porous_fields[0])).sum())
+            closure += f', porous media (Guo-Zhao) on {n_porous} cells'
         clamped = f', {self.n_clamped} clamped cell-steps' if self.n_clamped else ''
         return (f'lattice Boltzmann D3Q19 TRT{closure}, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} '
                 f'lattice steps (last steady march {self.last_march_steps}), peak lattice Mach '
@@ -717,6 +764,9 @@ class FluidPhysics3D(PhysicsSolver):
         self._lattice_dt = dt
         if self._relaxation_dt != dt:
             self._update_relaxation(dt)
+            self._porous_dirty = self._porous_fields is not None
+        if self._porous_dirty:
+            self._refresh_porous(dt)
         if self._force_dirty:
             self._refresh_forces(dt)
         if self._faces_dirty:
@@ -775,6 +825,21 @@ class FluidPhysics3D(PhysicsSolver):
             params[3:6] = self._viscosity_model_params(dt)
             write_host_into(self._model_params, params)
         self._relaxation_dt = dt
+
+    def _refresh_porous(self, dt):
+        """Lattice (D, E, eps) per cell of the POROUS kernel for time step dt: D = eps nu dt / K (nu the cell's
+        kinematic viscosity), E = eps c_F dx / sqrt(K); open cells (K = inf) D = E = 0, eps = 1."""
+        xp = self.xp
+        permeability, porosity, forchheimer = self._porous_fields
+        kinematic = self._kinematic_viscosity()
+        kinematic *= dt
+        kinematic /= permeability
+        kinematic *= porosity
+        xp.copyto(self._porous[0], kinematic.astype(DTYPE))
+        del kinematic
+        xp.copyto(self._porous[1], porosity * forchheimer * DTYPE(self.dx) / xp.sqrt(permeability))
+        xp.copyto(self._porous[2], porosity)
+        self._porous_dirty = False
 
     def _check_tau_offset(self, dt, smallest):
         """Raise below MIN_TAU_OFFSET, warn below TAU_OFFSET_WARNING (smallest lattice tau+ - 1/2)."""
@@ -951,14 +1016,14 @@ class FluidPhysics3D(PhysicsSolver):
                 self._uniform_omega_plus if uniform else self._omega_plus,
                 self._uniform_omega_minus if uniform else self._omega_minus,
                 force, self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride, force_stride,
-                self._omega_effective, self._mixing_length_sq, self._model_params, self._clamp_count)
+                self._omega_effective, self._mixing_length_sq, self._model_params, self._clamp_count, self._porous)
 
     def _run_steps(self, n_steps):
         """n_steps lattice steps (one launch each); the populations and velocities swap buffers after each. A phase
         field adds per step: surface tension force (+ per-cell rates of a viscosity contrast) from the phase before the
         launch, the phase advected by the new velocity after it."""
         launch = self._launch
-        kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code)
+        kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code, self._porous_fields is not None)
         contrast = self._phase_offsets is not None and self._relaxation_stride
         for _ in range(n_steps):
             if self._multiphase:

@@ -271,6 +271,13 @@ def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_porous_medium(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask)
+                                     for name in ('permeability', 'porosity', 'forchheimer')))
+    return None
+
+
 def _apply_flow_probe(ctx, solver, feature_spec, values, selection):
     cells = point_cells(ctx, feature_spec, selection)
     if len(cells) != 1:
@@ -406,6 +413,36 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
     issues.extend(_mach_issues(vctx, physics_spec, settings_values, kinematic_viscosities(vctx, fluids), path))
     issues.extend(_turbulence_issues(vctx, settings_values, path, len(fluids)))
     issues.extend(_multiphase_issues(vctx, physics_spec, settings_values, path, len(fluids)))
+    issues.extend(_porous_issues(physics_spec, settings_values))
+    return issues
+
+
+def _porous_issues(physics_spec, settings_values):
+    """A porous_medium feature takes no turbulence closure, viscosity model or phase field (the porous step kernel has
+    no local relaxation)."""
+    settings_values = settings_values or {}
+    models = [f"{name} '{settings_values.get(name)}'" for name, plain in
+              (('turbulence_model', 'none'), ('viscosity_model', 'newtonian'), ('multiphase', 'none'))
+              if settings_values.get(name, plain) != plain]
+    if not models:
+        return []
+    return [Issue('error', feature_path(physics_spec, feature),
+                  f"a porous medium takes no {' / '.join(models)} (the porous step kernel has no local relaxation or "
+                  'phase field)')
+            for feature in physics_spec.features if feature.enabled and feature.type == 'porous_medium']
+
+
+def _validate_porous(vctx, physics_spec, feature_spec, values):
+    """Plain-number permeability > 0, porosity in (0, 1], forchheimer >= 0."""
+    checks = (('permeability', lambda value: value > 0.0, '> 0'),
+              ('porosity', lambda value: 0.0 < value <= 1.0, 'in (0, 1]'),
+              ('forchheimer', lambda value: value >= 0.0, '>= 0'))
+    issues = []
+    for name, good, text in checks:
+        value = plain_number(values[name], vctx.parameters)
+        if value is not None and not good(value):
+            issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                                f'{name} = {value:g} must be {text}'))
     return issues
 
 
@@ -678,9 +715,12 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
 def _memory_estimate(settings_values, mesh, context):
     kinematic = multiphase_kinematic(settings_values, context,
                                      kinematic_viscosities(context, fluid_materials(context)))
+    porous = any(feature.enabled and feature.type == 'porous_medium' for feature in context.physics_spec.features)
+    porous_items = ((('porous medium K, eps, c_F and lattice D, E, eps (6 x float32)', 6 * FLOAT32_BYTES),)
+                    if porous else ())
     return lattice_memory_3d(settings_values, mesh, context, kinematic,
                              extra_items=turbulence_memory_items(settings_values)
-                             + multiphase_memory_items(settings_values))
+                             + multiphase_memory_items(settings_values) + porous_items)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -793,6 +833,30 @@ INITIAL_PHASE_FEATURE_3D = FeatureType(
     description="Needs the setting multiphase 'phase_field'. Cells outside every initial_phase start with the fluid "
                 'material (phase 1); a later feature wins its cells; solid cells hold no phase.',
     apply=_apply_initial_phase)
+POROUS_FEATURE_3D = FeatureType(
+    'porous_medium', 'Porous medium', 'domain_condition', 'domain',
+    params=(Param('permeability', 'float', 1e-10, label='Permeability', unit='m^2', field_dependent=True,
+                  help='Darcy permeability K > 0 per cell (x, y, z at the cell centres): the drag eps mu / K u '
+                       '(Kozeny-Carman for a packed bed of spheres of diameter d: K = eps^3 d^2 / (180 (1 - eps)^2)).',
+                  tip='How easily the fluid passes through the porous material (sand ~1e-11 m^2, gravel ~1e-8 m^2).'),
+            Param('porosity', 'float', 1.0, label='Porosity', unit='1', field_dependent=True,
+                  help='Void fraction eps in (0, 1]: scales the drag and body forces and divides the convective '
+                       'terms (Guo-Zhao).',
+                  tip='Fraction of the volume that is open to the fluid.'),
+            Param('forchheimer', 'float', 0.0, label='Forchheimer coefficient', unit='1', field_dependent=True,
+                  help='Dimensionless c_F >= 0 of the inertial drag eps c_F rho / sqrt(K) |u| u (Ergun: c_F = 1.75 / '
+                       'sqrt(150 eps^3)); 0 = Darcy-Brinkman.',
+                  tip='Extra drag at higher flow speeds; 0 for slow (Darcy) flow.')),
+    summary='Makes the selected domains a porous material (packed bed, foam, filter, soil) the fluid seeps through.',
+    description='Brinkman-Darcy-Forchheimer flow by the Guo-Zhao generalized lattice Boltzmann model: the drag eps mu '
+                '/ K u + eps c_F rho / sqrt(K) |u| u is solved implicitly in each step (any permeability is stable), '
+                'the Brinkman viscosity is the fluid viscosity (mu_eff = mu), the convective term is divided by the '
+                'porosity and body forces act as eps G. The velocity output is the superficial (Darcy) velocity; the '
+                'pressure output in a porous cell is the Guo-Zhao lattice pressure eps p (p = pore pressure), '
+                'continuous across the interface with open fluid. A later feature wins its cells; solid cells stay '
+                'solid. Not with a turbulence closure, a viscosity model or a phase field. A pressure face on porous '
+                'cells prescribes eps p.',
+    apply=_apply_porous_medium, validate=_validate_porous)
 PROBE_FEATURE_3D = FeatureType(
     'flow_probe', 'Flow probe', 'probe', 'point', object_kinds=('point',), max_entities=1, result_kind='timeseries',
     params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(PROBE_QUANTITIES_3D),
@@ -805,7 +869,8 @@ PROBE_FEATURE_3D = FeatureType(
                 'runner step.',
     apply=_apply_flow_probe, result=_flow_probe_result, validate=validate_points_inside)
 FEATURES_3D = (WALL_FEATURE_3D, SLIP_FEATURE_3D, INLET_FEATURE_3D, PRESSURE_FEATURE_3D, PERIODIC_FEATURE_3D,
-               BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, INITIAL_PHASE_FEATURE_3D, PROBE_FEATURE_3D)
+               BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, INITIAL_PHASE_FEATURE_3D, POROUS_FEATURE_3D,
+               PROBE_FEATURE_3D)
 SLOT_DOCS_3D = {f'body_force_{axis}': ('N/m^3', f'Coupled force density along {axis}, added to the body_force '
                                                 'features; replaced by each transfer.') for axis in _AXES}
 
@@ -842,7 +907,10 @@ FLUID_FLOW_3D = PhysicsType(
                 'immiscible fluids (multiphase phase_field, transient only): conservative Allen-Cahn phase field with '
                 'surface tension, a viscosity contrast and a wetting contact angle; density-matched (no density '
                 'ratio, no buoyancy between the fluids, no free surface against a gas of negligible density); no VOF '
-                'or level set; vectorised array code per step (no fused kernel).',
+                'or level set; vectorised array code per step (no fused kernel). Porous media (porous_medium feature): '
+                'Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized model in the step kernel (implicit drag, '
+                'superficial velocity, mu_eff = mu); no anisotropic permeability tensor, no local thermal '
+                'non-equilibrium.',
     settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,

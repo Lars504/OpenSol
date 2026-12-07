@@ -2,7 +2,8 @@
 sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
 inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
 (power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, the phase field (Laplace
-pressure of a drop, two-layer Couette flow with a viscosity contrast), and their cpu-vs-gpu parity; registered by
+pressure of a drop, two-layer Couette flow with a viscosity contrast), porous media (Brinkman channel, uniform
+Darcy-Forchheimer flow), and their cpu-vs-gpu parity; registered by
 definition3d.register."""
 import dataclasses
 import math
@@ -523,6 +524,82 @@ def _check_layer(results_by_name):
                         'expected_interface_y_m': 0.5 * height, 'single_fluid_mean_m_per_s': single_fluid_mean}}
 
 
+# ---- porous media (Guo-Zhao): Brinkman channel, uniform Darcy-Forchheimer flow ----
+_POROUS_DT = _lattice_dt(1.0)  # s (cells of _TURBULENT_CELL, tau 1: nu_lat = 1/6)
+_KINEMATIC = VISCOSITY / DENSITY
+_BRINKMAN_POROSITY = 0.5
+_BRINKMAN_K = 8.0 * _TURBULENT_CELL ** 2                                    # m^2 (8 in lattice units)
+_BRINKMAN_G = 2e-4 * DENSITY * _TURBULENT_CELL / _POROUS_DT ** 2            # N/m^3 (2e-4 lattice)
+_BRINKMAN_TOLERANCE = 2e-2     # second order: boundary layers sqrt(K / eps) = 4 cells
+_FORCHHEIMER_BOX = (4 * _TURBULENT_CELL,) * 3
+_FORCHHEIMER_POROSITY = 0.6
+_FORCHHEIMER_K = 2.0 * _TURBULENT_CELL ** 2                                 # m^2 (2 lattice)
+_FORCHHEIMER_C = 5.0
+_FORCHHEIMER_G = 1e-3 * DENSITY * _TURBULENT_CELL / _POROUS_DT ** 2         # N/m^3 (1e-3 lattice)
+_FORCHHEIMER_TOLERANCE = 1e-4  # uniform flow: the implicit drag balance holds exactly (float32 noise)
+
+
+def brinkman_profile(y, height, acceleration, permeability, porosity, kinematic=_KINEMATIC):
+    """Steady Brinkman channel (no-slip walls at 0 and height, mu_eff = mu): nu u'' - eps nu / K u + eps g = 0, u =
+    g K / nu (1 - cosh(r (y - H/2)) / cosh(r H/2)), r = sqrt(eps / K)."""
+    rate = math.sqrt(porosity / permeability)
+    return (acceleration * permeability / kinematic
+            * (1.0 - np.cosh(rate * (y - 0.5 * height)) / math.cosh(0.5 * rate * height)))
+
+
+def darcy_forchheimer_speed(acceleration, permeability, forchheimer, kinematic=_KINEMATIC):
+    """Uniform speed of nu / K u + c_F / sqrt(K) u^2 = g (the porosity cancels), the cancellation-free root."""
+    a, b = kinematic / permeability, forchheimer / math.sqrt(permeability)
+    return 2.0 * acceleration / (a + math.sqrt(a * a + 4.0 * b * acceleration))
+
+
+def _porous_feature(permeability, porosity, forchheimer=0.0):
+    return FeatureSpec('bed', 'porous_medium', ['all'],
+                       {'permeability': permeability, 'porosity': porosity, 'forchheimer': forchheimer})
+
+
+def _brinkman_specs():
+    return {RUN: box_model('Self-test: Brinkman channel (3D flow, porous medium)', _TURBULENT_BOX,
+                           periodic_channel_features((_BRINKMAN_G, 0.0, 0.0))
+                           + [_porous_feature(_BRINKMAN_K, _BRINKMAN_POROSITY)],
+                           settings={'tolerance': 1e-6, 'relaxation_time': 1.0}, cell=_TURBULENT_CELL)}
+
+
+def _check_brinkman(results_by_name):
+    def expected(y):
+        return brinkman_profile(y, _TURBULENT_HEIGHT, _BRINKMAN_G / DENSITY, _BRINKMAN_K, _BRINKMAN_POROSITY)
+    peak = float(expected(np.array([0.5 * _TURBULENT_HEIGHT]))[0])
+    errors, velocity_x = channel_errors(results_by_name[RUN], expected, peak)
+    return {'measured': float(np.max(velocity_x)), 'expected': peak, 'error': max(errors.values()),
+            'tolerance': _BRINKMAN_TOLERANCE,
+            'details': {'errors': errors, 'darcy_speed_m_per_s': _BRINKMAN_G / DENSITY * _BRINKMAN_K / _KINEMATIC,
+                        'open_channel_peak_m_per_s': _BRINKMAN_G * _TURBULENT_HEIGHT ** 2 / (8.0 * VISCOSITY)}}
+
+
+def _forchheimer_specs():
+    return {RUN: box_model('Self-test: uniform Darcy-Forchheimer flow (3D flow, porous medium)', _FORCHHEIMER_BOX, [
+        FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+        FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi']),
+        FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+        FeatureSpec('drive', 'body_force', ['all'], {'f_x': _FORCHHEIMER_G, 'f_y': 0.0, 'f_z': 0.0}),
+        _porous_feature(_FORCHHEIMER_K, _FORCHHEIMER_POROSITY, _FORCHHEIMER_C)],
+        settings={'tolerance': 1e-6, 'relaxation_time': 1.0}, cell=_TURBULENT_CELL)}
+
+
+def _check_forchheimer(results_by_name):
+    results = results_by_name[RUN]
+    expected = darcy_forchheimer_speed(_FORCHHEIMER_G / DENSITY, _FORCHHEIMER_K, _FORCHHEIMER_C)
+    velocity_x, _ = volume(results, 'u_x')
+    errors = {'u_x': float(np.max(np.abs(velocity_x - expected))) / expected}
+    for component in ('u_y', 'u_z'):
+        values, _ = volume(results, component)
+        errors[component] = float(np.max(np.abs(values))) / expected
+    return {'measured': float(np.mean(velocity_x)), 'expected': expected, 'error': max(errors.values()),
+            'tolerance': _FORCHHEIMER_TOLERANCE,
+            'details': {'errors': errors,
+                        'darcy_speed_m_per_s': _FORCHHEIMER_G / DENSITY * _FORCHHEIMER_K / _KINEMATIC}}
+
+
 _CHANNEL_TEXT = (f'uniform {CELL * 1e6:g} um cubic cells, a liquid of viscosity {VISCOSITY:g} Pa s and density '
                  f'{DENSITY:g} kg/m^3, steady tolerance {STEADY_SETTINGS["tolerance"]:g}, stationary study')
 
@@ -640,6 +717,27 @@ FLUID_3D_CASES = (
                      'error = max(|u_x - u_ref| / U, |u_y|, |u_z| / U, the scaled relative change of sum(phi)); '
                      f'tolerance {_LAYER_TOLERANCE:g}.'),
         specs=_layer_specs, check=_check_layer),
+    SelfTestCase(
+        name='fluid3d_brinkman_channel', label='3D flow: Brinkman channel (porous medium)',
+        description=(f'fluid_flow_3d with a porous_medium on the whole channel (K = {_BRINKMAN_K:.4g} m^2 = 8 dx^2, '
+                     f'porosity {_BRINKMAN_POROSITY:g}, no Forchheimer term) in a {_GNF_TEXT.split(" (max_steps")[0]}, '
+                     f'relaxation_time 1, G = {_BRINKMAN_G:.4g} N/m^3 (2e-4 in lattice units). Exact (Guo-Zhao, mu_eff '
+                     "= mu): nu u'' - eps nu / K u + eps g = 0, u = g K / nu (1 - cosh(r (y - H/2)) / cosh(r H/2)), "
+                     'r = sqrt(eps / K): Darcy flow in the core, Brinkman layers of sqrt(K / eps) = 4 cells at the '
+                     'walls. error = max(|u - u_ref| / u_ref(centre),'
+                     f' |u_y|, |u_z| / u_ref(centre)); tolerance {_BRINKMAN_TOLERANCE:g}.'),
+        specs=_brinkman_specs, check=_check_brinkman),
+    SelfTestCase(
+        name='fluid3d_darcy_forchheimer', label='3D flow: uniform Darcy-Forchheimer flow (porous medium)',
+        description=(f'fluid_flow_3d in a fully periodic {_FORCHHEIMER_BOX[0] * 1e3:g} mm cube of '
+                     f'{_TURBULENT_CELL * 1e3:g} mm cells filled with a porous_medium (K = {_FORCHHEIMER_K:.4g} m^2, '
+                     f'porosity {_FORCHHEIMER_POROSITY:g}, Forchheimer c_F = {_FORCHHEIMER_C:g}), body force G = '
+                     f'{_FORCHHEIMER_G:.4g} N/m^3 along x, stationary march. Exact: mu / K u + rho c_F / sqrt(K) u^2 = '
+                     'G (uniform flow; the porosity cancels), u = 2 g / (a + sqrt(a^2 + 4 b g)), a = nu / K, b = c_F / '
+                     'sqrt(K): tests the implicit Forchheimer velocity of the step. error = max(|u_x - u| / u, |u_y|, '
+                     f'|u_z| / u); tolerance {_FORCHHEIMER_TOLERANCE:g}. The Darcy speed g K / nu (details) shows the '
+                     'Forchheimer term matters.'),
+        specs=_forchheimer_specs, check=_check_forchheimer),
 )
 
 
@@ -659,6 +757,7 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
                         tuple(case for case in FLUID_3D_CASES
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
                                                'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
-                                               'fluid3d_bingham_channel', 'fluid3d_two_layer_couette')),
+                                               'fluid3d_bingham_channel', 'fluid3d_two_layer_couette',
+                                               'fluid3d_brinkman_channel')),
                         max_wall_time=1800.0),
 )
