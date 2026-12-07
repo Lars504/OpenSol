@@ -28,11 +28,14 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
   outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before
   carrier_n is formed, so it needs no Newton term.
-- Field-driven generation (impact_ionization, band_to_band_tunneling) is edge-based: per face between two free
-  semiconductor sites, the field along the face and the edge volume face distance x face area, half to each site, so
-  it needs every face family to tile the window once (`supports_field_generation`: tensor meshes; triangles raise in
-  `_prepare_field_generation`, refused by the features' grids). Faces touching a contact carry none, which keeps
-  `contact_currents` exact face sums; a new term that does put a source into a held site must add it there. Each adds
+- Field-driven generation (impact_ionization, band_to_band_tunneling) is edge-based on tensor meshes (2D and 3D): per
+  face between two free semiconductor sites, the field along the face and the edge volume face distance x face area,
+  half to each site, so it needs every face family to tile the window once (`supports_field_generation`). Triangles
+  override `_prepare_field_generation` with an element-based form (`drift_diffusion_fem._element_field_terms`: P1 field,
+  element current vector from `_unit_fluxes`, lumped to the corner nodes; its Jacobian goes through
+  `_ELEMENT_FIELD_BLOCKS`). `_unit_fluxes` recomputes the SG terms per unit base coefficient because a triangle face's
+  base coefficient can be 0 (right angles): never divide a face term by carrier_n / _p. Faces touching a contact
+  (triangles: contact nodes) carry none, which keeps `contact_currents` exact face sums; a new term that does put a source into a held site must add it there. Each adds
   its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.

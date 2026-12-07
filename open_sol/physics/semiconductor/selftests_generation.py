@@ -22,13 +22,29 @@ def _label():
     return 'drift_diffusion generation selftest'
 
 
-def _bar(temperature, configure):
-    """A uniform n bar (_CELLS cells of _DX, contacts on the end cells) at `temperature` with configure(system, mask)
-    applied, inputs set (no solve)."""
+def _solver():
     from ...solvers.sparse_direct import SparseDirectSolver
-    from .drift_diffusion import DriftDiffusionSystem
-    system = DriftDiffusionSystem(np.full(_CELLS, _DX), np.full(1, _HEIGHT), label=_label,
-                                  linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+    return SparseDirectSolver(back_end='scipy_splu', backend='cpu')
+
+
+def _materials(count):
+    """Uniform material arrays of the generation tests (count cells or mesh elements)."""
+    return {'eps_dc_xx': np.full(count, 11.7), 'eps_dc_yy': np.full(count, 11.7), 'eps_dc_zz': np.full(count, 11.7),
+            'n_intrinsic': np.full(count, _N_I), 'mobility_n': np.full(count, _MU_N),
+            'mobility_p': np.full(count, _MU_P), 'lifetime_n': np.full(count, 1e-6),
+            'lifetime_p': np.full(count, 1e-6), 'radiative_recombination': np.zeros(count)}
+
+
+def _bar(temperature, configure, depth=None):
+    """A uniform n bar (_CELLS cells of _DX, contacts on the end cells) at `temperature` with configure(system, mask)
+    applied, inputs set (no solve); depth [m]: a 3D bar (DriftDiffusionSystem3D, one voxel of _HEIGHT x depth across)."""
+    if depth is None:
+        from .drift_diffusion import DriftDiffusionSystem
+        system = DriftDiffusionSystem(np.full(_CELLS, _DX), np.full(1, _HEIGHT), label=_label, linear_solver=_solver())
+    else:
+        from .drift_diffusion_3d import DriftDiffusionSystem3D
+        system = DriftDiffusionSystem3D(np.full(_CELLS, _DX), np.full(1, _HEIGHT), np.full(1, depth), label=_label,
+                                        linear_solver=_solver())
     everywhere = np.ones(_CELLS, dtype=bool)
     configure(system, everywhere)
     system.add_doping(np.full(_CELLS, _DONORS), np.zeros(_CELLS))
@@ -36,11 +52,7 @@ def _bar(temperature, configure):
         mask = np.zeros(_CELLS, dtype=bool)
         mask[cell] = True
         system.add_contact(name, mask, 0.0)
-    materials = {'eps_dc_xx': np.full(_CELLS, 11.7), 'eps_dc_yy': np.full(_CELLS, 11.7),
-                 'n_intrinsic': np.full(_CELLS, _N_I), 'mobility_n': np.full(_CELLS, _MU_N),
-                 'mobility_p': np.full(_CELLS, _MU_P), 'lifetime_n': np.full(_CELLS, 1e-6),
-                 'lifetime_p': np.full(_CELLS, 1e-6), 'radiative_recombination': np.zeros(_CELLS)}
-    system.set_inputs(materials, np.zeros(_CELLS), K_B * temperature / ELEMENTARY_CHARGE)
+    system.set_inputs(_materials(_CELLS), np.zeros(_CELLS), K_B * temperature / ELEMENTARY_CHARGE)
     return system
 
 
@@ -55,55 +67,109 @@ def _set_state(system, field, electrons, holes):
     system._finish(state, np.zeros(2), np.zeros(_CELLS))
 
 
-def _impact_case(model, temperature, field):
-    """(measured, expected) pairs per second per m of depth over the bar: the summed field_generation and alpha_n(E)
-    |J_n| / q + alpha_p(E) |J_p| / q times the free length (the faces between free cells) x height."""
+_IMPACT_HOLES = 1e20   # a hole current too (uniform, not equilibrium: only the impact rate is read)
+_DEPTH = 2e-7          # z width of the 3D bars
+
+
+def _alphas(model, temperature, field):
+    """(alpha_n, alpha_p) [1/m] of the published formulas, written out here."""
     from .carrier_models import VAN_OVERSTRAETEN
-    system = _bar(temperature, lambda system, mask: system.set_impact_ionization(mask, model))
-    holes = 1e20   # a hole current too (uniform, not equilibrium: only the impact rate is read)
-    _set_state(system, field, _DONORS, holes)
-    free = np.arange(_CELLS)[1:-1]
-    measured = -float(np.sum(system.field_generation()[free] * system.cell_area[free]))
     if model == VAN_OVERSTRAETEN:   # Chynoweth with gamma(T); silicon: holes on the low-field branch
         thermal = 8.617333262e-5 * np.array([300.0, temperature])
         gamma = math.tanh(0.063 / (2.0 * thermal[0])) / math.tanh(0.063 / (2.0 * thermal[1]))
-        alpha_n = 7.03e7 * gamma * math.exp(-1.231e8 * gamma / field)
-        alpha_p = 1.582e8 * gamma * math.exp(-2.036e8 * gamma / field)
-    else:   # Okuto-Crowell silicon
-        shift = temperature - 300.0
-        alpha_n = 0.426 * (1 + 3.05e-4 * shift) * field * math.exp(-(4.81e7 * (1 + 6.86e-4 * shift) / field) ** 2)
-        alpha_p = 0.243 * (1 + 5.35e-4 * shift) * field * math.exp(-(6.53e7 * (1 + 5.67e-4 * shift) / field) ** 2)
-    # drift-only SG flux of uniform carriers: |J| / q = mu n E per area
-    rate = alpha_n * _MU_N * _DONORS * field + alpha_p * _MU_P * holes * field
-    expected = rate * (free.size - 1) * _DX * _HEIGHT
+        return (7.03e7 * gamma * math.exp(-1.231e8 * gamma / field),
+                1.582e8 * gamma * math.exp(-2.036e8 * gamma / field))
+    shift = temperature - 300.0   # Okuto-Crowell silicon
+    return (0.426 * (1 + 3.05e-4 * shift) * field * math.exp(-(4.81e7 * (1 + 6.86e-4 * shift) / field) ** 2),
+            0.243 * (1 + 5.35e-4 * shift) * field * math.exp(-(6.53e7 * (1 + 5.67e-4 * shift) / field) ** 2))
+
+
+def _impact_rate(model, temperature, field):
+    """alpha_n |J_n| / q + alpha_p |J_p| / q [1/(m^3 s)] of uniform carriers (N_D, _IMPACT_HOLES) in a uniform field:
+    the drift-only SG flux |J| / q = mu n E."""
+    alpha_n, alpha_p = _alphas(model, temperature, field)
+    return alpha_n * _MU_N * _DONORS * field + alpha_p * _MU_P * _IMPACT_HOLES * field
+
+
+def _impact_case(model, temperature, field, depth=None):
+    """(measured, expected) pairs per second (2D: per m of depth) over the bar: the summed field_generation and the
+    _impact_rate times the free length (the faces between free cells) x height (x depth in 3D)."""
+    system = _bar(temperature, lambda system, mask: system.set_impact_ionization(mask, model), depth)
+    _set_state(system, field, _DONORS, _IMPACT_HOLES)
+    free = np.arange(_CELLS)[1:-1]
+    measured = -float(np.sum(system.field_generation()[free] * system.cell_area[free]))
+    expected = _impact_rate(model, temperature, field) * (free.size - 1) * _DX * _HEIGHT * (depth or 1.0)
     return measured, expected
 
 
 def _check_impact(results_by_name):
-    """Edge-based impact ionisation of a uniform-field bar against alpha |J| / q over the free length."""
+    """Edge-based impact ionisation of a uniform-field bar (2D, and one 3D case) against alpha |J| / q over the free
+    length."""
     from .carrier_models import OKUTO_CROWELL, VAN_OVERSTRAETEN
     errors = {}
-    for model, temperature, field in ((VAN_OVERSTRAETEN, 300.0, 3e7), (VAN_OVERSTRAETEN, 400.0, 4e7),
-                                      (OKUTO_CROWELL, 350.0, 3e7)):
-        measured, expected = _impact_case(model, temperature, field)
-        errors[f'{model}_{temperature:.0f}K'] = abs(measured - expected) / expected
+    for model, temperature, field, depth in ((VAN_OVERSTRAETEN, 300.0, 3e7, None), (VAN_OVERSTRAETEN, 400.0, 4e7, None),
+                                             (OKUTO_CROWELL, 350.0, 3e7, None),
+                                             (VAN_OVERSTRAETEN, 300.0, 3e7, _DEPTH)):
+        measured, expected = _impact_case(model, temperature, field, depth)
+        errors[f"{model}_{temperature:.0f}K{'_3d' if depth else ''}"] = abs(measured - expected) / expected
     return _scaled(errors, {name: 1e-10 for name in errors})
 
 
 def _check_tunneling(results_by_name):
-    """Hurkx band-to-band tunnelling of a depleted uniform-field bar against A D E^P exp(-B / E) over the free length;
-    D = (n p - n_i^2) / ((n + n_i)(p + n_i)) ~ -1."""
+    """Hurkx band-to-band tunnelling of a depleted uniform-field bar (2D, and one 3D case) against A D E^P exp(-B / E)
+    over the free length; D = (n p - n_i^2) / ((n + n_i)(p + n_i)) ~ -1."""
     prefactor, field_b, power = 4e15, 1.9e9, 2.5
     errors = {}
-    for field, carriers in ((8e7, 1e10), (1.5e8, 1e14)):
-        system = _bar(300.0, lambda system, mask: system.set_band_to_band_tunneling(mask, prefactor, field_b, power))
+    for field, carriers, depth in ((8e7, 1e10, None), (1.5e8, 1e14, None), (8e7, 1e10, _DEPTH)):
+        system = _bar(300.0, lambda system, mask: system.set_band_to_band_tunneling(mask, prefactor, field_b, power),
+                      depth)
         _set_state(system, field, carriers, carriers)
         free = np.arange(_CELLS)[1:-1]
         measured = float(np.sum(system.field_generation()[free] * system.cell_area[free]))
         depletion = (carriers * carriers - _N_I * _N_I) / ((carriers + _N_I) * (carriers + _N_I))
         rate = prefactor * depletion * field ** power * math.exp(-field_b / field)
-        expected = rate * (free.size - 1) * _DX * _HEIGHT
-        errors[f'E_{field:.1e}'] = abs(measured - expected) / abs(expected)
+        expected = rate * (free.size - 1) * _DX * _HEIGHT * (depth or 1.0)
+        errors[f"E_{field:.1e}{'_3d' if depth else ''}"] = abs(measured - expected) / abs(expected)
+    return _scaled(errors, {name: 1e-10 for name in errors})
+
+
+def _check_triangle_generation(results_by_name):
+    """Element-based impact ionisation and band-to-band tunnelling on a jittered 6 x 4 triangle plate (fem mesh, a
+    contact on one corner element) at an oblique uniform field: every free node's field_generation against -alpha |J| /
+    q and A D E^P exp(-B / E) (the P1 field and the element current vector are exact for a linear potential and uniform
+    carriers; the lumped shares of a free node sum to its control volume)."""
+    from .carrier_models import VAN_OVERSTRAETEN
+    from .drift_diffusion import COMPONENTS
+    from .drift_diffusion_fem import FEMDriftDiffusionSystem
+    from .selftests_statistics import _triangle_mesh
+    mesh = _triangle_mesh(6, 4, _DX, jitter=0.15)
+    elements = mesh.n_elements
+    field_x, field_y = 2.4e7, -1.8e7
+    magnitude = math.hypot(field_x, field_y)
+    prefactor, field_b, power, depleted = 4e15, 1.9e9, 2.5, 1e10
+    depletion = (depleted * depleted - _N_I * _N_I) / ((depleted + _N_I) * (depleted + _N_I))
+    cases = (('impact', lambda system, mask: system.set_impact_ionization(mask, VAN_OVERSTRAETEN),
+              _DONORS, _IMPACT_HOLES, -_impact_rate(VAN_OVERSTRAETEN, 300.0, magnitude)),
+             ('tunneling', lambda system, mask: system.set_band_to_band_tunneling(mask, prefactor, field_b, power),
+              depleted, depleted, prefactor * depletion * magnitude ** power * math.exp(-field_b / magnitude)))
+    vt = K_B * 300.0 / ELEMENTARY_CHARGE
+    errors = {}
+    for name, configure, electrons, holes, expected in cases:
+        system = FEMDriftDiffusionSystem(mesh, _label, linear_solver=_solver())
+        configure(system, np.ones(elements, dtype=bool))
+        system.add_doping(np.full(elements, _DONORS), np.zeros(elements))
+        contact = np.zeros(elements, dtype=bool)
+        contact[0] = True
+        system.add_contact('corner', contact, 0.0)
+        system.set_inputs(_materials(elements), np.zeros(elements), vt)
+        points = mesh.points[system.nodes]
+        state = np.empty((system.n_cells, COMPONENTS))
+        state[:, 0] = -(field_x * points[:, 0] + field_y * points[:, 1]) / vt
+        state[:, 1] = electrons / system.scale
+        state[:, 2] = holes / system.scale
+        system._finish(state, np.zeros(1), np.zeros(system.n_cells))
+        rates = system.field_generation()[~system.contact_cells]
+        errors[name] = float(np.max(np.abs(rates - expected))) / abs(expected)
     return _scaled(errors, {name: 1e-10 for name in errors})
 
 
@@ -190,7 +256,8 @@ GENERATION_SELFTEST_CASES = (
                      'mu_p p) E x the free edge length x height (the SG flux of uniform carriers is pure drift; faces '
                      'touching a contact carry none), alpha from the published formulas written out here: van '
                      'Overstraeten-de Man silicon with gamma(T) at 300 K / 3e7 V/m and 400 K / 4e7 V/m, Okuto-Crowell '
-                     'silicon at 350 K / 3e7 V/m; tolerance 1e-10 relative, mapped onto 1e-9.'),
+                     'silicon at 350 K / 3e7 V/m, and the 300 K case on the same bar as 3D voxels (DriftDiffusionSystem3D, '
+                     '0.2 um deep: x depth); tolerance 1e-10 relative, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_impact),
     SelfTestCase(
         name='semiconductor_band_to_band_tunneling_rate',
@@ -199,7 +266,8 @@ GENERATION_SELFTEST_CASES = (
                      '1/(m^3 s), B 1.9e9 V/m, P 2.5) on the bar of semiconductor_impact_ionization_rate held in a '
                      'uniform field with depleted carriers (n = p = 1e10 at 8e7 V/m, 1e14 at 1.5e8 V/m): the summed net '
                      'rate against A D E^P exp(-B / E) x the free edge length x height, D = (n p - n_i^2) / ((n + '
-                     'n_i)(p + n_i)) written out here; tolerance 1e-10 relative, mapped onto 1e-9.'),
+                     'n_i)(p + n_i)) written out here, and the 8e7 V/m case as 3D voxels (0.2 um deep); tolerance '
+                     '1e-10 relative, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_tunneling),
     SelfTestCase(
         name='semiconductor_kane_tunneling_rate',
@@ -210,6 +278,17 @@ GENERATION_SELFTEST_CASES = (
                      'against A_K D E^2 / sqrt(E_g) exp(-B_K E_g^1.5 / E) x the free edge length x height written out '
                      'here; tolerance 1e-10 relative, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_kane),
+    SelfTestCase(
+        name='semiconductor_triangle_field_generation',
+        label='Drift-diffusion: element-based impact ionisation and tunnelling on triangles',
+        description=('FEMDriftDiffusionSystem element-based field generation on a 6 x 4 plate of 10 nm squares split '
+                     'into triangles (alternating diagonals, interior nodes jittered by up to 15 %; a contact on one '
+                     'corner element) held at a linear potential of field (2.4e7, -1.8e7) V/m: van Overstraeten-de Man '
+                     'impact ionisation with uniform n = 1e23, p = 1e20 against -(alpha_n mu_n n + alpha_p mu_p p) |E| '
+                     'and Hurkx band-to-band tunnelling with depleted carriers against A D |E|^P exp(-B / |E|), at '
+                     'every free node (exact: P1 field, element current vector of uniform drift, lumped shares); max '
+                     'relative error, tolerance 1e-10, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_triangle_generation),
     SelfTestCase(
         name='semiconductor_trap_assisted_tunneling_rate',
         label='Drift-diffusion: Hurkx trap-assisted tunnelling rate',

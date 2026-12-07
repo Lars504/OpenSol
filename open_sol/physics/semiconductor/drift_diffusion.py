@@ -71,6 +71,13 @@ _TUNNELING_BLOCKS = tuple((side, row, column_side, column)
 # site's own n / p derivatives join the recombination site blocks; no new pattern entry)
 _TRAP_TUNNELING_BLOCKS = tuple((side, row, column_side, 0) for row in (1, 2) for side in (_LO, _HI)
                                for column_side in (_HI, _LO))
+# element-based field generation (triangle meshes: drift_diffusion_fem): a source of a site depends on u, n, p of every
+# node of its elements; per face the neighbour columns (row lo of hi's u, n, p; row hi of lo's) of both continuity rows,
+# and the own u column as a site block (the own n / p derivatives join the recombination site blocks)
+_ELEMENT_FIELD_BLOCKS = tuple(block for row in (1, 2)
+                              for block in ((_LO, row, _HI, 0), (_LO, row, _HI, 1), (_LO, row, _HI, 2),
+                                            (_HI, row, _LO, 0), (_HI, row, _LO, 1), (_HI, row, _LO, 2),
+                                            (_SITE, row, _SITE, 0)))
 
 
 class ContinuationFailed(Exception):
@@ -160,6 +167,9 @@ class DriftDiffusionCore:
         # trap_assisted_tunneling features (mask, m*_n / m_0, m*_p / m_0) and their site / face data
         self.trap_tunneling_features = []
         self._trap_tunneling = None
+        # element-based impact ionisation / band-to-band tunnelling data of meshes without edge-based field generation
+        # (drift_diffusion_fem._prepare_field_generation; its _element_field_terms evaluates them)
+        self._element_field = None
         # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
         self.thermionic_features = []
         self._thermionic = None
@@ -212,7 +222,8 @@ class DriftDiffusionCore:
         # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
                               + (_TUNNELING_BLOCKS if self._tunneling is not None else ())
-                              + (_TRAP_TUNNELING_BLOCKS if self._trap_tunneling is not None else ()))
+                              + (_TRAP_TUNNELING_BLOCKS if self._trap_tunneling is not None else ())
+                              + (_ELEMENT_FIELD_BLOCKS if self._element_field is not None else ()))
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -534,6 +545,10 @@ class DriftDiffusionCore:
         trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
         if impact is not None or tunneling is not None or trap is not None:
             residual[:, 1:] += self._site_source(impact, tunneling, trap)[:, None]
+        element = (None if self._element_field is None
+                   else self._element_field_terms(u, n, p, terms, jacobian=jacobian))
+        if element is not None:
+            residual[:, 1:] += element[0][:, None]
         if not jacobian:
             return residual, None
 
@@ -574,6 +589,9 @@ class DriftDiffusionCore:
             sites, _, trap_dn, trap_dp, _ = trap
             volume_dr_dn[sites] += trap_dn
             volume_dr_dp[sites] += trap_dp
+        if element is not None:   # element-based field generation: its own-site n / p derivatives
+            volume_dr_dn += element[1][1]
+            volume_dr_dp += element[1][2]
         blocks = (   # _COUPLED_LAYOUT order
             g_lo, -g_lo, g_hi, -g_hi, charge_n, charge_p,
             dn_dnlo, dn_dnhi, dn_duhi, -dn_duhi, -dn_dnlo, -dn_dnhi, -dn_duhi, dn_duhi,
@@ -586,6 +604,9 @@ class DriftDiffusionCore:
             blocks += self._tunneling_blocks(tunneling)
         if trap is not None:
             blocks += self._trap_tunneling_blocks(trap)
+        if element is not None:   # _ELEMENT_FIELD_BLOCKS: the same values on the n and p rows
+            _, own, lower, upper = element
+            blocks += (*lower, *upper, own[0]) * 2
         return residual, self._layout_values(self.newton_layout, blocks)
 
     def _impact_blocks(self, impact, flux_n, flux_p, flux_derivatives):
@@ -954,6 +975,18 @@ class DriftDiffusionCore:
         factor, dfactor = tunneling_field_factor(field, field_b, power)
         weight = 0.5 * volume * prefactor
         scale = self.scale
+        ratio, dratio_dn, dratio_dp = self._tunneling_ratio(n, p, terms)
+        q_lo = weight * factor * ratio[lo] / scale
+        q_hi = weight * factor * ratio[hi] / scale
+        slope = weight * dfactor * self.vt * np.sign(delta) / length / scale   # d (weight h) / d du_hi, / C_s
+        parts = (slope * ratio[lo], slope * ratio[hi], weight * factor * dratio_dn[lo], weight * factor * dratio_dp[lo],
+                 weight * factor * dratio_dn[hi], weight * factor * dratio_dp[hi])
+        return faces, q_lo, q_hi, parts
+
+    def _tunneling_ratio(self, n, p, terms):
+        """(D, dD/dn, dD/dp) per site of the Hurkx band-to-band factor D = (n p - n_i^2 gamma) / ((n + n_i)(p + n_i))
+        (physical carriers from scaled n, p; the derivatives per physical carrier = per scaled carrier of D / C_s)."""
+        scale = self.scale
         electrons, holes, n_i = n * scale, p * scale, self.n_intrinsic
         degeneracy = None if terms is None else terms.degeneracy_product()
         equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy
@@ -964,14 +997,45 @@ class DriftDiffusionCore:
         if degeneracy is not None:
             dexcess_dn = holes - equilibrium * terms.lam_n / scale
             dexcess_dp = electrons - equilibrium * terms.lam_p / scale
-        dratio_dn = (dexcess_dn - ratio * (holes + n_i)) / denominator   # d D / d physical n (= d / d scaled n of D / C_s
-        dratio_dp = (dexcess_dp - ratio * (electrons + n_i)) / denominator   # times C_s)
-        q_lo = weight * factor * ratio[lo] / scale
-        q_hi = weight * factor * ratio[hi] / scale
-        slope = weight * dfactor * self.vt * np.sign(delta) / length / scale   # d (weight h) / d du_hi, / C_s
-        parts = (slope * ratio[lo], slope * ratio[hi], weight * factor * dratio_dn[lo], weight * factor * dratio_dp[lo],
-                 weight * factor * dratio_dn[hi], weight * factor * dratio_dp[hi])
-        return faces, q_lo, q_hi, parts
+        dratio_dn = (dexcess_dn - ratio * (holes + n_i)) / denominator
+        dratio_dp = (dexcess_dp - ratio * (electrons + n_i)) / denominator
+        return ratio, dratio_dn, dratio_dp
+
+    def _unit_fluxes(self, u, n, p, terms):
+        """Per face the Scharfetter-Gummel terms per unit base coefficient, q = phi x shape (S = carrier_n / _p x q;
+        phi the field_dependent_mobility factor, 1 without), of scaled u, n, p, with their derivatives: ((q_n, dq_n /
+        dn_lo, dq_n / dn_hi, dq_n / du_hi), (q_p, dq_p / dp_lo, dq_p / dp_hi, dq_p / du_hi)) (d / du_lo = -d / du_hi;
+        Fermi-Dirac degeneracy included). For per-element currents: the base coefficient of a face sums the elements'
+        weights, which can vanish (right angles), so per-element terms cannot divide S by it."""
+        lo, hi = self.face_lo, self.face_hi
+        d_n, d_p = self._sg_arguments(u, terms)
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
+        n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
+        shape_n = n_lo * bn_minus - n_hi * bn_plus
+        shape_p = p_lo * bp_plus - p_hi * bp_minus
+        # d shape_n / d d_n = -k_n, d shape_p / d d_p = k_p (the K / c of _coupled_system)
+        k_n = n_lo * bernoulli_derivative(-d_n, bn_minus) + n_hi * bernoulli_derivative(d_n, bn_plus)
+        k_p = p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus)
+        dn_lo, dn_hi, dn_du = bn_minus, -bn_plus, -k_n
+        dp_lo, dp_hi, dp_du = bp_plus, -bp_minus, k_p
+        if terms is not None and terms.lam_n is not None:
+            dn_lo = dn_lo + k_n * terms.lam_n[lo]
+            dn_hi = dn_hi - k_n * terms.lam_n[hi]
+            dp_lo = dp_lo + k_p * terms.lam_p[lo]
+            dp_hi = dp_hi - k_p * terms.lam_p[hi]
+        c_n, c_p, dc_n, dc_p = self._face_coefficients(u)
+        parts = []
+        for base, coefficient, slope, (shape, d_lo, d_hi, d_du) in (
+                (self.carrier_n, c_n, dc_n, (shape_n, dn_lo, dn_hi, dn_du)),
+                (self.carrier_p, c_p, dc_p, (shape_p, dp_lo, dp_hi, dp_du))):
+            if slope is not None:   # saturation faces have base > 0 (_prepare_saturation); phi = 1 elsewhere
+                positive = base > 0.0
+                safe = np.where(positive, base, 1.0)
+                factor = np.where(positive, coefficient / safe, 1.0)
+                d_du = factor * d_du + shape * np.where(positive, slope / safe, 0.0)
+                shape, d_lo, d_hi = factor * shape, factor * d_lo, factor * d_hi
+            parts.append((shape, d_lo, d_hi, d_du))
+        return tuple(parts)
 
     def field_generation(self):
         """Per-site net rate [1/(m^3 s)] of the last state from band-to-band tunnelling plus the trap-assisted
@@ -993,11 +1057,22 @@ class DriftDiffusionCore:
             impact = self._impact_terms(u, *(self._scaled_fluxes(u, n, p, terms) if fluxes is None else fluxes))
         tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
         trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
-        return self._site_source(impact, tunneling, trap)
+        source = self._site_source(impact, tunneling, trap)
+        if self._element_field is not None:
+            source += self._element_field_terms(u, n, p, terms, jacobian=False)[0]
+        return source
 
     def _has_field_source(self):
-        """Whether a field-driven site term (impact ionisation, band-to-band or trap-assisted tunnelling) is active."""
-        return self._impact is not None or self._tunneling is not None or self._trap_tunneling is not None
+        """Whether a field-driven site term (impact ionisation, band-to-band or trap-assisted tunnelling, edge- or
+        element-based) is active."""
+        return (self._impact is not None or self._tunneling is not None or self._trap_tunneling is not None
+                or self._element_field is not None)
+
+    def _element_field_terms(self, u, n, p, terms, jacobian=True):
+        """(scaled per-site source, own-site (d/du, d/dn, d/dp) per site, per face (d source_lo / d(u, n, p)_hi),
+        (d source_hi / d(u, n, p)_lo)) of element-based field generation; derivatives None without jacobian. Only
+        meshes that set _element_field implement it."""
+        raise NotImplementedError(f'{self.label()}: element-based field generation is not available on this mesh')
 
     def _site_source(self, impact, tunneling, trap=None):
         """Scaled per-site source of _impact_terms / _tunneling_terms / _trap_tunneling_terms results (any None): -P / 2

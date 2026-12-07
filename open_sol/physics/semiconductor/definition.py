@@ -503,6 +503,10 @@ def _dimensions(context) -> int:
 # scalar 5-point heuristic (fem.diffusion FEM_FILL_FACTOR 2 x the tensor's 3): uncalibrated
 _COO_ENTRIES_PER_EDGE = 20
 _COO_ENTRIES_PER_NODE = 7
+# element-based impact ionisation / band-to-band tunnelling: 12 face blocks + 2 site blocks (the neighbour n / p columns
+# of both continuity rows: new CSR entries within these COO counts, which bound the CSR)
+_ELEMENT_FIELD_COO_PER_EDGE, _ELEMENT_FIELD_COO_PER_NODE = 12, 2
+_ELEMENT_FIELD_ARRAYS_PER_ELEMENT = 100   # float64 element data + the per-call 3 x 3 x 3 local derivatives (rough)
 _TRIANGLE_LU_FILL = 6.0
 _TRIANGLE_HOST_ARRAYS_PER_NODE = 42      # float64 nodal state, inputs and outputs
 _TRIANGLE_HOST_ARRAYS_PER_ELEMENT = 42   # float64 gradients, weights, least-squares map, element outputs
@@ -667,12 +671,16 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     (uncalibrated)."""
     nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
     entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
+    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
+    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})
+    if element_field:   # element-based: _ELEMENT_FIELD_BLOCKS
+        entries += _ELEMENT_FIELD_COO_PER_EDGE * edges + _ELEMENT_FIELD_COO_PER_NODE * nodes
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    per_element = _TRIANGLE_HOST_ARRAYS_PER_ELEMENT + element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
     inputs_item = ('nodal and element arrays (float64)',
-                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes
-                                    + _TRIANGLE_HOST_ARRAYS_PER_ELEMENT * elements))
+                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
     # COO entries bound the coupled CSR; cuDSS Poisson: the P1 node graph; run time not estimated on triangles
     return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
                             {'unknowns': COMPONENTS * nodes, 'coo_entries': entries, 'csr_entries': entries,
@@ -912,8 +920,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     if mesh_kind == TRIANGLE_MESH:
         return ('Charge and current balance in small cells around the triangle corners, with currents along every '
                 'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
-                'become straight segments between nodes). Every setting and feature works here; the linear solver '
-                'must be the direct solver on the CPU or cuDSS on the GPU.', [])
+                'become straight segments between nodes). Every setting works here, and every feature except '
+                'trap-assisted tunnelling and thermionic emission; the linear solver must be the direct solver on the '
+                'CPU or cuDSS on the GPU.', [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
             'density changes.', [])
 
@@ -949,8 +958,9 @@ _DESCRIPTION = (
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation and local '
-    'band-to-band tunnelling (Hurkx or Kane) edge-based and trap-assisted tunnelling (Hurkx field-enhanced SRH) on '
-    'tensor meshes only, no non-local tunnelling, no impurity-band transition, '
+    'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles, '
+    'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, no non-local tunnelling, no '
+    'impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
     'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '

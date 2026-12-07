@@ -115,6 +115,64 @@ def _check_neutrality(results_by_name):
     return _scaled(errors, tolerances)
 
 
+def _triangle_mesh(columns, rows, spacing, jitter=0.0):
+    """fem TriangleMesh of columns x rows squares of `spacing`, each split along alternating diagonals; interior nodes
+    shifted by up to jitter x spacing per axis (deterministic) so the elements are general triangles."""
+    from ...fem.mesh import build_triangle_mesh
+    i, j = np.meshgrid(np.arange(columns + 1), np.arange(rows + 1), indexing='ij')
+    node = i * (rows + 1) + j
+    points = np.stack([i.ravel(), j.ravel()], axis=1).astype(np.float64) * spacing
+    interior = np.flatnonzero(((i > 0) & (i < columns) & (j > 0) & (j < rows)).ravel())
+    points[interior, 0] += jitter * spacing * np.sin(1.7 * interior)
+    points[interior, 1] += jitter * spacing * np.cos(2.3 * interior)
+    triangles = []
+    for a in range(columns):
+        for b in range(rows):
+            corner = (node[a, b], node[a + 1, b], node[a + 1, b + 1], node[a, b + 1])
+            if (a + b) % 2 == 0:
+                triangles += [(corner[0], corner[1], corner[2]), (corner[0], corner[2], corner[3])]
+            else:
+                triangles += [(corner[0], corner[1], corner[3]), (corner[1], corner[2], corner[3])]
+    return build_triangle_mesh(points, np.array(triangles), window=(0.0, 0.0, columns * spacing, rows * spacing))
+
+
+def _triangle_test_system(models, mobility=False):
+    """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
+    elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
+    (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
+    mobility: Caughey-Thomas saturation on every element too. Inputs set (no solve)."""
+    from .carrier_models import CHYNOWETH
+    from .drift_diffusion_fem import FEMDriftDiffusionSystem
+    from ...solvers.sparse_direct import SparseDirectSolver
+    mesh = _triangle_mesh(3, 2, 2e-9, jitter=0.12)
+    elements = mesh.n_elements
+    system = FEMDriftDiffusionSystem(mesh, _label,
+                                     linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+    system.set_carrier_models(models)
+    everywhere = np.ones(elements, dtype=bool)
+    if mobility:
+        system.set_field_mobility(everywhere, 1.07e5, 8.37e4, 1.109, 1.213)
+    system.set_impact_ionization(everywhere, CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
+    system.set_band_to_band_tunneling(everywhere, 1e15, 1e7, 2.5)
+    left = mesh.centroids()[:, 0] < 3e-9
+    system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
+    system.set_auger(everywhere, 2.8e-43, 9.9e-44)
+    contact = np.zeros(elements, dtype=bool)
+    contact[0] = True
+    system.add_contact('corner', contact, 0.0)
+    materials = {'eps_dc_xx': np.full(elements, 11.7), 'eps_dc_yy': np.full(elements, 11.7),
+                 'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
+                 'lifetime_n': np.full(elements, 1e-8), 'lifetime_p': np.full(elements, 2e-8),
+                 'radiative_recombination': np.full(elements, 1.1e-20)}
+    for name, value in _SILICON.items():
+        materials[name] = np.full(elements, value)
+    materials['electron_affinity'] = np.where(left, 4.05, 3.90)
+    materials['band_gap'] = np.where(left, 1.124, 1.30)
+    materials['dos_conduction'] = np.where(left, 2.86e25, 1.5e25)
+    system.set_inputs(materials, np.full(elements, 1e26), _VT)
+    return system
+
+
 def _test_system(models, mobility=False, field_generation=False, thermionic=False, trap_tunneling=False, rows=1):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
@@ -215,6 +273,9 @@ def _jacobian_cases():
         ('boltzmann_trap_tunneling', CarrierModels(), {'trap_tunneling': True}),
         ('fermi_dirac_trap_tunneling_2d', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'trap_tunneling': True, 'rows': 2, 'field_generation': True}),
+        ('fermi_dirac_triangle_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'mobility': True}),
+        ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
     )
 
 
@@ -224,7 +285,11 @@ def _check_jacobian(results_by_name):
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
     errors = {}
     for name, models, options in _jacobian_cases():
-        system = _test_system(models, **options)
+        options = dict(options)
+        if options.pop('triangles', False):
+            system = _triangle_test_system(models, **options)
+        else:
+            system = _test_system(models, **options)
         state = _test_state(system)
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
@@ -282,7 +347,9 @@ STATISTICS_SELFTEST_CASES = (
                      'band-to-band tunnelling on every free face, thermionic emission across the heterojunction face '
                      '(Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, and '
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
-                     'two-component site field). Error: max over free rows of the row max |J - J_fd| '
+                     'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
+                     'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
+                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann). Error: max over free rows of the row max |J - J_fd| '
                      '/ row max |J_fd|, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
 )
