@@ -145,6 +145,19 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   fluid's, the feature books its host factor and copies; the solid still books its own factorisations (not made when
   coupled).
 
+## pressure_acoustics_bem (`bem2d.py`, `solver_bem.py`, `definition_bem.py`)
+- A separate physics type (2D planar exterior Helmholtz only), not a pressure_acoustics feature: kernels, jump terms,
+  Burton-Miller alpha = -j / k (exp(+j omega t) conjugate of i / k) and the self-term subtraction are in the bem2d
+  header. Normals point out of the bodies (flipped toward the fluid by the body element centroid), q = dp/dn along them.
+- The mesh only carries the outlines (every edge between a body element and a non-body element, chords of the P2
+  curved edge, panels_per_edge each) and the display (P0 at the fluid centroids). The window is no boundary: a body
+  touching the mesh's outer edge raises (open outline); probes and points outside the mesh are fluid.
+- Dense per frequency on the Domain's xp: assembly chunked by CHUNK_VALUES, near pairs (within NEAR_FACTOR panel
+  lengths) re-integrated with a composite rule, the self panel analytic. Memory and time grow as n_panels^2 /
+  n_panels^3: the estimates bound n_panels by panels_per_edge x the window perimeter / dx_min (a bound for one convex body; many or non-convex bodies can exceed it).
+- Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
+  element field costs n_elements x n_panels kernel sums per shown frequency).
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -169,6 +182,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - structure_coupling: transient (time-domain) acoustic-structure interaction, tetrahedra / solid_mechanics_3d, several
   solids or couplings per physics, m >= 1, the mixed u-p solid, reduced sweeps of the monolithic pencil, a coupled
   power-balance conservation record, a calibrated estimate (the solid's own factor items are still booked).
+- pressure_acoustics_bem: 3D / axisymmetric kernels, higher-order panels, a fast multipole or H-matrix (dense only),
+  interior or half-space problems (a ground plane by image kernels), coupling to pressure_acoustics FEM or to a solid,
+  reduced sweeps, a far-field / directivity output.
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
   eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case
