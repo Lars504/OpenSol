@@ -17,6 +17,7 @@ from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
 from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .renderer import SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer
+from .small_signal import SmallSignalAnalysis
 
 # MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy shared with electrostatics, same default).
 SEMICONDUCTOR_SCHEMA = {
@@ -46,6 +47,14 @@ _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
 def _is_number(value) -> bool:
     """True for a plain real number (a followed parameter value), False for None, arrays and field expressions."""
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
+def _finite_float(value, label) -> float:
+    """float(value); ValueError when it is not a finite number."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f'{label} must be a finite number [V], got {value!r}')
+    return number
 
 
 def _masked_doping(mask_window, donors, acceptors):
@@ -107,6 +116,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._newton_settings = (float(tolerance), int(max_newton_iterations), float(max_bias_step))
         self.contacts = []
         self.gates = []
+        # small-signal AC drive [V] per contact / gate (index order) and the frequency_response state
+        self.contact_ac_voltages = []
+        self.gate_ac_voltages = []
+        self.small_signal = None          # small_signal.SmallSignalAnalysis of the DC state (reset_frequency_response)
+        self.small_signal_points = []     # small_signal.SmallSignalPoint per solved frequency
+        self._small_signal_seconds = 0.0
         # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
         self._doping_parts = []
         self.n_solves = 0
@@ -244,22 +259,105 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.fields['generation_ext'][self.window] += self.xp.where(mask_window, rate_window, DTYPE(0.0))
         self._dirty = True
 
-    def add_ohmic_contact(self, name, mask, voltage) -> ContactRegion:
-        """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]."""
+    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0) -> ContactRegion:
+        """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]; ac_voltage [V]: its
+        small-signal drive amplitude in a frequency_response study (phase 0)."""
         index = self.system.add_contact(name, self._host_window_mask(mask, 'ohmic contact').ravel(), voltage)
         region = ContactRegion(name, index)
         self.contacts.append(region)
+        self.contact_ac_voltages.append(_finite_float(ac_voltage, f"ohmic_contact '{name}' ac_voltage"))
         self._dirty = True
         return region
 
-    def add_gate(self, name, mask, voltage, work_function_difference=0.0) -> GateRegion:
-        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask."""
+    def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0) -> GateRegion:
+        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask; ac_voltage as for a
+        contact."""
         index = self.system.add_gate(name, self._host_window_mask(mask, 'gate').ravel(), voltage,
                                      work_function_difference)
         region = GateRegion(name, index)
         self.gates.append(region)
+        self.gate_ac_voltages.append(_finite_float(ac_voltage, f"gate '{name}' ac_voltage"))
         self._dirty = True
         return region
+
+    # --- small-signal AC (frequency_response study: solver_hooks.FrequencyResponseSolver) ---------------------------
+
+    def reset_frequency_response(self) -> None:
+        """Converge the DC state (when an input changed or before the first solve), free the kept Newton factor and
+        linearise the state (small_signal.SmallSignalAnalysis: ValueError without an ac_voltage); clears the solved
+        frequencies."""
+        if self._dirty or self.n_solves == 0:
+            self._solve()
+        self.release_small_signal()
+        self.small_signal_points = []
+        self.system.release_kept_factors()   # the complex factor replaces the real Newton one
+        start = time.perf_counter()
+        self.small_signal = SmallSignalAnalysis(self.system, self.contact_ac_voltages, self.gate_ac_voltages)
+        self._small_signal_seconds += time.perf_counter() - start
+
+    def solve_frequency_response(self, frequency) -> None:
+        """One complex solve of (J + j omega M) x = b at `frequency` [Hz]; its terminal currents join
+        small_signal_points."""
+        if self.small_signal is None:
+            raise RuntimeError(f"drift_diffusion '{self.name}': reset_frequency_response before "
+                               'solve_frequency_response')
+        start = time.perf_counter()
+        self.small_signal_points.append(self.small_signal.solve(float(frequency)))
+        self._small_signal_seconds += time.perf_counter() - start
+
+    def release_small_signal(self) -> None:
+        """Free the small-signal analysis (its complex factor; a DC re-solve does: its state is gone). The solved
+        frequencies stay (the admittance result reads them after the study)."""
+        if self.small_signal is not None:
+            self.small_signal.release()
+            self.small_signal = None
+
+    def small_signal_terminal(self, name):
+        """(kind 'contact' / 'gate', region, AC drive [V]) of the contact or gate feature `name`; ValueError otherwise."""
+        for region, drive in zip(self.contacts, self.contact_ac_voltages):
+            if region.name == name:
+                return 'contact', region, drive
+        for region, drive in zip(self.gates, self.gate_ac_voltages):
+            if region.name == name:
+                return 'gate', region, drive
+        names = ', '.join(region.name for region in self.contacts + self.gates) or 'none'
+        raise ValueError(f"drift_diffusion '{self.name}': no ohmic_contact or gate named '{name}' (terminals: "
+                         f'{names})')
+
+    def small_signal_admittance(self, terminal=''):
+        """(frequencies [Hz] ascending, complex Y [S/m; S in (r, z)] = I_terminal / V_ac of the driven terminal,
+        terminal name, drive name, Kirchhoff residual) over small_signal_points: I the AC current into the device
+        through `terminal` (empty: the driven one), x its mirror_factor. ValueError unless exactly one contact / gate
+        is driven, or before a frequency_response solve. The residual is the largest over the frequencies
+        of |sum of all terminal currents| / max |current| (drawn half; round-off of the SG reactions, see the docs)."""
+        drives = [region.name for region, drive in zip(self.contacts + self.gates,
+                                                       self.contact_ac_voltages + self.gate_ac_voltages) if drive != 0]
+        if len(drives) != 1:
+            raise ValueError(f"drift_diffusion '{self.name}': an admittance needs exactly one driven terminal "
+                             f"(ac_voltage != 0), got {', '.join(drives) or 'none'}")
+        drive_name = drives[0]
+        _, _, drive_voltage = self.small_signal_terminal(drive_name)
+        name = terminal or drive_name
+        kind, region, _ = self.small_signal_terminal(name)
+        points = sorted(self.small_signal_points, key=lambda point: point.frequency)
+        if not points:
+            raise ValueError(f"drift_diffusion '{self.name}': no small-signal frequency was solved (a "
+                             'frequency_response study fills the admittance)')
+        system = self.system
+        if kind == 'contact':
+            factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
+        else:
+            factor = self.mirror_factor(system.gate_cells & (system.gate_index == region.index))
+        frequencies = np.array([point.frequency for point in points], dtype=np.float64)
+        currents = np.array([(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
+                             for point in points], dtype=np.complex128)
+        residual = 0.0   # per frequency: |sum of the terminal currents| / their largest magnitude
+        for point in points:
+            terminal_currents = np.array(point.contact_currents + point.gate_currents, dtype=np.complex128)
+            largest = float(np.max(np.abs(terminal_currents)))
+            if largest > 0.0:
+                residual = max(residual, abs(complex(np.sum(terminal_currents))) / largest)
+        return frequencies, currents * factor / drive_voltage, name, drive_name, residual
 
     def set_contact_voltage(self, region: ContactRegion, voltage) -> None:
         """New applied voltage [V] of an ohmic contact (a reused sweep build); the next solve continues from the last
@@ -390,6 +488,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
         counters = {'newton_iterations': system.newton_iterations, 'continuation_steps': system.continuation_steps,
                     'cold_starts': system.cold_starts, 'rejected_predictions': system.rejected_predictions,
                     'chord_steps': system.chord_steps, 'solve_seconds': self._solve_seconds}
+        if self.small_signal_points or self._small_signal_seconds:   # a frequency_response study
+            counters.update(small_signal_frequencies=len(self.small_signal_points),
+                            small_signal_seconds=self._small_signal_seconds)
         if self._owns_linear_solver:
             counters.update(self.linear_solver.work_counters())
         return counters
@@ -411,6 +512,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _solve(self):
         if not self._finalized:
             self.finalize()
+        self.release_small_signal()   # linearised about the previous DC state
         start = time.perf_counter()
         window = self.window
         materials = self.domain.materials

@@ -24,6 +24,18 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   carrier_n is formed, so it needs no Newton term.
 - Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
+- Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
+  `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
+  the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal
+  currents are the reactions J x of the held rows on an unpinned pattern (conduction) plus j omega x the Poisson
+  reaction (displacement): Kirchhoff then holds algebraically, the residual is reported. The conduction reactions are
+  differences of SG terms of size ~ gross x V_ac / V_T, so at low frequency a contact's AC current hits a round-off
+  floor (~1e-10 A/m at 1e23 1/m^3, 2.5 nm) as the DC currents do; a gate's displacement current has none. On triangles
+  a gate also holds its semiconductor interface nodes, whose carrier charge is subtracted from the AC gate current
+  (Gauss on the held nodes) while the DC gate_charge is the D flux alone.
+- frequency_response makes drift_diffusion a solved physics (FrequencyResponseSolver): it is not stepped by the
+  background stage, so `reset_frequency_response` solves DC itself; couplings reading it are refused there, keep it a
+  background physics with StudySpec.solved_physics. A new DC solve (`_solve`) frees the analysis (its state is gone).
 - Newton carrier error is |dn| / (n + min(n_i, neutral density)) (`carrier_error_floor`): the minority carriers
   converge too, at the cost of a few iterations where they are tiny.
 - Chord steps count in `newton_iterations` (and `chord_steps`): factorisations < iterations, so a self-test or time

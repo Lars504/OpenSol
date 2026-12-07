@@ -116,6 +116,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
     def _solve(self):
         if not self._finalized:
             self.finalize()
+        self.release_small_signal()   # linearised about the previous DC state
         start = time.perf_counter()
         xp = self.xp
         system = self.system

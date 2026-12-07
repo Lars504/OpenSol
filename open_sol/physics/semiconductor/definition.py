@@ -18,8 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          material_follows_state, merged_materials, mirror_feature_issues,
                                          numpy_calls, reports_model_checks, resolved_back_end)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                              resolve_values, solver_backend)
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                              Param, PhysicsType, resolve_values, solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes, time_item_labels)
@@ -29,6 +29,8 @@ from ...solvers.sparse_direct import expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
+from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
+                                      small_signal_time)
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
@@ -255,7 +257,8 @@ def _apply_generation(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_contact(ctx, solver, feature_spec, values, selection):
-    region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'])
+    region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'],
+                                      values['ac_voltage'])
     ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                           lambda voltage: solver.set_contact_voltage(region, voltage), solver,
                           f"feature '{feature_spec.name}'")
@@ -264,7 +267,7 @@ def _apply_contact(ctx, solver, feature_spec, values, selection):
 
 def _apply_gate(ctx, solver, feature_spec, values, selection):
     region = solver.add_gate(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'],
-                             values['work_function_difference'])
+                             values['work_function_difference'], values['ac_voltage'])
     ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                           lambda voltage: solver.set_gate_voltage(region, voltage), solver,
                           f"feature '{feature_spec.name}'")
@@ -402,6 +405,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(held_object_conflicts(vctx, physics_spec, _HELD_FEATURES, frozenset(), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
+    issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     if is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'drift_diffusion'))
     return issues
@@ -521,6 +525,11 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         host_items += factor_items + [matrix_item]
         labels['factor'] = [label for label, _ in factor_items]
         labels['assembled'].append(matrix_item[0])
+    # frequency_response: the complex small-signal LU (the SuperLU heuristic priced complex) and its host arrays
+    small_signal = small_signal_memory_items(context, sizes['unknowns'], sizes['csr_entries'],
+                                             sizes['superlu_bytes'] / _REAL_LU_SCALE)
+    host_items += small_signal['host_items']
+    groups['external_items'] = groups['external_items'] + small_signal['external_items']
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
     return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
 
@@ -824,6 +833,7 @@ def _time_estimate(settings_values, mesh, context):
                                (ramp + re_solves) * newton_limit, False, newton_counter, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
+    parts.append(small_signal_time(context, COMPONENTS * cells, _CSR_ENTRIES_PER_CELL * cells))   # frequency_response
     return te.combine(parts)
 
 
@@ -860,7 +870,11 @@ _DESCRIPTION = (
     'edge-extended into an EM PML ring. Contact '
     'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
-    '(absorption -> G), iterated by a stationary study. LIMITS: heterojunctions only as graded bands (no '
+    '(absorption -> G), iterated by a stationary study. frequency_response study: small-signal AC analysis about the '
+    'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
+    'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
+    'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
+    'LIMITS: heterojunctions only as graded bands (no '
     'thermionic-emission or tunnelling interface condition), mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces only (no surface-roughness / Lombardi term), no impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
@@ -905,6 +919,14 @@ def _caughey_thomas_params():
                                      '1967, 300 K, no temperature scaling).',
                                 tip=f'{word} {_CAUGHEY_THOMAS_LABELS[name]} of the Caughey-Thomas doping model.'))
     return tuple(params)
+
+
+_AC_VOLTAGE_PARAM = Param(
+    'ac_voltage', 'float', 0.0, label='AC voltage', unit='V',
+    help='Small-signal drive amplitude (phase 0, exp(+j omega t)) of a frequency_response study, which linearises the '
+         'DC solution at the voltage above; 0 = AC ground. The admittance is linear in it (any non-zero value, e.g. '
+         f'1). Ignored by the other studies; one driven terminal per {ADMITTANCE_FEATURE.name}.',
+    tip='Amplitude of the small AC voltage of a frequency response study; 0 holds the terminal at AC ground.')
 
 
 def _features():
@@ -981,7 +1003,8 @@ def _features():
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
                     params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
                                   help='Applied voltage (Fermi level at -voltage in energy); follows reuse_build.',
-                                  tip='Voltage applied to the contact.'),),
+                                  tip='Voltage applied to the contact.'),
+                            _AC_VOLTAGE_PARAM),
                     result_kind='table',
                     summary='Turns the selected semiconductor cells into an ideal ohmic contact at a fixed voltage and '
                             'reports the current through it, per metre of depth (of the whole ring when '
@@ -1008,7 +1031,8 @@ def _features():
                                        'function minus the setting reference_work_function.',
                                   tip='Work function of the gate minus that of the undoped semiconductor; zero for '
                                       'a gate whose Fermi level lies mid-gap, about -0.56 V for n-type polysilicon '
-                                      'on silicon.')),
+                                      'on silicon.'),
+                            _AC_VOLTAGE_PARAM),
                     result_kind='table',
                     summary='Turns the selected insulating domains into a gate electrode at a fixed voltage and reports '
                             'its charge, as in a metal-oxide-semiconductor capacitor or modulator.',
@@ -1069,6 +1093,7 @@ def _features():
                     description='Adds the rate to generation_ext on the selected cells (features and the coupled slot '
                                 'add); acts on free semiconductor cells only.',
                     apply=_apply_generation, grids=_BOTH_GRIDS),
+        ADMITTANCE_FEATURE,
     )
 
 
@@ -1094,7 +1119,7 @@ DRIFT_DIFFUSION = PhysicsType(
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=False,
     create=_create,
@@ -1113,8 +1138,10 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
-    return BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
+    return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
+            + SMALL_SIGNAL_SELFTEST_CASES)
 
 
 def register(registry):

@@ -1,5 +1,5 @@
 """The 'frequency_response' StudyType: background physics to a stationary fixed point, then
-the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane, pressure_acoustics) at each
+the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane, pressure_acoustics, drift_diffusion) at each
 frequency of a list in Hz, one labelled snapshot per frequency (setting snapshots: all, last or none)."""
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
@@ -16,7 +16,7 @@ STUDY_NAME = FREQUENCY_RESPONSE_STUDY
 _FREQUENCY_STAGE = 'Frequency solves'
 _DRIVE_STAGE = 'Optical drives'   # bind_physics_drives of the solved PhysicsDriveSolvers (only when one has drives)
 _DRIVE_TICK_UNIT = 'drive column set'
-_SOLVED_TYPES_TEXT = 'solid_mechanics, solid_mechanics_3d, membrane or pressure_acoustics'   # the frequency-response types (missing-physics remedy)
+_SOLVED_TYPES_TEXT = 'solid_mechanics, solid_mechanics_3d, membrane, pressure_acoustics or drift_diffusion'   # the frequency-response types (missing-physics remedy)
 SNAPSHOT_CHOICES = ('all', 'last', 'none')   # setting snapshots: frequencies that keep a snapshot
 SWEEP_METHOD_CHOICES = ('direct', 'adaptive', 'modal')   # setting sweep_method (fem.reduced_harmonic for the others)
 _REDUCED_METHODS = (('sweep_method', ('adaptive', 'modal')),)   # visible_if of the reduced-model settings
@@ -274,7 +274,9 @@ _DESCRIPTION = (
     'LDL^T with the plan reused). '
     'With stress_stiffening the initial_stress is first relaxed by a static solve (loads stay the drive) and its '
     'K_sigma joins K (real, no loss). A free body is allowed (regular at f > 0). membrane: the pressure_load / '
-    "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. Results: "
+    "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. "
+    'drift_diffusion: small-signal AC about its DC solution (the ac_voltage of a contact or gate; the '
+    'small_signal_admittance feature). Results: '
     'the admittance feature (Y = I / V of an electrode versus f, Butterworth-Van Dyke fit); snapshots labelled "f = '
     '<Hz> Hz" holding the real parts (phase 0), u_abs = |u|, u_x_im / u_y_im (/ u_z_im) the imaginary parts, '
     'pressure / pressure_im '

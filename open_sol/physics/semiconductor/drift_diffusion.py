@@ -175,6 +175,7 @@ class DriftDiffusionCore:
         self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
         self._prepare_saturation()
+        self.newton_layout = _COUPLED_LAYOUT   # block layout of the coupled Newton values (_coupled_system)
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -423,7 +424,7 @@ class DriftDiffusionCore:
                 if not (np.all(np.isfinite(residual)) and np.all(np.isfinite(values))):
                     return False, state   # never factorise NaN / inf (SuperLU reports it as singular)
                 residual[pinned] = 0.0
-                delta, chord = self._linear_solve(values, _COUPLED_LAYOUT, pinned.ravel(), -residual.ravel(),
+                delta, chord = self._linear_solve(values, self.newton_layout, pinned.ravel(), -residual.ravel(),
                                                   COMPONENTS)
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
@@ -518,7 +519,7 @@ class DriftDiffusionCore:
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
             volume_dr_dn, volume_dr_dp, volume_dr_dn, volume_dr_dp, 0.0,
         )
-        return residual, self._layout_values(_COUPLED_LAYOUT, blocks)
+        return residual, self._layout_values(self.newton_layout, blocks)
 
     def _face_coefficients(self, u):
         """(c_n, c_p, dc_n / du_hi, dc_p / du_hi) per face: the SG coefficients carrier_n / _p, times the Caughey-Thomas
