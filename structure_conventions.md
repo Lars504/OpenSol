@@ -537,7 +537,7 @@ first bring the background physics (those without the study's hook) to a station
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), linear buckling, nonlinear_solid (material models, dynamics, rigid contact), beam (1D), thermoelastic damping,
+  tangents), linear buckling, nonlinear_solid (material models, dynamics, rigid contact), beam (1D), plate (Mindlin), thermoelastic damping,
   viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates, self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint

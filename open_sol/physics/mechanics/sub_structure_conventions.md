@@ -502,6 +502,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `nonlinear_solid.time_parameters`. Not built: frames (several members, joints), 3D beams with torsion, interior
   supports, prescribed displacements.
 
+## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
+- Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
+  geometry nodes unused), beta the normal's in-plane tilt (thin limit beta = -grad w). No membrane dofs, so this is
+  not a shell: curved / folded shells and 3D sheet meshes need in-plane dofs, drilling rotations and a local frame
+  per element (not built). Shear interpolation (Nedelec edge tying = MITC3) and sign conventions: module header.
+- Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
+  object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
+  rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
+- Host scipy (spsolve / eigsh shift-invert), no solver roles; the estimates use the 2D SuperLU heuristics x 3.
+- Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
+  either eigen-solve record (frequency, omega, info target_frequency) changes both.
+
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).
 - It reads `modal_mass` of the same solve (stored energy omega^2 Re(u^H M u), never K: complex PML / loss pencils) and

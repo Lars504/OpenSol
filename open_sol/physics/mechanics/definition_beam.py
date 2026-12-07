@@ -172,6 +172,17 @@ def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
                   f'{vctx.study_type}): its result will be missing')]
 
 
+def resonance_table_feature(grids):
+    """The resonance_table FeatureType of a physics whose eigen solve lists resonances with frequency and omega (beam,
+    plate: info target_frequency, solver.selected_resonance)."""
+    return FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
+                       summary="Lists the vibration frequencies found by an 'Eigenfrequency' study.",
+                       description="Modes of the last eigenfrequency solve, nearest target_frequency first. Result "
+                                   "'table': resonance_number, frequency [Hz], angular_frequency [rad/s].",
+                       apply=_apply_resonance_table, result=_resonance_table_result,
+                       validate=_validate_resonance_table, grids=tuple(grids))
+
+
 def _validate_end_feature(vctx, physics_spec, feature_spec, values):
     """Ends only (no object outlines); end_load: exactly one end."""
     path = feature_path(physics_spec, feature_spec)
@@ -253,12 +264,7 @@ _FEATURES = (
                 description="Result 'timeseries' of the chosen field at the point's x: one sample per stationary solve, "
                             'per time step (t = end of the step).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TENSOR_MESH,)),
-    FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
-                summary="Lists the vibration frequencies found by an 'Eigenfrequency' study.",
-                description="Modes of the last eigenfrequency solve, nearest target_frequency first. Result 'table': "
-                            'resonance_number, frequency [Hz], angular_frequency [rad/s].',
-                apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
-                grids=(TENSOR_MESH,)),
+    resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
 )
 
