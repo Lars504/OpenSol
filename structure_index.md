@@ -34,7 +34,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/quantum/: lines 933-943
 - open_sol/solvers/: lines 970-991
 - open_sol/viz/: lines 993-1005
-- open_sol/web/: lines 982-1012
+- open_sol/web/: lines 982-1011
 
 ## open_sol/
 
@@ -1121,7 +1121,6 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
-- `qt_settings.py`: One-time import of the Qt GUI's QSettings into the browser GUI's settings file (app_settings), without Qt.
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour ...
 - `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...
 - `run_api.py`: Run status and Save run of the browser GUI (gui.main_window's progress / memory texts, build issues and _save_run).
