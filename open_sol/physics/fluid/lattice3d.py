@@ -2,7 +2,8 @@
 incompressible equilibrium on shifted populations g = f - w, Guo forcing, pull streaming with the face rules fused in;
 every kernel a core.kernels twin (numpy twin of the same call on the cpu backend; no numba twin). The step compiles per
 local-relaxation model: turbulence closures (Smagorinsky, mixing length) or generalized Newtonian viscosities; and per
-porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, Darcy and Forchheimer drag)."""
+porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, Darcy and Forchheimer drag) and a two-phase
+field with a density ratio (MULTIPHASE: velocity-based phase-field LBM, phase_field3d supplies the phase derivatives)."""
 import numpy as np
 
 from ...core.backend import cp
@@ -213,6 +214,31 @@ __device__ __noinline__ float face_link(const float* __restrict__ g_in, const fl
     return bounce + 6.f * weight * cu;
 }
 
+// non-equilibrium second moment with the Guo correction: Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2 = -2 tau S / 3
+// (rho0 = 1, c_s^2 = 1/3): P = (xx, yy, zz, xy, xz, yz)
+__device__ __forceinline__ void non_equilibrium_moment(const float* g, const float deviation, const float ux,
+                                                       const float uy, const float uz, const float ax,
+                                                       const float ay, const float az, float* P)
+{
+    float pxx = 0.f, pyy = 0.f, pzz = 0.f, pxy = 0.f, pxz = 0.f, pyz = 0.f;
+#pragma unroll
+    for (int q = 1; q < 19; ++q) {
+        pxx += (float)(LINK_X[q] * LINK_X[q]) * g[q];
+        pyy += (float)(LINK_Y[q] * LINK_Y[q]) * g[q];
+        pzz += (float)(LINK_Z[q] * LINK_Z[q]) * g[q];
+        pxy += (float)(LINK_X[q] * LINK_Y[q]) * g[q];
+        pxz += (float)(LINK_X[q] * LINK_Z[q]) * g[q];
+        pyz += (float)(LINK_Y[q] * LINK_Z[q]) * g[q];
+    }
+    const float third = deviation / 3.f;
+    P[0] = pxx - third - ux * ux + ax * ux;
+    P[1] = pyy - third - uy * uy + ay * uy;
+    P[2] = pzz - third - uz * uz + az * uz;
+    P[3] = pxy - ux * uy + 0.5f * (ax * uy + ay * ux);
+    P[4] = pxz - ux * uz + 0.5f * (ax * uz + az * ux);
+    P[5] = pyz - uy * uz + 0.5f * (ay * uz + az * uy);
+}
+
 __device__ __forceinline__ int wrap_once(const int index, const int size)
 {
     return index < 0 ? index + size : (index >= size ? index - size : index);
@@ -227,7 +253,8 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                     const int face_length, const int relaxation_stride, const int force_stride,
                     float* __restrict__ omega_effective, const float* __restrict__ mixing_length_sq,
                     const float* __restrict__ model_params, unsigned int* __restrict__ clamped,
-                    const float* __restrict__ porous)
+                    const float* __restrict__ porous, const float* __restrict__ phase,
+                    const float* __restrict__ phase_derivatives)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -246,6 +273,18 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     const bool periodic[3] = {face_kind[0] == 4, face_kind[2] == 4, face_kind[4] == 4};
     float wp = omega_plus[n * relaxation_stride];
     float wm = omega_minus[n * relaxation_stride];
+#if MULTIPHASE
+    // two-phase properties of the clipped phase: density rho = phi + (1 - phi) r (phase 1 = 1), dynamic viscosity
+    // linear in phi (tau+ - 1/2 = (phi o1 + (1 - phi) r o2) / rho, o = 3 nu of each phase), magic 3/16 per cell
+    const float phase_raw = phase[n];
+    const float phase_clipped = fminf(fmaxf(phase_raw, 0.f), 1.f);
+    const float density_ratio = model_params[6];
+    const float rho = phase_clipped + (1.f - phase_clipped) * density_ratio;
+    const float tau_offset = (phase_clipped * model_params[12]
+                              + (1.f - phase_clipped) * density_ratio * model_params[13]) / rho;
+    wp = 1.f / (0.5f + tau_offset);
+    wm = 1.f / (0.5f + 0.1875f / tau_offset);
+#endif
 #if LOCAL_RELAXATION
     const float face_omega = omega_effective[n];   // the rate of the previous step (pressure faces' shear term)
 #else
@@ -301,6 +340,40 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     const float ay = eps * gy - resistance * uy;
     const float az = eps * gz - resistance * uz;
     const float inverse_porosity = 1.f / eps;
+#elif MULTIPHASE
+    // velocity-based phase-field LBM (Fakhari et al. 2017; deviation = p* = p / (rho c_s^2)): force density F = the
+    // external force + surface tension mu_phi grad phi + rho g - p* c_s^2 grad rho, mu_phi = 4 beta phi (phi - 1)
+    // (phi - 1/2) - kappa lap phi; acceleration F / rho; then the viscous correction F_mu = nu (grad u + grad u^T) .
+    // grad rho = -(1 - omega+ / 2)(1 - r) Pi . grad phi from the non-equilibrium moment Pi of u0 = m + F / (2 rho)
+    const float dphase_x = phase_derivatives[n];
+    const float dphase_y = phase_derivatives[n_cells + n];
+    const float dphase_z = phase_derivatives[2 * n_cells + n];
+    const float chemical = model_params[7] * phase_raw * (phase_raw - 1.f) * (phase_raw - 0.5f)
+                           - model_params[8] * phase_derivatives[3 * n_cells + n];
+    const float interface_force = chemical - deviation / 3.f * (1.f - density_ratio);
+    const float fx = force[n * force_stride] + interface_force * dphase_x + rho * model_params[9];
+    const float fy = force[force_component + n * force_stride] + interface_force * dphase_y + rho * model_params[10];
+    const float fz = force[2 * force_component + n * force_stride] + interface_force * dphase_z
+                     + rho * model_params[11];
+    const float ax0 = fx / rho;
+    const float ay0 = fy / rho;
+    const float az0 = fz / rho;
+    const float ux0 = momentum_x + 0.5f * ax0;
+    const float uy0 = momentum_y + 0.5f * ay0;
+    const float uz0 = momentum_z + 0.5f * az0;
+    float P[6];
+    non_equilibrium_moment(g, deviation, ux0, uy0, uz0, ax0, ay0, az0, P);
+    const float viscous = -(1.f - 0.5f * wp) * (1.f - density_ratio) / rho;
+    const float vx = viscous * (P[0] * dphase_x + P[3] * dphase_y + P[4] * dphase_z);
+    const float vy = viscous * (P[3] * dphase_x + P[1] * dphase_y + P[5] * dphase_z);
+    const float vz = viscous * (P[4] * dphase_x + P[5] * dphase_y + P[2] * dphase_z);
+    const float ax = ax0 + vx;
+    const float ay = ay0 + vy;
+    const float az = az0 + vz;
+    const float ux = ux0 + 0.5f * vx;
+    const float uy = uy0 + 0.5f * vy;
+    const float uz = uz0 + 0.5f * vz;
+    const float inverse_porosity = 1.f;
 #else
     const float ax = force[n * force_stride];
     const float ay = force[force_component + n * force_stride];
@@ -314,26 +387,11 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     const float u_dot_force = ux * ax + uy * ay + uz * az;
 #if LOCAL_RELAXATION
     {
-        // non-equilibrium second moment with the Guo correction: Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2 =
-        // -2 tau S / 3 (rho0 = 1, c_s^2 = 1/3); Q = |Pi|
-        float pxx = 0.f, pyy = 0.f, pzz = 0.f, pxy = 0.f, pxz = 0.f, pyz = 0.f;
-#pragma unroll
-        for (int q = 1; q < 19; ++q) {
-            pxx += (float)(cx[q] * cx[q]) * g[q];
-            pyy += (float)(cy[q] * cy[q]) * g[q];
-            pzz += (float)(cz[q] * cz[q]) * g[q];
-            pxy += (float)(cx[q] * cy[q]) * g[q];
-            pxz += (float)(cx[q] * cz[q]) * g[q];
-            pyz += (float)(cy[q] * cz[q]) * g[q];
-        }
-        const float third = deviation / 3.f;
-        pxx += -third - ux * ux + ax * ux;
-        pyy += -third - uy * uy + ay * uy;
-        pzz += -third - uz * uz + az * uz;
-        pxy += -ux * uy + 0.5f * (ax * uy + ay * ux);
-        pxz += -ux * uz + 0.5f * (ax * uz + az * ux);
-        pyz += -uy * uz + 0.5f * (ay * uz + az * uy);
-        const float pi_norm = sqrtf(pxx * pxx + pyy * pyy + pzz * pzz + 2.f * (pxy * pxy + pxz * pxz + pyz * pyz));
+        // Q = |Pi| of the non-equilibrium second moment
+        float P[6];
+        non_equilibrium_moment(g, deviation, ux, uy, uz, ax, ay, az, P);
+        const float pi_norm = sqrtf(P[0] * P[0] + P[1] * P[1] + P[2] * P[2]
+                                    + 2.f * (P[3] * P[3] + P[4] * P[4] + P[5] * P[5]));
         float tau = 1.f / wp;
 #if TURBULENCE
         // eddy viscosity l^2 |S|, |S| = 3 Q / (sqrt(2) tau): tau = (tau0 + sqrt(tau0^2 + 18 sqrt(2) l^2 Q)) / 2
@@ -602,23 +660,58 @@ def porous_macros_host(gathered, force, porous, shape):
     return deviation, velocity, total, np.float32(1.0) / eps
 
 
-def strain_norm_host(gathered, deviation, velocity, force):
-    """Q = |Pi| of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2
-    (the kernel's LOCAL_RELAXATION block)."""
+def non_equilibrium_host(gathered, deviation, velocity, force):
+    """(xx, yy, zz, xy, xz, yz) of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - u u + (a u
+    + u a) / 2 (the kernel's non_equilibrium_moment)."""
     third = deviation / np.float32(3.0)
     half = np.float32(0.5)
-    norm_squared = 0.0
-    for a in _AXES:
-        for b in _AXES[a:]:
-            moment = sum(np.float32(DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b]) * gathered[q]
-                         for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b])
-            if a == b:
-                moment = moment - third - velocity[a] * velocity[a] + force[a] * velocity[a]
-                norm_squared = norm_squared + moment * moment
-            else:
-                moment = moment - velocity[a] * velocity[b] + half * (force[a] * velocity[b] + force[b] * velocity[a])
-                norm_squared = norm_squared + np.float32(2.0) * moment * moment
-    return np.sqrt(norm_squared)
+    moments = []
+    for a, b in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)):
+        moment = sum(np.float32(DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b]) * gathered[q]
+                     for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b])
+        if a == b:
+            moment = moment - third - velocity[a] * velocity[a] + force[a] * velocity[a]
+        else:
+            moment = moment - velocity[a] * velocity[b] + half * (force[a] * velocity[b] + force[b] * velocity[a])
+        moments.append(moment)
+    return moments
+
+
+def strain_norm_host(gathered, deviation, velocity, force):
+    """Q = |Pi| of the non-equilibrium second moment (the kernel's LOCAL_RELAXATION block)."""
+    p = non_equilibrium_host(gathered, deviation, velocity, force)
+    return np.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
+                   + np.float32(2.0) * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]))
+
+
+def multiphase_rates_host(phase, model_params):
+    """(clipped phase, lattice density rho, omega+, omega-) per cell of the kernel's MULTIPHASE block."""
+    one, half = np.float32(1.0), np.float32(0.5)
+    clipped = np.clip(phase, np.float32(0.0), one)
+    ratio = model_params[6]
+    rho = clipped + (one - clipped) * ratio
+    offset = (clipped * model_params[12] + (one - clipped) * ratio * model_params[13]) / rho
+    return clipped, rho, one / (half + offset), one / (half + np.float32(0.1875) / offset)
+
+
+def multiphase_macros_host(gathered, force, phase, derivatives, rho, omega_plus, model_params):
+    """(deviation, velocity, total acceleration) of the MULTIPHASE kernel branch (velocity-based phase-field LBM):
+    interface, gravity and pressure-gradient forces over rho, then the viscous correction of the density gradient."""
+    deviation, momentum = _moments_host(gathered)
+    one, half = np.float32(1.0), np.float32(0.5)
+    ratio = model_params[6]
+    gradient = derivatives[:3]
+    chemical = (model_params[7] * phase * (phase - one) * (phase - half) - model_params[8] * derivatives[3])
+    interface_force = chemical - deviation / np.float32(3.0) * (one - ratio)
+    accel0 = tuple((force[a] + interface_force * gradient[a] + rho * model_params[9 + a]) / rho for a in _AXES)
+    velocity0 = tuple(momentum[a] + half * accel0[a] for a in _AXES)
+    p = non_equilibrium_host(gathered, deviation, velocity0, accel0)
+    viscous = -(one - half * omega_plus) * (one - ratio) / rho
+    rows = ((p[0], p[3], p[4]), (p[3], p[1], p[5]), (p[4], p[5], p[2]))
+    correction = tuple(viscous * (row[0] * gradient[0] + row[1] * gradient[1] + row[2] * gradient[2]) for row in rows)
+    accel = tuple(accel0[a] + correction[a] for a in _AXES)
+    velocity = tuple(velocity0[a] + half * correction[a] for a in _AXES)
+    return deviation, velocity, accel
 
 
 def _model_viscosity_host(viscosity_model, rate, nu_base, model_params):
@@ -704,15 +797,16 @@ def _force_host(force, force_stride, shape):
     return flat[0], flat[1], flat[2]
 
 
-def _step_host(turbulence, viscosity_model, porous_media=0):
+def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0):
     """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length),
-    VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou) and POROUS =
-    porous_media (0 / 1)."""
+    VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou), POROUS =
+    porous_media (0 / 1) and MULTIPHASE = multiphase (0 / 1)."""
     local = bool(turbulence or viscosity_model)
 
     def lbm3d_trt_step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force,
                             face_kind, face_values, wx, wy, wz, face_length, relaxation_stride, force_stride,
-                            omega_effective, mixing_length_sq, model_params, clamped, porous):
+                            omega_effective, mixing_length_sq, model_params, clamped, porous, phase,
+                            phase_derivatives):
         shape = (int(wx), int(wy), int(wz))
         kinds = [int(value) for value in face_kind]
         periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
@@ -722,6 +816,9 @@ def _step_host(turbulence, viscosity_model, porous_media=0):
         values = face_values.reshape(6, N_FACE_VALUES, int(face_length))
         wp = _strided(omega_plus, relaxation_stride, shape)
         wm = _strided(omega_minus, relaxation_stride, shape)
+        if multiphase:
+            phase_raw = phase.reshape(shape)
+            _, rho, wp, wm = multiphase_rates_host(phase_raw, model_params)
         effective = omega_effective.reshape(shape) if local else None
         gathered = _pull_host(g_in, vel, fluid, kinds, values, effective if local else wp, shape, periodic)
         force_values = _force_host(force, force_stride, shape)
@@ -729,6 +826,9 @@ def _step_host(turbulence, viscosity_model, porous_media=0):
         if porous_media:
             deviation, velocity, force_values, inverse_porosity = porous_macros_host(gathered, force_values, porous,
                                                                                      shape)
+        elif multiphase:
+            deviation, velocity, force_values = multiphase_macros_host(
+                gathered, force_values, phase_raw, phase_derivatives.reshape((4,) + shape), rho, wp, model_params)
         else:
             deviation, velocity = _macros_host(gathered, force_values)
         if local:
@@ -750,20 +850,24 @@ def _step_host(turbulence, viscosity_model, porous_media=0):
 _STEP_KERNELS_3D = {}
 
 
-def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0):
+def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0):
     """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
     model_params[0], 2 mixing length with the per-cell l^2) or a generalized Newtonian viscosity (0 Newtonian, 1 power
     law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D, E, eps) of
-    the last argument; no local relaxation with it), built and registered on first use."""
-    key = (int(turbulence), int(viscosity_model), int(bool(porous_media)))
+    the porous argument), or a two-phase field (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of
+    the last two arguments, model_params[6:14]); porous media and multiphase take no local relaxation and not each
+    other. Built and registered on first use."""
+    key = (int(turbulence), int(viscosity_model), int(bool(porous_media)), int(bool(multiphase)))
     if key[0] and key[1]:
         raise ValueError(f'a step kernel takes a turbulence closure or a viscosity model, not both: got {key}')
-    if key[2] and (key[0] or key[1]):
-        raise ValueError(f'a porous step kernel takes no turbulence closure or viscosity model: got {key}')
+    if (key[2] or key[3]) and (key[0] or key[1] or (key[2] and key[3])):
+        raise ValueError('a porous or multiphase step kernel takes no turbulence closure, viscosity model or the other '
+                         f'one: got {key}')
     if key not in _STEP_KERNELS_3D:
         defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
-                   f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n')
-        name = f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '')
+                   f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n'
+                   f'#define MULTIPHASE {key[3]}\n')
+        name = f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '') + ('_m1' if key[3] else '')
         _STEP_KERNELS_3D[key] = raw_twin(name, cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'),
                                          _step_host(*key))
     return _STEP_KERNELS_3D[key]

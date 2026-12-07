@@ -2,7 +2,8 @@
 sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
 inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
 (power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, the phase field (Laplace
-pressure of a drop, two-layer Couette flow with a viscosity contrast), porous media (Brinkman channel, uniform
+pressure of a drop, two-layer Couette flow with a viscosity contrast; with a water / air density ratio: a hydrostatic
+column, a standing gravity wave against the linear dispersion relation, a sessile drop's contact angle), porous media (Brinkman channel, uniform
 Darcy-Forchheimer flow), and their cpu-vs-gpu parity; registered by
 definition3d.register."""
 import dataclasses
@@ -11,7 +12,8 @@ import math
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = definition3d.FLUID_3D_TYPE_NAME (selftests never import the definition)
@@ -396,7 +398,7 @@ _GNF_REFERENCE = ('Reference: the shear rate of the local stress G (H/2 - d) (mu
                   'mu_eff,ref| / max mu_eff,ref) at the cell centres. The Newtonian peak (details) shows the model '
                   'matters.')
 
-# ---- phase field (two density-matched fluids): Laplace drop, two-layer Couette flow ----
+# ---- phase field (density matched): Laplace drop, two-layer Couette flow ----
 _PHASE_CELL = 1e-4             # m
 _PHASE_WIDTH = 4.0             # interface_width [cells]
 _PHASE_MASS_TOLERANCE = 1e-4   # relative change of sum(phi): conservative face fluxes, float32 rounding only
@@ -522,6 +524,210 @@ def _check_layer(results_by_name):
             'error': max(errors.values()), 'tolerance': _LAYER_TOLERANCE,
             'details': {'errors (mass scaled to the tolerance)': errors, 'interface_y_m': interface,
                         'expected_interface_y_m': 0.5 * height, 'single_fluid_mean_m_per_s': single_fluid_mean}}
+
+
+# ---- phase field with a density ratio: hydrostatic column, standing gravity wave, sessile drop ----
+_HEAVY_KINEMATIC = VISCOSITY / DENSITY  # m^2/s: both phases get this kinematic viscosity (mu_2 = rho_2 nu)
+_HYDRO_CELLS = (4, 32, 4)
+_HYDRO_LEVEL = 20.0            # cells: the water surface (water below, air above)
+_HYDRO_RATIO = 1e-3            # rho_2 / rho_1 (water / air)
+_HYDRO_DT = _lattice_dt(1.0, cell=_PHASE_CELL)
+_HYDRO_G = 1e-4 * _PHASE_CELL / _HYDRO_DT ** 2      # m/s^2 (1e-4 in lattice units)
+_HYDRO_STEPS = 6000            # the lowest acoustic mode of the column decays as exp(-nu k^2 t) ~ 1e-4 by then
+_HYDRO_TOLERANCE = 1e-2        # pressure (second order over the 4-cell interface) and spurious speed / sqrt(g h)
+_WAVE_CELLS = (64, 32, 2)      # one wavelength along x (periodic), water 16 cells deep under 16 cells of air
+_WAVE_DEPTH = 16.0             # cells (slip bottom at y = 0)
+_WAVE_AMPLITUDE = 0.75         # cells (a k ~ 0.07: linear)
+_WAVE_RATIO = 1e-3
+_WAVE_TAU = 0.55               # low viscosity: viscous damping 2 nu k^2 ~ 0.3 per period
+_WAVE_DT = _lattice_dt(_WAVE_TAU, cell=_PHASE_CELL)
+_WAVE_G = 4.4e-4 * _PHASE_CELL / _WAVE_DT ** 2      # m/s^2 (4.4e-4 lattice: period ~1000 lattice steps)
+_WAVE_STEPS = 5000
+_WAVE_TOLERANCE = 3e-2         # the diffuse interface (W = 4 cells vs the 16-cell depth), weak nonlinearity, damping
+_SESSILE_CELLS = (32, 24, 32)  # a quarter drop: symmetry (slip) faces x_lo and z_lo, the wall y_lo
+_SESSILE_RADIUS = 16.0         # cells: the starting hemisphere (90 degrees)
+_SESSILE_ANGLE = 60.0          # degrees through the drop
+_SESSILE_RATIO = 0.1
+_SESSILE_DT = _lattice_dt(1.0, cell=_PHASE_CELL)
+_SESSILE_SIGMA = 0.01 * DENSITY * _PHASE_CELL ** 3 / _SESSILE_DT ** 2   # N/m (0.01 lattice)
+_SESSILE_STEPS = 12000         # ~35 capillary times mu R / sigma
+_SESSILE_TOLERANCE = 8e-2      # relative: ~5 degrees (diffuse contact line, stair-free flat wall)
+
+
+def _two_phase_settings(ratio, **extra):
+    return {'second_density': ratio * DENSITY, 'second_viscosity': ratio * DENSITY * _HEAVY_KINEMATIC, **extra}
+
+
+def _phase_column(results):
+    """(phase, pressure) column means over x and z and the y centres (float64)."""
+    phase, (_, y, _) = volume(results, 'phase')
+    pressure, _ = volume(results, 'pressure')
+    return np.mean(phase, axis=(0, 2)), np.mean(pressure, axis=(0, 2)), y
+
+
+def _hydrostatic_specs():
+    level = repr(_HYDRO_LEVEL * _PHASE_CELL)
+    return {RUN: phase_box_model(
+        'Self-test: hydrostatic water column under air (3D phase field, density ratio)', _HYDRO_CELLS,
+        [FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+         FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+         FeatureSpec('water', 'initial_phase', ['all'],
+                     {'phase': f'0.5 + 0.5 * tanh(2 * ({level} - y) / {_PHASE_WIDTH * _PHASE_CELL!r})'})],
+        _two_phase_settings(_HYDRO_RATIO, surface_tension=0.0, phase_mobility=0.02, gravity_y=-_HYDRO_G),
+        _HYDRO_STEPS, _HYDRO_DT)}
+
+
+def hydrostatic_pressure(y, density):
+    """p(y) - its mean of dp/dy = -rho(y) g (trapezoid over the given points, g along -y)."""
+    pressure = np.concatenate(([0.0], np.cumsum(-0.5 * (density[1:] + density[:-1]) * np.diff(y)))) * _HYDRO_G
+    return pressure - np.mean(pressure)
+
+
+def _check_hydrostatic(results_by_name):
+    """Column pressure against the hydrostatic quadrature of rho(phi) g of the measured phase (both relative to their
+    means: a closed box fixes no level), scaled by rho1 g h; the spurious speed against sqrt(g h)."""
+    results = results_by_name[RUN]
+    phase, pressure, y = _phase_column(results)
+    clipped = np.clip(phase, 0.0, 1.0)
+    density = DENSITY * (clipped + (1.0 - clipped) * _HYDRO_RATIO)
+    expected = hydrostatic_pressure(y, density)
+    measured = pressure - np.mean(pressure)
+    depth = _HYDRO_LEVEL * _PHASE_CELL
+    scale = DENSITY * _HYDRO_G * depth
+    speed, _ = volume(results, 'u_abs')
+    errors = {'pressure': float(np.max(np.abs(measured - expected))) / scale,
+              'speed': float(np.max(speed)) / math.sqrt(_HYDRO_G * depth)}
+    return {'measured': float(measured[0] - measured[-1]), 'expected': float(expected[0] - expected[-1]),
+            'error': max(errors.values()), 'tolerance': _HYDRO_TOLERANCE,
+            'details': {'errors': errors, 'surface_y_m': float(np.interp(0.5, phase[::-1], y[::-1])),
+                        'expected_surface_y_m': depth, 'water_head_Pa': scale}}
+
+
+def two_layer_wave_frequency(gravity, wavenumber, depth, upper_depth, ratio):
+    """Linear standing / travelling interface wave between two inviscid layers (rigid bottom and lid): omega^2 = g k
+    (rho1 - rho2) / (rho1 coth(k h1) + rho2 coth(k h2)); ratio -> 0 gives the free-surface g k tanh(k h)."""
+    k = wavenumber
+    return math.sqrt(gravity * k * (1.0 - ratio)
+                     / (1.0 / math.tanh(k * depth) + ratio / math.tanh(k * upper_depth)))
+
+
+def damped_frequency_fit(times, values, omega_guess, decay, span=0.3, points=2401):
+    """Angular frequency minimising the least-squares residual of values ~ c0 + c1 t + exp(-decay t) (a cos wt + b sin
+    wt) (1 + c t) over w in omega_guess (1 +- span) (grid search, parabolic refinement): robust to acoustic noise."""
+    times = times - times[0]
+    envelope = np.exp(-decay * times)
+    candidates = omega_guess * np.linspace(1.0 - span, 1.0 + span, points)
+    residuals = np.empty(points)
+    for index, omega in enumerate(candidates):
+        wave = (np.cos(omega * times) * envelope, np.sin(omega * times) * envelope)
+        basis = np.stack([np.ones_like(times), times, wave[0], wave[1], times * wave[0], times * wave[1]], axis=1)
+        coefficients, *_ = np.linalg.lstsq(basis, values, rcond=None)
+        residuals[index] = float(np.sum((basis @ coefficients - values) ** 2))
+    best = int(np.argmin(residuals))
+    if 0 < best < points - 1:
+        left, middle, right = residuals[best - 1:best + 2]
+        curvature = left - 2.0 * middle + right
+        shift = 0.5 * (left - right) / curvature if curvature > 0.0 else 0.0
+        return float(candidates[best] + shift * (candidates[1] - candidates[0]))
+    return float(candidates[best])
+
+
+def _wave_specs():
+    length = _WAVE_CELLS[0] * _PHASE_CELL
+    k = repr(2.0 * math.pi / length)
+    surface = f'({_WAVE_DEPTH * _PHASE_CELL!r} + {_WAVE_AMPLITUDE * _PHASE_CELL!r} * cos({k} * x))'
+    phase = f'0.5 + 0.5 * tanh(2 * ({surface} - y) / {_PHASE_WIDTH * _PHASE_CELL!r})'
+    model = phase_box_model(
+        'Self-test: standing gravity wave under air (3D phase field, density ratio)', _WAVE_CELLS,
+        [FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+         FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+         FeatureSpec('bottom', 'slip_wall', ['y_lo']),
+         FeatureSpec('lid', 'slip_wall', ['y_hi']),
+         FeatureSpec('water', 'initial_phase', ['all'], {'phase': phase}),
+         FeatureSpec('hydrostatic', 'initial_velocity', ['all'],
+                     {'u_x': 0.0, 'u_y': 0.0, 'u_z': 0.0,
+                      'pressure': f'{DENSITY * _WAVE_G!r} * ({surface} - y) * ({phase})'}),
+         FeatureSpec('probe', 'flow_probe', ['bottom_point'], {'component': 'pressure'})],
+        _two_phase_settings(_WAVE_RATIO, surface_tension=0.0, phase_mobility=0.02, gravity_y=-_WAVE_G,
+                            relaxation_time=_WAVE_TAU),
+        _WAVE_STEPS, _WAVE_DT)
+    point = GeometrySpec('bottom_point', 'point', {'x': 0.5 * _PHASE_CELL, 'y': 0.5 * _PHASE_CELL,
+                                                   'z': 0.5 * _PHASE_CELL})
+    return {RUN: dataclasses.replace(model, geometry=[point])}
+
+
+def _wave_reference():
+    k = 2.0 * math.pi / (_WAVE_CELLS[0] * _PHASE_CELL)
+    depth = _WAVE_DEPTH * _PHASE_CELL
+    upper = (_WAVE_CELLS[1] - _WAVE_DEPTH) * _PHASE_CELL
+    return k, two_layer_wave_frequency(_WAVE_G, k, depth, upper, _WAVE_RATIO)
+
+
+def _check_wave(results_by_name):
+    """Angular frequency of the bottom pressure under the crest (damped-sinusoid fit) against the two-layer linear
+    dispersion relation; phase conservation."""
+    results = results_by_name[RUN]
+    probe = results.result(FLUID, 'probe')
+    times = np.asarray(probe['t'], dtype=np.float64)
+    values = np.asarray(probe['values'], dtype=np.float64)
+    k, expected = _wave_reference()
+    decay = 2.0 * _HEAVY_KINEMATIC * k * k
+    measured = damped_frequency_fit(times, values, expected, decay)
+    phase, (x, y, _) = volume(results, 'phase')
+    surface = _WAVE_DEPTH * _PHASE_CELL + _WAVE_AMPLITUDE * _PHASE_CELL * np.cos(k * x)
+    start = float(np.sum(tanh_phase(surface[:, None] - y[None, :]))) * _WAVE_CELLS[2]
+    errors = {'frequency': abs(measured - expected) / expected,
+              'mass': abs(float(np.sum(phase)) - start) / start * _WAVE_TOLERANCE / _PHASE_MASS_TOLERANCE}
+    depth = _WAVE_DEPTH * _PHASE_CELL
+    return {'measured': measured, 'expected': expected, 'error': max(errors.values()), 'tolerance': _WAVE_TOLERANCE,
+            'details': {'errors (mass scaled to the tolerance)': errors,
+                        'free_surface_omega_rad_per_s': math.sqrt(_WAVE_G * k * math.tanh(k * depth)),
+                        'shallow_water_omega_rad_per_s': k * math.sqrt(_WAVE_G * depth),
+                        'samples': int(times.size)}}
+
+
+def _sessile_specs():
+    radius = repr(_SESSILE_RADIUS * _PHASE_CELL)
+    drop = (f'0.5 + 0.5 * tanh(2 * ({radius} - sqrt(x**2 + y**2 + z**2)) / '
+            f'{_PHASE_WIDTH * _PHASE_CELL!r})')
+    return {RUN: phase_box_model(
+        'Self-test: sessile drop contact angle (3D phase field, density ratio)', _SESSILE_CELLS,
+        [FeatureSpec('symmetry', 'slip_wall', ['x_lo', 'z_lo', 'x_hi', 'z_hi', 'y_hi']),
+         FeatureSpec('drop', 'initial_phase', ['all'], {'phase': drop})],
+        _two_phase_settings(_SESSILE_RATIO, surface_tension=_SESSILE_SIGMA, phase_mobility=0.05,
+                            contact_angle=_SESSILE_ANGLE),
+        _SESSILE_STEPS, _SESSILE_DT)}
+
+
+def spherical_cap_angle(volume_m3, height):
+    """Contact angle [deg] through a spherical cap of volume V and height h on a plane: V = pi h^2 (3 R - h) / 3, cos
+    theta = 1 - h / R."""
+    radius = (3.0 * volume_m3 / (math.pi * height * height) + height) / 3.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - height / radius))))
+
+
+def _check_sessile(results_by_name):
+    """Contact angle of the spherical cap with the drop's volume (4 sum(phi) dx^3 of the quarter) and height (phi = 1/2
+    on the symmetry axis column, from the wall face y = 0) against contact_angle."""
+    results = results_by_name[RUN]
+    phase, (x, y, z) = volume(results, 'phase')
+    full_volume = 4.0 * float(np.sum(phase)) * _PHASE_CELL ** 3
+    axis_column = phase[0, :, 0]
+    if not (axis_column[0] > 0.5 > axis_column[-1]):
+        return {'measured': math.nan, 'expected': _SESSILE_ANGLE, 'error': math.inf, 'tolerance': _SESSILE_TOLERANCE,
+                'details': {'axis_column': axis_column.tolist()}}
+    height = float(np.interp(0.5, axis_column[::-1], y[::-1]))
+    angle = spherical_cap_angle(full_volume, height)
+    base = float(np.interp(0.5, phase[:, 0, 0][::-1], x[::-1]))
+    start_volume = 2.0 / 3.0 * math.pi * (_SESSILE_RADIUS * _PHASE_CELL) ** 3
+    speed, _ = volume(results, 'u_abs')
+    return {'measured': angle, 'expected': _SESSILE_ANGLE, 'error': abs(angle - _SESSILE_ANGLE) / _SESSILE_ANGLE,
+            'tolerance': _SESSILE_TOLERANCE,
+            'details': {'height_m': height, 'volume_m3': full_volume, 'start_hemisphere_volume_m3': start_volume,
+                        'base_radius_first_row_m': base,
+                        'cap_base_radius_m': height / math.tan(math.radians(0.5 * angle)) if angle > 0 else math.nan,
+                        'peak_spurious_speed_m_per_s': float(np.max(speed)),
+                        'start_angle_deg': 90.0}}
 
 
 # ---- porous media (Guo-Zhao): Brinkman channel, uniform Darcy-Forchheimer flow ----
@@ -718,6 +924,45 @@ FLUID_3D_CASES = (
                      f'tolerance {_LAYER_TOLERANCE:g}.'),
         specs=_layer_specs, check=_check_layer),
     SelfTestCase(
+        name='fluid3d_hydrostatic_column', label='3D flow: hydrostatic water column under air (phase field)',
+        description=(f"fluid_flow_3d with multiphase 'phase_field' in a {_HYDRO_CELLS[0]} x {_HYDRO_CELLS[1]} x "
+                     f'{_HYDRO_CELLS[2]} box of {_PHASE_CELL * 1e3:g} mm cells (periodic x and z, walls on y): water '
+                     f'({DENSITY:g} kg/m^3) below y = {_HYDRO_LEVEL:g} cells, a second fluid of density ratio '
+                     f'{_HYDRO_RATIO:g} above (same kinematic viscosity), gravity {_HYDRO_G:.4g} m/s^2 along -y (1e-4 '
+                     f'in lattice units), no surface tension, {_HYDRO_STEPS} lattice steps from zero pressure. Exact: '
+                     'dp/dy = -rho(phi) g with rho = phi rho1 + (1 - phi) rho2 of the measured column phase '
+                     '(trapezoid quadrature), both profiles relative to their means (a closed box fixes no level). '
+                     'Tests the velocity-based density-ratio forcing (rho g - p* c_s^2 grad rho) and the published '
+                     'pressure p* c_s^2 rho(phi). error = max(|p - p_ref| / (rho1 g h), max |u| / sqrt(g h)); '
+                     f'tolerance {_HYDRO_TOLERANCE:g}.'),
+        specs=_hydrostatic_specs, check=_check_hydrostatic),
+    SelfTestCase(
+        name='fluid3d_standing_wave', label='3D flow: standing gravity wave under air (phase field, dispersion)',
+        description=(f"fluid_flow_3d with multiphase 'phase_field' in a {_WAVE_CELLS[0]} x {_WAVE_CELLS[1]} x "
+                     f'{_WAVE_CELLS[2]} tank of {_PHASE_CELL * 1e3:g} mm cells: periodic x (one wavelength) and z, '
+                     f'slip bottom and lid, water {_WAVE_DEPTH:g} cells deep under air (density ratio '
+                     f'{_WAVE_RATIO:g}, same kinematic viscosity, relaxation_time {_WAVE_TAU:g}), gravity '
+                     f'{_WAVE_G:.4g} m/s^2 along -y, no surface tension; the surface starts at rest as h + a cos(k x) '
+                     f'(a = {_WAVE_AMPLITUDE:g} cells) with its hydrostatic pressure; {_WAVE_STEPS} lattice steps '
+                     '(~5 periods). Exact (linear, inviscid): omega^2 = g k (rho1 - rho2) / (rho1 coth(k h1) + rho2 '
+                     'coth(k h2)) (= g k tanh(k h) for rho2 -> 0). measured = the angular frequency of the bottom '
+                     'pressure under the crest (least-squares damped sinusoid, decay 2 nu k^2 with a linear '
+                     'correction). error = max(|omega / omega_ref - 1|, the scaled relative change of sum(phi)); '
+                     f'tolerance {_WAVE_TOLERANCE:g}.'),
+        specs=_wave_specs, check=_check_wave),
+    SelfTestCase(
+        name='fluid3d_sessile_drop', label='3D flow: sessile drop contact angle (phase field)',
+        description=(f"fluid_flow_3d with multiphase 'phase_field': a quarter drop (symmetry slip faces x_lo and z_lo) "
+                     f'on the wall y_lo in a {_SESSILE_CELLS[0]} x {_SESSILE_CELLS[1]} x {_SESSILE_CELLS[2]} box of '
+                     f'{_PHASE_CELL * 1e3:g} mm cells (slip elsewhere), started as a hemisphere of radius '
+                     f'{_SESSILE_RADIUS:g} cells (90 degrees), contact_angle {_SESSILE_ANGLE:g} degrees, surface '
+                     f'tension {_SESSILE_SIGMA:.4g} N/m (0.01 lattice), density ratio {_SESSILE_RATIO:g}, no gravity, '
+                     f'{_SESSILE_STEPS} lattice steps. Exact: a spherical cap of the same volume, theta from its '
+                     'height h and volume V (V = pi h^2 (3 R - h) / 3, cos theta = 1 - h / R); measured = that angle '
+                     'with V = 4 sum(phi) dx^3 and h the phi = 1/2 point of the column on the symmetry axis. error = '
+                     f'|theta / theta_ref - 1|; tolerance {_SESSILE_TOLERANCE:g} (~5 degrees).'),
+        specs=_sessile_specs, check=_check_sessile),
+    SelfTestCase(
         name='fluid3d_brinkman_channel', label='3D flow: Brinkman channel (porous medium)',
         description=(f'fluid_flow_3d with a porous_medium on the whole channel (K = {_BRINKMAN_K:.4g} m^2 = 8 dx^2, '
                      f'porosity {_BRINKMAN_POROSITY:g}, no Forchheimer term) in a {_GNF_TEXT.split(" (max_steps")[0]}, '
@@ -758,6 +1003,6 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
                                                'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
                                                'fluid3d_bingham_channel', 'fluid3d_two_layer_couette',
-                                               'fluid3d_brinkman_channel')),
+                                               'fluid3d_hydrostatic_column', 'fluid3d_brinkman_channel')),
                         max_wall_time=1800.0),
 )

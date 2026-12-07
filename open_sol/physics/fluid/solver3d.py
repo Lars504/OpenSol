@@ -3,8 +3,9 @@ forcing; lattice3d kernels): steady (march to a steady state per solve) or trans
 arrays on the Domain's array module (gpu and cpu backends). Optional turbulence closures relax each cell at its own
 rate (molecular + eddy viscosity from the local strain rate): 'les_smagorinsky' (LES, filter width = the cell) and
 'mixing_length' (zero-equation RANS, Prandtl mixing length kappa d to the nearest no-slip surface). multiphase
-'phase_field': two density-matched immiscible fluids (conservative Allen-Cahn phase field, phase_field3d) with surface
-tension, a viscosity contrast and a wetting contact angle (transient only). Porous media (add_porous_medium):
+'phase_field': two immiscible fluids (conservative Allen-Cahn phase field in fused kernels, phase_field3d; velocity-based
+hydrodynamics with a density ratio, lattice3d MULTIPHASE) with surface tension, gravity, a viscosity contrast and a
+wetting contact angle (transient only). Porous media (add_porous_medium):
 Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized lattice Boltzmann model (POROUS step kernel)."""
 import math
 
@@ -19,8 +20,8 @@ from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE,
                       MAGIC_LAMBDA, force_to_lattice)
 from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, VELOCITY_CHECK_BLOCKS_3D, equilibrium_directions_3d,
                         step_kernel_3d, to_physical_3d, velocity_check_3d)
-from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, advance_phase, gradient_laplacian, pad_window,
-                            padded_phase, surface_tension_force)
+from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
+                            phase_extend)
 from .renderer import FluidRenderer3D
 from .solver import (FLOAT32_STALL_CHANGE, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_CHECK_DECAY, MIN_TAU_OFFSET,
                      NOISE_FLOOR_GROWTH, TAU_OFFSET_WARNING, TIME_MODES, FaceCondition, decay_per_check,
@@ -39,8 +40,10 @@ KARMAN_CONSTANT = 0.41
 VISCOSITY_MODELS = {'newtonian': 0, 'power_law': 1, 'carreau': 2, 'bingham': 3}
 TAU_CEILING = 1e30            # local tau+ cap (no physical cap: reaching it is a blow-up)
 # model_params: [0] Smagorinsky C_s^2 [cells^2], [1] / [2] tau+ clamp, [3] power-law K / Carreau nu_inf / Bingham yield
-# stress, [4] n, [5] Carreau lambda / Papanastasiou m (lattice units), [6:] reserved
-N_MODEL_PARAMS = 8
+# stress, [4] n, [5] Carreau lambda / Papanastasiou m (lattice units); phase field: [6] density ratio r = rho2 / rho1,
+# [7] 4 beta, [8] kappa (lattice surface tension), [9:12] gravity (lattice acceleration), [12] / [13] 3 nu of phase 1 /
+# phase 2 (lattice tau+ - 1/2); [14:] reserved
+N_MODEL_PARAMS = 16
 MULTIPHASE_MODELS = ('none', 'phase_field')
 PHASE_RANGE_SLACK = 1e-6      # initial phase values outside [-slack, 1 + slack] are an error
 
@@ -78,12 +81,15 @@ class FluidPhysics3D(PhysicsSolver):
     with two fixed-point passes per step from the previous step's viscosity. dt_lbm follows the material viscosity.
 
     multiphase 'phase_field' (transient only; one fluid material = phase 1, phase = 1; no turbulence or viscosity
-    model): a second immiscible fluid of the same density and dynamic viscosity second_viscosity (phase = 0),
-    surface_tension sigma [N/m], interface_width W [cells], phase_mobility M [lattice units, <= 1/6] and the
-    contact_angle [deg] through phase 1 on walls and solids. The lattice momentum keeps one density (no density
-    ratio: no buoyancy between the phases); the kinematic viscosity interpolates linearly in the phase, the surface
-    tension enters as the force density mu grad phi (Guo forcing, added to the body forces). set_initial_phase places
-    the fluids (default: phase 1 everywhere)."""
+    model, no porous media): a second immiscible fluid of density second_density (0 = the material's: density matched)
+    and dynamic viscosity second_viscosity (phase = 0), surface_tension sigma [N/m], interface_width W [cells],
+    phase_mobility M [lattice units, <= 1/6], the contact_angle [deg] through phase 1 on walls and solids and gravity
+    (gravity_x, _y, _z [m/s^2], the force rho(phi) g). Velocity-based phase-field LBM (Fakhari et al. 2017): the
+    populations carry p* = p / (rho c_s^2) and u, the density rho = phi rho1 + (1 - phi) rho2 and the dynamic
+    viscosity (linear in phi) are local, the force density adds mu_phi grad phi (surface tension), rho g, -p* c_s^2
+    grad rho and the viscous term nu (grad u + grad u^T) . grad rho; the published pressure is p* c_s^2 rho(phi). No
+    pressure faces with a density ratio (their p* needs the phase at the face: use slip / wall faces). set_initial_phase
+    places the fluids (default: phase 1 everywhere)."""
 
     name = 'fluid'
     type_label = 'fluid flow 3D'
@@ -94,7 +100,8 @@ class FluidPhysics3D(PhysicsSolver):
                  flow_index: float = 1.0, carreau_time: float = 0.0, viscosity_infinity: float = 0.0,
                  yield_stress: float = 0.0, regularisation_time: float = 0.0, multiphase: str = 'none',
                  surface_tension: float = 0.0, interface_width: float = 4.0, phase_mobility: float = 0.02,
-                 contact_angle: float = 90.0, second_viscosity: float = 0.0):
+                 contact_angle: float = 90.0, second_viscosity: float = 0.0, second_density: float = 0.0,
+                 gravity_x: float = 0.0, gravity_y: float = 0.0, gravity_z: float = 0.0):
         if time_mode not in TIME_MODES:
             raise ValueError(f"time_mode must be one of {TIME_MODES}, got {time_mode!r}")
         if not 0.5 < relaxation_time:
@@ -122,16 +129,19 @@ class FluidPhysics3D(PhysicsSolver):
         self._viscosity_code = VISCOSITY_MODELS[viscosity_model]
         self._local_relaxation = bool(self._turbulence_code or self._viscosity_code)
         self._check_multiphase(multiphase, time_mode, surface_tension, interface_width, phase_mobility, contact_angle,
-                               second_viscosity)
+                               second_viscosity, second_density, (gravity_x, gravity_y, gravity_z))
         self.multiphase = multiphase
         self.surface_tension = float(surface_tension)
         self.interface_width = float(interface_width)
         self.phase_mobility = float(phase_mobility)
         self.contact_angle = float(contact_angle)
         self.second_viscosity = float(second_viscosity)
+        self.second_density = float(second_density)
+        self.gravity = tuple(float(value) for value in (gravity_x, gravity_y, gravity_z))
         self._multiphase = multiphase == 'phase_field'
         self._initial_phase = None    # window phase of set_initial_phase until finalize applies it
         self._phase_viscosities = None   # kinematic viscosity (phase 1, phase 2) [m^2/s] (lattice refresh)
+        self._density_ratio = 1.0        # rho2 / rho1 of the phase field (lattice refresh)
         # porous media: window (permeability K [m^2] (inf = open), porosity eps, Forchheimer c_F) of the
         # porous_medium features (first add allocates) and their lattice (D, E, eps) per cell for the POROUS kernel
         self._porous_fields = None
@@ -224,13 +234,13 @@ class FluidPhysics3D(PhysicsSolver):
         self._mixing_length_sq = (xp.zeros(shape, dtype=DTYPE) if self.turbulence_model == 'mixing_length'
                                   else placeholder)
         self._model_params = xp.zeros(N_MODEL_PARAMS, dtype=DTYPE)
-        # phase field: the phase (1 = the material's fluid), the per-cell lattice force of every step (body forces +
-        # surface tension), the fluid mask padded by one cell (wall faces False) and the face kinds it was built for
-        self._phase = xp.ones(shape, dtype=DTYPE) if self._multiphase else None
-        self._phase_force = xp.zeros((3,) + shape, dtype=DTYPE) if self._multiphase else None
-        self._fluid_padded = None
-        self._phase_kinds = None
-        self._phase_offsets = None     # lattice tau+ - 1/2 of (phase 1, phase 2) at the current dt (viscosity contrast)
+        # phase field: the phase (1 = the material's fluid) in two buffers (phase_advance writes the other), the phase
+        # with the wetting values on solid cells and its derivatives (d/dx, d/dy, d/dz, Laplacian) of each step
+        self._phase = xp.ones(shape, dtype=DTYPE) if self._multiphase else placeholder
+        self._phase_spare = xp.zeros(shape, dtype=DTYPE) if self._multiphase else None
+        self._phase_extended = xp.zeros(shape, dtype=DTYPE) if self._multiphase else None
+        self._phase_derivatives = (xp.zeros((N_PHASE_DERIVATIVES,) + shape, dtype=DTYPE) if self._multiphase
+                                   else placeholder)
         if self._initial_phase is not None and (self._initial_phase.shape != shape
                                                 or array_module_of(self._initial_phase) is not xp):
             self._initial_phase = None
@@ -521,7 +531,8 @@ class FluidPhysics3D(PhysicsSolver):
         closure = '' if not self._local_relaxation else f', {self._local_model_label}'
         if self._multiphase:
             closure += (f', phase field (sigma {self.surface_tension:.4g} N/m, W {self.interface_width:g} cells, '
-                        f'contact angle {self.contact_angle:g} deg)')
+                        f'contact angle {self.contact_angle:g} deg, density ratio {self._density_ratio:.4g}, gravity '
+                        f'{self.gravity} m/s^2)')
         if self._porous_fields is not None:
             n_porous = int((self._fluid & self.xp.isfinite(self._porous_fields[0])).sum())
             closure += f', porous media (Guo-Zhao) on {n_porous} cells'
@@ -556,10 +567,15 @@ class FluidPhysics3D(PhysicsSolver):
             raise ValueError(f"viscosity_model {model!r} needs positive {', '.join(bad)}")
 
     def _check_multiphase(self, model, time_mode, surface_tension, interface_width, phase_mobility, contact_angle,
-                          second_viscosity):
+                          second_viscosity, second_density, gravity):
         if model not in MULTIPHASE_MODELS:
             raise ValueError(f"multiphase must be one of {MULTIPHASE_MODELS}, got {model!r}")
+        if not all(math.isfinite(float(value)) for value in gravity):
+            raise ValueError(f'gravity must be finite, got {tuple(gravity)}')
         if model == 'none':
+            if any(float(value) != 0.0 for value in gravity):
+                raise ValueError(f'gravity {tuple(gravity)} m/s^2 acts through the phase field (multiphase '
+                                 "'phase_field'); for one fluid add a body force rho g instead")
             return
         if time_mode != 'transient':
             raise ValueError("multiphase 'phase_field' needs time_mode 'transient' (in a time-dependent study): the "
@@ -573,7 +589,9 @@ class FluidPhysics3D(PhysicsSolver):
             (f'phase_mobility = {phase_mobility} (in (0, {MAX_MOBILITY:.4g}]: the explicit diffusion limit)',
              0.0 < phase_mobility <= MAX_MOBILITY),
             (f'contact_angle = {contact_angle} deg (in (0, 180))', 0.0 < contact_angle < 180.0),
-            (f'second_viscosity = {second_viscosity} Pa s (> 0)', second_viscosity > 0.0)) if not good]
+            (f'second_viscosity = {second_viscosity} Pa s (> 0)', second_viscosity > 0.0),
+            (f'second_density = {second_density} kg/m^3 (>= 0; 0 = the material density)', second_density >= 0.0))
+            if not good]
         if bad:
             raise ValueError(f"multiphase 'phase_field' needs {', '.join(bad)}")
 
@@ -650,13 +668,14 @@ class FluidPhysics3D(PhysicsSolver):
         if self._viscosity_code or self._multiphase:
             self._check_one_fluid(nu_max, nu_min)
         if self._multiphase:
-            # phase 2 of the same density: dt_lbm and the march limits follow the more viscous phase
-            second = self.second_viscosity / self._fluid_density
+            # phase 2 (density second_density, 0 = matched): dt_lbm and the march limits follow the phase of larger
+            # kinematic viscosity
+            second_density = self.second_density if self.second_density > 0.0 else self._fluid_density
+            self._density_ratio = second_density / self._fluid_density
+            second = self.second_viscosity / second_density
             self._phase_viscosities = (nu_max, second)
             nu_max, nu_min = max(nu_max, second), min(nu_min, second)
             self._phase *= self._fluid
-            self._phase_kinds = tuple(self.faces[face].kind for face in FACES_3D)
-            self._fluid_padded = pad_window(xp, self._fluid, self._phase_kinds, 'zero')
         self.dt_lbm = (self.relaxation_time - 0.5) * self.dx ** 2 / (3.0 * nu_max)
         periodic_axes = tuple(self.faces[lo].kind == FACE_PERIODIC for lo, _ in _AXIS_FACES_3D.values())
         self._check_interval, self._largest_check_interval, self._max_steps = steady_march_steps(
@@ -775,17 +794,11 @@ class FluidPhysics3D(PhysicsSolver):
 
     def _update_relaxation(self, dt):
         """TRT rates: tau+ = 1/2 + 3 nu dt / dx^2, (tau+ - 1/2)(tau- - 1/2) = 3/16; one fluid viscosity: the 1-element
-        rates (stride 0), else per-cell float32 arrays; a phase field with a viscosity contrast: per-cell rates of the
-        phase, rebuilt every lattice step (_phase_rates)."""
+        rates (stride 0), else per-cell float32 arrays; a phase field: the kernel's per-cell rates of the phase from the
+        lattice constants in model_params (_multiphase_params)."""
         xp = self.xp
-        if self._multiphase and self._phase_viscosities[0] != self._phase_viscosities[1]:
-            self._phase_offsets = tuple(3.0 * nu * dt / self.dx ** 2 for nu in self._phase_viscosities)
-            self._check_tau_offset(dt, min(self._phase_offsets))
-            if self._omega_plus is None:
-                self._omega_plus = xp.empty(self.window_shape, dtype=DTYPE)
-                self._omega_minus = xp.empty(self.window_shape, dtype=DTYPE)
-            self._relaxation_stride = np.int32(1)
-            self._phase_rates()
+        if self._multiphase:
+            self._multiphase_params(dt)
             self._relaxation_dt = dt
             return
         if self._uniform_viscosity is not None:
@@ -852,36 +865,30 @@ class FluidPhysics3D(PhysicsSolver):
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the least viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
 
-    def _phase_rates(self):
-        """Per-cell TRT rates of the phase (viscosity contrast): tau+ - 1/2 = phi o1 + (1 - phi) o2 (kinematic viscosity
-        linear in the clipped phase), magic 3/16 per cell; in place (solids keep phase 0: rates of phase 2, unread)."""
-        xp = self.xp
-        first, second = self._phase_offsets
-        offset = DTYPE(second) + DTYPE(first - second) * self._phase.clip(0.0, 1.0)
-        xp.divide(DTYPE(1.0), offset + DTYPE(0.5), out=self._omega_plus)
-        xp.divide(DTYPE(MAGIC_LAMBDA), offset, out=offset)
-        offset += DTYPE(0.5)
-        xp.divide(DTYPE(1.0), offset, out=self._omega_minus)
+    def _multiphase_params(self, dt):
+        """model_params of the MULTIPHASE kernel for time step dt: density ratio, 4 beta = 48 sigma_lat / W, kappa = 3
+        sigma_lat W / 2 (sigma_lat = sigma dt^2 / (rho1 dx^3)), gravity g dt^2 / dx, 3 nu dt / dx^2 of both phases;
+        checks the smaller tau+ - 1/2 (the per-cell value lies between the two)."""
+        offsets = tuple(3.0 * nu * dt / self.dx ** 2 for nu in self._phase_viscosities)
+        self._check_tau_offset(dt, min(offsets))
+        self._omega_plus = self._omega_minus = None
+        self._relaxation_stride = np.int32(0)
+        sigma = self.surface_tension * dt * dt / (self._fluid_density * self.dx ** 3)
+        params = np.zeros(N_MODEL_PARAMS, dtype=DTYPE)
+        params[6] = self._density_ratio
+        params[7] = 48.0 * sigma / self.interface_width
+        params[8] = 1.5 * sigma * self.interface_width
+        params[9:12] = [value * dt * dt / self.dx for value in self.gravity]
+        params[12:14] = offsets
+        write_host_into(self._model_params, params)
 
-    def _phase_forces(self):
-        """Per-cell lattice force of this lattice step: the body forces (_refresh_forces, per cell in a transient run)
-        plus the surface tension mu grad phi (sigma_lat = sigma dt^2 / (rho dx^3)); returns grad phi for the phase
-        update."""
-        xp = self.xp
-        shape = self.window_shape
-        wetting = math.cos(math.radians(self.contact_angle)) * 4.0 / self.interface_width
-        padded = padded_phase(xp, self._phase, self._fluid, self._fluid_padded, self._phase_kinds, wetting)
-        gradient, laplacian = gradient_laplacian(padded, shape)
-        del padded
-        sigma = self.surface_tension * self._lattice_dt ** 2 / (self._fluid_density * self.dx ** 3)
-        tension = surface_tension_force(self._phase, gradient, laplacian, sigma, self.interface_width, self._fluid)
-        body = self._force_lattice if self._force_stride else None
-        for component in range(3):
-            if body is None:
-                xp.copyto(self._phase_force[component], tension[component])
-            else:
-                xp.add(body[component], tension[component], out=self._phase_force[component])
-        return gradient
+    def _phase_density(self):
+        """(wx, wy, wz) float32 mass density [kg/m^3] of the phase: rho1 phi + rho2 (1 - phi) (clipped phase), 0 on
+        solids."""
+        clipped = self._phase.clip(0.0, 1.0)
+        ratio = DTYPE(self._density_ratio)
+        return self.xp.where(self._fluid, DTYPE(self._fluid_density) * (clipped + (DTYPE(1.0) - clipped) * ratio),
+                             DTYPE(0.0))
 
     def _start_from_initial_phase(self):
         """The set_initial_phase values on the fluid cells (raises outside [0, 1] beyond PHASE_RANGE_SLACK)."""
@@ -964,6 +971,10 @@ class FluidPhysics3D(PhysicsSolver):
                 density = self._edge_density[face].astype(np.float64)
                 values[3, :length] = np.where(density > 0.0, 3.0 * profile * velocity_scale ** 2
                                               / np.where(density > 0.0, density, 1.0), 0.0)
+        if self._multiphase and self._density_ratio != 1.0 and FACE_PRESSURE in kinds:
+            raise ValueError(f"{self.type_label} '{self.name}': multiphase 'phase_field' with a density ratio "
+                             f'({self._density_ratio:.4g}) takes no pressure faces (p* = p / (rho c_s^2) needs the '
+                             'phase at the face); close the domain with wall / slip faces or match the densities')
         for axis, (lo, hi) in _AXIS_FACES_3D.items():
             if (self.faces[lo].kind == FACE_PERIODIC) != (self.faces[hi].kind == FACE_PERIODIC):
                 raise ValueError(f"{self.type_label} '{self.name}': periodic {axis} needs both {lo} and {hi} "
@@ -996,8 +1007,10 @@ class FluidPhysics3D(PhysicsSolver):
         fluid = self._fluid
         for component, values in enumerate(velocity):
             xp.copyto(self._velocities[0][component], xp.where(fluid, values * velocity_scale, DTYPE(0.0)))
+        density = self._phase_density() if self._multiphase else self._mass_density
         xp.copyto(self._deviation, xp.where(fluid, DTYPE(3.0) * pressure * velocity_scale * velocity_scale
-                                            / xp.where(fluid, self._mass_density, DTYPE(1.0)), DTYPE(0.0)))
+                                            / xp.where(fluid, density, DTYPE(1.0)), DTYPE(0.0)))
+        del density
         del velocity, pressure
         self._store_equilibrium()
         self._lattice_dt = dt
@@ -1007,37 +1020,39 @@ class FluidPhysics3D(PhysicsSolver):
         uniform = not self._relaxation_stride
         g_in, g_out = self._populations
         v_in, v_out = self._velocities
-        if self._multiphase:
-            force, force_stride = self._phase_force, np.int32(1)
-        else:
-            force = self._uniform_force if not self._force_stride else self._force_lattice
-            force_stride = self._force_stride
+        force = self._uniform_force if not self._force_stride else self._force_lattice
         return (g_in, g_out, v_in, v_out, self._deviation, self._fluid,
                 self._uniform_omega_plus if uniform else self._omega_plus,
                 self._uniform_omega_minus if uniform else self._omega_minus,
-                force, self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride, force_stride,
-                self._omega_effective, self._mixing_length_sq, self._model_params, self._clamp_count, self._porous)
+                force, self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride,
+                self._force_stride, self._omega_effective, self._mixing_length_sq, self._model_params,
+                self._clamp_count, self._porous, self._phase, self._phase_derivatives)
 
     def _run_steps(self, n_steps):
         """n_steps lattice steps (one launch each); the populations and velocities swap buffers after each. A phase
-        field adds per step: surface tension force (+ per-cell rates of a viscosity contrast) from the phase before the
-        launch, the phase advected by the new velocity after it."""
+        field adds three launches per step: the wetting extension and the phase derivatives before the flow step, the
+        phase advanced by the new velocity (into the spare buffer, then swapped) after it."""
         launch = self._launch
-        kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code, self._porous_fields is not None)
-        contrast = self._phase_offsets is not None and self._relaxation_stride
+        kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code, self._porous_fields is not None,
+                                self._multiphase)
+        if self._multiphase:
+            wx, wy, wz = self._grid_args[:3]
+            wetting = DTYPE(math.cos(math.radians(self.contact_angle)) * 4.0 / self.interface_width)
+            mobility, sharpen = DTYPE(self.phase_mobility), DTYPE(4.0 / self.interface_width)
+            fluid, face_kind = self._fluid, self._face_kind
+            extended, derivatives = self._phase_extended, self._phase_derivatives
         for _ in range(n_steps):
             if self._multiphase:
-                gradient = self._phase_forces()
-                if contrast:
-                    self._phase_rates()
+                phase_extend(*launch, (self._phase, fluid, face_kind, wetting, wx, wy, wz, extended))
+                phase_derivatives(*launch, (extended, fluid, face_kind, wetting, wx, wy, wz, derivatives))
             kernel(*launch, self._step_arguments())
             self._populations.reverse()
             self._velocities.reverse()
             self.total_steps += 1
             if self._multiphase:
-                advance_phase(self.xp, self._phase, self._velocities[0], gradient, self._fluid, self._fluid_padded,
-                              self._phase_kinds, self.phase_mobility, self.interface_width)
-                del gradient
+                phase_advance(*launch, (self._phase, self._velocities[0], derivatives, fluid, face_kind, mobility,
+                                        sharpen, wx, wy, wz, self._phase_spare))
+                self._phase, self._phase_spare = self._phase_spare, self._phase
 
     def _velocity_change(self):
         """(max |u - u_saved| over the components, peak |u|) in lattice units: one pass, one 12-byte host read (with
@@ -1125,7 +1140,8 @@ class FluidPhysics3D(PhysicsSolver):
         """SI velocity, its magnitude and pressure on the window from the lattice state (the PML ring stays 0)."""
         velocity_scale = self.dx / self._lattice_dt
         velocity = self._velocities[0]
-        to_physical_3d(velocity[0], velocity[1], velocity[2], self._deviation, self._fluid, self._mass_density,
+        density = self._phase_density() if self._multiphase else self._mass_density
+        to_physical_3d(velocity[0], velocity[1], velocity[2], self._deviation, self._fluid, density,
                        DTYPE(velocity_scale), DTYPE(velocity_scale ** 2 / 3.0), *self._field_windows)
 
     def _record_probes(self, t):

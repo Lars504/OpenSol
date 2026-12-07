@@ -72,17 +72,22 @@ and docstrings; settings: their help texts.
   mu0 / Bingham mu_p and sets dt_lbm and the automatic step limit, so shear thinning marches slower than that limit
   assumes (set max_steps; the selftests do). One fluid only (`_check_one_fluid`: the constants are scalars, no per-cell
   density in the kernel).
-- multiphase 'phase_field' (`phase_field3d.py`, vectorised array code, no kernel twin): per lattice step the surface
-  tension force and (viscosity contrast) the per-cell TRT rates are rebuilt from the phase before the launch, and the
-  phase is advanced by the new velocity after it (face fluxes: zero through wall / slip faces and solids, so sum(phi)
-  is conserved exactly; inlet / pressure faces advect the edge phase). The kernel always gets the per-cell force
-  `_phase_force` (body forces of `_refresh_forces` + mu grad phi). Density-matched on purpose: the lattice momentum
-  has one density (`_fluid_density`, the one fluid material), so a density ratio would only be a body-force hack;
-  a real ratio needs a pressure-based (velocity-form) collision, the open item with a fused phase kernel. Transient
-  only (solver and validation raise / error); no closure or viscosity model with it. Contact angle: ghost values
-  phi + cos(theta) 4/W phi (1 - phi) on wall faces, the D3Q19-weighted mean over fluid neighbours on solid cells
-  (stair-stepped; no analytic self-test yet: a sessile-drop cap height is the next one). `phase` and the phase-
-  interpolated `effective_viscosity` are render-only outputs.
+- multiphase 'phase_field': three raw twins per lattice step in `phase_field3d.py` (`phase_extend`: wetting values
+  on solid cells; `phase_derivatives`: isotropic D3Q19 gradient + Laplacian, out-of-window links clamp into the window
+  and take the wetting value when they cross a wall face; `phase_advance`: conservative face fluxes into
+  `_phase_spare`, then swapped; zero through wall / slip faces and solids, so sum(phi) is conserved exactly; inlet /
+  pressure faces advect the edge phase) around the step kernel's `MULTIPHASE` variant (twin suffix `_m1`, args
+  `phase`, `phase_derivatives`). The step computes per cell rho = phi + (1 - phi) r, the TRT rates of the dynamic
+  viscosity linear in phi over rho, mu_phi, the forces (external + mu_phi grad phi + rho g - p* c_s^2 grad rho) / rho
+  and the viscous correction -(1 - omega+/2)(1 - r) Pi . grad phi / rho (velocity-based, Fakhari 2017: the
+  populations carry p* = p / (rho c_s^2), so `_deviation` is p*, the published pressure uses `_phase_density()` and
+  so do equilibrium starts). Lattice constants in model_params[6:14] (`_multiphase_params`, rebuilt per dt;
+  `N_MODEL_PARAMS` = 16). Every kernel variant takes the two phase arguments (1-element placeholders otherwise). No
+  pressure faces with a density ratio (raise in `_update_face_values`); gravity only with a phase field (raise / error
+  otherwise: one fluid uses a body force). Transient only; no closure, viscosity model or porous medium with it.
+  Contact angle: ghost value phi + cos(theta) 4/W phi (1 - phi) (sessile-drop self-test). The density ratio is
+  stable in the self-tests at 1e-3 with TRT (no MRT); expect larger spurious currents than density-matched runs.
+  `phase` and the phase-interpolated `effective_viscosity` are render-only outputs.
 - porous_medium (`POROUS` kernel macro, key `step_kernel_3d(t, v, porous)`, twin name suffix `_p1`): Guo-Zhao in
   the step itself (implicit velocity u = v / (c0 + sqrt(c0^2 + c1 |v|)), total force eps G - (D + E |u|) u, 1/eps on
   the second-order equilibrium and forcing terms; numpy twin `porous_macros_host`). Per-cell (D, E, eps) in

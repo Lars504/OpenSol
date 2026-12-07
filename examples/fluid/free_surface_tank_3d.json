@@ -1,0 +1,65 @@
+{
+  "title": "Water under air in a tank: sloshing settles to hydrostatics (3D phase field, density ratio)",
+  "description": "A tilted water surface under air (multiphase phase_field of fluid_flow_3d with a density ratio of 1.2e-3 and gravity) sloshes, the waves decay by viscosity and the column settles to hydrostatic pressure.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann, transient) in a tank of 64 x 32 x 2 cubic cells of `dx_cell`: periodic x and z, slip bottom and lid.\n- multiphase phase_field: the material (`mu_w`, `rho_w`) is the water (phase 1), the second fluid has density `rho_a` and viscosity `mu_a` (same kinematic viscosity: relaxation_time 1 for both); interface_width 4 cells, phase_mobility 0.02, no surface tension; gravity `g_s` along -y (1e-4 in lattice units; settings repeat the parameters).\n- initial_phase: the tanh profile of the surface y = `h_w` + `a_w` cos(2 pi x / L) (water depth 16 cells, tilt 2 cells).\n- Two pressure probes on one vertical line: the bottom cell (in the water) and the top cell (in the air).\n- 6000 lattice steps of `dt_l`: the slosh mode decays as exp(-2 nu k^2 t) (~1e-8 by then), the acoustic transient of the start (zero pressure) as exp(-nu k^2 t).\n\n### Analytic\n- Hydrostatics: p_bottom - p_top = rho_w g (h_w - dx/2) + rho_a g (H - h_w - dx/2) between the two cell centres (the symmetric tanh profile integrates to the sharp interface).\n- The water keeps its volume (the conservative Allen-Cahn phase field), so the mean depth stays h_w.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `p_bottom` | pressure at the bottom cell at the end | - (a closed box fixes no pressure level) |\n| `p_top` | pressure at the top cell at the end | - |\n| `head` | p_bottom - p_top | ~1e-2 (self-test `fluid3d_hydrostatic_column`) |\n\nThe field `fluid.phase` (stored) shows the surface; the probes show the slosh oscillation (period ~2 pi / sqrt(g k tanh(k h_w)) ~ 2100 lattice steps, the self-test `fluid3d_standing_wave` checks that frequency at lower viscosity) decaying onto the hydrostatic head.",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_w", "expression": 1e-3, "description": "dynamic viscosity of the water [Pa s]"},
+    {"name": "rho_w", "expression": 1000.0, "description": "density of the water [kg/m^3]"},
+    {"name": "rho_a", "expression": 1.2, "description": "density of the air [kg/m^3] (= the second_density setting)"},
+    {"name": "mu_a", "expression": "rho_a*mu_w/rho_w", "description": "dynamic viscosity of the air [Pa s]: the water's kinematic viscosity (= the second_viscosity setting)"},
+    {"name": "dx_cell", "expression": "0.1*mm", "description": "uniform cubic cell size [m]"},
+    {"name": "L_t", "expression": "64*dx_cell", "description": "tank length (periodic x) [m]"},
+    {"name": "H_t", "expression": "32*dx_cell", "description": "tank height [m]"},
+    {"name": "h_w", "expression": "16*dx_cell", "description": "mean water depth [m]"},
+    {"name": "a_w", "expression": "2*dx_cell", "description": "initial tilt amplitude [m]"},
+    {"name": "W_i", "expression": "4*dx_cell", "description": "interface width (= interface_width x dx) [m]"},
+    {"name": "dt_l", "expression": "0.5*dx_cell**2*rho_w/(3*mu_w)", "description": "lattice time step dt_lbm at relaxation_time 1 [s]"},
+    {"name": "g_s", "expression": "1e-4*dx_cell/dt_l**2", "description": "gravity [m/s^2] (1e-4 in lattice units; = minus the gravity_y setting)"},
+    {"name": "head_ref", "expression": "rho_w*g_s*(h_w - dx_cell/2) + rho_a*g_s*(H_t - h_w - dx_cell/2)", "description": "hydrostatic p_bottom - p_top between the probe cells [Pa]"}
+  ],
+  "domain": {"size_x": "L_t", "size_y": "H_t", "size_z": "2*dx_cell"},
+  "geometry": [
+    {"name": "bottom_point", "kind": "point", "params": {"x": "L_t/4 + dx_cell/2", "y": "dx_cell/2", "z": "dx_cell/2"}},
+    {"name": "top_point", "kind": "point", "params": {"x": "L_t/4 + dx_cell/2", "y": "H_t - dx_cell/2", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "water", "library": null, "properties": {"viscosity": "mu_w", "rho": "rho_w"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {"time_mode": "transient", "relaxation_time": 1.0, "multiphase": "phase_field",
+                   "surface_tension": 0.0, "interface_width": 4.0, "phase_mobility": 0.02,
+                   "contact_angle": 90.0, "second_viscosity": 1.2e-6, "second_density": 1.2,
+                   "gravity_x": 0.0, "gravity_y": -3.6e-3, "gravity_z": 0.0},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_z", "type": "periodic", "selection": ["z_lo", "z_hi"], "params": {}, "enabled": true},
+        {"name": "bottom", "type": "slip_wall", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "lid", "type": "slip_wall", "selection": ["y_hi"], "params": {}, "enabled": true},
+        {"name": "water_layer", "type": "initial_phase", "selection": ["all"],
+         "params": {"phase": "0.5 + 0.5*tanh(2*(h_w + a_w*cos(2*pi*x/L_t) - y)/W_i)"}, "enabled": true},
+        {"name": "p_bottom_probe", "type": "flow_probe", "selection": ["bottom_point"],
+         "params": {"component": "pressure"}, "enabled": true},
+        {"name": "p_top_probe", "type": "flow_probe", "selection": ["top_point"], "params": {"component": "pressure"},
+         "enabled": true}
+      ],
+      "every": 50
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "time_dependent", "settings": {"duration": "6000*dt_l"},
+            "stored_fields": ["fluid.phase", "fluid.pressure", "fluid.u_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "p_bottom", "expression": "values", "operation": "last", "source": "fluid.p_bottom_probe"},
+    {"name": "p_top", "expression": "values", "operation": "last", "source": "fluid.p_top_probe"},
+    {"name": "head", "expression": "p_bottom - p_top", "selection": [], "operation": "expression",
+     "reference": "head_ref", "tolerance": 2e-2}
+  ],
+  "analytic_curves": []
+}
