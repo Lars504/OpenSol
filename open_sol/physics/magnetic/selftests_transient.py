@@ -2,7 +2,8 @@
 switched onto a DC source through a resistor by an external circuit (the backward-Euler RL recursion with L from a
 current-driven run on the same mesh), and a sample in a uniform applied sine field (Jiles-Atherton: the reversible
 limit against B = mu0 (H + c Ms L(H / a)), the hysteretic loop against the inverse model integrated on its own, the
-hysteresis energy scalar against the loop area). Specs built fresh; registered by definition_transient."""
+hysteresis energy scalar against the loop area), and a turning rotor coil in a uniform field through a moving band
+(the interaction torque 2 d N I L B0 cos theta). Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
@@ -15,14 +16,14 @@ TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAG
 _PHYSICS = 'magnetic'
 
 
-def _spec(title, size, features, element, materials, geometry, settings, duration):
-    """Time-dependent one-physics model on uniform triangles (cpu backend, Automatic host SuperLU)."""
+def _spec(title, size, features, element, materials, geometry, settings, duration, backend='cpu'):
+    """Time-dependent one-physics model on uniform triangles (Automatic 'linear': host SuperLU on cpu, cuDSS on gpu)."""
     return ModelSpec(
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=dict(settings), features=list(features))],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        solver_defaults=SolverDefaultsSpec(backend=backend),
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
@@ -37,7 +38,7 @@ _RL_NETLIST = f'V1 in 0 DC {_RL_SOURCE:g}\nR1 in a {_RL_SERIES:g}\nX1 a b go\nX2
 _RL_TOLERANCE = 1e-8   # the circuit Schur complement and the linear field are exact; float64 round-off only
 
 
-def _rl_spec(drive):
+def _rl_spec(drive, backend='cpu'):
     """The two coil sides (copper, 'go' +z, 'ret' -z) current-driven (constant _RL_CURRENT) or in the netlist."""
     geometry = [GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 16e-3, 'x1': x1, 'y1': 24e-3})
                 for name, (x0, x1) in _RL_SIDES.items()]
@@ -48,7 +49,7 @@ def _rl_spec(drive):
         features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RL_NETLIST}))
     return _spec(f'Transient magnetics: coil pair, {drive} drive', _RL_SIZE, features, 1e-3,
                  [MaterialSpec('copper', properties={'sigma_dc': _RL_SIGMA}, selection=list(_RL_SIDES))], geometry,
-                 {'time_step': _RL_STEP, 'thickness': _RL_THICKNESS}, _RL_DURATION)
+                 {'time_step': _RL_STEP, 'thickness': _RL_THICKNESS}, _RL_DURATION, backend)
 
 
 def _check_rl(results_by_name):
@@ -80,6 +81,10 @@ def _check_rl(results_by_name):
     closed = _RL_SOURCE / resistance * (1.0 - math.exp(-times[-1] / tau))
     # backward Euler lags the exponential by O(dt / tau) of the swing
     checks.add_error('exponential', abs(currents[-1] - closed) / closed, 2.0 * _RL_STEP / tau)
+    if 'circuit_gpu' in results_by_name:
+        gpu = [float(i) for i in results_by_name['circuit_gpu'].result(_PHYSICS, 'circuit')['current_R1']]
+        checks.add_error('gpu_vs_cpu', max(abs(a - b) for a, b in zip(gpu, currents)) / abs(currents[-1]),
+                         _RL_TOLERANCE, steps=len(gpu))
     return checks.result(inductance=inductance, resistance=resistance, tau=tau)
 
 
@@ -186,7 +191,74 @@ def _check_ja(results_by_name):
     return checks.result(**details)
 
 
+# ---- magnetic_transient_rotor_torque ----
+_ROT_SIZE = (60e-3, 60e-3)             # m, air; H_x applied on y_lo / y_hi, perfect magnetic conductor on x_lo / x_hi
+_ROT_CENTRE = (30e-3, 30e-3)           # m, rotation axis
+_ROT_RADII = (15e-3, 17e-3)            # m, rotor surface and stator bore (the band)
+_ROT_OFFSET, _ROT_HALF = 8e-3, 2e-3    # m, coil-side centroid distance from the axis, half side of the square sides
+_ROT_TURNS, _ROT_CURRENT = 10, 1.0     # turns, A (constant)
+_ROT_FIELD = 2e4                       # A/m: B0 = 25 mT
+_ROT_SPEED, _ROT_ANGLE = 3000.0, 10.0  # rpm, deg
+_ROT_STEP, _ROT_DURATION = 1e-4, 2e-3  # s: 1.8 deg per step, 36 deg in all
+_ROT_THICKNESS = 0.05                  # m
+_ROT_TOLERANCE = 1e-2                  # P1 traces of the band circles (~1 mm nodes) against the continuum torque
+
+
+def _rotor_spec(sign):
+    """Rotor coil sides at +-_ROT_OFFSET along x of the axis (+z / -z) in a uniform field sign x _ROT_FIELD."""
+    cx, cy = _ROT_CENTRE
+    geometry = [GeometrySpec('bore', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[1]}),
+                GeometrySpec('rotor', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[0]})]
+    for name, offset in (('side_a', _ROT_OFFSET), ('side_b', -_ROT_OFFSET)):
+        geometry.append(GeometrySpec(name, 'rectangle', {'x0': cx + offset - _ROT_HALF, 'y0': cy - _ROT_HALF,
+                                                         'x1': cx + offset + _ROT_HALF, 'y1': cy + _ROT_HALF}))
+    features = [FeatureSpec(f'coil_{side}', 'coil', [f'side_{side}'],
+                            {'current': _ROT_CURRENT, 'waveform': 'constant', 'turns': _ROT_TURNS,
+                             'direction': direction})
+                for side, direction in (('a', '+z'), ('b', '-z'))]
+    features += [FeatureSpec('field', 'magnetic_field', ['y_lo', 'y_hi'],
+                             {'H_x': sign * _ROT_FIELD, 'waveform': 'constant'}),
+                 FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                 FeatureSpec('band', 'moving_band', [],
+                             {'centre_x': cx, 'centre_y': cy, 'inner_radius': _ROT_RADII[0],
+                              'outer_radius': _ROT_RADII[1], 'speed': _ROT_SPEED, 'initial_angle': _ROT_ANGLE})]
+    return _spec('Transient magnetics: rotor coil turning in a uniform field', _ROT_SIZE, features, 1e-3, [],
+                 geometry, {'time_step': _ROT_STEP, 'thickness': _ROT_THICKNESS}, _ROT_DURATION)
+
+
+def _check_rotor(results_by_name):
+    """(T(+B0) - T(-B0)) / 2 per step (the coil-field interaction; the coil's own and the walls' image torques cancel)
+    against 2 d N I L mu0 H0 cos(theta) at the step's rotor angle; the angles against theta0 + omega t."""
+    plus, minus = (results_by_name[run].result(_PHYSICS, 'band') for run in ('plus', 'minus'))
+    scale = 2.0 * _ROT_OFFSET * _ROT_TURNS * _ROT_CURRENT * _ROT_THICKNESS * MU0 * _ROT_FIELD
+    torques, expected = [], []
+    for up, down, angle in zip(plus['series']['torque'], minus['series']['torque'], plus['series']['angle']):
+        torques.append(0.5 * (float(up) - float(down)))
+        expected.append(scale * math.cos(math.radians(float(angle))))
+    checks = SubChecks()
+    error = max(abs(value - target) for value, target in zip(torques, expected)) / scale
+    checks.add_error('interaction_torque', error, _ROT_TOLERANCE, measured=torques[-1], expected=expected[-1],
+                     steps=len(torques))
+    omega = 360.0 * _ROT_SPEED / 60.0
+    angle_error = max(abs(float(angle) - (_ROT_ANGLE + omega * float(time)))
+                      for time, angle in zip(plus['x'], plus['series']['angle']))
+    checks.add_error('rotor_angle', angle_error, 1e-9)
+    return checks.result(torque_scale=scale)
+
+
 TRANSIENT_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_rotor_torque',
+        label='Magnetic fields transient: torque on a turning rotor coil (moving band)',
+        description=(f'magnetic_fields_transient on uniform 1 mm triangles: a {_ROT_TURNS}-turn rotor coil (two '
+                     f'{2 * _ROT_HALF * 1e3:g} mm square sides {2 * _ROT_OFFSET * 1e3:g} mm apart, {_ROT_CURRENT:g} A) '
+                     f'inside a moving band r = {_ROT_RADII[0] * 1e3:g} to {_ROT_RADII[1] * 1e3:g} mm turning at '
+                     f'{_ROT_SPEED:g} rpm from {_ROT_ANGLE:g} deg, in a uniform field +-{_ROT_FIELD:g} A/m (applied '
+                     'H_x on y_lo / y_hi, perfect magnetic conductor x faces), thickness '
+                     f'{_ROT_THICKNESS:g} m: half the torque difference of the two field signs per step against the '
+                     f'continuum 2 d N I L mu0 H0 cos(theta), tolerance {_ROT_TOLERANCE:g} of its amplitude, and the '
+                     'rotor angle against theta0 + omega t.'),
+        specs=lambda: {'plus': _rotor_spec(1.0), 'minus': _rotor_spec(-1.0)}, check=_check_rotor),
     SelfTestCase(
         name='magnetic_transient_rl_circuit',
         label='Magnetic fields transient: coil pair switched on through a resistor',
@@ -196,8 +268,11 @@ TRANSIENT_SELFTEST_CASES = (
                      f'= 0), time_step {_RL_STEP:g} s: the R1 current of every step against the backward-Euler RL '
                      'recursion with L and R_coil of the same coils current-driven on the same mesh (tolerance '
                      f'{_RL_TOLERANCE:g}: the field is linear and the circuit Schur complement exact), KVL, and the '
-                     'exponential V / R (1 - exp(-t / tau)) within 2 dt / tau.'),
-        specs=lambda: {'reference': _rl_spec('current'), 'circuit': _rl_spec('circuit')}, check=_check_rl),
+                     'exponential V / R (1 - exp(-t / tau)) within 2 dt / tau; the circuit run again on the gpu '
+                     f'backend (Automatic cuDSS, skipped without a GPU) against the cpu currents, {_RL_TOLERANCE:g}.'),
+        specs=lambda: {'reference': _rl_spec('current'), 'circuit': _rl_spec('circuit'),
+                       'circuit_gpu': _rl_spec('circuit', 'gpu')},
+        check=_check_rl, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='magnetic_transient_ja_loop',
         label='Magnetic fields transient: Jiles-Atherton B-H loop in a sine field',

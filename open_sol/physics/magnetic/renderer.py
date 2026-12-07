@@ -93,7 +93,7 @@ MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
 )}
 
-# magnetic_fields_transient (planar triangles): instantaneous values at the latest step; A_z nodal, the rest per element.
+# magnetic_fields_transient (planar triangles): values at the latest step; A_z nodal, the rest per element.
 MAGNETIC_TRANSIENT_FIELD_INFOS = {info.name: info for info in (
     MAGNETIC_FIELD_INFOS['B_abs'],
     FieldInfo('B_x', 'Magnetic flux density x', unit='T', signed=True, cmap='RdBu_r', parity='axial_x'),

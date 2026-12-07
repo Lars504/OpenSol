@@ -546,7 +546,7 @@ first bring the background physics (those without the study's hook) to a station
   triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton), self-tests.
+  magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest

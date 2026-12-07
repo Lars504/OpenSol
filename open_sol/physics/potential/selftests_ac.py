@@ -26,6 +26,12 @@ def _spec(title, size, features, mesh, materials, geometry=(), settings=None):
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
 
 
+def _on_gpu(spec):
+    """The spec on the gpu backend (Automatic 'linear': cuDSS with nvmath-python)."""
+    spec.solver_defaults = SolverDefaultsSpec(backend='gpu')
+    return spec
+
+
 def _admittivity(sigma, eps, frequency):
     """sigma + j omega eps0 eps of the float32 material arrays."""
     return float32_value(sigma) + 2j * math.pi * frequency * EPS0 * float32_value(eps)
@@ -238,8 +244,8 @@ CURRENTS_AC_SELFTEST_CASES = (
                      f'{_BAR_SIZE[1] * 1e3:g} x {_BAR_SIZE[2] * 1e3:g} mm bar (sigma_dc {_BAR_SIGMA:g} S/m, eps_dc '
                      f'{_BAR_EPS:g}) at {_BAR_FREQUENCY:g} Hz between a terminal on x_lo and a ground on x_hi: '
                      f'quadratic with a voltage drive ({_BAR_VOLTAGE:g} V at {_BAR_PHASE:g} deg), linear with a '
-                     f'current drive ({_BAR_CURRENT:g} A, a floating equipotential). The admittance I / V against (sigma '
-                     '+ j omega eps0 eps) A / L, joule_loss against Re(Y) |V|^2 / 2, electric_energy against C |V|^2 / '
+                     f'current drive ({_BAR_CURRENT:g} A, a floating equipotential). The admittance I / V against '
+                     '(sigma + j omega eps0 eps) A / L, joule_loss against Re(Y) |V|^2 / 2, electric_energy against C |V|^2 / '
                      '4, the terminal + ground current sum and the terminal power against joule_loss; V is linear, so '
                      f'every check is exact to {_EXACT:g}.'),
         specs=lambda: {run: _bar_spec(*setting) for run, setting in _BAR_RUNS.items()}, check=_check_bar),
@@ -250,9 +256,12 @@ CURRENTS_AC_SELFTEST_CASES = (
                      f'{_LAYER_THICKNESS * 1e3:g} mm: two layers (sigma_dc, eps_dc) = '
                      f"{_LAYERS['left']} and {_LAYERS['right']} of {_LAYER_X * 1e3:g} mm each between a 1 V terminal "
                      f'(x_lo) and a ground (x_hi) at {_LAYER_FREQUENCY:g} Hz (Maxwell-Wagner): the admittance against '
-                     '1 / sum d_k / (Y_k W t), quadratic and linear, plus the current balance and the power identity; '
+                     '1 / sum d_k / (Y_k W t), quadratic and linear (linear also on the gpu backend: Automatic cuDSS '
+                     'with nvmath-python, skipped without a GPU), plus the current balance and the power identity; '
                      f'exact to {_EXACT:g} (V linear per layer, the interface a mesh line).'),
-        specs=lambda: {order: _layered_spec(order) for order in ('quadratic', 'linear')}, check=_check_layered),
+        specs=lambda: {**{order: _layered_spec(order) for order in ('quadratic', 'linear')},
+                       'linear_gpu': _on_gpu(_layered_spec('linear'))},
+        check=_check_layered, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='currents_ac_coax_axisymmetric',
         label='Electric currents AC axisymmetric: radial resistor-capacitor',

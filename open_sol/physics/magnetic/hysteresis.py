@@ -26,7 +26,8 @@ def langevin(x):
     small = np.abs(x) < _SMALL_ARGUMENT
     safe = np.where(small, 1.0, x)
     value = np.where(small, x / 3.0 - x ** 3 / 45.0, 1.0 / np.tanh(safe) - 1.0 / safe)
-    slope = np.where(small, 1.0 / 3.0 - x ** 2 / 15.0, 1.0 / safe ** 2 - 1.0 / np.sinh(np.clip(safe, -700.0, 700.0)) ** 2)
+    hyperbolic = np.sinh(np.clip(safe, -700.0, 700.0))
+    slope = np.where(small, 1.0 / 3.0 - x ** 2 / 15.0, 1.0 / safe ** 2 - 1.0 / hyperbolic ** 2)
     return value, slope
 
 

@@ -205,7 +205,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
 
-## magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles only)
+## magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles only; hysteresis, moving band)
 - Own step loop (not `quasi_static_step`): backward Euler over [t, t + dt], fields and probes belong to t + dt; dt None
   / inf only samples the probes. dt_limit = time_step.
 - P1 A_z on the window: B is constant per element, so the hysteresis state (`hysteresis.JilesAtherton`) lives per
@@ -222,6 +222,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Eddy currents have no electric potential (a conductor may carry net current, joined at infinity); windings carry
   no eddy current. `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
   the loss only over closed cycles).
+- Moving band (`moving_band.py`, feature moving_band, one per physics): the annulus elements leave the FEM (`active`
+  = window minus band; every element array of the solver is over `active`, not the window) and an analytic Fourier
+  annulus couples the circle dofs: a dense block whose rotor-stator part turns with exp(-i n theta); the rotor is never
+  re-meshed or moved, so rotor fields, probes, loops and B / H components are in the rotor frame. Both circles must be
+  mesh lines (draw circle objects of the band radii) and no element may straddle them (checked at build). Harmonics
+  stay <= half the nodes of the coarser circle (aliasing). The torque is the exact -dE_band/dtheta of the discrete
+  system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step.
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on

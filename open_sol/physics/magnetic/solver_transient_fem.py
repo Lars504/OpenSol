@@ -6,7 +6,10 @@ keeps its factor while dt holds). Stranded coils (current waveform or an externa
 ports, committed when the step converges), applied tangential H(t) on outer faces, insulation (A = 0, the default)
 or perfect magnetic conductor (natural) faces. Eddy currents J = -sigma dA/dt (conductors joined at infinity: no
 electric potential). Outputs per element (P1: B constant per element): B, H, J_z, the eddy loss density and the
-cumulative int H . dB (hysteresis plus stored energy; over a closed cycle the hysteresis loss); A_z nodal."""
+cumulative int H . dB (hysteresis plus stored energy; over a closed cycle the hysteresis loss); A_z nodal.
+Rotating machines: one moving band (moving_band.MovingBand), an air annulus left out of the FEM and coupled
+analytically between the rotor (meshed in its own frame, turning at the prescribed speed) and the stator; torque from
+the band solution. Rotor fields, probes and loops are in the rotor frame (the displayed rotor does not turn)."""
 import math
 from dataclasses import dataclass, field
 
@@ -27,6 +30,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, TRANSIENT_OPERATOR_ARRAYS
+from .moving_band import MovingBand
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
 TRANSIENT_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'q_eddy', 'w_hyst')
@@ -144,16 +148,13 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         domain.materials.add_properties(self.material_schema)
         mesh = domain.mesh
         self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
-        self.elements = np.flatnonzero(self.window)
-        if self.elements.size == 0:
+        if not self.window.any():
             raise ValueError(f'{self.type_label}: the mesh has no window element')
         self.dofs = lagrange_dofs(mesh, 1)
         self.element_map = lagrange_dofs(mesh, 0)
-        measure, basis = element_basis_integrals(self.dofs, 2)
-        self._area = measure[self.elements]                                       # (w,)
-        self._basis = basis[self.elements]                                        # (w, 3) int phi
-        self._gradient = element_gradient_integrals(self.dofs, 2)[self.elements]  # (w, 3, 2) int grad phi
-        self._local_dofs = self.dofs.element_dofs[self.elements]                  # (w, 3)
+        self.band = None
+        self._band_elements = np.zeros(self.window.size, dtype=bool)
+        self._set_active(self.window.copy())
         self._outer_edges = lagrange_dofs(mesh, 1, elements=self.window).boundary_edges()
         self._natural = np.zeros(mesh.n_edges, dtype=bool)   # PMC / applied-field edges (else insulation)
         self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
@@ -171,6 +172,17 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
         self._element_values = {name: np.zeros(mesh.n_elements) for name in TRANSIENT_FIELD_NAMES}
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in TRANSIENT_FIELD_NAMES}
+
+    def _set_active(self, active) -> None:
+        """The FEM elements (window minus a moving band) and their integrals; the last-step B / H reset (before the
+        first step only)."""
+        self.active = active
+        self.elements = np.flatnonzero(active)
+        measure, basis = element_basis_integrals(self.dofs, 2)
+        self._area = measure[self.elements]                                       # (w,)
+        self._basis = basis[self.elements]                                        # (w, 3) int phi
+        self._gradient = element_gradient_integrals(self.dofs, 2)[self.elements]  # (w, 3, 2) int grad phi
+        self._local_dofs = self.dofs.element_dofs[self.elements]                  # (w, 3)
         self._last_H = np.zeros((self.elements.size, 2))
         self._last_B = np.zeros((self.elements.size, 2))
 
@@ -217,6 +229,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             coil.circuit_current = 0j
         if self._ja is not None:
             self._ja.reset()
+        if self.band is not None:
+            self.band.clear()
         self._linear_dirty = True
         if self.circuit is not None:
             self.circuit.reset()
@@ -260,13 +274,17 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """hysteresis_energy [J] (cumulative int H . dB over the hysteretic elements, x thickness), eddy_energy [J]
-        (cumulative), eddy_loss [W] (last step), per coil <coil>_current / _voltage / _flux_linkage; {} before a step."""
+        (cumulative), eddy_loss [W] (last step), per coil <coil>_current / _voltage / _flux_linkage, a moving band's
+        <band>_torque [N m] and <band>_angle [deg]; {} before a step."""
         if self.n_steps == 0:
             return {}
         values = dict(self._energies)
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.voltage,
                            f'{coil.name}_flux_linkage': coil.flux_linkage})
+        if self.band is not None:
+            values.update({f'{self.band.name}_torque': self.band.torque,
+                           f'{self.band.name}_angle': self.band.angles[-1]})
         return values
 
     def work_counters(self) -> dict:
@@ -353,6 +371,27 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self.bh_loops.append(recorder)
         return recorder
 
+    def add_moving_band(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0,
+                        harmonics=0) -> MovingBand:
+        """The rotating machine's air gap: window elements whose centroid lies between r_inner and r_outer about
+        centre (an air annulus whose two circles are mesh lines: draw circle objects of those radii) leave the FEM and
+        couple rotor (inside) and stator (outside) analytically; the rotor turns at speed_rpm from initial_angle
+        [deg]. One band per physics, before the first step."""
+        if self.band is not None:
+            raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: a moving band must exist before the first step')
+        band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics)
+        radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
+        inside = self.window & (radius > band.r_inner) & (radius < band.r_outer)
+        if not inside.any():
+            raise ValueError(f"moving band '{name}': no window element has its centroid between the radii")
+        self.band = band
+        self._band_elements = inside
+        self._set_active(self.window & ~inside)
+        self._linear_dirty = True
+        return band
+
     def fem_field(self, component) -> tuple:
         """(DofMap, host values): A_z nodal, the rest per element."""
         if component == 'A_z':
@@ -370,7 +409,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                  'energies': dict(self._energies), 'last_H': self._last_H.copy(), 'last_B': self._last_B.copy(),
                  'ja_state': None if self._ja is None else self._ja.state,
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
-                           for coil in self.coils]}
+                           for coil in self.coils],
+                 'band': None if self.band is None else self.band.torque}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -387,6 +427,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             self._ja.accept(state['ja_state'])
         for coil, values in zip(self.coils, state['coils']):
             coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
+        if self.band is not None:
+            self.band.torque = state['band']
         for name in TRANSIENT_FIELD_NAMES:
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
         if 'materials' in state:
@@ -454,9 +496,11 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                               else np.full(hysteretic.size, math.nan) for name in JA_PARAMETERS]
                 self._ja = JilesAtherton(*parameters, label=f"{self._label()} Jiles-Atherton")
                 self._hysteretic = hysteretic
+        if self.band is not None:
+            self._bind_band(winding, names)
         coefficient = np.zeros(self.window.size)
         coefficient[self.elements] = self._sigma_eddy
-        self._mass = assemble_mass(self.dofs, coefficient, elements=self.window).tocsr()
+        self._mass = assemble_mass(self.dofs, coefficient, elements=self.active).tocsr()
         held = np.ones(self.dofs.n_dofs, dtype=bool)
         held[self._local_dofs.ravel()] = False
         insulation = self._outer_edges[~self._natural[self._outer_edges]]
@@ -480,6 +524,46 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._operator_key = None
         self._linear_dirty = False
 
+    def _bind_band(self, winding, names) -> None:
+        """Check the band (air: mu_dc 1, no sigma_dc, no hysteresis, coil, loop or A_z probe in it; its two circles
+        mesh lines; every FEM element inside the inner circle (rotor) or outside the outer one (stator)) and bind its
+        circle dofs."""
+        band = self.band
+        label = f"moving band '{band.name}'"
+        inside = np.flatnonzero(self._band_elements)
+
+        def full(name):
+            return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[inside]
+        air = ((np.abs(full('mu_dc_xx') - 1.0) <= 1e-6) & (np.abs(full('mu_dc_yy') - 1.0) <= 1e-6)
+               & (full('sigma_dc_xx') == 0.0))
+        if 'ja_ms' in names:
+            air &= full('ja_ms') <= 0.0
+        if not air.all():
+            raise ValueError(f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc, no Jiles-Atherton); '
+                             f'{int((~air).sum())} of its elements are not')
+        if (winding & self._band_elements).any():
+            raise ValueError(f'{label}: a coil lies in the band annulus')
+        if any(not self.active[loop.element] for loop in self.bh_loops) or any(
+                probe.field_component == 'A_z' and not self.active[element] for probe, element, _ in self.probes):
+            raise ValueError(f'{label}: bh_loop and A_z probes need a point outside the band annulus')
+        points = self.dofs.dof_points()
+        radius, _ = band.polar(points)
+        tolerance = 1e-3 * (band.r_outer - band.r_inner)
+        shared = np.intersect1d(np.unique(self.dofs.element_dofs[inside]), np.unique(self._local_dofs))
+        on_inner = np.abs(radius[shared] - band.r_inner) <= tolerance
+        on_outer = np.abs(radius[shared] - band.r_outer) <= tolerance
+        if not (on_inner | on_outer).all():
+            raise ValueError(f'{label}: the band meets the other elements off its circles r = {band.r_inner:g} and '
+                             f'{band.r_outer:g} m: draw circle objects of exactly these radii about the centre so both '
+                             'are mesh lines')
+        element_radius = radius[self._local_dofs]
+        rotor = (element_radius <= band.r_inner + tolerance).all(axis=1)
+        stator = (element_radius >= band.r_outer - tolerance).all(axis=1)
+        if not (rotor | stator).all():
+            raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band circles')
+        inner, outer = shared[on_inner], shared[on_outer]
+        band.bind(inner, points[inner], outer, points[outer])
+
     def _flux(self, values) -> np.ndarray:
         """(w, 2) element B = (dA/dy, -dA/dx) of nodal A."""
         local = values[self._local_dofs]
@@ -499,11 +583,16 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             tangent[positions] = np.maximum(slope, MIN_TANGENT_FRACTION / MU0)
         return B, H, tangent, trial
 
-    def _operator(self, tangent, dt):
-        """Assemble K(tangent) + M_sigma / dt on the window, its free block for the factor; new revision."""
+    def _operator(self, tangent, dt, theta):
+        """Assemble K(tangent) + M_sigma / dt on the FEM elements plus the band block at rotor angle theta, its free
+        block for the factor; new revision."""
         coefficient = np.zeros((self.window.size, 2))
         coefficient[self.elements] = tangent[:, ::-1]   # int nu_y dA/dx dphi/dx + nu_x dA/dy dphi/dy
-        operator = (assemble_stiffness(self.dofs, coefficient, elements=self.window) + self._mass / dt).tocsr()
+        operator = assemble_stiffness(self.dofs, coefficient, elements=self.active) + self._mass / dt
+        if self.band is not None:
+            self._band_full = self.band.matrix(theta, self.dofs.n_dofs)
+            operator = operator + self._band_full
+        operator = operator.tocsr()
         self._operator_full = operator
         self._matrix_free = operator[self._free][:, self._free].tocsr()
         self._operator_revision += 1
@@ -528,16 +617,19 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         load = self._prescribed_load(time)
         self._step_context = (dt, start)
         hysteretic = self._ja is not None
+        theta = None if self.band is None else self.band.angle(time)
         converged = False
         for iteration in range(1, self.max_iterations + 1):
             self._newton_iterations += 1
             _, H, tangent, _ = self._constitutive(values)
-            if hysteretic or self._operator_key != (dt,):
-                self._operator(tangent, dt)
-                self._operator_key = (dt,)
+            if hysteretic or self._operator_key != (dt, theta):
+                self._operator(tangent, dt, theta)
+                self._operator_key = (dt, theta)
             internal = scatter_local(self.dofs.n_dofs, self._local_dofs,
                                      H[:, 0, None] * self._gradient[:, :, 1] - H[:, 1, None] * self._gradient[:, :, 0])
             residual = internal + self._mass @ (values - start) / dt - load
+            if self.band is not None:
+                residual = residual + self._band_full @ values
             rhs = (self._operator_full @ values - residual)[self._free]
             if self.circuit is None:
                 solution = self._factor.solve(self._matrix_free, rhs, self._operator_revision)
@@ -596,6 +688,15 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         w_hyst = np.zeros(count)
         w_hyst[elements] = previous_w + work / self._area
         fields['w_hyst'] = w_hyst
+        if self.band is not None:
+            theta = self.band.angle(time)
+            self.band.record(time, theta, self.band.torque_of(values, theta, self.thickness))
+            inside = self._band_elements
+            flux_x, flux_y = self.band.flux_at(self.domain.host_centroids(clamp_to_physical=False)[inside], values,
+                                               theta)
+            for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),
+                                ('H_x', flux_x / MU0), ('H_y', flux_y / MU0)):
+                fields[name][inside] = value
         self._last_H, self._last_B = H, B
         self.values = values
         self.time = time
