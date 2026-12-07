@@ -504,15 +504,33 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
-  geometry nodes unused), beta the normal's in-plane tilt (thin limit beta = -grad w). No membrane dofs, so this is
-  not a shell: curved / folded shells and 3D sheet meshes need in-plane dofs, drilling rotations and a local frame
-  per element (not built). Shear interpolation (Nedelec edge tying = MITC3) and sign conventions: module header.
+  geometry nodes unused), beta the normal's in-plane tilt (thin limit beta = -grad w). No membrane dofs (the shell
+  type has them). Shear interpolation (Nedelec edge tying = MITC3) and sign conventions: module header. The element
+  block is `mitc3_blocks` (module level, shared with the shell): change it there and both types move together.
 - Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
   object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
   rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
 - Host scipy (spsolve / eigsh shift-invert), no solver roles; the estimates use the 2D SuperLU heuristics x 3.
 - Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
   either eigen-solve record (frequency, omega, info target_frequency) changes both.
+
+## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
+- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', or
+  a cylinder about Y with x the arc length); there is no 3D surface mesh. A new surface needs both functions, an
+  orthogonal parametrisation (the symmetry plane normal is taken as the tangent across the face) and counterclockwise
+  parameter triangles mapping to the outward normal. Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM
+  conditions, not shell meshes.
+- Six global dofs per node, element blocks built in the facet frame and rotated (T^T K T, R rows e1 e2 e3); e1
+  follows the mesh x direction, so N_11 / M_11 are hoop quantities on the cylinder. Mass and K_sigma are isotropic in
+  the three components and are written straight in global dofs: a non-isotropic term must be rotated like K.
+- The drilling penalty integrates (theta_3 - omega)^2 with theta_3 P1 (edge-midpoint rule): a per-element mean of
+  theta_3 would leave the three-colour checkerboard of a regular triangulation singular. alpha is small; a pure
+  drilling mode in an eigen / buckling result means a support leaves theta_n free on a flat patch.
+- Symmetry needs an axis-aligned mirror plane on every node of the face (else ValueError); 'constraint' holds any
+  global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
+  (`selftests_shell` compares them to 1e-6).
+- Fields are drawn on the unrolled parameter mesh (FEMFieldRenderer, P0 per element); u_normal uses the exact surface
+  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (splu of the scaled K, 'LA'), not the 'eigen' runtime.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).

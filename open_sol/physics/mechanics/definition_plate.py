@@ -190,7 +190,7 @@ PLATE = PhysicsType(
                 'element. Supports clamped, simply supported (hard on outer faces), symmetry; pressure and point '
                 'forces. Studies: stationary and eigenfrequency (consistent mass with rotary inertia). Outputs per '
                 'element: w, rotations, moments M_xx, M_yy, M_xy (N m / m) and shear forces Q_x, Q_y (N / m). Not '
-                'here: membrane (in-plane) action, curved or folded shells and 3D shell meshes, time-dependent and '
+                'here: membrane (in-plane) action and curved shells (the shell type), time-dependent and '
                 'buckling studies (membrane covers the thin Kirchhoff plate in frequency response).',
     settings=_SETTINGS,
     features=_FEATURES,

@@ -12,8 +12,8 @@ numpy assembly, scipy sparse solves."""
 # integrated by the edge-midpoint rule (exact for the quadratic integrand). Supports: clamped (w, beta_x, beta_y),
 # simply supported = 'hard' on outer faces (w and the rotation along the face: beta_y on x faces, beta_x on y faces;
 # object outlines hold w only: 'soft'), symmetry on outer faces (the rotation across the face: beta_x on x faces).
-# Not here: membrane action and curved shells (no in-plane dofs), shell meshes in 3D, time dependence, plate on
-# elastic foundation, P2 / MITC6 elements.
+# mitc3_blocks is shared with the shell type (shell.py: membrane, curved surfaces). Not here: membrane action (no
+# in-plane dofs), time dependence, plate on elastic foundation, P2 / MITC6 elements.
 import math
 import time
 from dataclasses import dataclass
@@ -68,6 +68,66 @@ class PlateEigenSolve:
 class PlateSupport:
     name: str
     dofs: np.ndarray    # flat held dof indices
+
+
+@dataclass(frozen=True, eq=False)
+class Mitc3Blocks:
+    """Per-element MITC3 data of triangles in their own plane: stiffness (m, 9, 9) on local dofs 3 k + (w, beta_x,
+    beta_y), area (m,), barycentric gradients (m, 3, 2), bending operator B (m, 3, 9), moduli D_b (m, 3, 3), shear
+    strain operator at the edge midpoints (m, 3, 2, 9)."""
+    stiffness: np.ndarray
+    area: np.ndarray
+    gradients: np.ndarray
+    bending: np.ndarray
+    modulus: np.ndarray
+    shear_strain: np.ndarray
+
+
+def triangle_gradients(points, label):
+    """(area (m,), barycentric gradients (m, 3, 2)) of counterclockwise 2D triangles (m, 3, 2); ValueError for a
+    degenerate or clockwise one."""
+    edge_a, edge_b = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
+    twice_area = edge_a[:, 0] * edge_b[:, 1] - edge_a[:, 1] * edge_b[:, 0]
+    if np.any(twice_area <= 0.0):
+        raise ValueError(f'{label}: a triangle is degenerate or clockwise')
+    # grad l_k = rot(x_{k+2} - x_{k+1}) / (2 A)
+    opposite = points[:, [2, 0, 1]] - points[:, [1, 2, 0]]
+    return 0.5 * twice_area, np.stack([-opposite[..., 1], opposite[..., 0]], axis=-1) / twice_area[:, None, None]
+
+
+def mitc3_blocks(points, flexural, shear, nu, label) -> Mitc3Blocks:
+    """MITC3 bending + transverse shear blocks (module header) of 2D triangles (m, 3, 2) with per-element D, kappa G h
+    and nu."""
+    m = len(points)
+    area, gradients = triangle_gradients(points, label)
+    # bending B (m, 3, 9): local dofs 3 k + (w, beta_x, beta_y)
+    bending = np.zeros((m, 3, 9))
+    bending[:, 0, 1::3] = gradients[..., 0]
+    bending[:, 1, 2::3] = gradients[..., 1]
+    bending[:, 2, 1::3] = gradients[..., 1]
+    bending[:, 2, 2::3] = gradients[..., 0]
+    modulus = np.zeros((m, 3, 3))
+    modulus[:, 0, 0] = modulus[:, 1, 1] = flexural
+    modulus[:, 0, 1] = modulus[:, 1, 0] = flexural * nu
+    modulus[:, 2, 2] = flexural * (1.0 - nu) / 2.0
+    stiffness = area[:, None, None] * np.einsum('mai,mab,mbj->mij', bending, modulus, bending)
+    # shear: g_e (m, 3 edges, 9) and the Whitney functions at the edge midpoints (m, q 3, e 3, 2)
+    tying = np.zeros((m, 3, 9))
+    for index, (i, j) in enumerate(_EDGES):
+        chord = points[:, j] - points[:, i]
+        tying[:, index, 3 * j] += 1.0
+        tying[:, index, 3 * i] -= 1.0
+        for node in (i, j):
+            tying[:, index, 3 * node + 1] += 0.5 * chord[:, 0]
+            tying[:, index, 3 * node + 2] += 0.5 * chord[:, 1]
+    midpoints = np.array([[0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]])   # barycentrics of the 3 points
+    whitney = np.empty((m, 3, 3, 2))
+    for index, (i, j) in enumerate(_EDGES):
+        whitney[:, :, index] = (midpoints[None, :, i, None] * gradients[:, None, j]
+                                - midpoints[None, :, j, None] * gradients[:, None, i])
+    strain = np.einsum('mqed,mei->mqdi', whitney, tying)   # gamma_h at the points (m, q, 2, 9)
+    stiffness += (shear * area / 3.0)[:, None, None] * np.einsum('mqdi,mqdj->mij', strain, strain)
+    return Mitc3Blocks(stiffness, area, gradients, bending, modulus, strain)
 
 
 class MindlinPlatePhysics(PhysicsSolver):
@@ -217,46 +277,14 @@ class MindlinPlatePhysics(PhysicsSolver):
         mesh = self.domain.mesh
         corners = mesh.triangles[self.elements][:, :3].astype(np.int64)
         points = np.asarray(mesh.points, dtype=np.float64)[corners]            # (m, 3, 2)
-        edge_a, edge_b = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
-        twice_area = edge_a[:, 0] * edge_b[:, 1] - edge_a[:, 1] * edge_b[:, 0]
-        if np.any(twice_area <= 0.0):
-            raise ValueError(f'{self._label()}: a plate triangle is degenerate or clockwise')
-        area = 0.5 * twice_area
-        # barycentric gradients (m, 3, 2): grad l_k = rot(x_{k+2} - x_{k+1}) / (2 A)
-        opposite = points[:, [2, 0, 1]] - points[:, [1, 2, 0]]
-        gradients = np.stack([-opposite[..., 1], opposite[..., 0]], axis=-1) / twice_area[:, None, None]
-        thickness = self.thickness
         e, nu = youngs[self.elements], poisson[self.elements]
+        thickness = self.thickness
         flexural = e * thickness ** 3 / (12.0 * (1.0 - nu ** 2))
         shear = self.shear_correction * e / (2.0 * (1.0 + nu)) * thickness
+        blocks = mitc3_blocks(points, flexural, shear, nu, self._label())
+        stiffness, area = blocks.stiffness, blocks.area
         m = len(self.elements)
-        # bending B (m, 3, 9): local dofs 3 k + (w, beta_x, beta_y)
-        bending = np.zeros((m, 3, 9))
-        bending[:, 0, 1::3] = gradients[..., 0]
-        bending[:, 1, 2::3] = gradients[..., 1]
-        bending[:, 2, 1::3] = gradients[..., 1]
-        bending[:, 2, 2::3] = gradients[..., 0]
-        modulus = np.zeros((m, 3, 3))
-        modulus[:, 0, 0] = modulus[:, 1, 1] = flexural
-        modulus[:, 0, 1] = modulus[:, 1, 0] = flexural * nu
-        modulus[:, 2, 2] = flexural * (1.0 - nu) / 2.0
-        stiffness = area[:, None, None] * np.einsum('mai,mab,mbj->mij', bending, modulus, bending)
-        # shear: g_e (m, 3 edges, 9) and the Whitney functions at the edge midpoints (m, q 3, e 3, 2)
-        tying = np.zeros((m, 3, 9))
-        for index, (i, j) in enumerate(_EDGES):
-            chord = points[:, j] - points[:, i]
-            tying[:, index, 3 * j] += 1.0
-            tying[:, index, 3 * i] -= 1.0
-            for node in (i, j):
-                tying[:, index, 3 * node + 1] += 0.5 * chord[:, 0]
-                tying[:, index, 3 * node + 2] += 0.5 * chord[:, 1]
-        midpoints = np.array([[0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]])   # barycentrics of the 3 points
-        whitney = np.empty((m, 3, 3, 2))
-        for index, (i, j) in enumerate(_EDGES):
-            whitney[:, :, index] = (midpoints[None, :, i, None] * gradients[:, None, j]
-                                    - midpoints[None, :, j, None] * gradients[:, None, i])
-        strain = np.einsum('mqed,mei->mqdi', whitney, tying)   # gamma_h at the points (m, q, 2, 9)
-        stiffness += (shear * area / 3.0)[:, None, None] * np.einsum('mqdi,mqdj->mij', strain, strain)
+        bending, modulus, strain = blocks.bending, blocks.modulus, blocks.shear_strain
         self._bending, self._modulus, self._shear_strain, self._shear = bending, modulus, strain, shear
         dofs = (COMPONENTS * corners[:, :, None] + np.arange(COMPONENTS)[None, None, :]).reshape(m, 9)
         self._element_dofs = dofs
