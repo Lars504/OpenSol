@@ -32,7 +32,8 @@ from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
-from ...fem.assembly import _edge_quadrature, assemble_edge_load, assemble_mass, assemble_stiffness
+from ...fem.assembly import (_edge_quadrature, assemble_edge_load, assemble_edge_mass, assemble_edge_stiffness,
+                             assemble_mass, assemble_stiffness)
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.elements import lagrange_basis, lagrange_values
@@ -42,6 +43,7 @@ from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import Location, evaluate, locator
+from .thermoviscous import BoundaryLayer, FluidAttenuation, LossOperators, NarrowRegion, loss_terms
 
 ACOUSTIC_HARMONIC_SCHEMA = {'rho': 0.0, 'sound_speed': 0.0}   # the elastic_waves MaterialGrid arrays of the same names
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
@@ -340,6 +342,10 @@ class AcousticHarmonicBase(PhysicsSolver):
         self.background = None
         self.frequency_probes = []
         self.surface_monitors = []
+        self.narrow_regions = []         # thermoviscous.NarrowRegion (frequency-dependent rho_eff, K_eff)
+        self.boundary_layers = []        # thermoviscous.BoundaryLayer (2D walls)
+        self.fluid_attenuations = []     # thermoviscous.FluidAttenuation
+        self._losses = None              # thermoviscous.LossOperators of the built system, or None (lossless)
         self.system = None
         self.pml = None
         self._system_dirty = True
@@ -387,6 +393,8 @@ class AcousticHarmonicBase(PhysicsSolver):
             parts.append(f'PML {self.pml.text()} at {self.pml_frequency:.6g} Hz')
         if self.background is not None:
             parts.append(f'{self.background.text()}, {self._background_terms.n_source_elements:,} source elements')
+        if self._losses is not None:
+            parts.append(f'thermoviscous losses: {self._losses.n_terms} frequency-dependent terms')
         self.finalize_notes = ['; '.join(parts)]
 
     def materials_changed(self, names) -> None:
@@ -482,6 +490,46 @@ class AcousticHarmonicBase(PhysicsSolver):
                              f'{background.direction!r}')
         self.background = background
         self._system_dirty = True
+
+    def add_narrow_region(self, mask, shape, fluid) -> None:
+        """Narrow-region losses (thermoviscous module header) on the masked elements: duct cross-section shape
+        (thermoviscous.DuctShape), fluid (thermoviscous.FluidProperties)."""
+        self.narrow_regions.append(NarrowRegion(self._element_mask(mask, 'narrow region'), shape, fluid))
+        self._system_dirty = True
+
+    def add_fluid_attenuation(self, mask, fluid) -> None:
+        """Classical (Stokes-Kirchhoff) attenuation of the masked elements' fluid."""
+        self.fluid_attenuations.append(FluidAttenuation(self._element_mask(mask, 'fluid attenuation'), fluid))
+        self._system_dirty = True
+
+    def add_boundary_layer(self, fluid, faces=(), entities=None) -> None:
+        """Thermoviscous boundary-layer impedance on the window side of outer faces and on object mesh entities (2D
+        edges; those on a mirror plane dropped)."""
+        if self.dimensions != 2:
+            raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+        parts = []
+        for face in faces:
+            if face not in self.faces or face in self.pml_faces:
+                raise ValueError(f'{self._label()}: a thermoviscous boundary layer needs an outer face without a PML, '
+                                 f'got {face!r}')
+            parts.append(self._window_face_entities(face))
+        if entities is not None and len(entities):
+            parts.append(self._off_mirror_planes(np.unique(np.asarray(entities, dtype=np.int64))))
+        entities = np.unique(np.concatenate(parts)).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
+        if not entities.size:
+            raise ValueError(f'{self._label()}: the thermoviscous boundary layer selects no wall')
+        self.boundary_layers.append(BoundaryLayer(entities, fluid))
+        self._system_dirty = True
+
+    def has_losses(self) -> bool:
+        return bool(self.narrow_regions or self.boundary_layers or self.fluid_attenuations)
+
+    def _element_mask(self, mask, what) -> np.ndarray:
+        mask = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if mask.size != self.mesh.n_elements:
+            raise ValueError(f'{self._label()}: {what} mask has {mask.size} values, expected one per element '
+                             f'({self.mesh.n_elements})')
+        return mask.copy()
 
     def add_frequency_probe(self, point, label='') -> HarmonicProbeRecord:
         """Record the complex total p and scattered p_s [Pa] at a point [m] at every solved frequency."""
@@ -624,6 +672,10 @@ class AcousticHarmonicBase(PhysicsSolver):
         held offsets -> its info dict."""
         from ...fem.reduced_harmonic import HarmonicLoad, PowerCoefficient
         method = options.get('method', 'direct')
+        if method != 'direct' and self.has_losses():
+            raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, but the "
+                             'thermoviscous / attenuation losses are not (sqrt(omega), Bessel functions): use '
+                             "sweep_method 'direct'")
         if method == 'direct':
             self._field_policy = field_policy(options, frequencies)
             return None
@@ -671,6 +723,8 @@ class AcousticHarmonicBase(PhysicsSolver):
             if self._background_terms is not None:
                 background_nodal, background_load = self._background_at(omega)
                 load += background_load
+                if self._losses is not None:   # the loss operator on p_b (total-field form, module header)
+                    load -= self._losses.full_product(omega, background_nodal)
                 offsets = -background_nodal
             system.set_frequency_load(load)
             system.set_held_offsets(offsets)
@@ -788,6 +842,12 @@ class AcousticHarmonicBase(PhysicsSolver):
         for point, flow_rate in self.point_sources:
             self._frequency_loads.append((self._point_load(point, flow_rate), 1))
         system.assemble()
+        self._losses = None
+        if self.has_losses():   # after the assembly: the loss terms take its system numbering (global_ids)
+            terms, velocity = loss_terms(self, self.narrow_regions, self.boundary_layers, self.fluid_attenuations,
+                                         rho, speed, active, window)
+            self._losses = LossOperators(terms, system.global_ids, velocity)
+        system.loss_terms = self._losses
         self._active_dofs = np.zeros(self.full.n_dofs, dtype=bool)
         self._active_dofs[system.global_ids] = True
         self._background_terms = self._background_preparation() if self.background is not None else None
@@ -983,6 +1043,9 @@ class AcousticHarmonicBase(PhysicsSolver):
             gradients = self._centroid_gradients(self._total)
             scale = np.where(self._active, 1.0 / (self._omega * np.where(self._active, self._rho, 1.0)), 0.0)
             self._velocity = np.where(self._active[:, None], 1j * gradients * scale[:, None], 0.0)
+            losses = None if self._losses is None else self._losses.velocity_scale(self._omega, self.mesh.n_elements)
+            if losses is not None:   # narrow regions: the cross-section mean velocity j grad p / (omega rho_eff)
+                self._velocity = self._velocity * losses[:, None]
         return self._velocity
 
     def _component_field(self, component) -> tuple:
@@ -1096,6 +1159,39 @@ class AcousticHarmonicBase(PhysicsSolver):
     def _centroid_gradients(self, coefficients) -> np.ndarray:
         raise NotImplementedError
 
+    def _loss_stiffness(self, elements):
+        """Full-numbering CSR of int grad phi_i . grad phi_j over the bool-masked elements (loss terms)."""
+        raise NotImplementedError
+
+    def _loss_mass(self, elements):
+        """Full-numbering CSR of int phi_i phi_j over the bool-masked elements (loss terms)."""
+        raise NotImplementedError
+
+    def _wall_elements(self, entities) -> np.ndarray:
+        """Int64 per mesh entity: its adjacent fluid window element (-1: none)."""
+        pairs = self._entity_pairs(entities)
+        fluid = self._active & self._window
+        first, second = pairs[:, 0], pairs[:, 1]
+        second_fluid = (second >= 0) & fluid[np.maximum(second, 0)]
+        return np.where(fluid[first], first, np.where(second_fluid, second, -1)).astype(np.int64)
+
+    def _wall_stiffness(self, entities):
+        raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+
+    def _wall_mass(self, entities):
+        raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+
+
+class AcousticHarmonicSystem(ScalarHarmonicSystem):
+    """fem.harmonic.ScalarHarmonicSystem whose frequency_terms are the pressure_acoustics loss terms (loss_terms: a
+    thermoviscous.LossOperators set at the build, None = lossless)."""
+    loss_terms = None
+
+    def frequency_terms(self, omega) -> tuple:
+        if self.loss_terms is None:
+            return None, None
+        return self.loss_terms.system_matrix(omega), None
+
 
 def _weight_values(weight, points, kept):
     """Weight of a surface monitor at points (k, q, d): a number, or its edge / face coefficient form."""
@@ -1152,8 +1248,8 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
                 lagrange_dofs(self.mesh, 0, geometry_order=self.geometry_order))
 
     def _new_system(self, pml):
-        return ScalarHarmonicSystem(self.mesh, self.order, self.linear_solver, axisymmetric=self._axisymmetric, pml=pml,
-                                    pml_outer='dirichlet', symmetric=True, label=self._label)
+        return AcousticHarmonicSystem(self.mesh, self.order, self.linear_solver, axisymmetric=self._axisymmetric,
+                                      pml=pml, pml_outer='dirichlet', symmetric=True, label=self._label)
 
     def _window_elements(self) -> np.ndarray:
         return self.mesh.pml_faces == 0
@@ -1248,3 +1344,19 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
         location = Location(np.arange(count, dtype=np.int64), np.full((count, 2), 1.0 / 3.0))
         _, gradients = evaluate(self.full, coefficients, location=location, gradient=True)
         return np.nan_to_num(gradients)
+
+    def _loss_stiffness(self, elements):
+        return assemble_stiffness(self.full, 1.0, axisymmetric=self._axisymmetric,
+                                  elements=np.asarray(elements, dtype=bool)).tocsr()
+
+    def _loss_mass(self, elements):
+        return assemble_mass(self.full, 1.0, axisymmetric=self._axisymmetric,
+                             elements=np.asarray(elements, dtype=bool)).tocsr()
+
+    def _wall_stiffness(self, entities):
+        return assemble_edge_stiffness(self.full, np.asarray(entities, dtype=np.int64), 1.0,
+                                       axisymmetric=self._axisymmetric).tocsr()
+
+    def _wall_mass(self, entities):
+        return assemble_edge_mass(self.full, np.asarray(entities, dtype=np.int64), 1.0,
+                                  axisymmetric=self._axisymmetric).tocsr()

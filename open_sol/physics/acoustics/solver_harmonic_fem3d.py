@@ -45,8 +45,8 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
         return lagrange_dofs_3d(self.mesh, self.order), lagrange_dofs_3d(self.mesh, 0)
 
     def _new_system(self, pml):
-        return ScalarHarmonicSystem3D(self.mesh, self.order, self.linear_solver, pml=pml, pml_outer='dirichlet',
-                                      symmetric=True, label=self._label)
+        return AcousticHarmonicSystem3D(self.mesh, self.order, self.linear_solver, pml=pml, pml_outer='dirichlet',
+                                        symmetric=True, label=self._label)
 
     def _window_elements(self) -> np.ndarray:
         return np.asarray(self.mesh.window_elements(), dtype=bool)
@@ -132,3 +132,20 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
         _, gradients = evaluate_lagrange_3d(self.full, coefficients, np.arange(count, dtype=np.int64),
                                             np.full((count, 3), 0.25))
         return np.nan_to_num(gradients)
+
+    def _loss_stiffness(self, elements):
+        return assemble_lagrange_stiffness_3d(self.full, 1.0, np.asarray(elements, dtype=bool)).tocsr()
+
+    def _loss_mass(self, elements):
+        return assemble_lagrange_mass_3d(self.full, 1.0, np.asarray(elements, dtype=bool)).tocsr()
+
+
+class AcousticHarmonicSystem3D(ScalarHarmonicSystem3D):
+    """fem.harmonic3d.ScalarHarmonicSystem3D whose frequency_terms are the pressure_acoustics loss terms
+    (solver_harmonic_fem.AcousticHarmonicSystem's 3D twin)."""
+    loss_terms = None
+
+    def frequency_terms(self, omega) -> tuple:
+        if self.loss_terms is None:
+            return None, None
+        return self.loss_terms.system_matrix(omega), None

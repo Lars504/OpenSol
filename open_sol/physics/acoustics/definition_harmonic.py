@@ -47,7 +47,8 @@ from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FI
 
 TYPE_NAME = 'pressure_acoustics'       # = selftests_harmonic.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'pressure_acoustics'
-_BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary')
+_BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary',
+                      'thermoviscous_boundary_layer')
 # core.mirror.MIRROR_FEATURES['pressure_acoustics'] (symmetry +1, antisymmetry -1): their outer faces are model mirror
 # planes; symmetry = the sound-hard face (p even), antisymmetry = sound soft (p odd)
 _SYMMETRY, _ANTISYMMETRY = 'symmetry', 'antisymmetry'
@@ -247,6 +248,99 @@ _SURFACE_PARAMS = (
           help='psi in int p psi dA (e.g. a mode shape expression); its unit multiplies p_weighted_*.',
           tip='Weight of the weighted pressure integral, e.g. a vibration mode shape.'),
 )
+
+
+# ---- thermoviscous losses (thermoviscous.py) ----
+_AIR_VISCOSITY = 1.814e-5        # Pa s, air at 20 C
+_AIR_CONDUCTIVITY = 0.0257       # W/(m K)
+_AIR_HEAT_CAPACITY = 1005.0      # J/(kg K)
+_AIR_GAMMA = 1.4
+_AIR_BULK_VISCOSITY = 1.09e-5    # Pa s (~0.6 mu)
+_FLUID_PARAMS = (
+    Param('dynamic_viscosity', 'float', _AIR_VISCOSITY, label='Dynamic viscosity', unit='Pa s', min=0.0,
+          min_exclusive=True,
+          help='mu of the fluid (air 1.814e-5, water 1.0e-3); the viscous wavenumber k_v = sqrt(-j omega rho / mu), '
+               'boundary-layer thickness delta_v = sqrt(2 mu / (omega rho)), rho the material rho.',
+          tip='How sticky the fluid is; 1.8e-5 for air, 1e-3 for water.'),
+    Param('thermal_conductivity', 'float', _AIR_CONDUCTIVITY, label='Thermal conductivity', unit='W/(m K)', min=0.0,
+          help='kappa of the fluid (air 0.0257, water 0.6); 0 = no thermal losses.',
+          tip='How well the fluid conducts heat; 0.026 for air, 0.6 for water.'),
+    Param('heat_capacity', 'float', _AIR_HEAT_CAPACITY, label='Heat capacity at constant pressure', unit='J/(kg K)',
+          min=0.0, min_exclusive=True,
+          help='c_p of the fluid (air 1005, water 4182); thermal wavenumber k_t = sqrt(-j omega rho c_p / kappa).',
+          tip='Heat needed to warm one kilogram of the fluid by one kelvin; 1005 for air.'),
+    Param('heat_capacity_ratio', 'float', _AIR_GAMMA, label='Ratio of specific heats', unit='1', min=1.0,
+          help='gamma = c_p / c_v (air 1.4, water ~1.01); thermal losses scale with gamma - 1. The material '
+               'sound_speed is the adiabatic one.',
+          tip='Ratio of the heat capacities at constant pressure and volume; 1.4 for air, about 1 for water.'),
+)
+_BULK_VISCOSITY_PARAM = Param(
+    'bulk_viscosity', 'float', _AIR_BULK_VISCOSITY, label='Bulk viscosity', unit='Pa s', min=0.0,
+    help='mu_B of the fluid (air ~0.6 mu, water ~2.8e-3); enters the sound diffusivity D = (4/3 mu + mu_B) / rho + '
+         '(gamma - 1) kappa / (rho c_p).',
+    tip='Extra viscous loss of the fluid under compression; about 0.6 times the dynamic viscosity for air.')
+_DUCT_VISIBLE = {shape: (('duct_shape', (shape,)),) for shape in ('slit', 'circular', 'rectangular')}
+_NARROW_PARAMS = (
+    Param('duct_shape', 'choice', 'slit', label='Duct cross-section', choices=('slit', 'circular', 'rectangular'),
+          choice_labels=(('slit', 'Slit between two plates'), ('circular', 'Circular tube'),
+                         ('rectangular', 'Rectangular duct')),
+          help='Cross-section of the narrow duct the selected region models (its axis along the drawn propagation '
+               'direction): slit of gap h (Zwikker-Kosten / Stinson F = tan(k h / 2) / (k h / 2)), circular tube of '
+               'radius a (F = 2 J1(k a) / (k a J0(k a))), rectangle width x height (single series over the slit '
+               'modes). Low reduced frequency: the cross-section must be small against the wavelength.',
+          tip='Shape of the narrow channel across its length.\n\n- Slit: a thin gap between two plates.\n- Circular '
+              'tube: a round pipe.\n- Rectangular duct: a pipe of rectangular section.'),
+    Param('gap', 'float', 1e-3, label='Slit gap', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_DUCT_VISIBLE['slit'], help='Distance h between the two walls of the slit.',
+          tip='Distance between the two plates.'),
+    Param('radius', 'float', 1e-3, label='Tube radius', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_DUCT_VISIBLE['circular'], help='Inner radius a of the tube.', tip='Inner radius of the tube.'),
+    Param('width', 'float', 1e-3, label='Duct width', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_DUCT_VISIBLE['rectangular'], help='One side a of the rectangular cross-section.',
+          tip='One side of the rectangular cross-section.'),
+    Param('height', 'float', 1e-3, label='Duct height', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_DUCT_VISIBLE['rectangular'], help='The other side b of the rectangular cross-section.',
+          tip='Other side of the rectangular cross-section.'),
+) + _FLUID_PARAMS
+_LOSS_FEATURES = ('narrow_region', 'thermoviscous_boundary_layer', 'fluid_attenuation')
+
+
+def _fluid(values, bulk=False):
+    from .thermoviscous import FluidProperties
+    return FluidProperties(viscosity=values['dynamic_viscosity'], conductivity=values['thermal_conductivity'],
+                           heat_capacity=values['heat_capacity'], gamma=values['heat_capacity_ratio'],
+                           bulk_viscosity=values['bulk_viscosity'] if bulk else 0.0)
+
+
+def _apply_narrow_region(ctx, solver, feature_spec, values, selection):
+    from .thermoviscous import DuctShape
+    kind = values['duct_shape']
+    size = {'slit': values['gap'], 'circular': values['radius'], 'rectangular': values['width']}[kind]
+    shape = DuctShape(kind, size, values['height'] if kind == 'rectangular' else 0.0)
+    solver.add_narrow_region(to_host(ctx.domain_mask(selection.entities)), shape, _fluid(values))
+    return None
+
+
+def _apply_fluid_attenuation(ctx, solver, feature_spec, values, selection):
+    solver.add_fluid_attenuation(to_host(ctx.domain_mask(selection.entities)), _fluid(values, bulk=True))
+    return None
+
+
+def _apply_boundary_layer(ctx, solver, feature_spec, values, selection):
+    solver.add_boundary_layer(_fluid(values), faces=tuple(selection.outer_faces),
+                              entities=_boundary_entities(ctx, selection))
+    return None
+
+
+def _validate_losses(vctx, physics_spec, feature_spec, values):
+    """Loss features: a reduced frequency sweep is refused (the terms are not polynomial in omega)."""
+    study = frequency_response_values(vctx.spec, vctx.registry, vctx.parameters) or {}
+    method = study.get('sweep_method', 'direct')
+    if method != 'direct':
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      f"{feature_spec.type} with sweep_method '{method}': the losses depend on sqrt(omega) and Bessel "
+                      "functions, which a reduced sweep cannot expand; use sweep_method 'direct'")]
+    return []
 
 
 # ---- expression helpers ----
@@ -752,7 +846,23 @@ def _pencil_terms(settings_values, context, three_d) -> tuple:
                                                  for feature in physics_spec.features)
     stretched = bool(_pml_faces(settings_values, three_d))
     term_bytes = COMPLEX128_BYTES if stretched else FLOAT64_BYTES
-    return (term_bytes, term_bytes) + ((FLOAT64_BYTES,) if impedance else ()), stretched or impedance
+    # loss features add complex frequency_terms values at the pencil's slots: the factor is complex, the terms not
+    losses = bool(_loss_term_count(context))
+    return (term_bytes, term_bytes) + ((FLOAT64_BYTES,) if impedance else ()), stretched or impedance or losses
+
+
+def _loss_term_count(context) -> int:
+    """Loss matrices X_k of the enabled loss features (thermoviscous.loss_terms: a narrow region and a boundary layer 2
+    per (rho, c) group, an attenuation 1; one group assumed)."""
+    return (2 * _enabled(context, 'narrow_region', 'thermoviscous_boundary_layer')
+            + _enabled(context, 'fluid_attenuation'))
+
+
+# per loss term and stored operator entry: the full CSR, its system restriction and its aligned value copy (int32 index
+# + float64 value each), plus the complex128 combined values of a frequency (uncalibrated: a bound, the members are a
+# subset of the elements)
+_LOSS_BYTES_PER_ENTRY = 3 * (INT32_BYTES + FLOAT64_BYTES)
+_LOSS_ITEM = 'thermoviscous loss terms (per frequency)'
 
 
 def _recipe_terms(settings_values, context, three_d, cudss) -> tuple:
@@ -821,6 +931,10 @@ def _memory_estimate(settings_values, mesh, context):
                                     COMPLEX128_BYTES * dofs))
     assembled = [('complex pencil copies (CSR)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                  ('full-numbering complex vectors', _HOST_VECTORS_PER_DOF * COMPLEX128_BYTES * dofs)]
+    loss_terms = _loss_term_count(context)
+    if loss_terms:   # thermoviscous.LossOperators (kept with the system) and a frequency's combined values
+        assembled.append(('thermoviscous loss operators (uncalibrated bound)',
+                          loss_terms * _LOSS_BYTES_PER_ENTRY * entries + COMPLEX128_BYTES * entries))
     assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
     reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
     labels = {'factor': [label for label, _ in factor_items], 'pencil': [label for label, _ in pencil_items],
@@ -852,7 +966,8 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     pml = bool(_pml_faces(settings_values, three_d))
     background = bool(_enabled(context, 'background_pressure_field'))
     build, per_frequency = _host_item_labels(settings_values, mesh, method, cudss, background,
-                                             records=bool(_enabled(context, 'frequency_probe', 'surface_pressure')))
+                                             records=bool(_enabled(context, 'frequency_probe', 'surface_pressure')),
+                                             losses=bool(_loss_term_count(context)))
     frequencies = study_frequencies(study) if study else []
     centre = 0.5 * (min(frequencies) + max(frequencies)) if frequencies else None
     element = f"{'quadratic' if order == 2 else 'linear'} {'tetrahedra' if three_d else 'triangles'}"
@@ -887,7 +1002,7 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up)
 
 
-def _host_item_labels(settings_values, mesh, method, cudss, background, records) -> tuple:
+def _host_item_labels(settings_values, mesh, method, cudss, background, records, losses=False) -> tuple:
     """(build labels, {'combine': labels, 'fields': labels}) of the run-time items _time_estimate books besides the
     'linear' role for this mesh and sweep method (records: probes or surface monitors enabled), taken from the recipe
     functions themselves."""
@@ -909,6 +1024,8 @@ def _host_item_labels(settings_values, mesh, method, cudss, background, records)
     bookkeeping = frequency[:1] if method == 'direct' else []
     combine = tuple(frequency[len(bookkeeping):])
     fields = tuple(bookkeeping)
+    if losses:
+        combine += (_LOSS_ITEM,)
     if method == 'direct' and not three_d:
         combine += (_LOADS_ITEM,)
         fields += (_SHOWN_ITEM,) + ((_RECORDS_ITEM,) if records else ())
@@ -964,6 +1081,7 @@ def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, s
              *element_term_ops(degree=2 * order + axis, kind='mass', **term)), seconds_counter=seconds))
     items += harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
                                       term_value_bytes=_recipe_terms(settings_values, context, False, cudss))
+    items += _loss_time_items(context, entries, sweep)
     if sweep['method'] != 'direct':
         return tuple(items)
     loads = enabled('point_source', 'vibrating_boundary')
@@ -1004,7 +1122,19 @@ def _tetrahedron_host_items(settings_values, mesh, context, order, dofs, entries
         seconds_counter=('solvers', context.name, 'counters', 'assembly_seconds')))
     items += harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
                                       term_value_bytes=_recipe_terms(settings_values, context, True, cudss))
+    items += _loss_time_items(context, entries, sweep)
     return tuple(items)
+
+
+def _loss_time_items(context, entries, sweep) -> tuple:
+    """Per frequency the combination of the loss terms' values (LossOperators.system_matrix: one complex multiply-add
+    per term and stored entry, a CSR wrap; the extra block then takes the pencil's slot route): bounded by every stored
+    entry. Their one-off assembly is inside the build's assembly_seconds."""
+    terms = _loss_term_count(context)
+    if not terms:
+        return ()
+    return (te.TimeItem(_LOSS_ITEM, 'solve', sweep['solves'], sweep['solves_kind'],
+                        (te.HostStream(terms * 3.0 * COMPLEX128_BYTES * float(entries)), numpy_calls(10 + 6 * terms))),)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1140,6 +1270,43 @@ _FEATURES = (
                             'expression is not checked. With symmetry it gives parity_sectors (a source without '
                             'definite parity runs both; frequency_probe and surface_pressure combine as linear '
                             'phasors; a background is refused). Other errors as symmetry.'),
+    FeatureType('narrow_region', 'Narrow region acoustics', 'domain_condition', 'domain', params=_NARROW_PARAMS,
+                apply=_apply_narrow_region, validate=_validate_losses, grids=_GRIDS,
+                summary='Treats the selected domains as narrow channels (slits, thin tubes or small rectangular '
+                        'ducts) whose walls slow and damp the sound through viscosity and heat exchange, without '
+                        'meshing the thin layers at the walls.',
+                description='Low-reduced-frequency (Zwikker-Kosten / Stinson) homogenised duct: per frequency the '
+                            'selected fluid elements take the complex 1 / rho_eff = (1 - F_v) / rho and 1 / K_eff = '
+                            '(1 + (gamma - 1) F_t) / (rho c^2), F the field function of the cross-section at the '
+                            'viscous / thermal wavenumber (physics/acoustics/thermoviscous.py header), rho / c the '
+                            'material rho / sound_speed. The drawn region is the duct axis (its length and cross-'
+                            'section area per metre / per ring as drawn), its transverse size the feature dimension. '
+                            'Velocity fields there are the cross-section means. Window elements only (a PML continues '
+                            'lossless); one complex factor per frequency (no reduced sweeps). Exact in the LRF limit '
+                            '(selftest pressure_acoustics_thermoviscous_duct).'),
+    FeatureType('thermoviscous_boundary_layer', 'Thermoviscous boundary layer impedance', 'boundary_condition',
+                'boundary', params=_FLUID_PARAMS, apply=_apply_boundary_layer, validate=_validate_losses,
+                grids=(TRIANGLE_MESH,),
+                summary='Adds the viscous and thermal losses of the thin layer at rigid walls, where the fluid sticks '
+                        'and keeps the wall temperature, without meshing that layer.',
+                description='Boundary-layer impedance of a rigid isothermal wall (Pierce; Berggren 2018): the normal '
+                            'velocity into the wall lap_t p / (j omega rho lambda_v) + j omega (gamma - 1) p / (rho c^2 '
+                            'lambda_t), lambda = (1 + j) / delta, delta_v = sqrt(2 mu / (omega rho)), delta_t = '
+                            'sqrt(2 kappa / (omega rho c_p)); weak form -int grad_t q . grad_t p / (rho lambda_v) ds - '
+                            'omega^2 int (gamma - 1) q p / (rho c^2 lambda_t) ds on the selected outer faces (window '
+                            'side) and object outlines, rho / c of the adjacent fluid element. Valid while the layer '
+                            'thickness is small against the duct width and wall curvature radius; it adds to any other '
+                            'condition on the wall (keep it on sound-hard walls). Triangles (planar and axisymmetric) '
+                            'only.'),
+    FeatureType('fluid_attenuation', 'Fluid attenuation', 'domain_condition', 'domain',
+                params=_FLUID_PARAMS + (_BULK_VISCOSITY_PARAM,), apply=_apply_fluid_attenuation,
+                validate=_validate_losses, grids=_GRIDS,
+                summary='Adds the slow damping of sound travelling through the bulk of the selected fluid (classical '
+                        'absorption by viscosity and heat conduction).',
+                description='Classical (Stokes-Kirchhoff) attenuation: 1 / K_eff = 1 / (rho (c^2 + j omega D)), D = '
+                            '(4/3 mu + mu_B) / rho + (gamma - 1) kappa / (rho c_p); a plane wave decays as exp(-alpha '
+                            'x), alpha ~ omega^2 D / (2 c^3) for omega D << c^2 (no relaxation absorption). Window '
+                            'elements only; one complex factor per frequency (no reduced sweeps).'),
     FeatureType('point_source', 'Point source', 'source', 'point', params=_POINT_SOURCE_PARAMS,
                 object_kinds=('point',), max_entities=1, apply=_apply_point_source, validate=validate_points_inside,
                 grids=_GRIDS,
@@ -1178,7 +1345,9 @@ PRESSURE_ACOUSTICS = PhysicsType(
             'boundaries, incoming waves and pressure probes. Planar, rotationally symmetric or 3D.',
     description='Frequency-domain pressure acoustics: -div(grad p / rho) - omega^2 p / (rho c^2) = j omega q (exp(+j '
                 'omega t), peak amplitudes), p the complex pressure, rho / c the material rho and sound_speed (every '
-                'fluid element needs both > 0; no losses but impedance and PML). Complex Lagrange P2 / P1 on '
+                'fluid element needs both > 0; losses: impedance, PML and the narrow_region, '
+                'thermoviscous_boundary_layer and fluid_attenuation features, whose complex frequency-dependent terms '
+                'join each factorisation). Complex Lagrange P2 / P1 on '
                 'triangles (planar or axisymmetric) or tetrahedra (3D). K and M are assembled once; each frequency is '
                 "one complex symmetric factorisation by the linear role (back_end 'auto': cudss_mixed on the gpu "
                 'backend when nvmath-python is installed, else host SuperLU; MUMPS / PARDISO opt-in). Outer faces '
@@ -1214,7 +1383,8 @@ def _selftest_cases():
     """The pressure_acoustics SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_harmonic import HARMONIC_SELFTEST_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
-    return HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES
+    from .selftests_thermoviscous import THERMOVISCOUS_SELFTEST_CASES
+    return HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES
 
 
 def register(registry):

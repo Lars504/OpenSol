@@ -93,6 +93,23 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
 - Estimates by term dtype (`definition_harmonic._pencil_terms`): K, M complex only with a PML, C only with an
   impedance; a cuDSS / MUMPS / PARDISO factor of neither is real (two real rhs per solve), host SuperLU always complex.
 
+## pressure_acoustics thermoviscous losses (`thermoviscous.py`)
+- Every loss feature (narrow_region, thermoviscous_boundary_layer, fluid_attenuation) is a fixed matrix X_k (unit
+  stiffness / mass of its member elements, edge tangential stiffness / mass of its walls) times a complex c_k(omega),
+  added per frequency through `HarmonicSystemBase.frequency_terms` (`AcousticHarmonicSystem(3D)`), never assembled into
+  K / M: the pencil stays real without PML / impedance, the factor turns complex (`_pencil_terms` books it). The X_k
+  sit inside K's pattern only because their members are active fluid entities: a new loss on entities outside the
+  active elements would leave the pattern (the host route, a slower factorisation) and must be refused instead.
+- `LossOperators` keeps each X_k twice: full numbering (background products `full_product`, the -X p_b load of the
+  scattered-field form) and restricted to the system numbering on one aligned pattern (values combined per frequency).
+  It is rebuilt with the system (`_build_system` after `assemble`: it reads `global_ids`).
+- Members are grouped per distinct (rho, c) of their fluid elements (the coefficients depend on rho nonlinearly): a
+  region spanning n materials costs n terms.
+- Reduced sweeps refuse losses (validation and `plan_frequency_response`): the coefficients are not polynomial in
+  omega. The displayed v_* of a narrow region is the cross-section mean j grad p / (omega rho_eff).
+- The boundary layer is triangles only (2D tangential derivative: `fem.assembly.assemble_edge_stiffness`, exact central
+  difference along the edge); tetrahedra need a face surface-gradient assembly first.
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -108,7 +125,8 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   axisymmetric piezo; acousto-optic moving-boundary term, anti-plane (yz / xz) index change, xy on EM types without
   eps_xy, out-of-plane strain of thermoelastic stress; library fluid sound speeds (water / air: set sound_speed). Piezo
   kernels and the volume scatter have cpu twins but no cpu-vs-gpu parity case.
-- pressure_acoustics: losses, eigenfrequency study, structural couplings, m > 0, Bloch / periodic faces, interior
+- pressure_acoustics: full linearised Navier-Stokes (thermoviscous acoustics with p, u, T unknowns), the boundary
+  layer on tetrahedra, eigenfrequency study, m > 0, Bloch / periodic faces, interior
   zero-thickness rigid sheets (need doubled dofs).
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
