@@ -248,6 +248,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
           for name in POCKELS_TENSOR_ARRAYS),
     ),
 }
+MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the harmonic type reuses these Param objects
 
 
 # ---- feature texts ----

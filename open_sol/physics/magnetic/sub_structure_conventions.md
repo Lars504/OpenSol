@@ -51,9 +51,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   post-processing items (sources / loop / fields) and the method moves them; a new own item that is not assembly goes
   into one of those. The kept preconditioner and the saturation loop's multigrid setups are the 'linear' job's items
   (`KEPT_PRECONDITIONER_ITEM`, `solver_item('linear', ...)`).
-  magnetic_fields_ac: `definition_ac._harmonic_method` mirrors RecycledFactor (tensor: host system built in the study;
-  triangles: in finalize, run time of the 'linear' job only); its run-time labels are definition_ac's `_*_ITEM`
-  constants.
+  magnetic_fields_ac: `definition_ac._harmonic_method` wraps the shared `physics/harmonic_direct.harmonic_direct_method`
+  (mirrors RecycledFactor; tensor: host system built in the study; triangles: in finalize, run time of the 'linear'
+  job only); its run-time labels are `harmonic_direct.*_ITEM`. Every complex-LDL^T type (magnetic AC 2D / 3D,
+  transient, electric_currents_ac) uses harmonic_direct with its own operator property names, never another
+  definition's private helpers; shared Params / checks go through public aliases (`MAGNETIC_AC_MATERIAL_PROPERTIES`,
+  `FREQUENCY_PARAM`, `MAGNETOSTATICS_MATERIAL_PROPERTIES`, `validate_whole_window`,
+  `circuit_feature.validate_circuit_drive`).
 
 ## MagneticPhysics (2D tensor)
 - Axisymmetric unknown psi = r A_phi on the PLANAR DiffusionSystem (`axisymmetric=False`, c = nu / r_c): never the
@@ -182,7 +186,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   doubtful at mu contrasts 1e3-1e5 plus circuit rows, so the host back ends are double only and keep the SuperLU size
   rule (`circuit.triangle_size_issue(back_end=)`, tensor `size_issue`; texts name the library by
   `host_direct.factor_label`); cusolver_qr is a validation error.
-- Memory (`definition_ac._cudss_estimate`, `_host_factor_items`): uncalibrated; circuit border entries, assembly,
+- Memory (`harmonic_direct.cudss_ldlt_items`, `host_ldlt_factor_items`): uncalibrated; circuit border entries, assembly,
   post-processing and GMRES are left out.
 - Couplings across meshes: induction heat / Lorentz force read per-element `fields` on the same mesh; the transforms'
   `magnetic.fields` reads across meshes are not covered (mesh_transfer 'value' passes the source field only).
@@ -191,7 +195,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `definition_ac3d.py` (registered last by definition.py) reuses the magnetostatics_3d mu_dc Params and the 2D AC
   mu_dc_loss Param; its own `sigma_dc` Params equal electric_currents' field by field (contract
   magnetic_not_potential). Own role `MAGNETIC_AC_3D_LINEAR_ROLE` ('auto' = cudss on tetrahedra), the same
-  RecycledFactor as 2D; `_cudss_items`, `_host_factor_items` and `_harmonic_method` come from definition_ac.
+  RecycledFactor as 2D; estimates from the shared `physics/harmonic_direct.py` with its own operator property names.
 - Gauge: alpha M (alpha = gauge_regularization nu0 / L^2) on every window element, conductors included. Every load
   must stay orthogonal to gradients (coil: int T . curl W, never int J . W of a projected J; faces: the natural n x H
   load), else the regularised solve amplifies the gradient part by 1 / alpha. The energy scalar excludes the alpha

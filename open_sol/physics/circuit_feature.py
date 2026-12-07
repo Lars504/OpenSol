@@ -58,6 +58,17 @@ def _make_validate(device_feature_types):
     return validate
 
 
+def validate_circuit_drive(vctx, physics_spec, feature_spec, values):
+    """Validate of a device feature (coil, terminal): drive 'circuit' needs an enabled external_circuit feature in the
+    same physics (whose validate checks that its netlist names the device)."""
+    if values.get('drive') != 'circuit' or any(
+            feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features):
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f"drive 'circuit' needs an external_circuit feature in this physics whose netlist names "
+                  f"{feature_spec.name!r}")]
+
+
 def external_circuit_feature(device_feature_types, grids) -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`."""

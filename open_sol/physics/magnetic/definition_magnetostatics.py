@@ -165,6 +165,7 @@ _MATERIAL_PROPERTIES = (
                        positive=True),
     _BH_CURVE,
 )
+MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params
 
 
 # ---- feature texts ----
@@ -329,6 +330,9 @@ def _validate_whole_window(vctx, physics_spec, feature_spec, values):
         return [Issue('error', feature_path(physics_spec, feature_spec),
                       "external_field holds the outer ring of the whole window: select 'all' only")]
     return []
+
+
+validate_whole_window = _validate_whole_window   # public name: magnetic_fields_ac_3d reuses the check
 
 
 def _type_settings(vctx, physics_spec):

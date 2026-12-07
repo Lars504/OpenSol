@@ -11,16 +11,16 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          coupling_target, element_order, face_conflicts, linear_solver_cudss,
                                          material_follows_state, optional_material_param, reports_model_checks,
                                          selected_material_data, validate_points_inside)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
+from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldlt_factor_items
 from .circuit import COIL_RESULT_KEYS
-from .definition3d import _MATERIAL_PROPERTIES as _MAGNETOSTATIC_3D_PROPERTIES
-from .definition_ac import (_FREQUENCY_PARAM, _MATERIAL_PROPERTIES as _AC_PROPERTIES, _cudss_items, _harmonic_method,
-                            _host_factor_items)
-from .definition_magnetostatics import _validate_whole_window
+from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
+from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_magnetostatics import validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
@@ -48,7 +48,7 @@ _GAUGE_PARAM = Param(
          'The coil and face loads are orthogonal to gradients, so the solution is the discretely divergence-free A. '
          'Raise it (1e-4) only when the factorisation reports a singular matrix; lower values cost no accuracy.',
     tip='Small number that makes the vector potential unique in insulators. Keep the default.')
-_SETTINGS = (_FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM)
+_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM)
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -57,8 +57,8 @@ def _conductivity(name, label, help_text, tip):
 
 
 _MATERIAL_PROPERTIES = (
-    *_MAGNETOSTATIC_3D_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
-    next(param for param in _AC_PROPERTIES if param.name == 'mu_dc_loss'),
+    *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
+    next(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name == 'mu_dc_loss'),
     _conductivity('sigma_dc', 'Static conductivity',
                   'Sets sigma_dc_xx, _yy and _zz (component entries override it); unset = 0: no induced current. '
                   'Carries the eddy currents; in stranded coil windings only the wire conductivity of the coil '
@@ -89,15 +89,6 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current'], values['phase'], values['fill_factor'], values['drive'])
-
-
-def _validate_coil(vctx, physics_spec, feature_spec, values):
-    """A circuit-driven coil needs an external_circuit feature in this physics (its netlist names the coil)."""
-    if values.get('drive') != 'circuit' or any(
-            feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features):
-        return []
-    return [Issue('error', feature_path(physics_spec, feature_spec),
-                  "drive 'circuit' needs an external_circuit feature in this physics whose netlist names this coil")]
 
 
 _COIL_UNITS = ('A', 'A', 'V', 'V', 'Ohm', 'H', 'W')
@@ -208,16 +199,17 @@ _CSR_COPIES = 5      # complex host CSR copies: curl, mass, their pattern sum, i
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex CSR copies of one assembly, the element blocks of assemble_nedelec_3d (two complex stacks),
-    the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: _cudss_items), the element results and
-    materials, dof maps, one post-processing chunk; device: the float32 element state (uncalibrated)."""
+    the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the
+    element results and materials, dof maps, one post-processing chunk; device: the float32 element state
+    (uncalibrated)."""
     from .solver_ac_fem3d import POST_CHUNK   # lazy: the solver imports cupy
     order = element_order(settings_values)
     dofs = _unknowns(mesh, settings_values)
     elements = int(mesh.n_elements)
     entries = int(round(_ROW_ENTRIES[order] * dofs))
     local = _LOCAL_DOFS[order]
-    factor_items = _host_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                               'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
+                                          'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
     built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element blocks of the assembly (complex128 curl and mass stacks)',
                     2 * COMPLEX128_BYTES * local * local * elements),
@@ -227,12 +219,13 @@ def _memory_estimate(settings_values, mesh, context):
                     (_N_FIELDS + 9) * FLOAT64_BYTES * elements + 3 * COMPLEX128_BYTES * elements))
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
-    cudss = _cudss_items(context, dofs, entries)
-    method = _harmonic_method(settings_values, context,
-                              (dofs, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), 0,
-                              {'assembled': [label for label, _ in built_items],
-                               'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
-                               'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, triangles=True)
+    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
+    method = harmonic_direct_method(settings_values, context,
+                                    (dofs, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), 0,
+                                    {'assembled': [label for label, _ in built_items],
+                                     'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
+                                     'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, True,
+                                    _OPERATOR_PROPERTY_NAMES)
     return MemoryEstimate.from_items(((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),),
                                      host_items=factor_items + built_items + (shown_item,), methods=(method,), **cudss)
 
@@ -338,7 +331,7 @@ _FEATURES = (
                                    help='Peak amplitude at phase 0 of the uniform applied flux density.',
                                    tip=f'Strength of the applied alternating field along {axis}.') for axis in 'xyz'),
                 summary='Applies a uniform alternating magnetic field, held at the domain faces.',
-                description=_EXTERNAL_DESCRIPTION, apply=_apply_external_field, validate=_validate_whole_window,
+                description=_EXTERNAL_DESCRIPTION, apply=_apply_external_field, validate=validate_whole_window,
                 grids=_GRIDS),
     FeatureType('coil', 'Coil', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('axis', 'choice', 'z', label='Coil axis', choices=('x', 'y', 'z'),
@@ -363,7 +356,7 @@ _FEATURES = (
                 summary='A winding of many thin turns carrying an alternating current; reports its current, '
                         'voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
-                validate=_validate_coil,
+                validate=validate_circuit_drive,
                 grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,

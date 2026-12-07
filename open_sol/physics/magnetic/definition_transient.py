@@ -15,10 +15,10 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, Phy
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import external_circuit_feature
-from .definition_ac import _MATERIAL_PROPERTIES as _AC_PROPERTIES, _cudss_items, _host_factor_items
-from .definition_ac3d import _validate_coil
-from .definition_magnetostatics import _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
+from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
@@ -66,8 +66,8 @@ def _ja_param(name, label, unit, maximum, help_text, tip):
 _JA_HELP = ('Inverse Jiles-Atherton model (hysteresis.py, component-wise along x and y); an element is hysteretic '
             'where ja_ms > 0 and then ignores mu_dc. ')
 _MATERIAL_PROPERTIES = (
-    *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
-    *(param for param in _AC_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
+    *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
+    *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
     _ja_param('ja_ms', 'Jiles-Atherton saturation magnetisation', 'A/m', None,
               _JA_HELP + 'Ms: mu0 Ms is the saturation polarisation (electrical steel ~1.6e6, ferrite ~3e5). Needs '
                          'ja_a, ja_k > 0 in the same material; ja_c and ja_alpha default to 0.',
@@ -85,6 +85,7 @@ _MATERIAL_PROPERTIES = (
               _JA_HELP + 'alpha in [0, 1): inter-domain coupling of the effective field He = H + alpha M.',
               'Inter-domain coupling; small, typically 1e-4 to 1e-3.'),
 )
+_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
 
 
 # ---- feature callbacks ----
@@ -262,14 +263,14 @@ _BAND_COPIES = 4       # the band block: dense, COO, CSR and its share of the op
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: the CSR copies of one Newton operator, the factor (complex SuperLU on the FEM heuristic; MUMPS / PARDISO
-    scaled; cuDSS: definition_ac._cudss_items), the element integrals, A and loads, the element results, the
+    scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the element integrals, A and loads, the element results, the
     Jiles-Atherton state where a material sets ja_ms (all elements counted); device: the float32 element state
     (uncalibrated)."""
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
-    factor_items = _host_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                      FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
+                                          FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
     hysteretic = context.material_sets('ja_ms')
     built_items = (('host matrices (CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element integrals and dof maps (host)', (3 + 6 + 2) * FLOAT64_BYTES * elements
@@ -284,9 +285,7 @@ def _memory_estimate(settings_values, mesh, context):
         circle_nodes = 4.0 * dofs ** 0.5
         built_items += (('moving-band dense block (host, circle nodes guessed, uncalibrated)',
                          int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * circle_nodes ** 2)),)
-    cudss = _cudss_items(context, dofs, entries)
-    cudss.pop('factor')
-    cudss.pop('solve')
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields,
                                      host_items=factor_items + built_items, **cudss)
@@ -428,7 +427,7 @@ _FEATURES = (
                               min_exclusive=True, help='Conducting share of the winding (R_dc).',
                               tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
-                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
+                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=validate_circuit_drive,
                 grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity',

@@ -13,14 +13,14 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          validate_points_inside)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
-from ..magnetic.definition_ac import _cudss_items, _host_factor_items
-from .definition import _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
+from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
                         TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
@@ -180,18 +180,6 @@ def _validate_ac(vctx, physics_spec, settings_values):
     return issues
 
 
-def _validate_terminal(vctx, physics_spec, feature_spec, values):
-    """A circuit-driven terminal needs an external_circuit feature of this physics naming it."""
-    if values.get('drive') != 'circuit':
-        return []
-    named = any(feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features)
-    if named:
-        return []
-    return [Issue('error', feature_path(physics_spec, feature_spec),
-                  "drive 'circuit' needs an external_circuit feature in this physics whose netlist names this "
-                  'terminal')]
-
-
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
     """PotentialACFEMPhysics with the build's 'linear' runtime; model mirror planes are refused."""
@@ -211,8 +199,8 @@ _POINT_VALUES = 8      # complex128 rule-point values per element of one post-pr
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU heuristic: 2D FEM fill, 3D n^(4/3);
-    MUMPS / PARDISO scaled; cuDSS: magnetic definition_ac._cudss_items, its refactor items keyed to the magnetic
+    """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU heuristic: 2D FEM fill, 3D
+    n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
     operator properties), V and its reactions, the element results and materials, one post-processing chunk; device:
     the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
@@ -223,8 +211,8 @@ def _memory_estimate(settings_values, mesh, context):
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     n_fields = len(element_field_names(3 if three_d else 2))
     superlu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
-    factor_items = _host_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                      superlu, dofs, entries)
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
+                                          superlu, dofs, entries)
     local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
     built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element blocks of the assembly (complex128)', COMPLEX128_BYTES * local * local * elements),
@@ -234,9 +222,7 @@ def _memory_estimate(settings_values, mesh, context):
                     (n_fields + 6) * FLOAT64_BYTES * elements + 3 * COMPLEX128_BYTES * elements))
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 15 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
-    cudss = _cudss_items(context, dofs, entries)
-    cudss.pop('factor')
-    cudss.pop('solve')
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
                                      host_items=factor_items + built_items + (shown_item,), **cudss)
 
@@ -335,7 +321,7 @@ _FEATURES = (
                 summary='An electrode driven by a voltage, a current or an external circuit; reports its voltage, '
                         'current, impedance and power.',
                 description=_TERMINAL_DESCRIPTION, apply=_apply_terminal, result=_terminal_result,
-                validate=_validate_terminal, grids=_GRIDS),
+                validate=validate_circuit_drive, grids=_GRIDS),
     FeatureType('probe', 'Potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'V_abs', label='Quantity', choices=PROBE_COMPONENTS,
                               choice_labels=(('V_abs', 'Potential amplitude'), ('V_phase', 'Potential phase'),
