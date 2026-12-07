@@ -74,5 +74,20 @@
     {"name": "xi_tip", "expression": "-values/g_gap", "selection": [], "operation": "last", "source": "solid.tip_uy",
      "reference": "(2/3)*(1 - cos(acos(1 - 2*V_frac**2)/3))", "tolerance": 1e-3}
   ],
-  "analytic_curves": []
+  "analytic_curves": [],
+  "app": {
+    "title": "MEMS pull-in calculator",
+    "description": "Set the electrode voltage as a fraction of the analytic pull-in voltage and the plate stiffness; the app solves the coupled electrostatics, plate and moving mesh once and shows the tip deflection against the analytic stable root.\n\nAbove V / V_pi = 1 there is no equilibrium (the run fails: the mesh inverts).",
+    "inputs": [
+      {"parameter": "V_frac", "label": "V / V_pi", "min": 0.0, "max": 0.95, "step": 0.05, "unit": "1",
+       "description": "electrode voltage as a fraction of the analytic pull-in voltage"},
+      {"parameter": "E_plate", "label": "Young's modulus", "min": 5e4, "max": 2e5, "step": 1e4, "unit": "Pa",
+       "description": "plate stiffness (V_pi follows it, so the deflection at a fixed V / V_pi does not)"}
+    ],
+    "outputs": [
+      {"name": "deflection", "kind": "value", "source": "xi_tip", "label": "tip deflection / gap", "unit": "1"},
+      {"name": "potential", "kind": "field", "source": "pde.u", "label": "Potential in the deformed gap [V]"},
+      {"name": "mesh_motion", "kind": "field", "source": "mesh.mesh_displacement", "label": "Mesh displacement [m]"}
+    ]
+  }
 }

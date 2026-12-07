@@ -22,9 +22,9 @@ folders you work in by its Contents line ranges). Folders:
 open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
 ├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
-│                    # selftest, Results, RunError (__init__ re-exports them from check_report, run_pipeline,
-│                    # results, pages (export_html), selftest_runner and common)
-├── __main__.py      # CLI over api: describe | template | check | run | show | selftest | mesh-study | profile;
+│                    # selftest, Results, RunError, run_app / app_page (__init__ re-exports them from app, check_report,
+│                    # run_pipeline, results, pages (export_html), selftest_runner and common)
+├── __main__.py      # CLI over api: describe | template | check | run | app | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
 │                    # api_templates.md the template JSON; both written only by `describe --update-reference`
@@ -47,14 +47,15 @@ open_sol/
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),
 │                    # session, studies (study*.py), analytic comparison, describe, templates, memory / time
-│                    # estimates, selftest machinery (cache, examples, import_contracts, structure_index)
+│                    # estimates, selftest machinery (cache, examples, import_contracts, structure_index), app
+│                    # (ModelSpec.app: inputs / outputs of an app over the model; app_outputs on the worker)
 ├── fem/             # triangle / tetrahedron / line meshes, mesher, gmsh I/O, elements, dofs, assembly, sampling,
 │                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic, coefficient-form PDE
 │                    # space and deformed-mesh views), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
-├── viz/             # Qt-free matplotlib figures, HTML field / mode players
+├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
-└── gui/             # PySide6 + pyqtgraph application
+└── gui/             # PySide6 + pyqtgraph application (editor; --app: the app form, app_form)
 ```
 
 Import rules live as data in `open_sol/model/import_contracts.py` (`CONTRACTS`, each with its rule text; the built-in
@@ -103,7 +104,8 @@ first bring the background physics (those without the study's hook) to a station
 -> study-physics couplings once (per point instead when a coupling reads the harmonic physics:
 `StudyType.coupled_points`); they store one labelled Snapshot per point and leave one solution live. Headless:
 `api.check` (CPU -> check.json), `api.run` (run_study on the calling thread -> Results + run directory),
-`api.selftest` / `api.selftest_examples` (-> selftest reports); the CLI wraps them; file formats in
+`api.selftest` / `api.selftest_examples` (-> selftest reports), `api.run_app` / `api.app_page` (a model's app: one
+run at input values -> app_result.json, or an HTML page over an input grid); the CLI wraps them; file formats in
 `describe('results')`.
 
 ## 2. General gotchas

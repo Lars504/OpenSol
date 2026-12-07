@@ -611,6 +611,20 @@ templates, describe. Current state, no changelog.
   of `time_estimate.estimate_overheads` are one per such owner ('build of <owner>', `BUILD_OWNER_PREFIX`); the solve
   flow books them at the box of that owner's memory items (a job's: its physics' set-up box).
 
+## Apps (`ModelSpec.app`)
+- `model/app.py` is the one rule set (validation `app_issues` at node ('app',), input values, run spec, page grid);
+  it stays light (expressions / schema / spec at module level: the GUI thread calls it). Reading a run's outputs is
+  `app_outputs.collect_app_outputs(session, directory)`, on the session's thread only, returning a host dict with
+  PNG file paths (no bytes, no arrays): api.run_app, api.app_page and gui.app_form all go through it, never their own
+  field / result fetch.
+- A run of an app is `app_run_spec`: the input parameters become numbers (dependants follow) and the sweep is dropped;
+  the user's model is never changed. The app is post-processing: `gui.document.results_inputs` leaves it out.
+- References to the app follow renames in `spec.py` (`rename_parameter`, `rename_physics`, `rename_derived_value`,
+  `rename_derived_curve`, `rename_result_key`, through `_app_outputs`): a new rename of a parameter, physics, derived
+  value, derived curve or feature must update app inputs / output sources too.
+- Value outputs read `session.derived_values()` (every derived value, NaN on failure): a NaN becomes an error entry,
+  never a silent value; front ends report `errors` (CLI exit 1).
+
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes
   `schema.known_physics(spec, registry)` -> (PhysicsSpec, PhysicsType).

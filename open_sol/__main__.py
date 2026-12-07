@@ -1,5 +1,5 @@
-"""Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study; every
-command leaves a file.
+"""Command line python -m open_sol describe | template | check | profile | run | app | show | selftest |
+mesh-study; every command leaves a file (app --list only prints).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, api
+from .api.app import APP_RESULT_FILE
 from .api.common import apply_parameters, cells_text
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
@@ -20,7 +21,7 @@ _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
-                 'derived_curves')
+                 'derived_curves', 'app')
 
 
 def main(argv=None) -> int:
@@ -93,6 +94,29 @@ def _build_parser():
     _add_set_argument(run_parser)
     run_parser.add_argument('--json', action='store_true', help='print summary.json on stdout (progress on stderr)')
     run_parser.set_defaults(handler=_run)
+
+    app_parser = commands.add_parser('app', help="run the app a model declares (its 'app' inputs and outputs) -> "
+                                                 'app_result.json and app/<output>.png, or with --html a web page '
+                                                 'over a grid of input values')
+    app_parser.add_argument('model', help='model JSON file with an app section')
+    app_parser.add_argument('--out', metavar='DIR', help='run directory (default <model dir>/<model stem>_app)')
+    app_parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='values',
+                            type=_override_pair,
+                            help='value of an app input (repeatable; a number or an expression of the model '
+                                 'parameters, within the input range), e.g. --set V_frac=0.5')
+    app_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
+                            help='instead of one run: run the grid of --points values per input over [min, max] and '
+                                 'write a self-contained page with a slider per input (default '
+                                 '<out>/<model stem>_app.html; runs in <out>/runs)')
+    app_parser.add_argument('--points', type=int, metavar='N',
+                            help='with --html: grid values per input (default 5; at most 64 runs in all)')
+    app_parser.add_argument('--max-wall-time', type=float, metavar='S', help='stop each run after S seconds')
+    app_parser.add_argument('--backend', choices=('auto', 'gpu', 'cpu'),
+                            help="override the model's solver_defaults.backend (where the runs compute)")
+    app_parser.add_argument('--list', action='store_true',
+                            help='print the app inputs (default, range, unit) and outputs and exit, no run')
+    app_parser.add_argument('--json', action='store_true', help='print the app record as JSON (progress on stderr)')
+    app_parser.set_defaults(handler=_app)
 
     show_parser = commands.add_parser('show', help='outline of a model file or summary of a results directory '
                                                    '-> show.json')
@@ -296,6 +320,84 @@ def _run(args):
         for line in results.log[n_log_lines:]:   # close-time warnings (also appended to log.txt)
             print(line, file=sys.stderr)
     return 0 if results.status == 'completed' else 1
+
+
+def _app(args):
+    """app: one run of the model's app at the --set input values (app_result.json), --html a page over the input grid,
+    --list the inputs and outputs only. Exit 0 when every run completed with every output, 1 for an invalid model, a
+    run that did not complete or a failing output, 2 for usage errors (no app, unknown input, value out of range)."""
+    from .model.app import DEFAULT_GRID_POINTS, app_grid, app_values, input_label, output_label, require_app
+    if args.max_wall_time is not None and not args.max_wall_time > 0.0:
+        return _usage_error(f'--max-wall-time must be > 0 s, got {args.max_wall_time:g}')
+    if args.points is not None and args.html is None:
+        return _usage_error('--points applies with --html only')
+    if args.html is not None and args.values:
+        return _usage_error('--set applies to a single run, not to --html (the page runs the input grid)')
+    model_path = Path(args.model)
+    try:
+        spec = api.load(model_path)
+    except ValueError as exc:
+        print(f'open_sol: invalid model {model_path}: {error_message(exc)}', file=sys.stderr)
+        return 1
+    values = dict(args.values)   # --set pairs, the last one wins
+    try:
+        app = require_app(spec)
+        inputs = app_values(spec, values)   # usage errors before any run
+        grid = app_grid(spec, args.points or DEFAULT_GRID_POINTS) if args.html is not None else None
+    except ValueError as exc:
+        return _usage_error(error_message(exc))
+    stream = sys.stderr if args.json else sys.stdout
+    if args.list:
+        listing = {'inputs': [{'parameter': item.parameter, 'label': input_label(item),
+                               'default': inputs[item.parameter], 'min': item.min, 'max': item.max, 'unit': item.unit}
+                              for item in app.inputs],
+                   'outputs': [{'name': item.name, 'kind': item.kind, 'source': item.source,
+                                'label': output_label(item)} for item in app.outputs]}
+        if args.json:
+            _print_json(listing)
+        for item in listing['inputs']:
+            unit = f" {item['unit']}" if item['unit'] else ''
+            print(f"input {item['parameter']} = {_number(item['default'])}{unit} in [{_number(item['min'])}, "
+                  f"{_number(item['max'])}] ({item['label']})", file=stream)
+        for item in listing['outputs']:
+            print(f"output {item['name']}: {item['kind']} of {item['source']} ({item['label']})", file=stream)
+        return 0
+    out_dir = Path(args.out) if args.out else model_path.parent / f'{model_path.stem}_app'
+    try:
+        if args.html is None:
+            record = api.run_app(spec, out_dir, values, progress=api.ProgressPrinter(stream), backend=args.backend,
+                                 max_wall_time=args.max_wall_time)
+        else:
+            page_path = Path(args.html) if args.html else out_dir / f'{model_path.stem}_app.html'
+            report = api.app_page(spec, page_path, points=args.points or DEFAULT_GRID_POINTS,
+                                  out_dir=out_dir / 'runs', progress=lambda text: print(text, file=stream),
+                                  backend=args.backend, max_wall_time=args.max_wall_time)
+    except KeyboardInterrupt:
+        print(f'interrupted; the partial runs are in {out_dir}', file=sys.stderr)
+        return 1
+    if args.html is not None:
+        if args.json:
+            _print_json(report)
+        for index, record in enumerate(report['runs']):
+            for name, message in record['errors'].items():
+                print(f'run {index}: {name}: {message}', file=stream)
+        print(f"{len(grid[1])} runs, {report['n_failed']} with errors; page: {report['path']}", file=stream)
+        return 0 if report['n_failed'] == 0 else 1
+    if args.json:
+        _print_json(record)
+    print(f"app {record['title']}: {record['status']}", file=stream)
+    print('  inputs: ' + ', '.join(f'{name} = {_number(value)}' for name, value in record['inputs'].items()),
+          file=stream)
+    for name, entry in record['values'].items():
+        unit = f" {entry['unit']}" if entry['unit'] else ''
+        reference = '' if entry['reference'] is None else f" (reference {_number(entry['reference'])})"
+        print(f"  {entry['label']} = {_number(entry['value'])}{unit}{reference}", file=stream)
+    for name, entry in record['images'].items():
+        print(f"  {entry['label']}: {entry['path']}", file=stream)
+    for name, message in record['errors'].items():
+        print(f'  error {name}: {message}', file=stream)
+    print(f'report: {out_dir / APP_RESULT_FILE}', file=stream)
+    return 0 if record['status'] == 'completed' and not record['errors'] else 1
 
 
 def _show(args):
@@ -788,6 +890,12 @@ def _outline_lines(outline):
         inputs = ', '.join(f'{alias} = {reference}' for alias, reference in curve['inputs'].items())
         lines.append(f"derived curve {curve['name']} in plot {curve['plot'] or curve['name']}: {curve['expression']} "
                      f"with {inputs}")
+    app = outline.get('app')
+    if app is not None:
+        inputs = ', '.join(f"{item['parameter']} [{_number(item['min'])}, {_number(item['max'])}]"
+                           for item in app['inputs'])
+        outputs = ', '.join(f"{item['name']} ({item['kind']} {item['source']})" for item in app['outputs'])
+        lines.append(f"app: inputs {inputs or 'none'}; outputs {outputs or 'none'} (python -m open_sol app)")
     return lines
 
 

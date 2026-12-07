@@ -380,6 +380,38 @@ class DerivedCurveSpec:
 
 
 @dataclass
+class AppInputSpec:
+    """One input of an app (model.app): a model parameter the app user sets, within [min, max]."""
+    parameter: str
+    label: str = ''                                # '' = the parameter name
+    min: float | int | None = None                 # None = no bound (a page grid needs both)
+    max: float | int | None = None
+    step: float | int | None = None                # form step; None = (max - min) / 100 (or 1 % of the value)
+    unit: str = ''
+    description: str = ''
+
+
+@dataclass
+class AppOutputSpec:
+    """One output of an app (model.app.APP_OUTPUT_KINDS): a derived value, a field image or a curve plot."""
+    name: str
+    kind: str = 'value'                            # 'value' | 'field' | 'curve'
+    source: str = ''                               # value: derived value; field: 'physics.component'; curve:
+    #                                                'physics.feature' or a derived curve name
+    label: str = ''                                # '' = the name
+    unit: str = ''
+
+
+@dataclass
+class AppSpec:
+    """An app over the model (model.app; python -m open_sol app, the GUI app form, viz.app_page)."""
+    title: str = ''                                # '' = the model title
+    description: str = ''
+    inputs: list = field(default_factory=list)     # AppInputSpec
+    outputs: list = field(default_factory=list)    # AppOutputSpec
+
+
+@dataclass
 class DomainSpec:
     """size_z None = 2D model; a value makes the model 3D (layout x layer stack, geometry z params). coordinates
     'polar' / 'spherical' (2D): size_x = radial depth [m] from radius_min, size_y = angle span [rad] from angle_min;
@@ -412,6 +444,7 @@ class ModelSpec:
     derived_values: list = field(default_factory=list)
     analytic_curves: list = field(default_factory=list)
     derived_curves: list = field(default_factory=list)
+    app: AppSpec | None = None                     # inputs / outputs of an app over the model (model.app)
     # ModelSpec(mesh=m) (scripts, self-tests) puts m in place of meshes[0]: a keyword of the __init__ wrapper below the
     # class, not a field or InitVar (dataclasses.replace would pass the old meshes[0] back in and undo a new one)
     # folder of the model file relative file paths start at (cad_solid files; io.model_io.load_model sets it, the GUI
@@ -597,6 +630,9 @@ class ModelSpec:
         for curve in self.analytic_curves:
             if curve.target == 'sweep' and curve.series == old:
                 curve.series = new
+        for output in self._app_outputs('value'):
+            if output.source == old:
+                output.source = new
 
     def rename_derived_curve(self, old, new):
         """Rename a derived curve and its references: derived values sourced from it (the source and the curve name in
@@ -613,6 +649,9 @@ class ModelSpec:
         for estimated in self._estimation_items('curves'):
             if estimated.source == old:
                 estimated.source = new
+        for output in self._app_outputs('curve'):
+            if output.source == old:
+                output.source = new
 
     def rename_mesh(self, old, new):
         """Rename a mesh and its references (PhysicsSpec.mesh, AdaptationSpec.meshes)."""
@@ -700,6 +739,8 @@ class ModelSpec:
             curve.inputs = {alias: _rename_dotted(reference, old, new) for alias, reference in curve.inputs.items()}
         for curve in self._estimation_items('curves'):
             curve.source = _rename_dotted(curve.source, old, new)
+        for output in self._app_outputs('field') + self._app_outputs('curve'):
+            output.source = _rename_dotted(output.source, old, new)
         self._rename_value_expressions(rename)
         for values, params in self._typed_param_dicts(registry):
             _rename_typed(values, params, _STATE_EXPRESSION_KINDS, rename)
@@ -762,6 +803,9 @@ class ModelSpec:
         for estimated in self._estimation_items('parameters'):
             if estimated.name == old:
                 estimated.name = new
+        for app_input in (self.app.inputs if self.app is not None else []):
+            if isinstance(app_input, AppInputSpec) and app_input.parameter == old:
+                app_input.parameter = new
             for name in ('initial', 'lower', 'upper'):
                 setattr(estimated, name, _rename_value(getattr(estimated, name), rename))
         for item in self._estimation_items('targets') + self._estimation_items('curves'):
@@ -824,6 +868,15 @@ class ModelSpec:
         for curve in self._estimation_items('curves'):
             if isinstance(curve.source, str) and curve.source.startswith(old_key + ':'):
                 curve.source = new_key + curve.source[len(old_key):]
+        for output in self._app_outputs('curve'):
+            if output.source == old_key:
+                output.source = new_key
+
+    def _app_outputs(self, kind) -> list:
+        """The AppOutputSpecs of that kind ('value' | 'field' | 'curve'; [] without an app)."""
+        if self.app is None:
+            return []
+        return [output for output in self.app.outputs if isinstance(output, AppOutputSpec) and output.kind == kind]
 
     def _estimation_items(self, kind) -> list:
         """The StudySpec.estimation entries of kind 'parameters' | 'targets' | 'curves' that are spec objects ([]
@@ -1104,7 +1157,8 @@ _NESTED_FIELDS = {
                 'solvers': (SolverSpec, 'list'), 'solver_defaults': (SolverDefaultsSpec, 'one'),
                 'study': (StudySpec, 'one'),
                 'derived_values': (DerivedValueSpec, 'list'), 'analytic_curves': (AnalyticCurveSpec, 'list'),
-                'derived_curves': (DerivedCurveSpec, 'list')},
+                'derived_curves': (DerivedCurveSpec, 'list'), 'app': (AppSpec, 'optional')},
+    AppSpec: {'inputs': (AppInputSpec, 'list'), 'outputs': (AppOutputSpec, 'list')},
     PhysicsSpec: {'features': (FeatureSpec, 'list')},
     MeshSpec: {'refinements': (RefinementSpec, 'list'), 'axes': (MeshAxisSpec, 'list'),
                'face_sizes': (MeshFaceSizeSpec, 'list')},

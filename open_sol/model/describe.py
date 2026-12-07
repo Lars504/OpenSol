@@ -171,6 +171,10 @@ _SPEC_FIELD_HELP = {
                                 'several spectra on one plot, a sum or ratio of results or a result scaled to '
                                 'physical units; shown in the GUI Derived curves tab, in summary.json derived_curves '
                                 'and with figures=True in figures/derived_<plot>.png. They do not change the run.',
+    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): the parameters an app user sets and the '
+                     'values, field images and curves shown back. python -m open_sol app <model> runs it headless '
+                     '(--set, --html for a self-contained page over an input grid), python -m open_sol.gui --app '
+                     '<model> opens it as a form. It does not change the run.',
     'ParameterSpec.name': 'Identifier; not a reserved expression name (function, constant, x, y, z, t, value) '
                           'nor a physics field name.',
     'ParameterSpec.expression': 'Number or expression of other parameters and constants, e.g. "550*nm"; it must '
@@ -641,6 +645,29 @@ _SPEC_FIELD_HELP = {
     'DerivedCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted curve_error max against the '
                                   'reference. Used only by selftest --examples, which fails the example above it or '
                                   'when the curve fails; null = reported, never failed.',
+    'AppSpec.title': "Window / page title; '' = the model title.",
+    'AppSpec.description': 'Free text (Markdown in the GUI form) shown above the inputs.',
+    'AppSpec.inputs': 'AppInputSpecs: the parameters the app user sets, at most one per parameter. A run replaces '
+                      'each by its number (other parameters depending on it follow) and drops the study sweep.',
+    'AppSpec.outputs': 'AppOutputSpecs shown after each run, in order: derived values, field images and curve plots.',
+    'AppInputSpec.parameter': 'Name of a model parameter; its evaluated expression is the default value.',
+    'AppInputSpec.label': "Text shown next to the input; '' = the parameter name.",
+    'AppInputSpec.min': 'Smallest accepted value (a number; null = unbounded). Values out of [min, max] are refused '
+                        '(CLI exit code 2). The HTML page needs both min and max (its slider grid).',
+    'AppInputSpec.max': 'Largest accepted value (a number > min; null = unbounded).',
+    'AppInputSpec.step': 'Step of the GUI spin box (a number > 0; null = (max - min) / 100 with both bounds, else '
+                         '1 % of the default, or 1 for a default of 0).',
+    'AppInputSpec.unit': "Unit shown with the value, free text ('' = none).",
+    'AppInputSpec.description': 'Tooltip text of the input.',
+    'AppOutputSpec.name': 'Identifier, unique among the app outputs; its key in app_result.json and the stem of its '
+                          'image (<name>.png).',
+    'AppOutputSpec.kind': "'value': a derived value (its number); 'field': the image of an output field; 'curve': "
+                          'the plot of a feature result or of a derived curve (with its reference).',
+    'AppOutputSpec.source': "kind value: a DerivedValueSpec name; field: 'physics.component' of an output field; "
+                            "curve: 'physics.feature' of an enabled feature with a result, or a DerivedCurveSpec "
+                            'name.',
+    'AppOutputSpec.label': "Text shown with the output; '' = the name (a value) or the default figure title.",
+    'AppOutputSpec.unit': "Unit shown with a value output, free text ('' = none); unused by images.",
 }
 
 _EXPRESSION_SYNTAX = (
@@ -805,6 +832,15 @@ _RESULTS_NOTES = (
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
         'the x, y and z cut planes through the window middle); --max-wall-time stops cleanly with status timeout and '
         'partial results.',
+        'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
+        '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
+        'without one). One run at the --set input values (here NAME is an app input, the value within its range, '
+        'else exit 2; the others at their defaults; the sweep is dropped) -> DIR (default <model dir>/<model '
+        'stem>_app) with the run files, app/<output>.png and app_result.json (api.run_app); --html [FILE] instead '
+        'runs --points values (default 5) per input over [min, max] (at most 64 runs, in DIR/runs/run_<k>) and '
+        'writes one self-contained page with a slider per input (default DIR/<model stem>_app.html; api.app_page); '
+        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
+        'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--html [FILE]] [--what NAME] [--fields LIST] '
         '[--no-geometry] '
         '[--set NAME=EXPR ...] '
@@ -1463,6 +1499,16 @@ _RESULTS_NOTES = (
         'live session '
         '(the GUI View in browser buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
         'stays open.',
+        'run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_time=None) -> app record: one run '
+        'of the model app (ModelSpec.app) at values {parameter: number or expression} over the input defaults '
+        '(ValueError for a name that is no input or a value outside [min, max]; the sweep is dropped); writes the run '
+        "directory (no arrays), app/<output>.png and app_result.json = the record {'title', 'status', 'message', "
+        "'inputs', 'values': {name: {label, unit, value, reference}}, 'images': {name: {label, path}}, 'errors': "
+        "{output or 'run': text}, 'out_dir'}.",
+        'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
+        'runs, n_failed}: run_app over the grid of points values per input over [min, max] (every input needs both; '
+        'at most 64 runs; run directories out_dir/run_<k>, default <page stem>_runs) and one self-contained HTML page '
+        "with a slider per input showing each run's values and images (base64 PNG).",
         'Never mix api.run with the GUI worker in one process.',
     )),
     ('GPU memory', (
