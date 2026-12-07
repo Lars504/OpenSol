@@ -23,6 +23,10 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+- 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,
+  an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
+  `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces
+  wherever the neighbour is outside the selected objects (self-test heat_object_surfaces_3d).
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.

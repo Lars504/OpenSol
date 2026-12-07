@@ -1771,8 +1771,16 @@ class DiffusionPhysicsBase(PhysicsSolver):
     def add_boundary_flux(self, weights, value, outline=False) -> None:
         """Add an inward flux `value` through perimeter faces: applied source += value * weights [1/m] (window cells).
         outline=True: weights = drawn outline length / geometric cell area (cut cells, core.cut_cells outline_pieces),
-        kept as totals when insulated-wall volume fractions change the cell areas."""
+        kept as totals when insulated-wall volume fractions change the cell areas. 3D: weights a BoxValues (BuildContext
+        .perimeter_weights; added on its box only when the value is a scalar)."""
         system = self.system
+        if isinstance(weights, BoxValues) and not outline:
+            flux = system.window_values(value, 'boundary flux value', DTYPE)
+            if flux.ndim == 0:
+                target, source = weights.window_part(system.window)
+                self._applied_source_window[target] += flux * source
+                self._applied_source_changed()
+                return
         weights_window = system.window_values(weights, 'boundary flux weights', DTYPE)
         if weights_window.ndim == 0:
             raise ValueError("boundary flux weights must be a full-grid array [1/m]")

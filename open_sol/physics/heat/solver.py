@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from ...core.backend import array_module_of, cp, to_host
+from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.cut_cells import locate_held_edges
 from ...core.fv_adjoint import DiffusionDesignMixin
@@ -349,14 +350,43 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         T_ext_window = system.window_values(T_ext, 'volumetric loss T_ext', dtype)
         system.add_diagonal_loss(mask_window, h_window, T_ext_window, self.T0)
 
+    def add_perimeter_loss(self, weights, h, T_ext) -> None:
+        """Convective loss h [W/(m^2 K)] * perimeter area * (T - T_ext) on the window cells with weights > 0 (as
+        add_radiation: 3D object surfaces pass the BoxValues of BuildContext.perimeter_weights); h, T_ext scalars."""
+        if not (math.isfinite(h) and h >= 0.0 and math.isfinite(T_ext)):
+            raise ValueError(f"heat '{self.name}': perimeter convection needs a finite h >= 0 and T_ext, got {h}, "
+                             f'{T_ext}')
+        cells, area = self._weighted_cells(weights)
+        if not int(cells.size) or h == 0.0:
+            return
+        dtype = self.system.dtype
+        conductance = (float(h) * area).astype(dtype)
+        self.system.add_cell_loss(cells, conductance, (conductance * (float(T_ext) - self.T0)).astype(dtype))
+
     def add_radiation(self, weights, emissivity, ambient_temperature) -> None:
         """Surface-to-ambient radiation eps sigma (T^4 - T_amb^4) per radiating area of the window cells with weights
-        > 0 (full-grid radiating area / cell volume [1/m], as definition_helpers.perimeter_flux_weights)."""
+        > 0 (full-grid radiating area / cell volume [1/m], as definition_helpers.perimeter_flux_weights; 3D a
+        BoxValues on its box)."""
+        cells, area = self._weighted_cells(weights)
+        self._add_radiating_cells(cells, area, emissivity, ambient_temperature)
+
+    def _weighted_cells(self, weights) -> tuple:
+        """(flat unique window cells with weights > 0, weight x geometric cell area / volume there [m^2 per m; m^2 in
+        3D]) of perimeter weights [1/m]: a full-grid array, or a BoxValues read on its box only (no window-sized
+        temporary)."""
         system = self.system
-        weight = self.xp.asarray(weights, dtype=system.dtype)[system.window].ravel()
-        cells = self.xp.flatnonzero(weight > 0)
-        self._add_radiating_cells(cells, weight[cells] * system.geometric_cell_area.ravel()[cells], emissivity,
-                                  ambient_temperature)
+        xp = self.xp
+        if isinstance(weights, BoxValues):
+            target, source = weights.window_part(system.window)
+            local = xp.nonzero(source > 0)
+            shape = system.window_shape
+            index = [axis_local + part.start for axis_local, part in zip(local, target)]
+            cells = (index[0] * shape[1] + index[1]) * shape[2] + index[2]
+            area = source[local].astype(system.dtype) * system.geometric_cell_area[target][local]
+            return cells, area
+        weight = xp.asarray(weights, dtype=system.dtype)[system.window].ravel()
+        cells = xp.flatnonzero(weight > 0)
+        return cells, weight[cells] * system.geometric_cell_area.ravel()[cells]
 
     def add_face_radiation(self, face, emissivity, ambient_temperature) -> None:
         """Surface-to-ambient radiation on an outer face (its area on the boundary cells; axis faces have none)."""

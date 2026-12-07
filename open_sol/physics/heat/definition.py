@@ -322,6 +322,10 @@ def _apply_convection(ctx, solver, feature_spec, values, selection):
         solver.add_surface_convection(ctx.boundary_faces(selection.objects), transfer_coefficient,
                                       ambient_temperature)
         return None
+    if ctx.domain.dimensions == 3:   # voxel object surfaces: a BoxValues of area / cell volume
+        solver.add_perimeter_loss(perimeter_flux_weights(ctx, solver, selection.objects), transfer_coefficient,
+                                  ambient_temperature)
+        return None
     outline = outline_pieces_of(ctx, solver, selection.objects)
     if outline is None:
         weights = perimeter_flux_weights(ctx, solver, selection.objects)
@@ -639,8 +643,9 @@ def _cadence_issues(vctx, physics_spec, settings, steady, path):
 
 
 def _three_d_issues(vctx, physics_spec, settings_values, path):
-    """3D model rules: planar geometry only, boundary features on outer faces only (a tetrahedra mesh: also on object
-    interfaces), no out-of-plane convection, no k_xy, no thermal_noise study on tetrahedra."""
+    """3D model rules: planar geometry only, no out-of-plane convection, no k_xy, no thermal_noise study on tetrahedra
+    (object surfaces: interface faces on tetrahedra, voxel faces of the object union on tensor boxes; 3D sectors refuse
+    perimeter fluxes in mapped_domain_issues)."""
     issues = []
     tetrahedra = on_tetrahedra(vctx, physics_spec)
     if is_axisymmetric(settings_values):
@@ -651,12 +656,7 @@ def _three_d_issues(vctx, physics_spec, settings_values, path):
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
-        if feature.type in _FACE_FEATURES and not tetrahedra and vctx.objects(feature.selection):
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f"{feature.type} on object boundaries needs a 2D model or a tetrahedra mesh; on this "
-                                '3D tensor mesh select outer faces (x_lo ... z_hi) only, and hold an object at a '
-                                'temperature with a Fixed temperature (domain) feature'))
-        elif feature.type == 'out_of_plane_convection':
+        if feature.type == 'out_of_plane_convection':
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'out-of-plane convection stands in for the z faces of a 2D model; a 3D model has '
                                 'them: use Convective cooling on z_lo / z_hi instead'))
@@ -1468,8 +1468,8 @@ _FEATURES = (
                 summary='Feeds a given heat flow per area in through the selected domain edges or object boundaries.',
                 description='Prescribed heat flux. Outer faces: a Neumann condition; object perimeters: flux * '
                             'perimeter length / cell area into the boundary cells inside the object (true perimeter '
-                            'length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn outline). Does not '
-                            'anchor a steady solve.',
+                            'length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn outline; 3D: '
+                            'perimeter area / cell volume of the voxel faces). Does not anchor a steady solve.',
                 apply=make_apply_inward_flux('flux'), grids=_FEM_GRIDS),
     FeatureType('convection', 'Convective cooling', 'boundary_condition', 'boundary',
                 params=(_heat_transfer_coefficient_param(), _ambient_temperature_param()),
@@ -1478,8 +1478,9 @@ _FEATURES = (
                 description='Convective loss h (T - T_ext) per area. Outer faces: a Robin condition in series with '
                             'the half cell; object perimeters: the boundary cells inside the object lose h * perimeter '
                             'length / cell area * (T - T_ext) (true perimeter length to ~2 %; conformal_boundaries: '
-                            'h L / (1 + h delta / k_n) per cut-cell chord L at distance delta). Anchors a steady solve '
-                            'when h > 0.',
+                            'h L / (1 + h delta / k_n) per cut-cell chord L at distance delta; 3D tensor meshes: h * '
+                            'normal-weighted voxel face area, curved surfaces to a few %). Anchors a steady solve when '
+                            'h > 0.',
                 apply=_apply_convection, grids=_FEM_GRIDS),
     FeatureType('radiation', 'Surface-to-ambient radiation', 'boundary_condition', 'boundary',
                 params=(Param('emissivity', 'float', 0.9, label='Surface emissivity', unit='1', min=0.0, max=1.0,
@@ -1624,7 +1625,8 @@ HEAT_PHYSICS = PhysicsType(
     summary='Heat conduction in solids, either the steady state or changing in time. Domain edges without a boundary '
             'condition are insulated.',
     description='Anisotropic heat conduction, finite volumes on the rise T - T0, 2D per unit z length or 3D (7-point '
-                'stencil with k_zz; boundary features on outer faces only, no k_xy, no out_of_plane_convection): '
+                'stencil with k_zz; object surfaces = the voxel faces of the object union, convection / heat_flux / '
+                'radiation weighted by the smoothed normal, no k_xy, no out_of_plane_convection): '
                 'steady state or implicit-Euler transient (time_mode), on the physical window (T edge-extended into '
                 'an EM PML ring). Unreferenced outer faces are insulated (a later boundary feature on a face wins). A '
                 'steady solve needs an anchor: a temperature, h > 0 convection, radiation, a fixed-temperature domain '
@@ -1678,13 +1680,14 @@ def _selftest_cases():
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
     from .selftests_radiation import RADIATION_SELFTEST_CASES
+    from .selftests_surfaces_3d import SURFACE_3D_SELFTEST_CASES
     from .selftests_thermal_noise import THERMAL_NOISE_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     from .selftests_unbounded import UNBOUNDED_SELFTEST_CASES
     return (SELFTEST_CASES + AXISYMMETRIC_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + SELFTEST_CASES_3D
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
-            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES)
+            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES)
 
 
 def register(registry):
