@@ -938,6 +938,23 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._shows_mode, self._shows_harmonic = True, False
         self.selected_resonance = number
 
+    def _buckling_refused(self) -> str:
+        """FEMSolidCommon.solve_buckling hook: geometric nonlinearity (the linear buckling pencil is about the
+        undeformed state), a piezoelectric solid (K_sigma of the elastic part only), a Bloch cell or an elastic PML."""
+        if self.geometric_nonlinearity:
+            return 'geometric_nonlinearity (linear buckling linearises about the undeformed state; turn it off)'
+        if self.piezoelectric:
+            return 'a piezoelectric solid'
+        if self.system.bloch is not None:
+            return 'a Bloch cell (periodic axes)'
+        if self.pml_faces:
+            return 'an elastic PML'
+        return ''
+
+    def _show_buckling_shape(self) -> None:
+        self._write_outputs(thermal=False)
+        self._shows_complex = False
+
     def mode_surface_tensors(self, dofs, strain=True) -> dict:
         """{'stress': complex128 (r, n, 6) [Pa], 'strain' (strain=True): complex128 (r, n, 6) [1]} of every resonance of
         the last eigen solve at the sorted full-numbering scalar dofs `dofs`, components (xx, yy, zz, xy, xz, yz),

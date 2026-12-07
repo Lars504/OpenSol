@@ -578,6 +578,60 @@ class FEMSolidCommon(HostInputCache):
     def _refuse_frequency_moduli(self) -> None:
         """Hook: ValueError where the formulation is not linear in the moduli (triangles: plane stress)."""
 
+    # --- linear buckling study hooks (model.solver_hooks.BucklingSolver; buckling.py) ----
+    buckling_solve = None          # buckling.BucklingSolve of the last solve_buckling
+    selected_buckling_mode = None  # 1-based buckling mode shown, None = another solution
+
+    def solve_buckling(self, n_modes):
+        """BucklingSolver hook: the static solve of every load (shown until a mode is selected; its K_sigma kept as
+        the prestress of later pencils, as solve_static_state(True)), then up to n_modes smallest positive load factors
+        of (K + lambda K_sigma) phi = 0 (K the elastic stiffness, supports homogeneous) -> buckling.BucklingSolve, kept
+        as buckling_solve. ValueError where no linear static state exists (_buckling_refused, _static_refused)."""
+        from .buckling import solve_buckling
+        self.buckling_solve = None
+        self.selected_buckling_mode = None
+        self._refuse_mixed('a linear buckling study')
+        refused = self._buckling_refused()
+        if refused:
+            raise ValueError(f'{self._label()}: a linear buckling study is not available with {refused}')
+        system = self.system
+        if system.operator_dirty:
+            self._assemble()
+        static = self._static_refused()
+        if static:
+            raise ValueError(f'{self._label()}: linear buckling needs the static state of the loads, but {static} has '
+                             'none: add supports that stop every rigid motion')
+        self.solve_static_state(with_loads=True)
+        geometric = self._prestress[1]
+        # tetrahedra may keep the static K_ff factor for a modal pencil: the buckling factor is the eigen runtime's
+        getattr(getattr(self, '_take_pencil_factor', lambda: None)(), 'release', lambda: None)()
+        if geometric is None:
+            raise ValueError(f'{self._label()}: linear buckling found no geometric stiffness of the static state')
+        self.buckling_solve = solve_buckling(system.operator, geometric, system.free, system.components, n_modes,
+                                             self.eigen_solver)
+        return self.buckling_solve
+
+    def _buckling_refused(self) -> str:
+        """Hook: why the solid has no linear buckling study ('' when it has one)."""
+        raise NotImplementedError
+
+    def select_buckling_mode(self, number):
+        """BucklingSolver hook: show buckling mode `number` (1-based): the peak-normalised shape (1 m), its strain and
+        the stress of that shape (no thermal part or initial stress; the scale is arbitrary)."""
+        if self.buckling_solve is None:
+            raise ValueError(f'{self._label()}: no linear buckling solve yet')
+        mode = self.buckling_solve.modes[number - 1]
+        self.system.unknown = np.array(mode.displacement, dtype=np.float64).reshape(-1, self.system.components)
+        self._show_buckling_shape()
+        self._shows_mode, self._shows_harmonic = True, False
+        self.selected_resonance = None
+        self.selected_buckling_mode = number
+
+    def _show_buckling_shape(self) -> None:
+        """Hook: mark the outputs of the real system.unknown (a mode shape: no thermal part, static energy
+        densities) pending."""
+        raise NotImplementedError
+
 
 @dataclass(frozen=True, eq=False)
 class HarmonicOperators:

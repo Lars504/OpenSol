@@ -433,6 +433,17 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Complex records: frequency_probe -> `HarmonicProbeRecord` (`_record_harmonic`); while a response is shown a support's
   result is `frequency_response.reaction_table`. u_*_im fields are `requires_study` frequency_response, not in state().
 
+## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
+- `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
+  from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).
+  K is `system.operator` (never `_pencil_stiffness`: with stress_stiffening that would add K_sigma twice).
+  Per-class hooks `_buckling_refused` / `_show_buckling_shape`; a new FEM solid needs both.
+- Load factor = every load, prescribed displacement, initial stress and thermal strain scaled together. Only positive
+  factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the reversed load negates the loads.
+- Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
+  a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
+  drop the wrapper's static double count.
+
 ## Geometric nonlinearity (tetrahedra, triangles)
 - The 'when_slow' held tangent factor (`TangentPolicy`) lives only inside one `_nonlinear_state` (reset there and
   before a cold ramp): any other factorisation on the 'linear' runtime replaces it, so never reuse it across solves.

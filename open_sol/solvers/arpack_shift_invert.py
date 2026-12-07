@@ -1046,6 +1046,56 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return eigenvalues, vectors, applications[0], converged, tolerance
 
+    def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None):
+        """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
+        (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of
+        real symmetric host scipy matrices, K positive definite (supports hold every rigid motion), K_sigma indefinite:
+        one counted real symmetric factor of K (factorize_host; the caller releases it) and scipy eigsh in ARPACK
+        regular inverse mode (mode 2, K inner product: OP = K^-1 (-K_sigma), Minv by the factor), no shift. A shift
+        -invert about sigma = 0 would need -K_sigma definite; buckling mode needs sigma != 0 and a guessed load."""
+        import scipy.sparse.linalg
+        stiffness = stiffness.tocsr().astype(np.float64, copy=False)
+        geometric = geometric.tocsr().astype(np.float64, copy=False)
+        n_unknowns = int(stiffness.shape[0])
+        if geometric.shape != stiffness.shape:
+            raise ValueError(f'eigsh_buckling: K_sigma {geometric.shape} and K {stiffness.shape} differ in shape')
+        if not 0 < n_wanted < n_unknowns:
+            raise ValueError(f'eigsh_buckling: {n_wanted} load factors asked of {n_unknowns} unknowns (need 0 < n < '
+                             'unknowns)')
+        factor = self.factorize_host(stiffness, real=True, symmetric=True)
+        applications = [0]
+
+        def inverse(vector):
+            applications[0] += 1
+            return factor.solve_host(vector)
+
+        shape = (n_unknowns, n_unknowns)
+        operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: -(geometric @ vector),
+                                                      dtype=np.float64)
+        stiffness_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: stiffness @ vector,
+                                                                dtype=np.float64)
+        inverse_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=inverse, dtype=np.float64)
+        ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
+        start_vector = None if start_vector is None else np.asarray(start_vector, dtype=np.float64)
+        start = time.perf_counter()
+        converged = True
+        try:
+            with quiet_openblas(self.factorization):
+                mu, vectors = scipy.sparse.linalg.eigsh(operator, k=n_wanted, M=stiffness_operator,
+                                                        Minv=inverse_operator, which='LA', v0=start_vector, ncv=ncv,
+                                                        tol=self.tolerance, maxiter=MAX_RESTARTS)
+        except scipy.sparse.linalg.ArpackNoConvergence as exc:
+            mu, vectors = exc.eigenvalues, exc.eigenvectors
+            converged = False
+            self.n_unconverged += 1
+        except BaseException:
+            getattr(factor, 'release', lambda: None)()
+            raise
+        self.total_eigen_seconds += time.perf_counter() - start
+        self.n_eigen_solves += 1
+        self.operator_applications += applications[0]
+        return np.real(mu), np.real(vectors), applications[0], converged, factor
+
     def work_counters(self) -> dict:
         """Work so far (summary 'solvers' record of its (physics, role)): the runtime's work_counters remapped to eigen_*
         keys, plus the eigen solves and the counting SuperLUs; eigen_seconds / eigen_factor_seconds are host wall times

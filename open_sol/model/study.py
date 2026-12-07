@@ -2267,10 +2267,10 @@ def register(registry):
         params=_MODE_ANALYSIS_PARAMS, background_study=STATIONARY_STUDY, run=_run_mode_analysis,
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
-    from . import (study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
+    from . import (study_buckling, study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
                    study_optomechanics, study_thermal_noise)   # they import this module's helpers
     for module in (study_eigenfrequency, study_optimization, study_thermal_noise, study_nonlinear, study_optomechanics,
-                   study_frequency_response):   # in this order: the registry's study type order
+                   study_frequency_response, study_buckling):   # in this order: the registry's study type order
         module.register(registry)
     registry.register_selftests(_selftest_cases)
 

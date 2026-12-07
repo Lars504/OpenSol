@@ -26,13 +26,15 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
                                          spec_merged_materials, validate_points_inside, validated_linear_precision)
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
+from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
+                                  with_buckling_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -990,6 +992,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     issues.extend(viscoelastic_issues(vctx, physics_spec, settings_values, path, tetrahedra, 3))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric')),
                                       tensor_mesh_3d=not tetrahedra))
+    issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron'))
     return issues
 
 
@@ -2312,6 +2315,7 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
+    buckling_table_feature((TETRAHEDRON_MESH,)),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
@@ -2413,14 +2417,14 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       OPTOMECHANICS_STUDY),
+                       OPTOMECHANICS_STUDY, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
     # ARPACK applies it 37-63 times, double wins from ~11 applications (2 ms per solve against 6-14 ms refined).
     # block_eigen (opt-in, tensor meshes only by its grids): LOBPCG on the brick products and the multigrid3d V-cycle
     solver_roles={'linear': CG_ELASTIC_3D_LINEAR_ROLE,
-                  'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
+                  'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES, mixed_factorization=True,
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
@@ -2428,8 +2432,8 @@ SOLID_MECHANICS_3D = PhysicsType(
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,
-    memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    memory_estimate=with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
+    time_estimate=with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3),
     grids=_GRIDS,
     mesh_method=_mesh_method,
     # modal.MultiShiftModes on tetrahedra; validate refuses targets / band on a tensor mesh and band for piezoelectric
@@ -2441,6 +2445,7 @@ def _selftest_cases():
     """The 3D solid SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
+    from .selftests_buckling import BUCKLING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
@@ -2458,7 +2463,7 @@ def _selftest_cases():
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + SQUEEZE_FILM_CASES
-            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES)
+            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + BUCKLING_3D_CASES)
 
 
 def register(registry):

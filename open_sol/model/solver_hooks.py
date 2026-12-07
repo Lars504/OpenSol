@@ -57,6 +57,15 @@ class MultiShiftEigenSolver(Protocol):
 
 
 @runtime_checkable
+class BucklingSolver(Protocol):
+    """linear_buckling: solve_buckling(n) -> a BucklingSolve (physics/mechanics/buckling.py: the n smallest positive
+    load factors lambda of (K + lambda K_sigma) phi = 0 about the static state of every load, which it solves and
+    shows first), then mode k selected (its shape shown)."""
+    def solve_buckling(self, n_modes): ...
+    def select_buckling_mode(self, number): ...
+
+
+@runtime_checkable
 class FrequencyResponseSolver(Protocol):
     """frequency_response: reset once, then one driven solve per frequency [Hz]."""
     def reset_frequency_response(self): ...
