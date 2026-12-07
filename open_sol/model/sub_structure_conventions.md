@@ -428,6 +428,8 @@ templates, describe. Current state, no changelog.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).
+- Linear buckling (`study_buckling`, `solver_hooks.BucklingSolver`): the hook solves its own static state inside
+  `solve_buckling` (no `_solve_static_states` call), the eigen phases of the memory estimate are reused.
 - Physics drives (`solver_hooks.PhysicsDriveSolver`, frequency_response; brillouin_scattering): after the background
   stage and the static states, before `reset_frequency_response`, stage 'Optical drives' (only when a solved physics
   has drives) calls `bind_physics_drives(runner.physics, progress)`: the hook through which a feature of a solved

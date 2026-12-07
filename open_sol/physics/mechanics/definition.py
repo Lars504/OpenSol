@@ -30,19 +30,21 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
+from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
                              Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
-from . import definition3d
+from . import definition3d, definition_beam, definition_nonlinear_solid, definition_plate, definition_shell
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
 from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
                                 periodic_params_2d, solver_periodic_arguments, static_periodic_cell,
                                 trivial_bloch_phase_2d)
+from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
+                                  with_buckling_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -112,7 +114,7 @@ _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)
+                FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, LINEAR_BUCKLING_STUDY)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -1105,6 +1107,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                                                 and settings_values.get('geometric_nonlinearity')))))
     issues.extend(_piezo_issues(vctx, physics_spec, settings_values, path))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric'))))
+    issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle'))
     issues.extend(anisotropy_issues(vctx, physics_spec, settings_values, path,
                                     guided=axial_wavenumber is not None or guided_by_study))
     issues.extend(frequency_response_issues(vctx, physics_spec, settings_values, path, THERMAL_STRAIN_COUPLING))
@@ -2438,6 +2441,7 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
+    buckling_table_feature((TRIANGLE_MESH,)),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     OPTOMECHANICAL_COUPLING_FEATURE,
     BRILLOUIN_SCATTERING_FEATURE,
@@ -2549,17 +2553,18 @@ SOLID_MECHANICS = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY,
-                       FREQUENCY_RESPONSE_STUDY),
+                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
-    solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
+    solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
+                                                                mixed_factorization=True,
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
     create=_create_solid,
     validate=_validate_solid,
-    memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    memory_estimate=with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2),
+    time_estimate=with_buckling_time(_time_estimate, TRIANGLE_MESH, 2),
     domain_requirements=_domain_requirements,   # the elastic PML ring and the periodic sides (triangles)
     grids=_BOTH_GRIDS,   # triangles: solver_fem.SolidMechanicsFEMPhysics (create dispatches on the mesh kind)
     eigen_searches=('nearest', 'targets', 'band'),   # modal.MultiShiftModes (piezoelectric: band refused in validate)
@@ -2647,24 +2652,30 @@ def _selftest_cases(registry):
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
+    from .selftests_buckling import BUCKLING_CASES
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
             + THERMOELASTIC_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
-            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + optomechanics_cases(em_types)
+            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + optomechanics_cases(em_types)
             + backend_cases(em_types))
 
 
 def register(registry):
-    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), the
-    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
-    'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
-    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics templates:
-    coupling/definitions_mechanics.py (registered after every physics package)."""
+    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), nonlinear_solid,
+    beam, plate and shell (definition_nonlinear_solid / _beam / _plate / _shell.register: type, selftest loader), the
+    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress', 'silicon_beam_thermoelastic_damping'
+    and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it reads the registered EM types when it
+    runs). The couplings with the EM types and the optomechanics templates: coupling/definitions_mechanics.py
+    (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
+    definition_nonlinear_solid.register(registry)
+    definition_beam.register(registry)
+    definition_plate.register(registry)
+    definition_shell.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)
     registry.register_template(
         'heated_waveguide_stress', HEATED_WAVEGUIDE_STRESS_LABEL, HEATED_WAVEGUIDE_STRESS_DESCRIPTION,

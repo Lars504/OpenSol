@@ -433,6 +433,17 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Complex records: frequency_probe -> `HarmonicProbeRecord` (`_record_harmonic`); while a response is shown a support's
   result is `frequency_response.reaction_table`. u_*_im fields are `requires_study` frequency_response, not in state().
 
+## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
+- `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
+  from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).
+  K is `system.operator` (never `_pencil_stiffness`: with stress_stiffening that would add K_sigma twice).
+  Per-class hooks `_buckling_refused` / `_show_buckling_shape`; a new FEM solid needs both.
+- Load factor = every load, prescribed displacement, initial stress and thermal strain scaled together. Only positive
+  factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the reversed load negates the loads.
+- Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
+  a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
+  drop the wrapper's static double count.
+
 ## Geometric nonlinearity (tetrahedra, triangles)
 - The 'when_slow' held tangent factor (`TangentPolicy`) lives only inside one `_nonlinear_state` (reset there and
   before a cold ramp): any other factorisation on the 'linear' runtime replaces it, so never reuse it across solves.
@@ -451,6 +462,75 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   hold on a whole end face of a thin structure adds a spurious quartic energy (Duffing alpha + 2 .. 5 %): the Duffing
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
+
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, definition_nonlinear_solid.py)
+- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes, no 3D):
+  one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
+  properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
+  total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
+- Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
+  Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
+  a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
+  FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
+- Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
+  time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
+- Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);
+  creep is inactive there. time_dependent: dt_limit = time_step; history and creep advance with t; dynamics adds
+  M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
+- The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
+  solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
+- Contact (`RigidPlaneContact`): frictionless, rigid plane only (no deformable-deformable pairs), edges bound to the
+  solid map on the assembler's pattern as extra groups; augmented-Lagrangian multipliers are restored when an
+  increment fails. A body held only by contact fails the rigid-motion check at assembly (validation asks for a
+  support): hold the tangential direction (roller) and drive the normal one by displacement or contact motion.
+- Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
+  with `residual=`), never K u - f.
+
+## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
+- Straight in-plane beam on the cells of a 1D model (tensor domain, size_y null): dofs (u_x, u_y, theta) per node,
+  node-major, so every operator is banded and solved by `fem.line_fem` (band_solve / line_eigenpairs, equilibrated);
+  no solver roles. Element formulas, internal-force signs (M = E I dtheta/dx, V = dM/dx, N tension > 0) and the
+  in-cell bubbles: module header. A new load type gives its exact consistent element vector AND its bubble, or the
+  centre / probe outputs stop being exact.
+- Timoshenko = the interdependent interpolation element (exact statics, no locking); its mass and geometric stiffness
+  are the Hermite forms (+ rho I): its frequencies and buckling loads are exact only as h -> 0 up to O(phi (r/L)^2).
+- Supports are end holds at zero (fixed / pinned / roller); `_check_supports` and the definition's `_validate` apply
+  the same rigid-motion rule (u_x somewhere, u_y twice or u_y + theta once): change both together.
+- linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
+  `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
+- Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
+  `nonlinear_solid.time_parameters`. Not built: frames (several members, joints), 3D beams with torsion, interior
+  supports, prescribed displacements.
+
+## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
+- Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
+  geometry nodes unused), beta the normal's in-plane tilt (thin limit beta = -grad w). No membrane dofs (the shell
+  type has them). Shear interpolation (Nedelec edge tying = MITC3) and sign conventions: module header. The element
+  block is `mitc3_blocks` (module level, shared with the shell): change it there and both types move together.
+- Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
+  object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
+  rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
+- Host scipy (spsolve / eigsh shift-invert), no solver roles; the estimates use the 2D SuperLU heuristics x 3.
+- Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
+  either eigen-solve record (frequency, omega, info target_frequency) changes both.
+
+## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
+- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', or
+  a cylinder about Y with x the arc length); there is no 3D surface mesh. A new surface needs both functions, an
+  orthogonal parametrisation (the symmetry plane normal is taken as the tangent across the face) and counterclockwise
+  parameter triangles mapping to the outward normal. Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM
+  conditions, not shell meshes.
+- Six global dofs per node, element blocks built in the facet frame and rotated (T^T K T, R rows e1 e2 e3); e1
+  follows the mesh x direction, so N_11 / M_11 are hoop quantities on the cylinder. Mass and K_sigma are isotropic in
+  the three components and are written straight in global dofs: a non-isotropic term must be rotated like K.
+- The drilling penalty integrates (theta_3 - omega)^2 with theta_3 P1 (edge-midpoint rule): a per-element mean of
+  theta_3 would leave the three-colour checkerboard of a regular triangulation singular. alpha is small; a pure
+  drilling mode in an eigen / buckling result means a support leaves theta_n free on a flat patch.
+- Symmetry needs an axis-aligned mirror plane on every node of the face (else ValueError); 'constraint' holds any
+  global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
+  (`selftests_shell` compares them to 1e-6).
+- Fields are drawn on the unrolled parameter mesh (FEMFieldRenderer, P0 per element); u_normal uses the exact surface
+  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (splu of the scaled K, 'LA'), not the 'eigen' runtime.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).

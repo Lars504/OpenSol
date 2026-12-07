@@ -911,6 +911,20 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self._shows_mode, self._shows_harmonic = True, False
         self.selected_resonance = number
 
+    def _buckling_refused(self) -> str:
+        """FEMSolidCommon.solve_buckling hook: geometric nonlinearity (the linear buckling pencil is about the
+        undeformed state), generalized plane strain (K_sigma lacks the axial strain), or _eigen_only's PML, Bloch phase
+        or azimuthal order."""
+        if self.geometric_nonlinearity:
+            return 'geometric_nonlinearity (linear buckling linearises about the undeformed state; turn it off)'
+        if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
+            return 'out_of_plane generalized_plane_strain (use plane_strain, plane_stress or axisymmetric)'
+        return self._eigen_only()
+
+    def _show_buckling_shape(self) -> None:
+        self._complex_displacement = None
+        self._write_outputs(thermal=False)
+
     def _stiffness_loss(self):
         """Host CSR eta K of the solid elements (mechanical_loss_factor of the kept operator coefficients; an elastic
         PML ring stretched as K); None when every eta is 0."""
