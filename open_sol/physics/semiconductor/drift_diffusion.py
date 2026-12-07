@@ -1,8 +1,8 @@
 """Host (numpy float64) drift-diffusion: Poisson + electron / hole continuity in scaled variables (u = psi / V_T, n / C_s,
 p / C_s), Scharfetter-Gummel face fluxes with band / degeneracy offsets, Boltzmann or Fermi-Dirac statistics and
 incomplete ionisation (carrier_models.CarrierStatistics), Newton with bias / generation continuation on a graph of
-control volumes and faces (DriftDiffusionCore); DriftDiffusionSystem = the window cells of a tensor mesh (the
-triangle-mesh geometry is drift_diffusion_fem.py); linear solves through the sparse direct back ends
+control volumes and faces (DriftDiffusionCore); DriftDiffusionSystem = the window cells of a 2D tensor mesh (3D:
+drift_diffusion_3d.py, triangles: drift_diffusion_fem.py); linear solves through the sparse direct back ends
 (solvers.sparse_direct)."""
 import math
 
@@ -21,6 +21,7 @@ from .carrier_models import (CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, V
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
 KEPT_FACTOR_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
 COMPONENTS = 3                   # unknowns per cell, interleaved: index 3 * cell + (0 u, 1 n, 2 p)
+PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz')   # per face axis (tensor meshes: the first 2 in 2D)
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
 _CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
@@ -38,7 +39,7 @@ _CHORD_CONTRACTION = 0.25
 # side being the face's lower site, its upper site or every site; face blocks hold one value per face, site blocks one
 # per site, concatenated in layout order (_PinnedPattern expands the scalar site graph from it). A new Jacobian term is
 # a block here plus its values at the same position in _coupled_system / _poisson_system, and changes the entry counts
-# the estimates price (definition._COO_ENTRIES_PER_CELL / _CSR_ENTRIES_PER_CELL / _POISSON_COO_ENTRIES_PER_CELL)
+# the estimates price (definition._COO_ENTRIES_PER_FACE / _base_csr_entries / _POISSON_COO_ENTRIES_PER_CELL)
 _LO, _HI, _SITE = 0, 1, 2
 _POISSON_LAYOUT = ((_LO, 0, _LO, 0), (_LO, 0, _HI, 0), (_HI, 0, _HI, 0), (_HI, 0, _LO, 0), (_SITE, 0, _SITE, 0))
 _COUPLED_LAYOUT = (
@@ -1083,6 +1084,10 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         # cell area [m^2] per unit z length, or ring volume [m^3] when axisymmetric
         self.cell_area = self.metric.volume.full().ravel()
         self._build_faces()
+        self._allocate_cell_inputs()
+
+    def _allocate_cell_inputs(self):
+        """Per-cell feature inputs (doping, Auger, saturation, held cells), once n_cells is known."""
         self.doping_parts = np.zeros((2, self.n_cells))   # N_D, N_A [1/m^3] of the doping features (summed)
         self.auger = np.zeros((2, self.n_cells))   # Auger C_n, C_p [m^6/s] of the auger_recombination features
         self.saturation_inputs = np.zeros((4, self.n_cells))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
@@ -1111,7 +1116,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self.face_width_lo = np.concatenate([x_length[:-1, :].ravel(), y_length[:, :-1].ravel()])
         self.face_width_hi = np.concatenate([x_length[1:, :].ravel(), y_length[:, 1:].ravel()])
         self.face_distance = 0.5 * (self.face_width_lo + self.face_width_hi)
-        self.face_is_x = np.arange(self.face_lo.size) < self.n_x_faces
+        self.face_axis = (np.arange(self.face_lo.size) >= self.n_x_faces).astype(np.int64)   # 0 x, 1 y
 
     def add_doping(self, donors, acceptors):
         """Add N_D and N_A [1/m^3] (flat window arrays, 0 outside the feature)."""
@@ -1178,8 +1183,9 @@ class DriftDiffusionSystem(DriftDiffusionCore):
 
         lo, hi = self.face_lo, self.face_hi
         length, width_lo, width_hi = self.face_length, self.face_width_lo, self.face_width_hi
-        eps_lo = EPS0 * np.where(self.face_is_x, materials['eps_dc_xx'][lo], materials['eps_dc_yy'][lo])
-        eps_hi = EPS0 * np.where(self.face_is_x, materials['eps_dc_xx'][hi], materials['eps_dc_yy'][hi])
+        # eps0 eps_dc of each face's axis (eps_dc_xx / _yy / _zz) in both cells
+        permittivity = EPS0 * np.stack([materials[name] for name in PERMITTIVITY_ARRAYS[:len(self.shape)]])
+        eps_lo, eps_hi = permittivity[self.face_axis, lo], permittivity[self.face_axis, hi]
         gate_lo, gate_hi = self.gate_cells[lo], self.gate_cells[hi]
         # gates are ideal conductors: their potential sits on their faces (free half cell only), as potential terminals
         self.poisson_conductance = np.where(
@@ -1207,16 +1213,16 @@ class DriftDiffusionSystem(DriftDiffusionCore):
     # --- outputs --------------------------------------------------------------------
 
     def outputs(self) -> dict:
-        """{field: (wx, wy) float64} of the last solve: V, N, P, E, J (total, electron, hole), quasi-Fermi potentials,
-        band edges, net doping, space charge (ionised dopants) and recombination (0 outside the free semiconductor
-        cells)."""
+        """{field: window-shaped float64} of the last solve: V, N, P, E, J (total, electron, hole; x, y and in 3D z),
+        quasi-Fermi potentials, band edges, net doping, space charge (ionised dopants) and recombination (0 outside the
+        free semiconductor cells)."""
         state = self._require_state()
         shape = self.shape
         sites = self.site_outputs()
         psi = sites['V']
         flux_n, flux_p = self._face_fluxes()
         lo, hi = self.face_lo, self.face_hi
-        current_n = -ELEMENTARY_CHARGE * flux_n / self.face_length    # A/m^2 along +x / +y (lower -> upper cell)
+        current_n = -ELEMENTARY_CHARGE * flux_n / self.face_length    # A/m^2 along +axis (lower -> upper cell)
         current_p = ELEMENTARY_CHARGE * flux_p / self.face_length
         field = -(psi[hi] - psi[lo]) / self.face_distance
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2],
@@ -1229,25 +1235,30 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
                         'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}
-        outputs['E_x'], outputs['E_y'] = self._face_average(field)
-        outputs['Jn_x'], outputs['Jn_y'] = self._face_average(current_n)
-        outputs['Jp_x'], outputs['Jp_y'] = self._face_average(current_p)
-        outputs['J_x'] = outputs['Jn_x'] + outputs['Jp_x']
-        outputs['J_y'] = outputs['Jn_y'] + outputs['Jp_y']
+        for axis, field_part, electron_part, hole_part in zip('xyz', self._face_average(field),
+                                                              self._face_average(current_n),
+                                                              self._face_average(current_p)):
+            outputs[f'E_{axis}'], outputs[f'Jn_{axis}'], outputs[f'Jp_{axis}'] = field_part, electron_part, hole_part
+            outputs[f'J_{axis}'] = electron_part + hole_part
         return outputs
 
     def _face_average(self, face_values):
-        """Cell-centre (x, y) components: the mean of each cell's two faces along the axis (outer faces carry 0)."""
-        wx, wy = self.shape
-        x_faces = face_values[:self.n_x_faces].reshape(wx - 1, wy)
-        y_faces = face_values[self.n_x_faces:].reshape(wx, wy - 1)
-        centre_x = np.zeros((wx, wy))
-        centre_x[:-1, :] += x_faces
-        centre_x[1:, :] += x_faces
-        centre_y = np.zeros((wx, wy))
-        centre_y[:, :-1] += y_faces
-        centre_y[:, 1:] += y_faces
-        return 0.5 * centre_x, 0.5 * centre_y
+        """Cell-centre components per axis: the mean of each cell's two faces along the axis (outer faces carry 0); the
+        faces of axis a are the a-th block of face_values, C order of the window shape with one cell fewer along a."""
+        dimensions = len(self.shape)
+        components, start = [], 0
+        for axis in range(dimensions):
+            face_shape = tuple(count - (other == axis) for other, count in enumerate(self.shape))
+            stop = start + math.prod(face_shape)
+            faces = face_values[start:stop].reshape(face_shape)
+            start = stop
+            lower = tuple(slice(None, -1) if other == axis else slice(None) for other in range(dimensions))
+            upper = tuple(slice(1, None) if other == axis else slice(None) for other in range(dimensions))
+            centre = np.zeros(self.shape)
+            centre[lower] += faces
+            centre[upper] += faces
+            components.append(0.5 * centre)
+        return tuple(components)
 
 
 def _face_sum(lo, hi, face_values, n_cells):

@@ -7,27 +7,33 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.box_values import BoxValues
 from ...core.constants import DTYPE
-from ...core.fv_diffusion import edge_extension_views, host_copies, write_host_copies
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.fv_diffusion_3d import edge_extension_views_3d
 from ...core.gpu_memory import format_bytes
 from ...core.mirror import touch_factor
 from ...core.solver_base import PhysicsSolver
-from ...solvers.direct_estimates import size_issue
+from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
 from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
-from .renderer import SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer
+from .drift_diffusion_3d import DriftDiffusionSystem3D
+from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
+                       SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
 
-# MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy shared with electrostatics, same default).
+# MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy / _zz shared with electrostatics, same
+# default; eps_dc_zz read only by a 3D model, 2D ignores it as electrostatics does).
 SEMICONDUCTOR_SCHEMA = {
-    'eps_dc_xx': 1.0, 'eps_dc_yy': 1.0,
+    'eps_dc_xx': 1.0, 'eps_dc_yy': 1.0, 'eps_dc_zz': 1.0,
     'n_intrinsic': 0.0, 'mobility_n': 0.0, 'mobility_p': 0.0,
     'lifetime_n': 1e-6, 'lifetime_p': 1e-6, 'radiative_recombination': 0.0,
 }
 # Material property -> MaterialGrid arrays it writes (isotropic entries expand to their components).
 SEMICONDUCTOR_PROPERTY_ARRAYS = {
-    'eps_dc': ('eps_dc_xx', 'eps_dc_yy'), 'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',),
+    'eps_dc': ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz'), 'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',),
+    'eps_dc_zz': ('eps_dc_zz',),
     'n_intrinsic': ('n_intrinsic',), 'mobility_n': ('mobility_n',), 'mobility_p': ('mobility_p',),
     'lifetime': ('lifetime_n', 'lifetime_p'), 'lifetime_n': ('lifetime_n',), 'lifetime_p': ('lifetime_p',),
     'radiative_recombination': ('radiative_recombination',),
@@ -41,6 +47,7 @@ GENERATION_SLOT = 'generation'
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
+SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
 
 
@@ -63,11 +70,21 @@ def _masked_doping(mask_window, donors, acceptors):
             np.where(mask_window, np.ravel(np.asarray(acceptors, dtype=np.float64)), 0.0))
 
 
-def linear_size_issue(back_end, window_cells_x, window_cells_y):
+def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=None):
     """direct_estimates.size_issue of the coupled system (3 unknowns per window cell; cusolver_qr sized as a (wx, 3 wy)
     grid, the interleaved index order, so its band estimate can be up to 3x low; MUMPS / PARDISO take the SuperLU rule
-    (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); None,
-    ('warning', text) or ('error', text). CPU only."""
+    (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); 3D (window_cells_z
+    given): cusolver_qr refused, the host back ends' 3D rule on the 3 n unknowns (diffusion_size_issue: n^(4/3) fill),
+    cuDSS unchecked here (its device estimate guards it); None, ('warning', text) or ('error', text). CPU only."""
+    if window_cells_z is not None:
+        if back_end == 'cusolver_qr':
+            return 'error', ("the sparse_direct back end 'cusolver_qr' needs a 2D tensor mesh (a grid index order); in "
+                             "3D use Automatic or back_end 'auto' / 'scipy_splu' / cuDSS")
+        if back_end not in HOST_FACTOR_BACK_ENDS:
+            return None
+        unknowns = COMPONENTS * window_cells_x * window_cells_y * window_cells_z
+        return diffusion_size_issue(unknowns, dimensions=3, back_end=back_end,
+                                    unknowns_label='unknowns (3 per window voxel: potential, electrons, holes)')
     if back_end in HOST_FACTOR_BACK_ENDS:
         return size_issue(back_end, window_cells_x, window_cells_y, False, False, unknowns_per_cell=COMPONENTS,
                           remedy=_SMALLER_MODEL)
@@ -90,10 +107,12 @@ class GateRegion:
 
 
 class DriftDiffusionPhysics(PhysicsSolver):
-    """2D stationary drift-diffusion (Poisson + electron / hole continuity) on the physical window, planar or
-    axisymmetric (r, z); re-solves (Newton with continuation) only after a material, doping or generation change."""
+    """Stationary drift-diffusion (Poisson + electron / hole continuity) on the physical window of a tensor Domain: 2D
+    planar or axisymmetric (r, z), or a 3D Cartesian Domain3D (DriftDiffusionSystem3D: currents in A, charges in C);
+    re-solves (Newton with continuation) only after a material, doping or generation change."""
 
     name = 'semiconductor'
+    dimensions = 2               # 3 on a Domain3D (prepare)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
@@ -139,26 +158,38 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._check_first_prepare()
         self.domain = domain
         self.xp = domain.xp   # numpy (cpu backend) or cupy: the output fields; the system is host float64 anyway
+        self.dimensions = int(getattr(domain, 'dimensions', 2))
+        if self.dimensions == 3 and self.axisymmetric:
+            raise ValueError(f"drift_diffusion '{self.name}': a 3D domain is Cartesian (geometry 'planar'), not "
+                             'axisymmetric')
+        if self.dimensions == 3 and domain.coordinates.grid != 'cartesian':
+            raise ValueError(f"drift_diffusion '{self.name}': a 3D domain must be Cartesian (got a "
+                             f"'{domain.coordinates.grid}' sector)")
         domain.materials.add_properties(self.material_schema)
-        nx, ny = domain.grid.nx, domain.grid.ny
-        window_x, window_y = domain.physical_window()
-        x_start, x_stop, _ = window_x.indices(nx)
-        y_start, y_stop, _ = window_y.indices(ny)
-        self.window = (slice(x_start, x_stop), slice(y_start, y_stop))
-        self.fields = {name: self.xp.zeros((nx, ny), dtype=DTYPE) for name in SEMICONDUCTOR_FIELD_INFOS}
-        dx_cells, dy_cells = domain.cell_widths()
+        self.grid_shape = tuple(domain.materials.shape)
+        self.window = tuple(slice(*window.indices(count)[:2]) for window, count in
+                            zip(domain.physical_window(), self.grid_shape))
+        self.window_shape = tuple(window.stop - window.start for window in self.window)
+        infos = {**SEMICONDUCTOR_FIELD_INFOS, **(SEMICONDUCTOR_3D_FIELD_INFOS if self.dimensions == 3 else {})}
+        self.fields = {name: self.xp.zeros(self.grid_shape, dtype=DTYPE) for name in infos}
+        widths = [np.asarray(width)[window] for width, window in zip(domain.cell_widths(), self.window)]
         tolerance, max_iterations, max_bias_step = self._newton_settings
-        self.system = DriftDiffusionSystem(np.asarray(dx_cells)[x_start:x_stop], np.asarray(dy_cells)[y_start:y_stop],
-                                           label=lambda: f"drift_diffusion '{self.name}'", tolerance=tolerance,
-                                           max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
-                                           axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
-        self._pml_copies = [pair for name in SOLVED_FIELDS
-                            for pair in edge_extension_views(self.fields[name], (x_start, x_stop), (y_start, y_stop))]
+        label = lambda: f"drift_diffusion '{self.name}'"   # noqa: E731
+        if self.dimensions == 3:
+            self.system = DriftDiffusionSystem3D(*widths, label=label, tolerance=tolerance,
+                                                 max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
+                                                 linear_solver=self.linear_solver)
+        else:
+            self.system = DriftDiffusionSystem(*widths, label=label, tolerance=tolerance,
+                                               max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
+                                               axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
+        solved = SOLVED_FIELDS_3D if self.dimensions == 3 else SOLVED_FIELDS
+        self._pml_copies = [pair for name in solved for pair in edge_extension_views_3d(self.fields[name], self.window)]
         self._dirty = True
 
     def finalize(self) -> None:
         """Resolve the linear back end (ValueError for 'scipy_splu' without scipy, or a window over its size limit)."""
-        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)
+        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)   # 3D: (wx, wy, wz)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         self._finalized = True
@@ -193,7 +224,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
 
     def renderer(self):
-        return SemiconductorRenderer(self)
+        return SemiconductorRenderer3D(self) if self.dimensions == 3 else SemiconductorRenderer(self)
 
     # --- feature API ------------------------------------------------------------
 
@@ -266,10 +297,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
 
     def add_generation(self, mask, rate) -> None:
-        """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array) to generation_ext under mask."""
+        """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array; 3D also an (nx, ny, 1) layer or a
+        BoxValues) to generation_ext under mask."""
         mask_window = self._device_window_mask(mask)
-        rate = self.xp.asarray(rate, dtype=DTYPE)
-        rate_window = rate if rate.ndim == 0 else rate[self.window]
+        rate_window = self._device_window_values(rate, 'generation rate')
         self.fields['generation_ext'][self.window] += self.xp.where(mask_window, rate_window, DTYPE(0.0))
         self._dirty = True
 
@@ -435,25 +466,26 @@ class DriftDiffusionPhysics(PhysicsSolver):
         return touch_factor(self.mirror_faces, self._touched_faces(member))
 
     def _touched_faces(self, member) -> set:
-        """Mirror faces whose window edge cell layer holds a `member` cell (flat window index i * wy + j)."""
+        """Mirror faces whose window edge cell layer holds a `member` cell (flat window index i * wy + j; 3D (i * wy +
+        j) * wz + k)."""
         grid = np.asarray(member, dtype=bool).reshape(self.system.shape)
         touched = set()
         for face in self.mirror_faces:
-            layer = [slice(None), slice(None)]
-            layer['xy'.index(face[0])] = 0 if face.endswith('lo') else -1
+            layer = [slice(None)] * grid.ndim
+            layer['xyz'.index(face[0])] = 0 if face.endswith('lo') else -1
             if bool(grid[tuple(layer)].any()):
                 touched.add(face)
         return touched
 
     @property
     def current_unit(self) -> str:
-        """Unit of contact currents: 'A/m' per unit z length, 'A' of the whole ring when axisymmetric."""
-        return 'A' if self.axisymmetric else 'A/m'
+        """Unit of contact currents: 'A/m' per unit z length, 'A' of the whole ring when axisymmetric or in 3D."""
+        return 'A' if self.axisymmetric or self.dimensions == 3 else 'A/m'
 
     @property
     def charge_unit(self) -> str:
-        """Unit of gate charges: 'C/m' per unit z length, 'C' of the whole ring when axisymmetric."""
-        return 'C' if self.axisymmetric else 'C/m'
+        """Unit of gate charges: 'C/m' per unit z length, 'C' of the whole ring when axisymmetric or in 3D."""
+        return 'C' if self.axisymmetric or self.dimensions == 3 else 'C/m'
 
     # --- reporting ----------------------------------------------------------------
 
@@ -559,15 +591,33 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _device_window_mask(self, mask, label='mask'):
         """bool window mask on the run backend of a full-grid mask; ValueError for another shape."""
         mask = self.xp.asarray(mask)
-        grid_shape = (self.domain.grid.nx, self.domain.grid.ny)
-        if mask.shape != grid_shape:
-            raise ValueError(f'{label}: mask must be a full-grid {grid_shape} boolean array, got shape {mask.shape}')
+        if mask.shape != self.grid_shape:
+            raise ValueError(f'{label}: mask must be a full-grid {self.grid_shape} boolean array, got shape '
+                             f'{mask.shape}')
         return mask[self.window].astype(np.bool_)
 
+    def _device_window_values(self, value, label='value'):
+        """Window-shaped float32 array on the run backend (or a 0-d one of a scalar) of a scalar, a full-grid array, a
+        3D (nx, ny, 1) layer (BuildContext.eval_field of x, y: broadcast along z) or a BoxValues (0 outside its box:
+        callers read it under a mask inside the box); ValueError for another shape."""
+        xp = self.xp
+        if isinstance(value, BoxValues):
+            window = xp.zeros(self.window_shape, dtype=DTYPE)
+            target, source = value.window_part(self.window)
+            window[target] = source
+            return window
+        value = xp.asarray(value, dtype=DTYPE)
+        if value.ndim == 0 or value.shape == self.grid_shape:
+            return value if value.ndim == 0 else value[self.window]
+        if self.dimensions == 3 and value.shape == self.grid_shape[:2] + (1,):
+            return xp.broadcast_to(value[self.window[0], self.window[1], :], self.window_shape)
+        raise ValueError(f"drift_diffusion '{self.name}': {label} must be a scalar or a full-grid {self.grid_shape} "
+                         f'array, got shape {value.shape}')
+
     def _host_window_values(self, value):
-        """float64 window array of a full-grid array, or the float of a scalar."""
-        if getattr(value, 'ndim', 0):
-            return to_host(value[self.window]).astype(np.float64)
+        """float64 window array of a full-grid array (3D also a layer or a BoxValues), or the float of a scalar."""
+        if isinstance(value, BoxValues) or getattr(value, 'ndim', 0):
+            return np.array(to_host(self._device_window_values(value)), dtype=np.float64)
         return float(value)
 
     def _require_solve(self, feature_name):

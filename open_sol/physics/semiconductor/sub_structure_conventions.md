@@ -18,6 +18,12 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   `DriftDiffusionPhysics._material_names`, and `band_parameters` raises for a required one that is missing or invalid;
   validation (`_carrier_model_issues`) requires every semiconductor material to set them. On triangles the band data
   are node means like n_i (a heterojunction node mixes both materials).
+- 3D (`drift_diffusion_3d.DriftDiffusionSystem3D`, tensor Domain3D, Cartesian only; tetrahedra refused): faces are the
+  x, then y, then z blocks, each in C order of the window with one cell fewer along its axis (`face_axis`);
+  `_face_average` and the per-face eps read that order, so a new tensor face family keeps it. face_length is the face
+  area and cell_area the voxel volume, so every core term (and the edge-based generation) is unchanged. Feature values
+  reach the physics as (nx, ny, nz) masks and scalars, full-grid arrays, (nx, ny, 1) layers or BoxValues: read them
+  through `_device_window_values` / `_host_window_values`, never `value[self.window]`.
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
   and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
   outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before

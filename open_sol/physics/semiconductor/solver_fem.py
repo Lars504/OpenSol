@@ -60,6 +60,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         mesh = domain.mesh
         domain.materials.add_properties(self.material_schema)
         self.window = slice(None)   # every per-element array is whole (the base class indexes with it)
+        self.grid_shape = self.window_shape = (mesh.n_elements,)
         self.fields = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in SEMICONDUCTOR_FIELD_INFOS}
         tolerance, max_iterations, max_bias_step = self._newton_settings
         self.system = FEMDriftDiffusionSystem(mesh, label=lambda: f"drift_diffusion '{self.name}'",

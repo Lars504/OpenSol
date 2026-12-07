@@ -9,8 +9,7 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items,
-                                     window_cell_count)
+                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
@@ -33,7 +32,7 @@ from .definition_field_generation import IMPACT_FEATURE, TUNNELING_FEATURE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .drift_diffusion import COMPONENTS
-from .renderer import SEMICONDUCTOR_FIELD_INFOS
+from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, OPTIONAL_SEMICONDUCTOR_SCHEMA,
                      SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
@@ -135,8 +134,8 @@ _EPS_DC_TIP = ('Relative permittivity for static fields; empty means vacuum, 1.\
 _MATERIAL_PROPERTIES = (
     # eps_dc, eps_dc_xx / _yy: kind, unit, bounds and flags as the electrostatics entries (registry rule)
     _material_property('eps_dc', 'Static relative permittivity', '1', 1.0,
-                       'Sets eps_dc_xx and eps_dc_yy (component entries override it); unset = 1. Silicon 11.7, silica '
-                       '3.9.',
+                       'Sets eps_dc_xx, eps_dc_yy and eps_dc_zz (component entries override it; zz read only in 3D '
+                       'models); unset = 1. Silicon 11.7, silica 3.9.',
                        tip=_EPS_DC_TIP),
     _material_property('eps_dc_xx', 'Static relative permittivity along x', '1', 1.0,
                        'Overrides eps_dc for this axis.',
@@ -144,6 +143,10 @@ _MATERIAL_PROPERTIES = (
     _material_property('eps_dc_yy', 'Static relative permittivity along y', '1', 1.0,
                        'Overrides eps_dc for this axis.',
                        tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
+    _material_property('eps_dc_zz', 'Static relative permittivity along z', '1', 1.0,
+                       'Overrides eps_dc for this axis (3D models; 2D ignores it).',
+                       tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static relative "
+                           "permittivity' for this direction."),
     _material_property('n_intrinsic', 'Intrinsic carrier density', '1/m^3', 0.0,
                        'n_i: cells with n_i > 0 are semiconductor, the rest insulators (Poisson only). Silicon 1.0e16 '
                        'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. band_model intrinsic_density: where n_i '
@@ -383,10 +386,22 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
-    sides = mesh.npml_sides
-    issue = linear_size_issue(back_end, mesh.nx - sides['x_lo'] - sides['x_hi'],
-                              mesh.ny - sides['y_lo'] - sides['y_hi'])
+    issue = linear_size_issue(back_end, *mesh.window_axis_cells)   # 3D: (wx, wy, wz)
     return [] if issue is None else [Issue(issue[0], path, issue[1])]
+
+
+def _three_d_issues(vctx, settings_values, path):
+    """Rules of a 3D model (DriftDiffusionSystem3D): a Cartesian tensor mesh (tetrahedra: refused by grids), geometry
+    planar."""
+    issues = []
+    if is_axisymmetric(settings_values):
+        issues.append(Issue('error', path, "drift_diffusion in a 3D model is Cartesian: use geometry 'planar' (an "
+                                           'axisymmetric (r, z) solve is a 2D model)'))
+    mesh = vctx.mesh
+    if mesh is not None and mesh.kind != TENSOR_MESH:
+        issues.append(Issue('error', path, 'drift_diffusion in a 3D model runs on a tensor (rectangular-cell) mesh '
+                                           'only; tetrahedra are not supported yet'))
+    return issues
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
@@ -407,7 +422,9 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
-    if is_axisymmetric(settings_values):
+    if vctx.spec.is_3d:
+        issues.extend(_three_d_issues(vctx, settings_values, path))
+    elif is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'drift_diffusion'))
     return issues
 
@@ -433,25 +450,36 @@ def _create(ctx, physics_spec, values):
 # Host bytes per window cell of one Newton step: ~47 COO entries (drift_diffusion._COUPLED_LAYOUT: 20 face blocks x 2
 # faces per cell + 7 site blocks), three 8-byte arrays each: the kept CSR slot map (int64, its _PinnedPattern), the
 # block values and their concatenation (float64); rows / cols are never formed (the pattern expands the scalar site
-# graph).
-_COO_ENTRIES_PER_CELL = 47
+# graph). 3D (DriftDiffusionSystem3D): 3 faces per voxel, 67 COO entries. CSR entries once duplicates are summed (the
+# cuDSS device copies): _base_csr_entries.
+_COO_ENTRIES_PER_FACE, _COO_ENTRIES_PER_SITE = 20, 7
 _COO_ARRAYS = 3
-# CSR entries per window cell of that Jacobian once duplicates are summed (the cuDSS device copies): Poisson row 5 V
-# + n + p, each continuity row 5 of its carrier + 5 V + the other carrier (recombination)
-_CSR_ENTRIES_PER_CELL = 29
 # field-driven generation features extend newton_layout: impact ionisation 24 face blocks (+48 COO per cell; the
 # neighbour n / p columns of both continuity rows: +8 CSR entries), band-to-band tunnelling 16 face blocks (+32 COO, no
-# new CSR entry); the host LU heuristic scales with the CSR entries (uncalibrated)
-_IMPACT_COO_PER_CELL, _IMPACT_CSR_PER_CELL = 48, 8
-_TUNNELING_COO_PER_CELL = 32
+# new CSR entry); the host LU heuristic scales with the CSR entries (uncalibrated). Per face of a cell (x 3 in 3D):
+_IMPACT_COO_PER_FACE, _IMPACT_CSR_PER_FACE = 24, 4
+_TUNNELING_COO_PER_FACE = 16
 
 
-def _coupled_entries(physics_spec) -> tuple:
-    """(COO, CSR) entries per window cell of the coupled Newton Jacobian with the enabled features' layout blocks."""
+def _coupled_entries(physics_spec, dimensions=2) -> tuple:
+    """(COO, CSR) entries per window cell (3D: voxel; `dimensions` faces per cell) of the coupled Newton Jacobian with
+    the enabled features' layout blocks."""
     types = {feature.type for feature in physics_spec.features if feature.enabled}
     impact, tunneling = 'impact_ionization' in types, 'band_to_band_tunneling' in types
-    return (_COO_ENTRIES_PER_CELL + impact * _IMPACT_COO_PER_CELL + tunneling * _TUNNELING_COO_PER_CELL,
-            _CSR_ENTRIES_PER_CELL + impact * _IMPACT_CSR_PER_CELL)
+    coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE)
+    return coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
+
+
+def _base_csr_entries(dimensions) -> int:
+    """CSR entries per cell without field-driven terms: Poisson row (2 d + 1) V + n + p, continuity rows (2 d + 1)
+    carrier + (2 d + 1) V + the other carrier (29 in 2D, 39 in 3D)."""
+    stencil = 2 * dimensions + 1
+    return stencil + 2 + 2 * (2 * stencil + 1)
+
+
+def _dimensions(context) -> int:
+    """2, or 3 in a 3D model (tensor voxels)."""
+    return 3 if context.spec.is_3d else 2
 
 
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
@@ -485,7 +513,8 @@ def _cudss_items(context, unknowns, csr_entries, poisson_unknowns, poisson_entri
     coupled = held_bytes(unknowns, csr_entries)
     # the cold start's Poisson LU is released before the coupled one is planned: its whole life is one phase before
     poisson = held_bytes(poisson_unknowns, poisson_entries) + refactor_bytes(poisson_unknowns, poisson_entries)
-    permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, 2, mixed, symmetric=False)
+    permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, _dimensions(context), mixed,
+                                           symmetric=False)
     poisson_item, refactor_item, solve_item = solver_items('linear', (
         ('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
          phase_before_items(poisson, coupled)),
@@ -658,23 +687,29 @@ def _memory_estimate(settings_values, mesh, context):
     _cudss_items instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate. With the solve method."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
-    window_cells = window_cell_count(mesh)
+    dimensions = _dimensions(context)
+    window_cells = math.prod(mesh.window_axis_cells)   # 3D: voxels
     unknowns = COMPONENTS * window_cells
-    coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec)
+    coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec, dimensions)
+    base_csr = _base_csr_entries(dimensions)
     entries = coo_per_cell * window_cells
-    items = [(f'fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
-              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * int(mesh.n_cells))]
+    field_count = len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
+    items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
-    inputs_item = ('state, inputs and face arrays (float64)', _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * window_cells)
-    # cuDSS Poisson: the 5-point window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar fill entry of
-    # the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell
-    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (window_cells, 'cells'), True,
+    inputs_item = ('state, inputs and face arrays (float64)',
+                   (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)) * FLOAT64_BYTES * window_cells)
+    # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
+    # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
+    label = ('SuperLU L + U factors (heuristic)' if dimensions == 2 else
+             'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated for drift-diffusion)')
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item,
+                            (window_cells, 'cells' if dimensions == 2 else 'voxels'), True,
                             {'unknowns': unknowns, 'coo_entries': entries,
                              'csr_entries': csr_per_cell * window_cells,
-                             'poisson_unknowns': window_cells, 'poisson_entries': 5 * window_cells,
-                             'superlu_label': 'SuperLU L + U factors (heuristic)',
-                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns) * csr_per_cell
-                                               / _CSR_ENTRIES_PER_CELL),
+                             'poisson_unknowns': window_cells, 'poisson_entries': (2 * dimensions + 1) * window_cells,
+                             'superlu_label': label,
+                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, dimensions) * csr_per_cell
+                                               / base_csr),
                              'factor_entries': csr_per_cell * window_cells})
 
 
@@ -763,7 +798,9 @@ def _newton_part(context, label, cells, components, iterations, chord_steps, lim
     real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
     extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
     coupled = components == COMPONENTS
-    coo_entries = (_coupled_entries(context.physics_spec)[0] if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
+    dimensions = _dimensions(context)
+    poisson_entries = _POISSON_COO_ENTRIES_PER_CELL + 4 * (dimensions - 2)   # 4 per face, d faces per cell
+    coo_entries = (_coupled_entries(context.physics_spec, dimensions)[0] if coupled else poisson_entries) * cells
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
     assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
@@ -775,7 +812,7 @@ def _newton_part(context, label, cells, components, iterations, chord_steps, lim
     # block size in te.HostLU yet); cuDSS likewise on its 5-point curves
     value_bytes = FLOAT64_BYTES   # real LU on every back end (cuDSS and SuperLU)
     solver = context.solver_work('linear', unknowns=components * cells, nnz=coo_entries, value_bytes=value_bytes,
-                                 dimensions=2,
+                                 dimensions=dimensions,
                                  solves=iterations, solves_kind='guess', factorizations=factorizations,
                                  factorizations_kind='guess', per_step=per_step,
                                  # cuDSS: factorize_values refreshes device values (the device curve) and defers each
@@ -850,7 +887,7 @@ def _time_estimate(settings_values, mesh, context):
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     parts.append(small_signal_time(context, COMPONENTS * cells,   # frequency_response
-                                   _coupled_entries(context.physics_spec)[1] * cells))
+                                   _coupled_entries(context.physics_spec, _dimensions(context))[1] * cells))
     return te.combine(parts)
 
 
@@ -867,7 +904,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 
 # ---- texts ----
 _DESCRIPTION = (
-    'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry), finite volumes on the '
+    'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry; in a 3D model on the voxels of '
+    'a tensor mesh, with x, y and z faces, eps_dc_zz, the extra outputs E_z, J_z, Jn_z, Jp_z and contact currents '
+    'in A / gate charges in C; no tetrahedra, no cusolver_qr), finite volumes on the '
     'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D+ - N_A-) and continuity div J_n = q (R - '
     'G), div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T; settings statistics boltzmann / '
     'fermi_dirac with the degeneracy factor in the drift term, incomplete_ionization, band_model intrinsic_density / '
@@ -1121,7 +1160,7 @@ def _features():
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
 DRIFT_DIFFUSION = PhysicsType(
     name=DRIFT_DIFFUSION_TYPE_NAME,
-    label='Semiconductor (drift-diffusion, 2D)',
+    label='Semiconductor (drift-diffusion)',
     default_instance_name='semiconductor',
     family='',
     group='electrical',
@@ -1138,7 +1177,8 @@ DRIFT_DIFFUSION = PhysicsType(
     material_schema=SEMICONDUCTOR_SCHEMA,
     optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
     state_fields=_FIELD_INFOS,
-    output_fields=_FIELD_INFOS,
+    output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values()),   # E_z, J_z, Jn_z, Jp_z: 3D only
+    dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D (validate: _three_d_issues)
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -1156,6 +1196,7 @@ DRIFT_DIFFUSION = PhysicsType(
 
 def _selftest_cases():
     """The drift_diffusion SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_3d import THREE_D_SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
@@ -1163,7 +1204,7 @@ def _selftest_cases():
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
-            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES)
+            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES)
 
 
 def register(registry):

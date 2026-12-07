@@ -1,4 +1,4 @@
-"""SemiconductorRenderer: window-shaped potential, carrier density, current, quasi-Fermi, doping and rate fields of a
+"""SemiconductorRenderer (3D: SemiconductorRenderer3D, + the z components): window-shaped potential, carrier density, current, quasi-Fermi, doping and rate fields of a
 DriftDiffusionPhysics."""
 from ...core.renderer import FieldInfo, PhysicsRenderer
 
@@ -49,3 +49,19 @@ class SemiconductorRenderer(PhysicsRenderer):
 
     def time_label(self):
         return f"solve {self.physics.n_solves}"
+
+
+# z components of a 3D model (DriftDiffusionSystem3D; state and output fields only there)
+SEMICONDUCTOR_3D_FIELD_INFOS = {
+    'E_z': FieldInfo('E_z', 'Electric field z', unit='V/m', signed=True, cmap='RdBu_r', parity='polar_z'),
+    'J_z': FieldInfo('J_z', 'Current density z', unit='A/m^2', signed=True, cmap='RdBu_r', parity='polar_z'),
+    'Jn_z': FieldInfo('Jn_z', 'Electron current density z', unit='A/m^2', signed=True, cmap='RdBu_r',
+                      parity='polar_z'),
+    'Jp_z': FieldInfo('Jp_z', 'Hole current density z', unit='A/m^2', signed=True, cmap='RdBu_r', parity='polar_z'),
+}
+
+
+class SemiconductorRenderer3D(SemiconductorRenderer):
+    """(wx, wy, wz) window fields of a 3D DriftDiffusionPhysics: the 2D vocabulary plus the z components."""
+
+    field_infos = {**SEMICONDUCTOR_FIELD_INFOS, **SEMICONDUCTOR_3D_FIELD_INFOS}

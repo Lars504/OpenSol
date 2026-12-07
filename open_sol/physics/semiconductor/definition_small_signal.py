@@ -107,7 +107,8 @@ def small_signal_memory_items(context, unknowns, csr_entries, superlu_bytes):
         return {'host_items': [], 'external_items': []}
     host = [('small-signal Jacobian, reaction rows and complex copy', _HOST_BYTES_PER_ENTRY * csr_entries)]
     if linear_solver_cudss(context.solvers):
-        permanent, _ = factor_device_bytes(unknowns, csr_entries, COMPLEX128_BYTES, 2, False, symmetric=False)
+        permanent, _ = factor_device_bytes(unknowns, csr_entries, COMPLEX128_BYTES, 3 if context.spec.is_3d else 2,
+                                           False, symmetric=False)
         return {'host_items': host + [('small-signal host CSR (complex128)', COMPLEX128_CSR_ENTRY_BYTES * csr_entries)],
                 'external_items': [('cuDSS small-signal complex LU (outside the cupy pool)', permanent)]}
     return {'host_items': host + [('small-signal complex LU (SuperLU heuristic)', int(superlu_bytes))],
@@ -122,7 +123,8 @@ def small_signal_time(context, unknowns, csr_entries):
     points = frequency_sweep_counts(context)['points']
     cudss = linear_solver_cudss(context.solvers)
     linear = context.solver_work('linear', unknowns=float(unknowns), nnz=float(csr_entries),
-                                 value_bytes=COMPLEX128_BYTES, rhs=1.0, dimensions=2, solves=points,
+                                 value_bytes=COMPLEX128_BYTES, rhs=1.0, dimensions=3 if context.spec.is_3d else 2,
+                                 solves=points,
                                  solves_kind='exact', factorizations=points, factorizations_kind='exact',
                                  **({'device_values': True} if cudss else {'backend': 'cpu'}))
     assembly = te.TimeItem('complex assembly', 'frequency', points, 'exact',
