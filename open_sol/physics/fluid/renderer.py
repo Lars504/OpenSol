@@ -41,8 +41,9 @@ class FluidRenderer(PhysicsRenderer):
 
 class FluidRenderer3D(PhysicsRenderer):
     """Window-shaped (wx, wy, wz) float32 fields of a FluidPhysics3D (fluid_flow_3d; Session cuts the plane): velocity
-    and its magnitude, pressure, coupled body forces, the dynamic viscosity of the materials; parities of the even
-    (free-slip) mirror."""
+    and its magnitude, pressure, coupled body forces, the dynamic viscosity of the materials and the effective one the
+    lattice relaxed with (molecular + eddy viscosity of a turbulence closure); parities of the even (free-slip)
+    mirror."""
 
     name = 'fluid'
     field_infos = {
@@ -58,6 +59,7 @@ class FluidRenderer3D(PhysicsRenderer):
         'body_force_z': FieldInfo('body_force_z', 'Coupled body force z', unit='N/m^3', signed=True, cmap='RdBu_r',
                                   parity='polar_z'),
         'viscosity': FieldInfo('viscosity', 'Dynamic viscosity', unit='Pa s', cmap='cividis'),
+        'effective_viscosity': FieldInfo('effective_viscosity', 'Effective viscosity', unit='Pa s', cmap='cividis'),
     }
 
     def __init__(self, physics):
@@ -68,6 +70,8 @@ class FluidRenderer3D(PhysicsRenderer):
         physics = self.physics
         if component == 'viscosity':
             return physics.domain.materials.viscosity[physics.window]
+        if component == 'effective_viscosity':
+            return physics.effective_viscosity_window()
         return getattr(physics.fields, component)[physics.window]
 
     def time_label(self):

@@ -1,0 +1,67 @@
+{
+  "title": "Smagorinsky eddy viscosity in a channel (3D lattice Boltzmann, closed form)",
+  "description": "A force-driven channel with the Smagorinsky eddy viscosity of fluid_flow_3d, checked against the closed-form profile of the strain-dependent viscosity mu + rho (C_s dx)^2 |du/dy|.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann) between no-slip walls on y (`H_c` = 16 cubic cells of `dx_cell`), periodic on x and z.\n- turbulence_model les_smagorinsky with C_s = 1 (setting smagorinsky_constant; `C_s` repeats it), relaxation_time 0.55 (`tau_l` repeats it): the eddy viscosity reaches ~0.6 x the molecular one at the walls at a lattice Mach number ~0.07.\n- Body force `drive` of density `G_drive` (3e-5 in lattice units) along x.\n- A steady march: no eddies are resolved (an LES needs a transient run on a fine mesh); the model checks the closure itself, the local eddy viscosity from the non-equilibrium stress of each cell.\n\n### Analytic\n- Stress balance: (mu + rho l^2 g) g = s, s = G |H/2 - y|, l = C_s dx: g(s) = (sqrt(mu^2 + 4 rho l^2 s) - mu) / (2 rho l^2)\n- u(y) = (F(s_w) - F(s(y))) / G, F(s) = (((mu^2 + 4 rho l^2 s)^1.5 - mu^3) / (6 rho l^2) - mu s) / (2 rho l^2), s_w = G H / 2\n- Laminar peak for comparison: G H^2 / (8 mu) (~40 % higher)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | u_x in the cell next to the mid-plane (probe) | ~1e-2: second order at 16 cells |\n| `u_max` | largest u_x over the channel (the two cells beside the mid-plane) | ~1e-2 |\n\nThe parameter `u_laminar_peak` is the centre speed without the closure, for comparison.\n\n### Line profile tab\n`u_profile`: u_x across the channel against u(y).",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity of the liquid [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "liquid density [kg/m^3]"},
+    {"name": "dx_cell", "expression": "1*mm", "description": "uniform cubic cell size [m]"},
+    {"name": "H_c", "expression": "16*dx_cell", "description": "channel height along y [m]"},
+    {"name": "L_c", "expression": "4*dx_cell", "description": "periodic length along x and z [m]"},
+    {"name": "tau_l", "expression": 0.55, "description": "= the relaxation_time setting (sets dt_lbm)"},
+    {"name": "C_s", "expression": 1.0, "description": "= the smagorinsky_constant setting"},
+    {"name": "l_s", "expression": "C_s*dx_cell", "description": "Smagorinsky length C_s dx [m]"},
+    {"name": "dt_l", "expression": "(tau_l - 0.5)*dx_cell**2*rho_f/(3*mu_f)", "description": "lattice time step dt_lbm [s]"},
+    {"name": "G_drive", "expression": "3e-5*rho_f*dx_cell/dt_l**2", "description": "body force density along x [N/m^3] (3e-5 in lattice units)"},
+    {"name": "s_w", "expression": "G_drive*H_c/2", "description": "wall shear stress [Pa] (force balance)"},
+    {"name": "k_s", "expression": "4*rho_f*l_s**2", "description": "4 rho l^2 [kg/m]"},
+    {"name": "F_w", "expression": "(((mu_f**2 + k_s*s_w)**1.5 - mu_f**3)/(1.5*k_s) - mu_f*s_w)/(0.5*k_s)", "description": "F(s_w) [Pa m/s]"},
+    {"name": "y_probe", "expression": "H_c/2 - dx_cell/2", "description": "probe cell centre next to the mid-plane [m]"},
+    {"name": "s_probe", "expression": "G_drive*dx_cell/2", "description": "shear stress at the probe [Pa]"},
+    {"name": "u_centre_ref", "expression": "(F_w - (((mu_f**2 + k_s*s_probe)**1.5 - mu_f**3)/(1.5*k_s) - mu_f*s_probe)/(0.5*k_s))/G_drive", "description": "closed-form u_x at the probe [m/s]"},
+    {"name": "u_laminar_peak", "expression": "G_drive*H_c**2/(8*mu_f)", "description": "laminar centre speed [m/s], for comparison"}
+  ],
+  "domain": {"size_x": "L_c", "size_y": "H_c", "size_z": "L_c"},
+  "geometry": [
+    {"name": "probe_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "y_probe", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "liquid", "library": null, "properties": {"viscosity": "mu_f", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {"relaxation_time": 0.55, "turbulence_model": "les_smagorinsky", "smagorinsky_constant": 1.0},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_z", "type": "periodic", "selection": ["z_lo", "z_hi"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "wall", "selection": ["y_lo", "y_hi"],
+         "params": {"velocity_x": 0.0, "velocity_y": 0.0, "velocity_z": 0.0}, "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"],
+         "params": {"f_x": "G_drive", "f_y": 0.0, "f_z": 0.0}, "enabled": true},
+        {"name": "probe", "type": "flow_probe", "selection": ["probe_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["fluid.u_x", "fluid.effective_viscosity"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "operation": "last", "source": "fluid.probe",
+     "reference": "u_centre_ref", "tolerance": 2e-2},
+    {"name": "u_max", "expression": "fluid_u_x", "selection": [], "operation": "max", "reference": "u_centre_ref",
+     "tolerance": 2e-2}
+  ],
+  "analytic_curves": [
+    {"name": "u_profile", "target": "line",
+     "expression": "(F_w - (((mu_f**2 + k_s*G_drive*abs(H_c/2 - y))**1.5 - mu_f**3)/(1.5*k_s) - mu_f*G_drive*abs(H_c/2 - y))/(0.5*k_s))/G_drive",
+     "tolerance": 3e-2, "line": ["dx_cell/2", 0.0, "dx_cell/2", "H_c"], "field": "fluid.u_x", "plane": "dx_cell/2"}
+  ]
+}

@@ -16,7 +16,7 @@ from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
 from .lattice3d import N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
-from .solver3d import PROBE_QUANTITIES_3D, FluidPhysics3D
+from .solver3d import PROBE_QUANTITIES_3D, TURBULENCE_MODELS, FluidPhysics3D
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
 STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
@@ -59,6 +59,38 @@ _SETTINGS = (
           help='Per steady march; 0 = auto: 30 decay times L^2 / (pi^2 nu_lat) of the slowest diffusive mode (L the '
                'longest window axis in cells, doubled on an axis with exactly one slip / pressure face, halved on a '
                'periodic axis). A march hitting the limit keeps its result and logs a warning.'),
+)
+TURBULENCE_SETTINGS = (
+    Param('turbulence_model', 'choice', 'none', label='Turbulence model', choices=tuple(TURBULENCE_MODELS),
+          choice_labels=(('none', 'None (laminar)'), ('les_smagorinsky', 'LES: Smagorinsky'),
+                         ('mixing_length', 'RANS: mixing length')),
+          tip='How turbulence smaller than the cells is accounted for.\n\n'
+              '- None: the flow is computed as is (laminar flow, or a fully resolved turbulent flow on a very fine '
+              'mesh).\n'
+              '- LES (Smagorinsky): a time-dependent run resolves the large eddies; the cells drain the energy of the '
+              'smaller ones.\n'
+              '- RANS (mixing length): the time-averaged flow of a wall-bounded turbulent flow (channels, pipes, '
+              'boundary layers) on a coarser mesh.',
+          help='Eddy viscosity nu_t added to the molecular one per cell and lattice step, from the local strain rate '
+               '|S| = sqrt(2 S:S) of the non-equilibrium stress (tau+ = 1/2 + 3 (nu + nu_t) dt / dx^2 solved in '
+               'closed form; TRT magic 3/16 kept per cell). les_smagorinsky is large-eddy simulation: nu_t = (C_s '
+               'dx)^2 |S| with the cell as the filter width, no van Driest wall damping, no dynamic procedure (C_s '
+               'is constant: too dissipative near walls and in laminar shear); only a transient run resolves eddies, a '
+               'steady march returns a steady flow of the strain-dependent viscosity. mixing_length is an algebraic '
+               '(zero-equation) RANS closure: nu_t = l^2 |S|, l = min(0.41 d, mixing_length_max), d the distance to the '
+               'nearest no-slip surface (solid cells, wall faces; periodic axes wrap, slip faces mirror, inlet / '
+               'pressure faces open), without van Driest damping (overestimates nu_t in the viscous sublayer) and '
+               'without transport of turbulence (no k-epsilon / k-omega, no wall functions: resolve the wall).'),
+    Param('smagorinsky_constant', 'float', 0.17, label='Smagorinsky constant', unit='1', min=0.0, min_exclusive=True,
+          max=1.0,
+          tip='Strength of the LES model; 0.1 to 0.2 is usual (0.1 for channel flows, 0.17 for decaying turbulence).',
+          help='C_s of les_smagorinsky: nu_t = (C_s dx)^2 |S|; ignored by the other models.'),
+    Param('mixing_length_max', 'float', 0.0, label='Largest mixing length', unit='m', min=0.0,
+          tip='Upper limit of the mixing length far from walls; 0 for no limit. About 0.09 x the boundary-layer '
+              'thickness, or 0.14 x the half-height of a channel or the radius of a pipe.',
+          help='Cap of l in mixing_length (Escudier 0.09 delta; Nikuradse ~0.14 h at a channel / pipe centre); 0 = no '
+               'cap. Also the length everywhere when the '
+               'fluid touches no no-slip surface (otherwise an error). Ignored by the other models.'),
 )
 
 
@@ -281,13 +313,42 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
         issues.append(Issue('warning', path, 'velocity inlets without any pressure face: the inflow must balance the '
                                              'outflow exactly, else mass accumulates (add a pressure outlet)'))
     issues.extend(_mach_issues(vctx, physics_spec, settings_values, kinematic_viscosities(vctx, fluids), path))
+    issues.extend(_turbulence_issues(vctx, settings_values, path))
     return issues
+
+
+def _turbulence_issues(vctx, settings_values, path):
+    """LES in a steady march resolves no eddies (info)."""
+    model = (settings_values or {}).get('turbulence_model', 'none')
+    if model == 'les_smagorinsky' and _time_mode(vctx, settings_values) == 'stationary':
+        return [Issue('info', path, "turbulence_model 'les_smagorinsky' in a steady march resolves no eddies: the "
+                                    'result is the steady flow of a strain-dependent viscosity, not a time-averaged '
+                                    "turbulent flow (run transient in a time-dependent study, or use 'mixing_length' "
+                                    'for a RANS mean flow)')]
+    return []
+
+
+def turbulence_arguments(values):
+    """FluidPhysics3D keyword arguments of the TURBULENCE_SETTINGS values."""
+    return {'turbulence_model': values['turbulence_model'], 'smagorinsky_constant': values['smagorinsky_constant'],
+            'mixing_length_max': values['mixing_length_max']}
+
+
+def turbulence_memory_items(settings_values):
+    """(label, bytes per window cell) of the turbulence closure's arrays."""
+    model = settings_values.get('turbulence_model', 'none')
+    if model == 'none':
+        return ()
+    items = (('local relaxation rate of the turbulence closure (float32)', FLOAT32_BYTES),)
+    if model == 'mixing_length':
+        items += (('mixing length^2 (float32)', FLOAT32_BYTES),)
+    return items
 
 
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
     return FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
-                          tolerance=values['tolerance'], max_steps=values['max_steps'])
+                          tolerance=values['tolerance'], max_steps=values['max_steps'], **turbulence_arguments(values))
 
 
 def _steps_in_time(settings_values):
@@ -448,7 +509,8 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
 
 def _memory_estimate(settings_values, mesh, context):
     return lattice_memory_3d(settings_values, mesh, context,
-                             kinematic_viscosities(context, fluid_materials(context)))
+                             kinematic_viscosities(context, fluid_materials(context)),
+                             extra_items=turbulence_memory_items(settings_values))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -581,8 +643,12 @@ FLUID_FLOW_3D = PhysicsType(
                 'bytes per cell with the macros: 1e7 cells ~2 GB); no in-place (AA) streaming, no half-precision '
                 'populations, no interpolated (Bouzidi) walls, no CUDA step graphs, no numba twin (the cpu backend '
                 'runs the far slower numpy twin; small models only). The ring of a PML (another physics) keeps 0 '
-                'flow fields. pressure is gauge pressure. No heat convection coupling yet.',
-    settings=_SETTINGS,
+                'flow fields. pressure is gauge pressure. No heat convection coupling yet. Turbulence '
+                '(turbulence_model): les_smagorinsky is LES (constant C_s, cell filter width, no wall damping); '
+                'mixing_length is an algebraic zero-equation RANS closure (Prandtl, no van Driest damping, no wall '
+                'functions); no k-epsilon / k-omega transport models. Both set a per-cell relaxation rate from the '
+                'local strain rate in the same lattice step (effective_viscosity output).',
+    settings=_SETTINGS + TURBULENCE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
     material_schema=dict(FLUID_SCHEMA),

@@ -222,7 +222,9 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                     const float* __restrict__ omega_plus, const float* __restrict__ omega_minus,
                     const float* __restrict__ force, const int* __restrict__ face_kind,
                     const float* __restrict__ face_values, const int wx, const int wy, const int wz,
-                    const int face_length, const int relaxation_stride, const int force_stride)
+                    const int face_length, const int relaxation_stride, const int force_stride,
+                    float* __restrict__ omega_effective, const float* __restrict__ mixing_length_sq,
+                    const float* __restrict__ model_params, unsigned int* __restrict__ clamped)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -239,8 +241,13 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                          1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f,
                          1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
     const bool periodic[3] = {face_kind[0] == 4, face_kind[2] == 4, face_kind[4] == 4};
-    const float wp = omega_plus[n * relaxation_stride];
-    const float wm = omega_minus[n * relaxation_stride];
+    float wp = omega_plus[n * relaxation_stride];
+    float wm = omega_minus[n * relaxation_stride];
+#if LOCAL_RELAXATION
+    const float face_omega = omega_effective[n];   // the rate of the previous step (pressure faces' shear term)
+#else
+    const float face_omega = wp;
+#endif
     float g[19];
 #pragma unroll
     for (int q = 0; q < 19; ++q) {
@@ -253,8 +260,8 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
             const int o = q == 0 ? 0 : (q % 2 ? q + 1 : q - 1);
             g[q] = fluid[s] ? g_in[q * n_cells + s] : g_in[o * n_cells + n];   // halfway bounce-back off solids
         } else {
-            g[q] = face_link(g_in, vel_in, fluid, face_kind, face_values, wp, q, i, j, k, si, sj, sk, n, wx, wy, wz,
-                             face_length, periodic);
+            g[q] = face_link(g_in, vel_in, fluid, face_kind, face_values, face_omega, q, i, j, k, si, sj, sk, n, wx,
+                             wy, wz, face_length, periodic);
         }
     }
     float deviation = 0.f, momentum_x = 0.f, momentum_y = 0.f, momentum_z = 0.f;
@@ -274,6 +281,41 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     const float uz = momentum_z + 0.5f * az;
     const float u_squared = ux * ux + uy * uy + uz * uz;
     const float u_dot_force = ux * ax + uy * ay + uz * az;
+#if LOCAL_RELAXATION
+    {
+        // non-equilibrium second moment with the Guo correction: Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2 =
+        // -2 tau S / 3 (rho0 = 1, c_s^2 = 1/3); Q = |Pi|
+        float pxx = 0.f, pyy = 0.f, pzz = 0.f, pxy = 0.f, pxz = 0.f, pyz = 0.f;
+#pragma unroll
+        for (int q = 1; q < 19; ++q) {
+            pxx += (float)(cx[q] * cx[q]) * g[q];
+            pyy += (float)(cy[q] * cy[q]) * g[q];
+            pzz += (float)(cz[q] * cz[q]) * g[q];
+            pxy += (float)(cx[q] * cy[q]) * g[q];
+            pxz += (float)(cx[q] * cz[q]) * g[q];
+            pyz += (float)(cy[q] * cz[q]) * g[q];
+        }
+        const float third = deviation / 3.f;
+        pxx += -third - ux * ux + ax * ux;
+        pyy += -third - uy * uy + ay * uy;
+        pzz += -third - uz * uz + az * uz;
+        pxy += -ux * uy + 0.5f * (ax * uy + ay * ux);
+        pxz += -ux * uz + 0.5f * (ax * uz + az * ux);
+        pyz += -uy * uz + 0.5f * (ay * uz + az * uy);
+        const float pi_norm = sqrtf(pxx * pxx + pyy * pyy + pzz * pzz + 2.f * (pxy * pxy + pxz * pxz + pyz * pyz));
+        float tau = 1.f / wp;
+#if TURBULENCE
+        // eddy viscosity l^2 |S|, |S| = 3 Q / (sqrt(2) tau): tau = (tau0 + sqrt(tau0^2 + 18 sqrt(2) l^2 Q)) / 2
+        const float length_sq = TURBULENCE == 1 ? model_params[0] : mixing_length_sq[n];
+        tau = 0.5f * (tau + sqrtf(tau * tau + 25.455844f * length_sq * pi_norm));
+#endif
+        if (tau < model_params[1]) { tau = model_params[1]; atomicAdd(clamped, 1u); }
+        if (tau > model_params[2]) { tau = model_params[2]; atomicAdd(clamped, 1u); }
+        wp = 1.f / tau;
+        wm = 1.f / (0.5f + 0.1875f / (tau - 0.5f));
+        omega_effective[n] = wp;
+    }
+#endif
     const float force_scale_plus = 1.f - 0.5f * wp;
     const float force_scale_minus = 1.f - 0.5f * wm;
     g_out[n] = g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared)) + force_scale_plus * w[0] * (-3.f * u_dot_force);
@@ -469,15 +511,52 @@ def _pull_host(g_in, vel, fluid, kinds, face_values, omega_plus, shape, periodic
     return gathered
 
 
-def _collide_host(gathered, force, omega_plus, omega_minus):
-    """(post-collision populations (19, *shape), lattice velocity (3, *shape), density deviation) of the TRT
-    collision with Guo forcing (the kernel's arithmetic)."""
+def _macros_host(gathered, force):
+    """(density deviation, lattice velocity (ux, uy, uz)) of the gathered populations: u = sum c g + a / 2."""
     deviation = gathered.sum(axis=0, dtype=np.float32)
-    momentum = [sum(np.float32(DIRECTIONS_3D[q, a]) * gathered[q] for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a])
-                for a in _AXES]
+    momentum = [sum(np.float32(DIRECTIONS_3D[q, a]) * gathered[q] for q in range(1, N_DIRECTIONS_3D)
+                    if DIRECTIONS_3D[q, a]) for a in _AXES]
+    half = np.float32(0.5)
+    return deviation, tuple(momentum[a] + half * force[a] for a in _AXES)
+
+
+def strain_norm_host(gathered, deviation, velocity, force):
+    """Q = |Pi| of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2
+    (the kernel's LOCAL_RELAXATION block)."""
+    third = deviation / np.float32(3.0)
+    half = np.float32(0.5)
+    norm_squared = 0.0
+    for a in _AXES:
+        for b in _AXES[a:]:
+            moment = sum(np.float32(DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b]) * gathered[q]
+                         for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b])
+            if a == b:
+                moment = moment - third - velocity[a] * velocity[a] + force[a] * velocity[a]
+                norm_squared = norm_squared + moment * moment
+            else:
+                moment = moment - velocity[a] * velocity[b] + half * (force[a] * velocity[b] + force[b] * velocity[a])
+                norm_squared = norm_squared + np.float32(2.0) * moment * moment
+    return np.sqrt(norm_squared)
+
+
+def _local_rates_host(turbulence, omega_plus, pi_norm, mixing_length_sq, model_params, clamped, fluid):
+    """(omega+, omega-) of the local relaxation time (eddy viscosity), clamped to model_params[1:3] (clamped counts
+    the fluid cells clamped, as the kernel's atomics)."""
+    tau = np.float32(1.0) / omega_plus * np.ones_like(pi_norm)
+    if turbulence:
+        length_sq = model_params[0] if turbulence == 1 else mixing_length_sq
+        tau = np.float32(0.5) * (tau + np.sqrt(tau * tau + np.float32(25.455844) * length_sq * pi_norm))
+    low, high = model_params[1], model_params[2]
+    clamped[0] += int(np.count_nonzero(fluid & ((tau < low) | (tau > high))))
+    tau = np.minimum(np.maximum(tau, low), high)
+    return np.float32(1.0) / tau, np.float32(1.0) / (np.float32(0.5) + np.float32(0.1875) / (tau - np.float32(0.5)))
+
+
+def _collide_host(gathered, deviation, velocity, force, omega_plus, omega_minus):
+    """Post-collision populations (19, *shape) of the TRT collision with Guo forcing (the kernel's arithmetic)."""
+    ux, uy, uz = velocity
     ax, ay, az = force
     half = np.float32(0.5)
-    ux, uy, uz = momentum[0] + half * ax, momentum[1] + half * ay, momentum[2] + half * az
     u_squared = ux * ux + uy * uy + uz * uz
     u_dot_force = ux * ax + uy * ay + uz * az
     scale_plus = np.float32(1.0) - half * omega_plus
@@ -500,7 +579,7 @@ def _collide_host(gathered, force, omega_plus, omega_minus):
                        + scale_minus * weight * np.float32(3.0) * cf)
         out[q] = gathered[q] + relax_plus + relax_minus
         out[o] = gathered[o] + relax_plus - relax_minus
-    return out, (ux, uy, uz), deviation
+    return out
 
 
 def _strided(array, stride, shape):
@@ -515,28 +594,54 @@ def _force_host(force, force_stride, shape):
     return flat[0], flat[1], flat[2]
 
 
-def _step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force, face_kind,
-               face_values, wx, wy, wz, face_length, relaxation_stride, force_stride):
-    shape = (int(wx), int(wy), int(wz))
-    kinds = [int(value) for value in face_kind]
-    periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
-    g_in = g_in.reshape((N_DIRECTIONS_3D,) + shape)
-    vel = vel_in.reshape((3,) + shape)
-    fluid = fluid.reshape(shape)
-    values = face_values.reshape(6, N_FACE_VALUES, int(face_length))
-    wp = _strided(omega_plus, relaxation_stride, shape)
-    wm = _strided(omega_minus, relaxation_stride, shape)
-    gathered = _pull_host(g_in, vel, fluid, kinds, values, wp, shape, periodic)
-    out, velocity, deviation = _collide_host(gathered, _force_host(force, force_stride, shape), wp, wm)
-    g_out = g_out.reshape((N_DIRECTIONS_3D,) + shape)
-    vel_out = vel_out.reshape((3,) + shape)
-    np.copyto(g_out, out, where=fluid)
-    for component, value in zip(vel_out, velocity):
-        np.copyto(component, value, where=fluid)
-    np.copyto(deviation_out.reshape(shape), deviation, where=fluid)
+def _step_host(turbulence):
+    """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length)."""
+    local = bool(turbulence)
+
+    def lbm3d_trt_step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force,
+                            face_kind, face_values, wx, wy, wz, face_length, relaxation_stride, force_stride,
+                            omega_effective, mixing_length_sq, model_params, clamped):
+        shape = (int(wx), int(wy), int(wz))
+        kinds = [int(value) for value in face_kind]
+        periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
+        g_in = g_in.reshape((N_DIRECTIONS_3D,) + shape)
+        vel = vel_in.reshape((3,) + shape)
+        fluid = fluid.reshape(shape)
+        values = face_values.reshape(6, N_FACE_VALUES, int(face_length))
+        wp = _strided(omega_plus, relaxation_stride, shape)
+        wm = _strided(omega_minus, relaxation_stride, shape)
+        effective = omega_effective.reshape(shape) if local else None
+        gathered = _pull_host(g_in, vel, fluid, kinds, values, effective if local else wp, shape, periodic)
+        force_values = _force_host(force, force_stride, shape)
+        deviation, velocity = _macros_host(gathered, force_values)
+        if local:
+            pi_norm = strain_norm_host(gathered, deviation, velocity, force_values)
+            wp, wm = _local_rates_host(turbulence, wp, pi_norm,
+                                       mixing_length_sq.reshape(shape) if turbulence == 2 else None, model_params,
+                                       clamped, fluid)
+            np.copyto(effective, wp, where=fluid)
+        out = _collide_host(gathered, deviation, velocity, force_values, wp, wm)
+        g_out = g_out.reshape((N_DIRECTIONS_3D,) + shape)
+        vel_out = vel_out.reshape((3,) + shape)
+        np.copyto(g_out, out, where=fluid)
+        for component, value in zip(vel_out, velocity):
+            np.copyto(component, value, where=fluid)
+        np.copyto(deviation_out.reshape(shape), deviation, where=fluid)
+    return lbm3d_trt_step_host
 
 
-step_kernel_3d = raw_twin('fluid.lbm3d_trt_step', cp.RawKernel(_STEP_SOURCE, 'lbm3d_trt_step'), _step_host)
+_STEP_KERNELS_3D = {}
+
+
+def step_kernel_3d(turbulence=0):
+    """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence model (0 none, 1 Smagorinsky LES with l^2 =
+    model_params[0], 2 mixing length with the per-cell l^2), built and registered on first use."""
+    key = (int(turbulence),)
+    if key not in _STEP_KERNELS_3D:
+        defines = f'#define TURBULENCE {key[0]}\n#define LOCAL_RELAXATION {int(bool(key[0]))}\n'
+        _STEP_KERNELS_3D[key] = raw_twin(f'fluid.lbm3d_trt_step_t{key[0]}',
+                                         cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'), _step_host(*key))
+    return _STEP_KERNELS_3D[key]
 
 
 # Lattice -> SI on the window (outputs: window views of the full-grid fields): u = u_lat dx/dt, pressure = (rho - 1)

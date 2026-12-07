@@ -58,6 +58,15 @@ and docstrings; settings: their help texts.
   graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
   instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D.
 - Wall velocities are not functions of t (one value of t per face would need three follow_time components).
+- Local relaxation (turbulence_model): `step_kernel_3d(code)` compiles one kernel per closure (`TURBULENCE` /
+  `LOCAL_RELAXATION` macros; numpy twin `_step_host(code)`). tau+ per cell and step from |Pi_neq| (Guo-corrected) in
+  closed form, magic 3/16 per cell, clamped to model_params[1:3] with a device counter read at the velocity checks
+  (`_counters[2]`, one warning). `_omega_effective` is the previous step's rate: the pressure faces' shear term and the
+  `effective_viscosity` output read it (lagged one step). Honest labels: les_smagorinsky is LES only when transient on
+  an eddy-resolving mesh (a steady march = a strain-dependent viscosity, validation info); mixing_length is an algebraic
+  RANS closure without van Driest damping / wall functions (wall distance: host scipy EDT at each lattice refresh,
+  inlet / pressure faces open, slip mirrors, periodic wraps). Later local-viscosity models (non-Newtonian) reuse the
+  same kernel block, model_params slots [3:] and `_omega_effective`.
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).

@@ -1,6 +1,8 @@
 """Incompressible 3D flow on the physical window of a Domain3D by a D3Q19 lattice-Boltzmann method (TRT, He-Luo, Guo
 forcing; lattice3d kernels): steady (march to a steady state per solve) or transient (lattice steps per runner step);
-arrays on the Domain's array module (gpu and cpu backends)."""
+arrays on the Domain's array module (gpu and cpu backends). Optional turbulence closures relax each cell at its own
+rate (molecular + eddy viscosity from the local strain rate): 'les_smagorinsky' (LES, filter width = the cell) and
+'mixing_length' (zero-equation RANS, Prandtl mixing length kappa d to the nearest no-slip surface)."""
 import math
 
 import numpy as np
@@ -24,6 +26,11 @@ PROBE_QUANTITIES_3D = {'u_abs': 'm/s', 'u_x': 'm/s', 'u_y': 'm/s', 'u_z': 'm/s',
 _PUBLISHED = ('u_x', 'u_y', 'u_z', 'u_abs', 'pressure')
 _SHOWN_FIELDS_3D = _PUBLISHED + FORCE_SLOTS_3D
 _AXIS_FACES_3D = {'x': ('x_lo', 'x_hi'), 'y': ('y_lo', 'y_hi'), 'z': ('z_lo', 'z_hi')}
+# turbulence closures: name -> the step kernel's TURBULENCE code (lattice3d.step_kernel_3d)
+TURBULENCE_MODELS = {'none': 0, 'les_smagorinsky': 1, 'mixing_length': 2}
+KARMAN_CONSTANT = 0.41
+TAU_CEILING = 1e30            # local tau+ cap of the turbulence closures (no physical cap: reaching it is a blow-up)
+N_MODEL_PARAMS = 8            # model_params: [0] Smagorinsky (C_s dx)^2 [cells^2], [1] / [2] tau+ clamp, [3:] reserved
 
 
 def face_axis(face) -> int:
@@ -43,19 +50,38 @@ class FluidFields3D:
 
 class FluidPhysics3D(PhysicsSolver):
     """3D incompressible flow on the physical window (uniform cubic cells): cells with viscosity > 0 are fluid, the rest
-    no-slip solids (halfway bounce-back); outer faces default to no-slip walls."""
+    no-slip solids (halfway bounce-back); outer faces default to no-slip walls.
+
+    turbulence_model: 'none' (laminar / DNS), 'les_smagorinsky' (LES: nu_t = (C_s dx)^2 |S|, C_s =
+    smagorinsky_constant, no wall damping) or 'mixing_length' (algebraic RANS: nu_t = l^2 |S|, l = min(kappa d,
+    mixing_length_max) with d the distance to the nearest solid cell or wall face, no van Driest damping; 0 = no cap).
+    |S| = sqrt(2 S:S) comes from the local non-equilibrium stress, so tau+ solves tau = tau0 + 3 nu_t(tau) per cell and
+    step (no extra launch)."""
 
     name = 'fluid'
     type_label = 'fluid flow 3D'
 
     def __init__(self, domain, time_mode: str = 'stationary', relaxation_time: float = 1.0, tolerance: float = 1e-6,
-                 max_steps: int = 0):
+                 max_steps: int = 0, turbulence_model: str = 'none', smagorinsky_constant: float = 0.17,
+                 mixing_length_max: float = 0.0):
         if time_mode not in TIME_MODES:
             raise ValueError(f"time_mode must be one of {TIME_MODES}, got {time_mode!r}")
         if not 0.5 < relaxation_time:
             raise ValueError(f"relaxation_time must be > 0.5, got {relaxation_time}")
         if not tolerance > 0.0 or int(max_steps) < 0:
             raise ValueError(f"need tolerance > 0 and max_steps >= 0, got {tolerance}, {max_steps}")
+        if turbulence_model not in TURBULENCE_MODELS:
+            raise ValueError(f"turbulence_model must be one of {tuple(TURBULENCE_MODELS)}, got {turbulence_model!r}")
+        if not smagorinsky_constant > 0.0 or not mixing_length_max >= 0.0:
+            raise ValueError(f'need smagorinsky_constant > 0 and mixing_length_max >= 0, got {smagorinsky_constant}, '
+                             f'{mixing_length_max}')
+        self.turbulence_model = turbulence_model
+        self.smagorinsky_constant = float(smagorinsky_constant)
+        self.mixing_length_max = float(mixing_length_max)
+        self._turbulence_code = TURBULENCE_MODELS[turbulence_model]
+        self._local_relaxation = self._turbulence_code != 0
+        self.n_clamped = 0            # cell-steps whose local tau+ hit a clamp (read at the velocity checks)
+        self._clamp_warned = False
         self.time_mode = time_mode
         self.relaxation_time = float(relaxation_time)
         self.tolerance = float(tolerance)
@@ -114,7 +140,10 @@ class FluidPhysics3D(PhysicsSolver):
         self._velocities = [xp.zeros((3,) + shape, dtype=DTYPE) for _ in range(2)]
         self._deviation = xp.zeros(shape, dtype=DTYPE)
         self._saved = xp.zeros((3,) + shape, dtype=DTYPE) if self.time_mode == 'stationary' else None
-        self._check_maxima = xp.zeros(2, dtype=np.uint32)
+        # [0:2] the velocity check maxima, [2] the clamp counter of the local relaxation: one host read per check
+        self._counters = xp.zeros(3, dtype=np.uint32)
+        self._check_maxima = self._counters[:2]
+        self._clamp_count = self._counters[2:]
         self._check_launch = ((min(VELOCITY_CHECK_BLOCKS_3D, (self.n_cells + BLOCK_SIZE - 1) // BLOCK_SIZE),),
                               (BLOCK_SIZE,))
         self._fluid = xp.zeros(shape, dtype=np.bool_)
@@ -129,6 +158,14 @@ class FluidPhysics3D(PhysicsSolver):
         self._face_kind = xp.zeros(len(FACES_3D), dtype=np.int32)
         self._face_values = xp.zeros((len(FACES_3D), N_FACE_VALUES, self.face_length), dtype=DTYPE)
         self._face_values_host = np.zeros((len(FACES_3D), N_FACE_VALUES, self.face_length), dtype=DTYPE)
+        # local relaxation (turbulence): the rate each cell relaxed with in the last step (read back by the pressure
+        # faces' shear term and the effective viscosity), the per-cell mixing length^2 and the model constants;
+        # 1-element placeholders the kernel never reads otherwise
+        placeholder = xp.zeros(1, dtype=DTYPE)
+        self._omega_effective = xp.ones(shape, dtype=DTYPE) if self._local_relaxation else placeholder
+        self._mixing_length_sq = (xp.zeros(shape, dtype=DTYPE) if self.turbulence_model == 'mixing_length'
+                                  else placeholder)
+        self._model_params = xp.zeros(N_MODEL_PARAMS, dtype=DTYPE)
         self._edge_density = None
         self._grid_args = (np.int32(wx), np.int32(wy), np.int32(wz), np.int32(self.face_length))
         self._launch = ((self.n_cells + BLOCK_SIZE - 1) // BLOCK_SIZE,), (BLOCK_SIZE,)
@@ -324,14 +361,27 @@ class FluidPhysics3D(PhysicsSolver):
         """(3, wx, wy, wz) float32 lattice velocity of the latest step (renderer, diagnostics)."""
         return self._velocities[0]
 
+    def effective_viscosity_window(self):
+        """(wx, wy, wz) dynamic viscosity [Pa s] the latest step relaxed with: rho (1/omega+ - 1/2) dx^2 / (3 dt) of the
+        local rates (molecular + eddy viscosity), 0 on solids; without local relaxation the materials' viscosity."""
+        if not self._local_relaxation or self._lattice_dt is None:
+            return self.domain.materials.viscosity[self.window]
+        xp = self.xp
+        scale = DTYPE(self.dx ** 2 / (3.0 * self._lattice_dt))
+        return xp.where(self._fluid, self._mass_density * (DTYPE(1.0) / self._omega_effective - DTYPE(0.5)) * scale,
+                        DTYPE(0.0))
+
     def work_counters(self) -> dict:
         return {'lattice_steps': self.total_steps, 'solves': self.n_solves}
 
     def solve_summary(self) -> str:
         dt_text = 'not set (before finalize)' if self.dt_lbm is None else f'{self.dt_lbm:.4g} s'
         n_fluid = 0 if self._fluid is None else int(self._fluid.sum())
-        return (f'lattice Boltzmann D3Q19 TRT, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} lattice '
-                f'steps (last steady march {self.last_march_steps}), peak lattice Mach {self.peak_mach:.3g}')
+        closure = '' if not self._turbulence_code else f', turbulence {self.turbulence_model}'
+        clamped = f', {self.n_clamped} clamped cell-steps' if self.n_clamped else ''
+        return (f'lattice Boltzmann D3Q19 TRT{closure}, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} '
+                f'lattice steps (last steady march {self.last_march_steps}), peak lattice Mach '
+                f'{self.peak_mach:.3g}{clamped}')
 
     # --- internals ------------------------------------------------------------
 
@@ -411,9 +461,57 @@ class FluidPhysics3D(PhysicsSolver):
             self.window_shape, self._shear_free_counts(), periodic_axes, self.relaxation_time, nu_min / nu_max,
             self.max_steps)
         self._last_check_step = self.total_steps
+        if self.turbulence_model == 'mixing_length':
+            self._refresh_mixing_length()
         self._lattice_dirty = False
         self._relaxation_dt = None
         self._force_dirty = self._faces_dirty = True
+
+    def _refresh_mixing_length(self):
+        """Per-cell l^2 [cells^2] of the mixing-length closure: l = kappa d (capped at mixing_length_max), d the
+        distance from the cell centre to the nearest no-slip surface: a solid cell's face or a wall face (halfway
+        bounce-back: half a cell beyond the nearest solid / ghost centre). Periodic axes wrap, slip faces mirror the
+        geometry, inlet / pressure faces are open (not walls). Host Euclidean distance transform (scipy) at each
+        refresh: stair-stepped for oblique walls."""
+        from scipy.ndimage import distance_transform_edt
+        fluid = np.asarray(to_host(self._fluid), dtype=bool)
+        padded = fluid
+        start = []
+        for axis, (lo, hi) in enumerate(_AXIS_FACES_3D.values()):
+            size = fluid.shape[axis]
+            before = 0
+            if self.faces[lo].kind == FACE_PERIODIC:
+                widths = [(0, 0)] * 3
+                widths[axis] = (size, size)
+                padded = np.pad(padded, widths, mode='wrap')
+                start.append(size)
+                continue
+            for side, face in enumerate((lo, hi)):
+                kind = self.faces[face].kind
+                if kind not in (FACE_WALL, FACE_SLIP):
+                    continue
+                width = 1 if kind == FACE_WALL else size
+                widths = [(0, 0)] * 3
+                widths[axis] = (width, 0) if side == 0 else (0, width)
+                padded = (np.pad(padded, widths, mode='constant', constant_values=False) if kind == FACE_WALL
+                          else np.pad(padded, widths, mode='symmetric'))
+                if side == 0:
+                    before = width
+            start.append(before)
+        cap = self.mixing_length_max / self.dx
+        if padded.all():
+            if cap <= 0.0:
+                raise ValueError(f"{self.type_label} '{self.name}': turbulence_model 'mixing_length' needs a no-slip "
+                                 'surface (a solid cell or a wall face) to measure the wall distance, or a '
+                                 'mixing_length_max > 0 as the length everywhere')
+            length = np.full(fluid.shape, cap)
+        else:
+            distance = distance_transform_edt(padded)
+            crop = tuple(slice(first, first + size) for first, size in zip(start, fluid.shape))
+            length = KARMAN_CONSTANT * (distance[crop] - 0.5)
+            if cap > 0.0:
+                np.minimum(length, cap, out=length)
+        write_host_into(self._mixing_length_sq, np.where(fluid, length * length, 0.0).astype(DTYPE))
 
     def _refresh_edge_density(self):
         """Host boundary layers of the mass density (> 0 exactly on fluid cells) per face: one transfer."""
@@ -485,6 +583,17 @@ class FluidPhysics3D(PhysicsSolver):
             xp.divide(1.0, rate, out=rate)
             self._omega_minus = rate.astype(DTYPE)
             self._relaxation_stride = np.int32(1)
+        if self._local_relaxation:
+            # the lagged rate starts at the molecular one (the first step's pressure faces); the model constants
+            if self._omega_plus is None:
+                self._omega_effective.fill(DTYPE(1.0 / (0.5 + smallest)))
+            else:
+                xp.copyto(self._omega_effective, self._omega_plus)
+            params = np.zeros(N_MODEL_PARAMS, dtype=DTYPE)
+            params[0] = self.smagorinsky_constant ** 2
+            params[1] = 0.5 + MIN_TAU_OFFSET
+            params[2] = TAU_CEILING
+            write_host_into(self._model_params, params)
         self._relaxation_dt = dt
 
     def _refresh_forces(self, dt):
@@ -589,27 +698,39 @@ class FluidPhysics3D(PhysicsSolver):
                 self._uniform_omega_plus if uniform else self._omega_plus,
                 self._uniform_omega_minus if uniform else self._omega_minus,
                 self._uniform_force if not self._force_stride else self._force_lattice,
-                self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride, self._force_stride)
+                self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride, self._force_stride,
+                self._omega_effective, self._mixing_length_sq, self._model_params, self._clamp_count)
 
     def _run_steps(self, n_steps):
         """n_steps lattice steps (one launch each); the populations and velocities swap buffers after each."""
         launch = self._launch
+        kernel = step_kernel_3d(self._turbulence_code)
         for _ in range(n_steps):
-            step_kernel_3d(*launch, self._step_arguments())
+            kernel(*launch, self._step_arguments())
             self._populations.reverse()
             self._velocities.reverse()
             self.total_steps += 1
 
     def _velocity_change(self):
-        """(max |u - u_saved| over the components, peak |u|) in lattice units: one pass, one 8-byte host read; saves
-        u, checks NaN and the lattice Mach number."""
+        """(max |u - u_saved| over the components, peak |u|) in lattice units: one pass, one 12-byte host read (with
+        the clamp counter of the local relaxation); saves u, checks NaN and the lattice Mach number."""
         maxima = self._check_maxima
         maxima.fill(0)
         velocity = self._velocities[0]
         saved = self._saved if self._saved is not None else velocity
         velocity_check_3d(*self._check_launch, (velocity, saved, maxima, np.int32(self.n_cells)))
-        change, speed_squared = (float(value) for value in np.asarray(to_host(maxima)).view(np.float32))
+        counters = np.array(to_host(self._counters))
+        change, speed_squared = (float(value) for value in counters[:2].view(np.float32))
         self._last_check_step = self.total_steps
+        if counters[2]:
+            self._clamp_count.fill(0)
+            self.n_clamped += int(counters[2])
+            if not self._clamp_warned:
+                self._clamp_warned = True
+                self.runtime_warnings.append(
+                    f'{int(counters[2])} cell-steps of the {self.turbulence_model} closure had their local relaxation '
+                    f'time clamped to [0.5 + {MIN_TAU_OFFSET:g}, {TAU_CEILING:g}] (an eddy-viscosity blow-up or a '
+                    'negative molecular rate): the flow there is not the model\'s; refine the mesh or lower the drive')
         if not (math.isfinite(change) and math.isfinite(speed_squared)):
             raise RuntimeError(f"{self.type_label} '{self.name}' diverged (NaN / inf velocity after {self.total_steps} "
                                'lattice steps): lower the inlet velocities, pressures or forces, or relaxation_time')

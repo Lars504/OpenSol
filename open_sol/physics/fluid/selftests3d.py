@@ -1,6 +1,7 @@
 """Analytic self-tests of fluid_flow_3d (D3Q19 lattice Boltzmann): force- and pressure-driven Poiseuille channels, a
 sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
-inlet to a pressure outlet, and their cpu-vs-gpu parity; registered by definition3d.register."""
+inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) in a channel against a quadrature of
+the stress balance, and their cpu-vs-gpu parity; registered by definition3d.register."""
 import dataclasses
 import math
 
@@ -196,6 +197,85 @@ def _check_plug(results_by_name):
             'tolerance': _PLUG_TOLERANCE, 'details': {'errors': errors}}
 
 
+# ---- turbulence closures: channels against a quadrature of the local stress balance ----
+def shear_channel_profile(y, gradient, height, strain_rate, points=20001):
+    """u(y) of a fully developed channel flow 0 < y < height driven by the force density gradient, for a fluid whose
+    shear rate at the local shear stress s = gradient (height / 2 - d) and wall distance d is strain_rate(s, d) [1/s]
+    (arrays): u(d) = integral_0^d strain_rate dd' (trapezoid on `points` nodes, symmetric about the centre)."""
+    fine = np.linspace(0.0, 0.5 * height, points)
+    rate = strain_rate(gradient * (0.5 * height - fine), fine)
+    half_profile = np.concatenate(([0.0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(fine))))
+    return np.interp(np.minimum(y, height - y), fine, half_profile)
+
+
+def eddy_strain_rate(stress, length, viscosity=VISCOSITY, density=DENSITY):
+    """Shear rate of (viscosity + density length^2 rate) rate = stress (eddy viscosity l^2 |S|, |S| = the shear rate of
+    a simple shear), in the cancellation-free root form."""
+    return 2.0 * stress / (viscosity + np.sqrt(viscosity ** 2 + 4.0 * density * length ** 2 * stress))
+
+
+_KARMAN = 0.41                  # = solver3d.KARMAN_CONSTANT
+_TURBULENT_CELL = 1e-3          # m
+_TURBULENT_TAU = 0.55           # low tau: eddy and molecular viscosity comparable at a small lattice Mach number
+_TURBULENT_HEIGHT = 16 * _TURBULENT_CELL
+_TURBULENT_BOX = (4 * _TURBULENT_CELL, _TURBULENT_HEIGHT, 4 * _TURBULENT_CELL)
+_TURBULENT_DT = (_TURBULENT_TAU - 0.5) * _TURBULENT_CELL ** 2 * DENSITY / (3.0 * VISCOSITY)   # s, dt_lbm
+_TURBULENT_GRADIENT = 3e-5 * DENSITY * _TURBULENT_CELL / _TURBULENT_DT ** 2   # N/m^3 (3e-5 in lattice units)
+_SMAGORINSKY_CONSTANT = 1.0     # large on purpose: the eddy viscosity reaches ~0.6 x the molecular one at the walls
+_TURBULENT_TOLERANCE = 3e-2     # second order in dx at 16 cells across (the closure's |S| from the lattice stress)
+
+
+def _smagorinsky_length(distance):
+    return np.full_like(distance, _SMAGORINSKY_CONSTANT * _TURBULENT_CELL)
+
+
+def _mixing_length(distance):
+    return _KARMAN * distance
+
+
+def _turbulent_specs(title, settings):
+    def specs():
+        return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((_TURBULENT_GRADIENT, 0.0, 0.0)),
+                               settings={'tolerance': 1e-6, 'relaxation_time': _TURBULENT_TAU, **settings},
+                               cell=_TURBULENT_CELL)}
+    return specs
+
+
+def _turbulent_check(length_of_distance):
+    """Velocity profile (u_x, u_y = u_z = 0) and effective viscosity of a channel with an eddy viscosity l(d)^2 |S|
+    against the quadrature reference."""
+    def strain_rate(stress, distance):
+        return eddy_strain_rate(stress, length_of_distance(distance))
+
+    def expected_profile(y):
+        return shear_channel_profile(y, _TURBULENT_GRADIENT, _TURBULENT_HEIGHT, strain_rate)
+
+    def check(results_by_name):
+        results = results_by_name[RUN]
+        peak = float(expected_profile(np.array([0.5 * _TURBULENT_HEIGHT]))[0])
+        errors, velocity_x = channel_errors(results, expected_profile, peak)
+        effective, (_, y, _) = volume(results, 'effective_viscosity')
+        distance = np.minimum(y, _TURBULENT_HEIGHT - y)
+        stress = _TURBULENT_GRADIENT * (0.5 * _TURBULENT_HEIGHT - distance)
+        expected_viscosity = VISCOSITY + DENSITY * length_of_distance(distance) ** 2 * strain_rate(stress, distance)
+        errors['effective_viscosity'] = float(np.max(np.abs(effective - expected_viscosity[None, :, None]))
+                                              / np.max(expected_viscosity))
+        laminar_peak = _TURBULENT_GRADIENT * _TURBULENT_HEIGHT ** 2 / (8.0 * VISCOSITY)
+        return {'measured': float(np.max(velocity_x)), 'expected': peak, 'error': max(errors.values()),
+                'tolerance': _TURBULENT_TOLERANCE, 'details': {'errors': errors, 'laminar_peak': laminar_peak}}
+    return check
+
+
+_TURBULENT_TEXT = (f'{_TURBULENT_BOX[0] * 1e3:g} x {_TURBULENT_BOX[1] * 1e3:g} x {_TURBULENT_BOX[2] * 1e3:g} mm box of '
+                   f'{_TURBULENT_CELL * 1e3:g} mm cells (viscosity {VISCOSITY:g} Pa s, density {DENSITY:g} kg/m^3, '
+                   f'relaxation_time {_TURBULENT_TAU:g}), periodic x and z, walls on y, body force G = '
+                   f'{_TURBULENT_GRADIENT:.4g} N/m^3 (3e-5 in lattice units), stationary march')
+_TURBULENT_REFERENCE = ('Reference: the stress balance (mu + rho l^2 g) g = G (H/2 - d) solved for the shear rate g '
+                        'at each wall distance d and integrated across the channel (quadrature); error = max(|u - '
+                        'u_ref| / u_ref(centre), |u_y|, |u_z| / u_ref(centre), |mu_eff - mu_eff,ref| / max mu_eff,ref) '
+                        f'at the cell centres; tolerance {_TURBULENT_TOLERANCE:g}. The laminar peak (details) shows the '
+                        'closure matters (well above the reference).')
+
 _CHANNEL_TEXT = (f'uniform {CELL * 1e6:g} um cubic cells, a liquid of viscosity {VISCOSITY:g} Pa s and density '
                  f'{DENSITY:g} kg/m^3, steady tolerance {STEADY_SETTINGS["tolerance"]:g}, stationary study')
 
@@ -241,6 +321,23 @@ FLUID_3D_CASES = (
                      'between them), so the steady march stops at once; error = max(|u - U| / U, |p| / (rho U^2)); '
                      f'tolerance {_PLUG_TOLERANCE:g}.'),
         specs=_plug_specs, check=_check_plug),
+    SelfTestCase(
+        name='fluid3d_smagorinsky_channel', label='3D flow: Smagorinsky eddy viscosity in a channel',
+        description=(f"fluid_flow_3d with turbulence_model 'les_smagorinsky' (C_s = {_SMAGORINSKY_CONSTANT:g}) in a "
+                     f'{_TURBULENT_TEXT}. A steady laminar channel tests the closure only (no eddies are resolved): '
+                     'the eddy viscosity (C_s dx)^2 |S| from the local non-equilibrium stress and the per-cell '
+                     f'relaxation it sets. {_TURBULENT_REFERENCE}'),
+        specs=_turbulent_specs('Self-test: Smagorinsky channel (3D flow)',
+                               {'turbulence_model': 'les_smagorinsky', 'smagorinsky_constant': _SMAGORINSKY_CONSTANT}),
+        check=_turbulent_check(_smagorinsky_length)),
+    SelfTestCase(
+        name='fluid3d_mixing_length_channel', label='3D flow: mixing-length (RANS) channel',
+        description=(f"fluid_flow_3d with turbulence_model 'mixing_length' (l = {_KARMAN:g} d, no cap) in a "
+                     f'{_TURBULENT_TEXT}. Tests the wall distance d of the cell centres (halfway walls: d = 0.5 dx in '
+                     'the first cell; periodic axes wrapped) and the eddy viscosity l^2 |S|. '
+                     f'{_TURBULENT_REFERENCE}'),
+        specs=_turbulent_specs('Self-test: mixing-length channel (3D flow)', {'turbulence_model': 'mixing_length'}),
+        check=_turbulent_check(_mixing_length)),
 )
 
 
@@ -259,6 +356,6 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
     fluid3d_parity_case('fluid3d_cpu_gpu', '3D flow: CPU backend vs GPU',
                         tuple(case for case in FLUID_3D_CASES
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
-                                               'fluid3d_plug_slip')),
+                                               'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel')),
                         max_wall_time=1800.0),
 )
