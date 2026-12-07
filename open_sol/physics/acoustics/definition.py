@@ -1422,10 +1422,13 @@ def _selftest_cases():
 
 def register(registry):
     """The elastic_waves type, then its 'photoacoustic_disc' template, then its analytic and cpu-vs-gpu selftest
-    loader, then pressure_acoustics (definition_harmonic.register)."""
+    loader, then pressure_acoustics (definition_harmonic.register) and pressure_acoustics_transient
+    (definition_transient.register)."""
     registry.register_physics(ELASTIC_WAVES)
     registry.register_template('photoacoustic_disc', 'Photoacoustic disc', PHOTOACOUSTIC_DESCRIPTION,
                                photoacoustic_disc_spec, summary=PHOTOACOUSTIC_SUMMARY)
     registry.register_selftests(_selftest_cases)
     from .definition_harmonic import register as register_pressure_acoustics   # after elastic_waves: shares its Params
     register_pressure_acoustics(registry)
+    from .definition_transient import register as register_transient   # shares the elastic_waves Params too
+    register_transient(registry)

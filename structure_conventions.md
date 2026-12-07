@@ -541,7 +541,7 @@ first bring the background physics (those without the study's hook) to a station
   sweep builds, couplings and optics hooks, memory estimates, self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
-  pairs), couplings, not built / open (incl. pressure_acoustics).
+  pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, couplings, not built / open.
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
   triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),

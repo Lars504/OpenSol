@@ -3,7 +3,8 @@
 Sub file of the root `structure_conventions.md` (read that first). Cross-file rules only: staggering, slip walls, CPML,
 coefficients, time step, axisymmetric and half_storage rules, sources and probes are in the solver.py / kernels.py /
 sources.py docstrings and kernel comments and the elastic_waves help texts (definition.py); pressure_acoustics in the
-solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic systems" / "Reduced sweeps".
+solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic systems" / "Reduced sweeps";
+pressure_acoustics_transient in the solver_transient_fem.py header.
 
 ## elastic_waves (`AcousticPhysics`)
 - Step graphs (gpu): cached launches (`_launch_arguments`, the ProbeRecorder's, a source's `table_launches`) replay as
@@ -110,6 +111,22 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
 - The boundary layer is triangles only (2D tangential derivative: `fem.assembly.assemble_edge_stiffness`, exact central
   difference along the edge); tetrahedra need a face surface-gradient assembly first.
 
+## pressure_acoustics_transient (`solver_transient_fem.py`, `definition_transient.py`, `signals.py`)
+- A separate type, not a time_dependent mode of pressure_acoustics: its solver must not satisfy the frequency-response
+  Protocols, so it shares only the material schema / Params and module-level helpers (`point_function`), never the
+  AcousticHarmonicBase class. Equations, schemes and the energy identity: solver_transient_fem header.
+- Everything runs on the active dofs (dofs of window, non-obstacle elements), held dofs included: they follow the
+  Newmark kinematics from the signal's exact first / second derivatives (`Signal.evaluate`), which is what keeps the
+  `acoustic_energy_balance` identity exact (their reaction work is tallied). Replacing that by exact signal values for
+  v / a breaks the identity.
+- The state field 'p' (element centroids) is published on read (`state()`), not per step; probes and the energy
+  tallies read the host vectors directly. v_* integrate p in time (`_integral`), so they assume the fluid at rest at
+  t = 0.
+- reset_records restarts from the initial condition at t = 0 (a reused sweep build must not continue the previous
+  wave). A material change mid-run rebuilds and carries the state on the full numbering; the balance is then skipped.
+- Explicit: P1 only (row-sum lumping of P2 gives non-positive vertex masses); the Gershgorin dt is conservative (an
+  equilateral mesh reaches ~0.7 h / c x courant). The time estimate guesses dt as 0.7 h_min / c_max (uncalibrated).
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -128,6 +145,9 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
 - pressure_acoustics: full linearised Navier-Stokes (thermoviscous acoustics with p, u, T unknowns), the boundary
   layer on tetrahedra, eigenfrequency study, m > 0, Bloch / periodic faces, interior
   zero-thickness rigid sheets (need doubled dofs).
+- pressure_acoustics_transient: tetrahedra, a time-domain PML (only rho c impedance absorbs), symmetry /
+  antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
+  fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
   eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case

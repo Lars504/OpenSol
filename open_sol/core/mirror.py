@@ -55,7 +55,7 @@ EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
 # E_r and E_z needs both signs at once. Add a type only once every renderer field's FieldInfo.parity is right under it.
 AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
                      'solid_mechanics': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
-                     'magnetostatics': -1, 'magnetic_fields_ac': -1}
+                     'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1}
 # Feature params every parity-sector copy sets ({type: {feature type: {param: value}}}): a membrane port then drives
 # an incident mode of a guide ending on a mirror plane in the sector of its parity only, at twice its amplitude
 SECTOR_FEATURE_PARAMS = {'membrane': {'port': {'sector_drive': True}}}
