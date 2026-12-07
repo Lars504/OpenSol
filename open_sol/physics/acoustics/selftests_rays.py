@@ -143,5 +143,6 @@ _DESCRIPTION = (
 RAY_SELFTEST_CASES = (
     SelfTestCase(name='ray_acoustics_image_sources',
                  label='Ray acoustics: rectangular room impulse response vs image sources',
-                 description=_DESCRIPTION, specs=_specs, check=_check, variants=_GPU_VARIANTS),
+                 description=_DESCRIPTION, specs=_specs, check=_check, variants=_GPU_VARIANTS,
+                 heavy=True),   # 2 x 400k rays over ~17 m paths (estimated >= 5 s on a CPU; not timed)
 )

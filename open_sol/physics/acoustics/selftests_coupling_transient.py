@@ -153,5 +153,6 @@ COUPLING_TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_transient_structure_coupling',
         label='Pressure acoustics transient: pulse reflected by a fluid-loaded elastic layer (two-way coupling in time)',
-        description=_DESCRIPTION, specs=_specs, check=_check, heavy=True),
+        description=_DESCRIPTION, specs=_specs, check=_check,
+        heavy=True),   # 2 x 1400 coupled Newmark steps with per-step solid publishing (estimated >= 5 s; not timed)
 )
