@@ -57,6 +57,7 @@ from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
+from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
@@ -1120,17 +1121,19 @@ def _time_estimate(settings_values, mesh, context):
 def _driven_time_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
     role with one solve per right-hand side (_driven_columns), at the Yee-equivalent unknowns with the curl-curl factor
-    scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds). A beam envelope
+    scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds). Every
+    harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d); a beam envelope
     adds its element blocks to the assembly (ENVELOPE_ASSEMBLY_SHARE)."""
     unknowns = float(nedelec_unknowns(mesh, settings_values) * YEE_EQUIVALENT_UNKNOWNS[element_order(settings_values)])
     nnz = _ROW_ENTRIES * unknowns
     points = float(context.count('harmonic_points', 1) or 1)
+    generations = float(_enabled_count(context, HARMONIC_GENERATION))
     columns = float(_driven_columns(context))
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
-    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points, 'exact',
+    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations), 'exact',
                            (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
                             te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
@@ -1143,7 +1146,8 @@ def _driven_time_estimate(settings_values, mesh, context):
                            ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
                             'the reduced tries, O(unknowns x basis^2) each, are not priced',) if reduced else ())),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
-                                           dimensions=3, solves=points * columns, factorizations=points,
+                                           dimensions=3, solves=points * (columns + generations),
+                                           factorizations=points * (1.0 + generations),
                                            factor_scale=factor_scale,
                                            **({'device_values': True} if cudss else {} if krylov
                                               else {'backend': 'cpu'}))))
@@ -1177,7 +1181,8 @@ _DESCRIPTION = (
     'power 1 W each; s_parameters lists the power-wave S matrix). The shown field (outputs as for a resonance, H at '
     'the real omega) is the sources column, else the first excitation; the last wavelength stays live. beam_envelope '
     'solves the slowly varying envelope A of E = A exp(-j k . x) instead (coarse meshes along long guides and '
-    'beams).')
+    'beams); chi2_medium / chi3_medium with harmonic_generation add an undepleted second / third-harmonic solve per '
+    'wavelength.')
 
 EM_FDFD_3D = PhysicsType(
     name=TYPE_NAME,
@@ -1190,7 +1195,8 @@ EM_FDFD_3D = PhysicsType(
              'and mode shape, for example of photonic-crystal and nanobeam cavities or the bands of periodic '
              'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
     settings=_settings(),
-    features=_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES,
+    features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
+              + NONLINEAR_FEATURES),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,

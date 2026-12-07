@@ -324,7 +324,25 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   medium (the domain equations decouple), and a Galerkin sum space has a nearly linearly dependent basis on coarse
   elements; both need oscillatory element integrals the assembly does not have.
 - Self-tests `selftests_fem_envelope3d` (long guide on one cell per guide wavelength, k -> 0 vs full field, port vs
-  direction k, refusals).
+  direction k, refusals); example `em/fem_shg_beam_envelope_3d`.
+
+## Harmonic generation on tetrahedra (fem_nonlinear3d, definition_fem_nonlinear3d)
+- Undepleted SHG / THG (the 2D nlfd conventions, `fem_nonlinear3d` header): `chi2_medium` / `chi3_medium` only feed
+  `harmonic_generation`; after a pump frequency's monitors `FEMResonancePhysics3D._solve_generation` builds the
+  polarisation source of the pump column and calls `FEMPhysics3D.solve_generated` (no excitation columns, the pump's
+  `self.driven` and shown field untouched unless `show`). Records: `driven_records[omega]['harmonics'][label]` and the
+  generation's own `records` (the feature result).
+- Boundary terms at n omega are `harmonic_twin()`s made once per generation (wave ports: a new WavePort3D with its
+  own mode tracking over the sweep; surface terms / lumped ports: self). A new boundary term type must implement
+  `harmonic_twin` or harmonic generation refuses it.
+- Each harmonic solve is one more assembly + factorisation per pump wavelength (time estimate counts them; the kept
+  factor is reused across pump and harmonic since the pattern is the same). Under a beam envelope the harmonic uses n k
+  (the polarisation of the envelope is the envelope load, exact): the mesh must resolve the harmonic envelope beat
+  2 pi / |n beta_1 - beta_n|, and backward-generated waves are under-resolved (power identity still exact).
+- Not built: Kerr SPM / XPM / TPA of the pump (conjugate-linear in E: Picard / Newton, ambiguous over several S
+  columns), pump depletion, cascades (chi2 THG), sum / difference frequencies of two pumps, Miller scaling.
+- Self-tests `selftests_fem_nonlinear3d` (SHG / THG in a PEC guide vs coupled modes, power identity generated = sum
+  of port powers, quadrature).
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
