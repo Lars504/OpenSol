@@ -1,0 +1,46 @@
+{
+  "title": "Coefficient form PDE: Dirichlet eigenvalues of a square (analytic)",
+  "description": "The eigenvalue problem -div(c grad u) = lambda d_a u with u = 0 on the edges of a square, solved by `coefficient_form_pde` in an eigenfrequency study.\n\n### Model\n- Square of side `L_sq`; `equation` (coefficients): c = 1, d_a = 1 (d_a is the mass of the eigenproblem: lambda is a decay rate of u_t = lap u).\n- `walls`: u = 0 on the four edges; quadratic triangles of `h_mesh`.\n- `eigenvalues`: the eigenvalue table (the 6 eigenvalues nearest `eigen_shift` = 0, ascending).\n\n### Analytic\n- lambda_mn = (pi / L)^2 (m^2 + n^2): 2, 5, 5, 8, 10, 10 times (pi / L)^2 (the repeated ones are degenerate pairs).\n\n### Derived values tab\n`lambda_1` ... `lambda_6` (rows 0 ... 5 of the table) against the formula; expected agreement ~1e-4 (P2 eigenvalues converge as h^4).\n\n### Notes\nWith e_a = 1 instead of d_a, lambda = omega^2 and the table's frequency column gives the vibration frequencies of a membrane with unit wave speed.",
+  "version": 1,
+  "parameters": [
+    {"name": "L_sq", "expression": 1.0, "description": "side of the square [m]"},
+    {"name": "h_mesh", "expression": "L_sq/10", "description": "triangle size [m]"},
+    {"name": "k2", "expression": "(pi/L_sq)**2", "description": "(pi / L)^2 [1/m^2]"}
+  ],
+  "domain": {"size_x": "L_sq", "size_y": "L_sq"},
+  "geometry": [],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "pde",
+      "type": "coefficient_form_pde",
+      "settings": {"n_variables": 1, "discretization": "quadratic", "eigen_shift": 0.0},
+      "features": [
+        {"name": "equation", "type": "coefficients", "selection": ["all"],
+         "params": {"equation": 1, "c": "1", "d_a": "1"}, "enabled": true},
+        {"name": "walls", "type": "dirichlet", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"],
+         "params": {"equation": 1, "value": "0"}, "enabled": true},
+        {"name": "eigenvalues", "type": "eigenvalue_table", "selection": [], "params": {}, "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 6}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "lambda_1", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 0, "reference": "2*k2", "tolerance": 1e-3},
+    {"name": "lambda_2", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 1, "reference": "5*k2", "tolerance": 1e-3},
+    {"name": "lambda_3", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 2, "reference": "5*k2", "tolerance": 1e-3},
+    {"name": "lambda_4", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 3, "reference": "8*k2", "tolerance": 1e-3},
+    {"name": "lambda_5", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 4, "reference": "10*k2", "tolerance": 1e-3},
+    {"name": "lambda_6", "expression": "lambda_real", "selection": [], "operation": "at", "source": "pde.eigenvalues",
+     "at": 5, "reference": "10*k2", "tolerance": 1e-3}
+  ],
+  "analytic_curves": []
+}

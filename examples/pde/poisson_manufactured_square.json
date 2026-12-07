@@ -1,0 +1,45 @@
+{
+  "title": "Coefficient form PDE: manufactured Poisson solution on a square (analytic)",
+  "description": "An equation written by hand: -div(c grad u) = f with Dirichlet edges, solved by `coefficient_form_pde` on quadratic triangles.\n\n### Model\n- Square of side `L_sq`; `equation` (coefficients): c = `c_diff`, f = 2 c (pi / L)^2 sin(pi x / L) sin(pi y / L) (manufactured from the exact solution).\n- `walls`: u = 0 on the four edges.\n- `centre_u`: probe at the centre.\n\n### Analytic\n- u = sin(pi x / L) sin(pi y / L): 1 at the centre, mean 4 / pi^2.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | probe value at the centre | ~1e-3 (P2, h = L / 10; float32 probe) |\n| `u_mean` | area mean of u | ~1e-3 |\n\n### Line profile tab\n`u_midline`: u along y = L / 2 against sin(pi x / L).\n\n### Notes\nChange the coefficients (e.g. c = 1 + u^2: Newton, or a, beta for absorption / convection) to write another equation; the coefficients are expressions of x, y, t, the parameters, u and its gradient ux, uy.",
+  "version": 1,
+  "parameters": [
+    {"name": "L_sq", "expression": 1.0, "description": "side of the square [m]"},
+    {"name": "c_diff", "expression": 2.0, "description": "diffusion coefficient c"},
+    {"name": "h_mesh", "expression": "L_sq/10", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "L_sq", "size_y": "L_sq"},
+  "geometry": [
+    {"name": "centre", "kind": "point", "params": {"x": "L_sq/2", "y": "L_sq/2"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "pde",
+      "type": "coefficient_form_pde",
+      "settings": {"n_variables": 1, "discretization": "quadratic"},
+      "features": [
+        {"name": "equation", "type": "coefficients", "selection": ["all"],
+         "params": {"equation": 1, "c": "c_diff", "f": "2*c_diff*(pi/L_sq)**2*sin(pi*x/L_sq)*sin(pi*y/L_sq)"},
+         "enabled": true},
+        {"name": "walls", "type": "dirichlet", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"],
+         "params": {"equation": 1, "value": "0"}, "enabled": true},
+        {"name": "centre_u", "type": "pde_probe", "selection": ["centre"], "params": {"variable": "u"},
+         "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "selection": [], "operation": "last", "source": "pde.centre_u",
+     "reference": 1.0, "tolerance": 1e-3},
+    {"name": "u_mean", "expression": "pde_u", "selection": [], "operation": "mean",
+     "reference": "4/pi**2", "tolerance": 1e-3}
+  ],
+  "analytic_curves": [
+    {"name": "u_midline", "target": "line", "line": [0.0, "L_sq/2", "L_sq", "L_sq/2"], "field": "pde.u",
+     "expression": "sin(pi*x/L_sq)", "tolerance": 3e-3}
+  ]
+}

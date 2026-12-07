@@ -36,7 +36,8 @@ open_sol/
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
-│                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
+│                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
+│                    # pde (coefficient_form_pde: equations written as coefficient expressions)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
@@ -48,7 +49,8 @@ open_sol/
 │                    # session, studies (study*.py), analytic comparison, describe, templates, memory / time
 │                    # estimates, selftest machinery (cache, examples, import_contracts, structure_index)
 ├── fem/             # triangle / tetrahedron / line meshes, mesher, gmsh I/O, elements, dofs, assembly, sampling,
-│                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic), PML stretches
+│                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic, coefficient-form PDE
+│                    # space and deformed-mesh views), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
@@ -540,6 +542,8 @@ first bring the background physics (those without the study's hook) to a station
   tangents), thermoelastic damping, viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused
   sweep builds, couplings and optics hooks, memory estimates, self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
+- `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
+  derivatives, time schemes per field, coupled slots, moving-mesh views.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), couplings, not built / open (incl. pressure_acoustics).
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
