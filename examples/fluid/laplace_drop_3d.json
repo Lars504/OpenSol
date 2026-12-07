@@ -1,0 +1,60 @@
+{
+  "title": "Laplace pressure of a drop (3D lattice Boltzmann, phase field)",
+  "description": "A drop of one liquid in another (multiphase phase_field of fluid_flow_3d, density-matched) in a periodic box: the surface tension raises the pressure inside by the Young-Laplace jump 2 sigma / R.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann, transient) in a periodic cube of 24 cubic cells of `dx_cell` per side.\n- multiphase phase_field: the material (`mu_f`, `rho_f`) is the drop (phase 1), the surrounding liquid has the same density and viscosity (`second_viscosity`); interface_width 4 cells, phase_mobility 0.05, surface tension `sigma_s` (0.01 in lattice units; settings repeat the parameters).\n- initial_phase: the equilibrium tanh profile of a drop of radius `R_d` = 7 cells at the box centre.\n- Two pressure probes: the drop centre and the box corner (farthest from the drop).\n- 2000 lattice steps of `dt_l` (relaxation_time 1).\n\n### Analytic\n- Young-Laplace (3D): p_in - p_out = 2 sigma / R\n- The drop keeps its volume: the conservative Allen-Cahn phase field moves no phase through the periodic box.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `p_in` | pressure at the drop centre at the end | - |\n| `p_out` | pressure at the box corner at the end | - |\n| `laplace_jump` | p_in - p_out | ~5e-2: the interface spans 4 cells of a 7-cell radius (the self-test `fluid3d_laplace_drop` takes R from the phase volume) |\n\nThe field `fluid.phase` (stored) shows the drop; the velocity field shows the small spurious currents of the diffuse interface.",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity of both liquids [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "density of both liquids [kg/m^3]"},
+    {"name": "dx_cell", "expression": "0.1*mm", "description": "uniform cubic cell size [m]"},
+    {"name": "L_b", "expression": "24*dx_cell", "description": "periodic box side [m]"},
+    {"name": "R_d", "expression": "7*dx_cell", "description": "drop radius [m]"},
+    {"name": "W_i", "expression": "4*dx_cell", "description": "interface width (= interface_width x dx) [m]"},
+    {"name": "dt_l", "expression": "0.5*dx_cell**2*rho_f/(3*mu_f)", "description": "lattice time step dt_lbm at relaxation_time 1 [s]"},
+    {"name": "sigma_s", "expression": "0.01*rho_f*dx_cell**3/dt_l**2", "description": "surface tension [N/m] (0.01 in lattice units; = the surface_tension setting)"},
+    {"name": "dp_ref", "expression": "2*sigma_s/R_d", "description": "Young-Laplace jump 2 sigma / R [Pa]"}
+  ],
+  "domain": {"size_x": "L_b", "size_y": "L_b", "size_z": "L_b"},
+  "geometry": [
+    {"name": "centre_point", "kind": "point", "params": {"x": "L_b/2 + dx_cell/2", "y": "L_b/2 + dx_cell/2", "z": "L_b/2 + dx_cell/2"}},
+    {"name": "corner_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "dx_cell/2", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "drop_liquid", "library": null, "properties": {"viscosity": "mu_f", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {"time_mode": "transient", "relaxation_time": 1.0, "multiphase": "phase_field",
+                   "surface_tension": 3.6e-6, "interface_width": 4.0, "phase_mobility": 0.05,
+                   "contact_angle": 90.0, "second_viscosity": 1e-3},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_y", "type": "periodic", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_z", "type": "periodic", "selection": ["z_lo", "z_hi"], "params": {}, "enabled": true},
+        {"name": "drop", "type": "initial_phase", "selection": ["all"],
+         "params": {"phase": "0.5 + 0.5*tanh(2*(R_d - sqrt((x - L_b/2)**2 + (y - L_b/2)**2 + (z - L_b/2)**2))/W_i)"},
+         "enabled": true},
+        {"name": "p_centre", "type": "flow_probe", "selection": ["centre_point"], "params": {"component": "pressure"},
+         "enabled": true},
+        {"name": "p_corner", "type": "flow_probe", "selection": ["corner_point"], "params": {"component": "pressure"},
+         "enabled": true}
+      ],
+      "every": 100
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "time_dependent", "settings": {"duration": "2000*dt_l"},
+            "stored_fields": ["fluid.phase", "fluid.pressure", "fluid.u_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "p_in", "expression": "values", "operation": "last", "source": "fluid.p_centre"},
+    {"name": "p_out", "expression": "values", "operation": "last", "source": "fluid.p_corner"},
+    {"name": "laplace_jump", "expression": "p_in - p_out", "selection": [], "operation": "expression",
+     "reference": "dp_ref", "tolerance": 8e-2}
+  ],
+  "analytic_curves": []
+}

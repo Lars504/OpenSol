@@ -16,7 +16,8 @@ from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
 from .lattice3d import N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
-from .solver3d import PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
+from .phase_field3d import PHASE_FIELD_LAUNCHES, PHASE_FIELD_TEMPORARY_FLOATS
+from .solver3d import MULTIPHASE_MODELS, PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
 STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
@@ -134,6 +135,48 @@ VISCOSITY_MODEL_SETTINGS = (
           help='m of the Papanastasiou bingham law: the viscosity at rest is mu_p + tau_y m (keep tau_y m / mu_p '
                '<~ 1e3: a larger ratio slows the steady march).' + _GNF_TEXT + 'bingham.'),
 )
+_PHASE_TEXT = " Ignored unless multiphase is 'phase_field'."
+MULTIPHASE_SETTINGS = (
+    Param('multiphase', 'choice', 'none', label='Two fluids', choices=MULTIPHASE_MODELS,
+          choice_labels=(('none', 'One fluid'), ('phase_field', 'Two fluids (phase field)')),
+          tip='Two fluids that do not mix, such as oil and water or a liquid and a trapped gas pocket of the same '
+              'density, with surface tension between them and a contact angle on the walls.\n\n'
+              'The fluid material is the first fluid; the second gets its viscosity from these settings. Place them '
+              "with 'Initial phase'. Needs a transient run in a time-dependent study.",
+          help='phase_field: conservative Allen-Cahn phase field phi (1 = the fluid material, 0 = the second fluid; '
+               'tanh profile of width interface_width) advected by the lattice velocity, with surface tension as the '
+               'force density mu grad phi (mu = 48 sigma / W phi (phi - 1)(phi - 1/2) - 3 sigma W / 2 lap phi, Guo '
+               'forcing) and the kinematic viscosity linear in phi (per-cell rates each step when the viscosities '
+               'differ). Density-matched: both fluids have the material density (the lattice momentum has one '
+               'density: no density ratio, no buoyancy between the fluids; large ratios such as water / air are not '
+               'built). Wetting: walls and solid cells take the ghost value phi + cos(theta) 4 / W phi (1 - phi) '
+               '(theta = contact_angle through the material fluid; inlet / pressure / slip faces: zero gradient). '
+               'Transient only (time_mode transient in a time-dependent study); one fluid material; no turbulence or '
+               'viscosity model with it. Vectorised array code per step (~200 array operations: far slower per step '
+               'than the fused lattice kernel).'),
+    Param('surface_tension', 'float', 0.0, label='Surface tension', unit='N/m', min=0.0,
+          tip='Surface tension between the two fluids (water / air 0.072 N/m, water / oil ~0.03 N/m).',
+          help='sigma: the Laplace jump 2 sigma / R across a drop of radius R.' + _PHASE_TEXT),
+    Param('interface_width', 'float', 4.0, label='Interface width', unit='cells', min=2.0, max=10.0,
+          tip='Thickness of the smeared interface in cells; 3 to 5 is usual (thinner is sharper but less smooth).',
+          help='W of the tanh profile phi = (1 + tanh(2 xi / W)) / 2 [cells]. Drops need radii >> W (errors ~ (W / '
+               'R)^2).' + _PHASE_TEXT),
+    Param('phase_mobility', 'float', 0.02, label='Phase mobility', unit='1', min=0.0, min_exclusive=True,
+          max=1.0 / 6.0,
+          tip='How fast the interface relaxes to its profile (lattice units); 0.01 to 0.1 is usual.',
+          help='M of the Allen-Cahn equation in lattice units (dx^2 / dt_lbm); the explicit update needs M <= 1/6. '
+               'Larger M keeps the profile sharper against the flow but adds interface diffusion.' + _PHASE_TEXT),
+    Param('contact_angle', 'float', 90.0, label='Contact angle', unit='deg', min=0.0, min_exclusive=True, max=180.0,
+          tip='Angle between the walls and the interface, measured through the fluid material: below 90 it wets '
+              'the walls, above 90 the second fluid does.',
+          help='theta of the wetting condition on wall faces and solid cells (stair-stepped on oblique solids).'
+               + _PHASE_TEXT),
+    Param('second_viscosity', 'float', 1e-3, label='Viscosity of the second fluid', unit='Pa s', min=0.0,
+          min_exclusive=True,
+          tip='Dynamic viscosity of the second fluid (the first one is the material viscosity).',
+          help='mu_2; both fluids have the material density. dt_lbm follows the larger kinematic viscosity '
+               '(relaxation_time is tau of the more viscous fluid).' + _PHASE_TEXT),
+)
 
 
 # ---- feature callbacks (worker thread) ----
@@ -219,6 +262,12 @@ def _apply_initial_velocity(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask)
                                     for name in ('u_x', 'u_y', 'u_z', 'pressure')))
+    return None
+
+
+def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.set_initial_phase(mask, ctx.eval_field(values['phase'], mask=mask))
     return None
 
 
@@ -356,7 +405,62 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
                                              'outflow exactly, else mass accumulates (add a pressure outlet)'))
     issues.extend(_mach_issues(vctx, physics_spec, settings_values, kinematic_viscosities(vctx, fluids), path))
     issues.extend(_turbulence_issues(vctx, settings_values, path, len(fluids)))
+    issues.extend(_multiphase_issues(vctx, physics_spec, settings_values, path, len(fluids)))
     return issues
+
+
+def _multiphase_issues(vctx, physics_spec, settings_values, path, n_fluids):
+    """phase_field: transient only, one fluid material, no turbulence / viscosity model; an initial_phase feature
+    without it is an error."""
+    settings_values = settings_values or {}
+    phase_features = [feature for feature in physics_spec.features
+                      if feature.enabled and feature.type == 'initial_phase']
+    if settings_values.get('multiphase', 'none') != 'phase_field':
+        return [Issue('error', feature_path(physics_spec, feature),
+                      "an initial phase needs the setting multiphase 'phase_field'") for feature in phase_features]
+    issues = []
+    if _time_mode(vctx, settings_values) != 'transient':
+        issues.append(Issue('error', path, "multiphase 'phase_field' needs time_mode 'transient' in a time-dependent "
+                                           'study (moving interfaces have no steady march)'))
+    closures = [f"{name} '{settings_values.get(name)}'" for name, plain in
+                (('turbulence_model', 'none'), ('viscosity_model', 'newtonian'))
+                if settings_values.get(name, plain) != plain]
+    if closures:
+        issues.append(Issue('error', path, f"multiphase 'phase_field' takes no {' / '.join(closures)} (pick one)"))
+    if n_fluids > 1:
+        issues.append(Issue('error', path, f"multiphase 'phase_field' needs one fluid material (the first fluid; the "
+                                           f'second is set by second_viscosity), got {n_fluids}'))
+    if not phase_features:
+        issues.append(Issue('info', path, "multiphase 'phase_field' without an initial_phase feature: the material "
+                                          'fluid fills the domain (no interface)'))
+    return issues
+
+
+def multiphase_arguments(values):
+    """FluidPhysics3D keyword arguments of the MULTIPHASE_SETTINGS values."""
+    return {name: values[name] for name in ('multiphase', 'surface_tension', 'interface_width', 'phase_mobility',
+                                            'contact_angle', 'second_viscosity')}
+
+
+def multiphase_kinematic(settings_values, context, kinematic):
+    """The fluid materials' kinematic viscosities plus the second fluid's (material density) of a phase field."""
+    if settings_values.get('multiphase', 'none') != 'phase_field' or not kinematic:
+        return kinematic
+    fluids = fluid_materials(context)
+    density = plain_number(fluids[0][1].get('rho'), context.parameters) if len(fluids) == 1 else None
+    if not density:
+        return kinematic
+    return list(kinematic) + [settings_values['second_viscosity'] / density]
+
+
+def multiphase_memory_items(settings_values):
+    """(label, bytes per window cell) of the phase field's arrays (the per-cell rates of a viscosity contrast: booked
+    by lattice_memory_3d from the two kinematic viscosities)."""
+    if settings_values.get('multiphase', 'none') != 'phase_field':
+        return ()
+    return (('phase, padded fluid mask, per-step lattice force (4 x float32 + bool)', 4 * FLOAT32_BYTES + BOOL_BYTES),
+            (f'phase-field step temporaries ({PHASE_FIELD_TEMPORARY_FLOATS} x float32, alive during each step)',
+             PHASE_FIELD_TEMPORARY_FLOATS * FLOAT32_BYTES))
 
 
 _GNF_NEEDS = {'power_law': ('consistency_index', 'flow_index'), 'carreau': ('carreau_time', 'flow_index'),
@@ -411,7 +515,8 @@ def turbulence_memory_items(settings_values):
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
     return FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
-                          tolerance=values['tolerance'], max_steps=values['max_steps'], **turbulence_arguments(values))
+                          tolerance=values['tolerance'], max_steps=values['max_steps'], **turbulence_arguments(values),
+                          **multiphase_arguments(values))
 
 
 def _steps_in_time(settings_values):
@@ -571,13 +676,20 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
 
 
 def _memory_estimate(settings_values, mesh, context):
-    return lattice_memory_3d(settings_values, mesh, context,
-                             kinematic_viscosities(context, fluid_materials(context)),
-                             extra_items=turbulence_memory_items(settings_values))
+    kinematic = multiphase_kinematic(settings_values, context,
+                                     kinematic_viscosities(context, fluid_materials(context)))
+    return lattice_memory_3d(settings_values, mesh, context, kinematic,
+                             extra_items=turbulence_memory_items(settings_values)
+                             + multiphase_memory_items(settings_values))
 
 
 def _time_estimate(settings_values, mesh, context):
-    return time_estimate_3d(settings_values, mesh, context)
+    if settings_values.get('multiphase', 'none') != 'phase_field':
+        return time_estimate_3d(settings_values, mesh, context)
+    kinematic = multiphase_kinematic(settings_values, context,
+                                     kinematic_viscosities(context, fluid_materials(context)))
+    plan = march_plan_3d(settings_values, mesh, context, kinematic or None)
+    return time_estimate_3d(settings_values, mesh, context, plan=plan, launches_per_step=1 + PHASE_FIELD_LAUNCHES)
 
 
 # ---- type ----
@@ -667,6 +779,20 @@ INITIAL_FEATURE_3D = FeatureType(
     description='The populations of the selected fluid cells start at the equilibrium of (u_x, u_y, u_z, pressure) '
                 'instead of rest (a later feature wins its cells); stationary flow starts its first march from it.',
     apply=_apply_initial_velocity)
+INITIAL_PHASE_FEATURE_3D = FeatureType(
+    'initial_phase', 'Initial phase', 'domain_condition', 'domain',
+    params=(Param('phase', 'float', 0.0, label='Phase', unit='1', field_dependent=True,
+                  help='phi in [0, 1] at the cell centres: 1 = the fluid material, 0 = the second fluid. A smooth '
+                       'start is the equilibrium profile, e.g. a drop of the material of radius R at (x0, y0, z0): '
+                       '0.5 + 0.5 * tanh(2 * (R - sqrt((x - x0)**2 + (y - y0)**2 + (z - z0)**2)) / (W * dx)), W = '
+                       'interface_width; a sharp start relaxes to it in ~W^2 / M lattice steps. Values outside [0, 1] '
+                       'are an error.',
+                  tip='Which fluid fills the selected domains at the start: 1 = the fluid material, 0 = the second '
+                      'fluid.'),),
+    summary='Places the two fluids (multiphase phase field) at the start: the phase of the selected domains.',
+    description="Needs the setting multiphase 'phase_field'. Cells outside every initial_phase start with the fluid "
+                'material (phase 1); a later feature wins its cells; solid cells hold no phase.',
+    apply=_apply_initial_phase)
 PROBE_FEATURE_3D = FeatureType(
     'flow_probe', 'Flow probe', 'probe', 'point', object_kinds=('point',), max_entities=1, result_kind='timeseries',
     params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(PROBE_QUANTITIES_3D),
@@ -679,7 +805,7 @@ PROBE_FEATURE_3D = FeatureType(
                 'runner step.',
     apply=_apply_flow_probe, result=_flow_probe_result, validate=validate_points_inside)
 FEATURES_3D = (WALL_FEATURE_3D, SLIP_FEATURE_3D, INLET_FEATURE_3D, PRESSURE_FEATURE_3D, PERIODIC_FEATURE_3D,
-               BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, PROBE_FEATURE_3D)
+               BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, INITIAL_PHASE_FEATURE_3D, PROBE_FEATURE_3D)
 SLOT_DOCS_3D = {f'body_force_{axis}': ('N/m^3', f'Coupled force density along {axis}, added to the body_force '
                                                 'features; replaced by each transfer.') for axis in _AXES}
 
@@ -712,8 +838,12 @@ FLUID_FLOW_3D = PhysicsType(
                 'functions); no k-epsilon / k-omega transport models. Both set a per-cell relaxation rate from the '
                 'local strain rate in the same lattice step (effective_viscosity output). Non-Newtonian '
                 '(viscosity_model, one fluid, no closure with it): power_law (capped at the material viscosity), '
-                'carreau, bingham (Papanastasiou-regularised: no rigid plug); no viscoelasticity or thixotropy.',
-    settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS,
+                'carreau, bingham (Papanastasiou-regularised: no rigid plug); no viscoelasticity or thixotropy. Two '
+                'immiscible fluids (multiphase phase_field, transient only): conservative Allen-Cahn phase field with '
+                'surface tension, a viscosity contrast and a wetting contact angle; density-matched (no density '
+                'ratio, no buoyancy between the fluids, no free surface against a gas of negligible density); no VOF '
+                'or level set; vectorised array code per step (no fused kernel).',
+    settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
     material_schema=dict(FLUID_SCHEMA),

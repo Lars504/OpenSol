@@ -72,6 +72,17 @@ and docstrings; settings: their help texts.
   mu0 / Bingham mu_p and sets dt_lbm and the automatic step limit, so shear thinning marches slower than that limit
   assumes (set max_steps; the selftests do). One fluid only (`_check_one_fluid`: the constants are scalars, no per-cell
   density in the kernel).
+- multiphase 'phase_field' (`phase_field3d.py`, vectorised array code, no kernel twin): per lattice step the surface
+  tension force and (viscosity contrast) the per-cell TRT rates are rebuilt from the phase before the launch, and the
+  phase is advanced by the new velocity after it (face fluxes: zero through wall / slip faces and solids, so sum(phi)
+  is conserved exactly; inlet / pressure faces advect the edge phase). The kernel always gets the per-cell force
+  `_phase_force` (body forces of `_refresh_forces` + mu grad phi). Density-matched on purpose: the lattice momentum
+  has one density (`_fluid_density`, the one fluid material), so a density ratio would only be a body-force hack;
+  a real ratio needs a pressure-based (velocity-form) collision, the open item with a fused phase kernel. Transient
+  only (solver and validation raise / error); no closure or viscosity model with it. Contact angle: ghost values
+  phi + cos(theta) 4/W phi (1 - phi) on wall faces, the D3Q19-weighted mean over fluid neighbours on solid cells
+  (stair-stepped; no analytic self-test yet: a sessile-drop cap height is the next one). `phase` and the phase-
+  interpolated `effective_viscosity` are render-only outputs.
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).

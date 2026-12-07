@@ -1,14 +1,15 @@
 """Analytic self-tests of fluid_flow_3d (D3Q19 lattice Boltzmann): force- and pressure-driven Poiseuille channels, a
 sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
 inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
-(power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, and their cpu-vs-gpu parity;
-registered by definition3d.register."""
+(power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, the phase field (Laplace
+pressure of a drop, two-layer Couette flow with a viscosity contrast), and their cpu-vs-gpu parity; registered by
+definition3d.register."""
 import dataclasses
 import math
 
 import numpy as np
 
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
 
@@ -394,6 +395,134 @@ _GNF_REFERENCE = ('Reference: the shear rate of the local stress G (H/2 - d) (mu
                   'mu_eff,ref| / max mu_eff,ref) at the cell centres. The Newtonian peak (details) shows the model '
                   'matters.')
 
+# ---- phase field (two density-matched fluids): Laplace drop, two-layer Couette flow ----
+_PHASE_CELL = 1e-4             # m
+_PHASE_WIDTH = 4.0             # interface_width [cells]
+_PHASE_MASS_TOLERANCE = 1e-4   # relative change of sum(phi): conservative face fluxes, float32 rounding only
+_LAPLACE_CELLS = 24            # periodic cube
+_LAPLACE_RADIUS = 7.0          # cells
+_LAPLACE_DT = _lattice_dt(1.0, cell=_PHASE_CELL)
+_LAPLACE_SIGMA = 0.01 * DENSITY * _PHASE_CELL ** 3 / _LAPLACE_DT ** 2   # N/m (0.01 in lattice units)
+_LAPLACE_STEPS = 2000
+_LAPLACE_TOLERANCE = 5e-2      # diffuse interface (W / R ~ 0.6) and the radius from the phase volume
+_LAYER_CELLS = (4, 16, 4)
+_LAYER_RATIO = 4.0             # second_viscosity / material viscosity
+_LAYER_DT = _lattice_dt(1.0, viscosity=_LAYER_RATIO * VISCOSITY, cell=_PHASE_CELL)   # the more viscous phase at tau 1
+_LAYER_VELOCITY = 0.02 * _PHASE_CELL / _LAYER_DT   # m/s (0.02 in lattice units)
+_LAYER_STEPS = 4000            # ~10 decay times of the slowest shear mode
+_LAYER_TOLERANCE = 2e-2        # second order across the diffuse interface (cell-wise viscosity vs the quadrature)
+
+
+def phase_box_model(title, cells, features, settings, steps, dt):
+    """Transient fluid_flow_3d phase-field model in a box of cells x _PHASE_CELL (time-dependent study of steps lattice
+    steps of dt)."""
+    box = tuple(count * _PHASE_CELL for count in cells)
+    return box_model(title, box, features,
+                     settings={'time_mode': 'transient', 'multiphase': 'phase_field',
+                               'interface_width': _PHASE_WIDTH, **settings},
+                     study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': steps * dt}),
+                     cell=_PHASE_CELL)
+
+
+def tanh_phase(distance, width=_PHASE_WIDTH * _PHASE_CELL):
+    """Equilibrium profile phi(distance into phase 1) of interface width `width` [m] (numpy)."""
+    return 0.5 + 0.5 * np.tanh(2.0 * distance / width)
+
+
+def _cell_centres(count):
+    return (np.arange(count) + 0.5) * _PHASE_CELL
+
+
+def _laplace_specs():
+    centre = repr(0.5 * _LAPLACE_CELLS * _PHASE_CELL)
+    radius = repr(_LAPLACE_RADIUS * _PHASE_CELL)
+    distance = f'sqrt((x - {centre})**2 + (y - {centre})**2 + (z - {centre})**2)'
+    drop = f'0.5 + 0.5 * tanh(2 * ({radius} - {distance}) / {_PHASE_WIDTH * _PHASE_CELL!r})'
+    return {RUN: phase_box_model(
+        'Self-test: Laplace pressure of a drop (3D phase field)', (_LAPLACE_CELLS,) * 3,
+        [FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+         FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi']),
+         FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+         FeatureSpec('drop', 'initial_phase', ['all'], {'phase': drop})],
+        {'surface_tension': _LAPLACE_SIGMA, 'phase_mobility': 0.05, 'second_viscosity': VISCOSITY},
+        _LAPLACE_STEPS, _LAPLACE_DT)}
+
+
+def _check_laplace(results_by_name):
+    """Pressure jump between the inside (phi > 0.99) and the outside (phi < 0.01) against 2 sigma / R, R from the
+    phase volume; and phase conservation against the start."""
+    results = results_by_name[RUN]
+    phase, _ = volume(results, 'phase')
+    pressure, _ = volume(results, 'pressure')
+    speed, _ = volume(results, 'u_abs')
+    radius = (3.0 * float(np.sum(phase)) / (4.0 * math.pi)) ** (1.0 / 3.0) * _PHASE_CELL
+    inside, outside = phase > 0.99, phase < 0.01
+    if not inside.any() or not outside.any():
+        return {'measured': math.nan, 'expected': 2.0 * _LAPLACE_SIGMA / radius, 'error': math.inf,
+                'tolerance': _LAPLACE_TOLERANCE, 'details': {'phase_min': float(phase.min()),
+                                                             'phase_max': float(phase.max())}}
+    jump = float(np.mean(pressure[inside]) - np.mean(pressure[outside]))
+    expected = 2.0 * _LAPLACE_SIGMA / radius
+    centres = _cell_centres(_LAPLACE_CELLS) - 0.5 * _LAPLACE_CELLS * _PHASE_CELL
+    distance = np.sqrt(centres[:, None, None] ** 2 + centres[None, :, None] ** 2 + centres[None, None, :] ** 2)
+    start = float(np.sum(tanh_phase(_LAPLACE_RADIUS * _PHASE_CELL - distance)))
+    errors = {'laplace': abs(jump - expected) / expected,
+              'mass': abs(float(np.sum(phase)) - start) / start * _LAPLACE_TOLERANCE / _PHASE_MASS_TOLERANCE}
+    return {'measured': jump, 'expected': expected, 'error': max(errors.values()), 'tolerance': _LAPLACE_TOLERANCE,
+            'details': {'errors (mass scaled to the tolerance)': errors, 'radius_m': radius,
+                        'peak_spurious_speed_m_per_s': float(np.max(speed)),
+                        'capillary_speed_m_per_s': _LAPLACE_SIGMA / VISCOSITY}}
+
+
+def _layer_phase_expression():
+    middle = repr(0.5 * _LAYER_CELLS[1] * _PHASE_CELL)
+    return f'0.5 + 0.5 * tanh(2 * ({middle} - y) / {_PHASE_WIDTH * _PHASE_CELL!r})'
+
+
+def _layer_specs():
+    return {RUN: phase_box_model(
+        'Self-test: two-layer Couette flow (3D phase field, viscosity contrast)', _LAYER_CELLS,
+        [FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+         FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+         FeatureSpec('fixed', 'wall', ['y_lo']),
+         FeatureSpec('moving', 'wall', ['y_hi'], {'velocity_x': _LAYER_VELOCITY, 'velocity_y': 0.0, 'velocity_z': 0.0}),
+         FeatureSpec('layers', 'initial_phase', ['all'], {'phase': _layer_phase_expression()})],
+        {'surface_tension': 0.0, 'phase_mobility': 0.02, 'second_viscosity': _LAYER_RATIO * VISCOSITY},
+        _LAYER_STEPS, _LAYER_DT)}
+
+
+def layered_couette_profile(y, height, velocity, viscosity_of_y, points=20001):
+    """u(y) of plane Couette flow (wall at 0 fixed, at height moving at velocity) through a fluid of viscosity
+    viscosity_of_y(y): uniform shear stress, u = velocity int_0^y dy / mu / int_0^H dy / mu (trapezoid quadrature)."""
+    fine = np.linspace(0.0, height, points)
+    inverse = 1.0 / viscosity_of_y(fine)
+    integral = np.concatenate(([0.0], np.cumsum(0.5 * (inverse[1:] + inverse[:-1]) * np.diff(fine))))
+    return velocity * np.interp(y, fine, integral) / integral[-1]
+
+
+def _layer_viscosity(y):
+    """Dynamic viscosity of the start profile: kinematic viscosity linear in phi, one density."""
+    phase = tanh_phase(0.5 * _LAYER_CELLS[1] * _PHASE_CELL - y)
+    return phase * VISCOSITY + (1.0 - phase) * _LAYER_RATIO * VISCOSITY
+
+
+def _check_layer(results_by_name):
+    results = results_by_name[RUN]
+    height = _LAYER_CELLS[1] * _PHASE_CELL
+    errors, velocity_x = channel_errors(
+        results, lambda y: layered_couette_profile(y, height, _LAYER_VELOCITY, _layer_viscosity), _LAYER_VELOCITY)
+    phase, (_, y, _) = volume(results, 'phase')
+    start = float(np.sum(tanh_phase(0.5 * height - y))) * _LAYER_CELLS[0] * _LAYER_CELLS[2]
+    errors['mass'] = abs(float(np.sum(phase)) - start) / start * _LAYER_TOLERANCE / _PHASE_MASS_TOLERANCE
+    interface = float(np.interp(0.5, np.mean(phase, axis=(0, 2))[::-1], y[::-1]))
+    single_fluid_mean = 0.5 * _LAYER_VELOCITY
+    return {'measured': float(np.mean(velocity_x)), 'expected': float(np.mean(layered_couette_profile(
+                y, height, _LAYER_VELOCITY, _layer_viscosity))),
+            'error': max(errors.values()), 'tolerance': _LAYER_TOLERANCE,
+            'details': {'errors (mass scaled to the tolerance)': errors, 'interface_y_m': interface,
+                        'expected_interface_y_m': 0.5 * height, 'single_fluid_mean_m_per_s': single_fluid_mean}}
+
+
 _CHANNEL_TEXT = (f'uniform {CELL * 1e6:g} um cubic cells, a liquid of viscosity {VISCOSITY:g} Pa s and density '
                  f'{DENSITY:g} kg/m^3, steady tolerance {STEADY_SETTINGS["tolerance"]:g}, stationary study')
 
@@ -487,6 +616,30 @@ FLUID_3D_CASES = (
                          {'relaxation_time': _BINGHAM_TAU, 'max_steps': _GNF_MAX_STEPS, 'viscosity_model': 'bingham',
                           'yield_stress': _BINGHAM_YIELD, 'regularisation_time': _BINGHAM_M}),
         check=_gnf_check(_BINGHAM_G, _bingham_viscosity, _BINGHAM_TOLERANCE)),
+    SelfTestCase(
+        name='fluid3d_laplace_drop', label='3D flow: Laplace pressure of a drop (phase field)',
+        description=(f"fluid_flow_3d with multiphase 'phase_field' in a periodic cube of {_LAPLACE_CELLS}^3 cells of "
+                     f'{_PHASE_CELL * 1e3:g} mm (both fluids: viscosity {VISCOSITY:g} Pa s, density {DENSITY:g} '
+                     f'kg/m^3), a drop of radius {_LAPLACE_RADIUS:g} cells started on the tanh profile (W = '
+                     f'{_PHASE_WIDTH:g} cells), surface tension {_LAPLACE_SIGMA:.4g} N/m (0.01 in lattice units), '
+                     f'{_LAPLACE_STEPS} transient lattice steps. Exact (Young-Laplace, 3D): p_in - p_out = 2 sigma / '
+                     'R; measured = mean pressure where phi > 0.99 minus where phi < 0.01, R from the phase volume '
+                     '(3 sum(phi) dx^3 / 4 pi)^(1/3). error = max(|jump / (2 sigma / R) - 1|, the relative change of '
+                     f'sum(phi) scaled so that {_PHASE_MASS_TOLERANCE:g} meets the tolerance); tolerance '
+                     f'{_LAPLACE_TOLERANCE:g}. The spurious-current peak is in the details.'),
+        specs=_laplace_specs, check=_check_laplace),
+    SelfTestCase(
+        name='fluid3d_two_layer_couette', label='3D flow: two-layer Couette flow (phase field, viscosity contrast)',
+        description=(f"fluid_flow_3d with multiphase 'phase_field' in a {_LAYER_CELLS[0]} x {_LAYER_CELLS[1]} x "
+                     f'{_LAYER_CELLS[2]} box of {_PHASE_CELL * 1e3:g} mm cells: the material ({VISCOSITY:g} Pa s) '
+                     f'below y = H/2, the second fluid ({_LAYER_RATIO:g} x as viscous, same density) above, a flat '
+                     f'tanh interface (W = {_PHASE_WIDTH:g} cells, no surface tension), periodic x and z, y_lo fixed, '
+                     f'y_hi sliding at {_LAYER_VELOCITY:.4g} m/s along x, {_LAYER_STEPS} transient lattice steps from '
+                     'rest. Exact: uniform shear stress, u(y) = U int_0^y dy / mu / int_0^H dy / mu with mu(y) of the '
+                     'tanh profile (quadrature); a single fluid would give the linear profile (mean in the details). '
+                     'error = max(|u_x - u_ref| / U, |u_y|, |u_z| / U, the scaled relative change of sum(phi)); '
+                     f'tolerance {_LAYER_TOLERANCE:g}.'),
+        specs=_layer_specs, check=_check_layer),
 )
 
 
@@ -506,6 +659,6 @@ SELFTEST_CASES_3D = FLUID_3D_CASES + (
                         tuple(case for case in FLUID_3D_CASES
                               if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
                                                'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
-                                               'fluid3d_bingham_channel')),
+                                               'fluid3d_bingham_channel', 'fluid3d_two_layer_couette')),
                         max_wall_time=1800.0),
 )
