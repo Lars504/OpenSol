@@ -1,0 +1,60 @@
+{
+  "title": "Turbulent channel: k-epsilon RANS with wall functions against the log law (3D lattice Boltzmann)",
+  "description": "A pressure-gradient-driven turbulent channel at Re_tau = 2000 with turbulence_model k_epsilon of fluid_flow_3d: the first cells lie in the log layer (y+ ~31 at the first cell centre), the wall functions carry the wall shear and the transported k and epsilon set the eddy viscosity.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann, stationary) in a 2 x 64 x 2 cell channel of `dx_cell` cubes: periodic x and z, walls on y (half-height `h_c` = 32 cells).\n- turbulence_model k_epsilon; relaxation_time 0.5 + 3 nu_lat with nu_lat = 4.8e-5 (the molecular viscosity alone is below the lattice limit; the eddy viscosity carries the stability).\n- body_force `G_d` = rho u_tau^2 / h along x for the friction velocity `u_tau` (Re_tau = u_tau h / nu = 2000).\n- initial_velocity: the log-law profile (a start close to the answer: the marches are long at this Reynolds number).\n- Probes u_x at y = 3.5 cells (y+ ~219) and at the centre.\n\n### Analytic\n- Momentum balance: tau_w = G h, so u_tau = sqrt(G h / rho) exactly.\n- Log law: u = u_tau (ln(y u_tau / nu) / 0.41 + 5.2).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_log` | u_x at y = 3.5 cells | ~4e-2 (standard k-epsilon implies kappa ~0.43; self-test `fluid3d_k_epsilon_log_law`) |\n| `u_centre` | centreline u_x | - (the log law does not hold at the centre: shown for the wake) |\n\nThe effective_viscosity output field shows nu_t: linear near the walls (kappa u_tau y), flattening towards the centre.",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "density [kg/m^3]"},
+    {"name": "dx_cell", "expression": "1*mm", "description": "uniform cubic cell size [m]"},
+    {"name": "h_c", "expression": "32*dx_cell", "description": "channel half-height [m]"},
+    {"name": "nu_lat", "expression": 4.8e-5, "description": "lattice molecular viscosity (relaxation_time = 0.5 + 3 nu_lat)"},
+    {"name": "dt_l", "expression": "nu_lat*dx_cell**2*rho_f/mu_f", "description": "lattice time step dt_lbm [s]"},
+    {"name": "u_tau", "expression": "0.003*dx_cell/dt_l", "description": "friction velocity [m/s] (0.003 lattice)"},
+    {"name": "G_d", "expression": "rho_f*u_tau**2/h_c", "description": "driving force density [N/m^3]"},
+    {"name": "y_probe", "expression": "3.5*dx_cell", "description": "probe distance from the wall [m]"},
+    {"name": "u_log_ref", "expression": "u_tau*(log(y_probe*u_tau*rho_f/mu_f)/0.41 + 5.2)", "description": "log-law velocity at the probe [m/s]"}
+  ],
+  "domain": {"size_x": "2*dx_cell", "size_y": "2*h_c", "size_z": "2*dx_cell"},
+  "geometry": [
+    {"name": "log_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "y_probe", "z": "dx_cell/2"}},
+    {"name": "centre_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "h_c + dx_cell/2", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "liquid", "library": null, "properties": {"viscosity": "mu_f", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {"time_mode": "stationary", "relaxation_time": 0.500144, "tolerance": 1e-5, "max_steps": 300000,
+                   "turbulence_model": "k_epsilon"},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_z", "type": "periodic", "selection": ["z_lo", "z_hi"], "params": {}, "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"], "params": {"f_x": "G_d", "f_y": 0.0, "f_z": 0.0},
+         "enabled": true},
+        {"name": "log_start", "type": "initial_velocity", "selection": ["all"],
+         "params": {"u_x": "u_tau*(log(min(y, 2*h_c - y)*u_tau*rho_f/mu_f)/0.41 + 5.2)", "u_y": 0.0, "u_z": 0.0,
+                    "pressure": 0.0},
+         "enabled": true},
+        {"name": "u_log_probe", "type": "flow_probe", "selection": ["log_point"], "params": {"component": "u_x"},
+         "enabled": true},
+        {"name": "u_centre_probe", "type": "flow_probe", "selection": ["centre_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["fluid.u_x", "fluid.effective_viscosity"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "u_log", "expression": "values", "operation": "last", "source": "fluid.u_log_probe",
+     "reference": "u_log_ref", "tolerance": 5e-2},
+    {"name": "u_centre", "expression": "values", "operation": "last", "source": "fluid.u_centre_probe"}
+  ],
+  "analytic_curves": []
+}

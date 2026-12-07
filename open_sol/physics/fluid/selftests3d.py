@@ -730,6 +730,66 @@ def _check_sessile(results_by_name):
                         'start_angle_deg': 90.0}}
 
 
+# ---- k-epsilon RANS with wall functions: the log law in a turbulent channel ----
+_KE_CELL = 1e-3                # m
+_KE_HALF = 32                  # half-height h [cells]: walls on y at 0 and 2 h
+_KE_BOX = (2 * _KE_CELL, 2 * _KE_HALF * _KE_CELL, 2 * _KE_CELL)
+_KE_RE_TAU = 2000.0
+_KE_UTAU_LATTICE = 0.003       # centreline ~0.07 lattice (Mach ~0.12)
+_KE_NU_LATTICE = _KE_UTAU_LATTICE * _KE_HALF / _KE_RE_TAU            # 4.8e-5: molecular tau+ = 0.5 + 1.4e-4
+_KE_DT = _KE_NU_LATTICE * _KE_CELL ** 2 * DENSITY / VISCOSITY        # s
+_KE_UTAU = _KE_UTAU_LATTICE * _KE_CELL / _KE_DT                      # m/s
+_KE_GRADIENT = DENSITY * _KE_UTAU ** 2 / (_KE_HALF * _KE_CELL)       # N/m^3: tau_w = G h
+_KE_KAPPA = 0.41               # = solver3d.KARMAN_CONSTANT
+_KE_B = 5.2                    # = rans3d.LOG_LAW_B
+_KE_LOG_CELLS = 7              # y+ 31 .. 406 (y / h <= 0.2): the log layer
+_KE_MAX_STEPS = 300000         # per march stage (mixing-length start, then k-epsilon)
+_KE_TOLERANCE = 4e-2           # standard k-epsilon's implied kappa = sqrt(sigma_eps sqrt(C_mu) (C2 - C1)) = 0.433, not
+                               # 0.41 (~2 % in u+ across the layer), plus the cell-centred wall treatment
+
+
+def log_law_velocity(distance, friction_velocity, kinematic, kappa=_KE_KAPPA, b_constant=_KE_B):
+    """u = u_tau (ln(y u_tau / nu) / kappa + B)."""
+    return friction_velocity * (np.log(distance * friction_velocity / kinematic) / kappa + b_constant)
+
+
+def _ke_specs():
+    height = 2 * _KE_HALF * _KE_CELL
+    kinematic = VISCOSITY / DENSITY
+    distance = f'min(y, {height!r} - y)'
+    start = (f'{_KE_UTAU!r} * (log({distance} * {_KE_UTAU / kinematic!r}) / {_KE_KAPPA!r} + {_KE_B!r})')
+    return {RUN: box_model('Self-test: k-epsilon log law in a channel (3D flow, RANS)', _KE_BOX, [
+        FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+        FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
+        FeatureSpec('drive', 'body_force', ['all'], {'f_x': _KE_GRADIENT, 'f_y': 0.0, 'f_z': 0.0}),
+        FeatureSpec('log_start', 'initial_velocity', ['all'], {'u_x': start, 'u_y': 0.0, 'u_z': 0.0, 'pressure': 0.0})],
+        settings={'tolerance': 1e-5, 'relaxation_time': 0.5 + 3.0 * _KE_NU_LATTICE, 'max_steps': _KE_MAX_STEPS,
+                  'turbulence_model': 'k_epsilon'}, cell=_KE_CELL)}
+
+
+def _check_ke(results_by_name):
+    """u+ = u / u_tau of the first _KE_LOG_CELLS cells from each wall (averaged over both halves) against the log law,
+    u_tau = sqrt(G h / rho) exact from the force balance."""
+    results = results_by_name[RUN]
+    velocity_x, (_, y, _) = volume(results, 'u_x')
+    profile = np.mean(velocity_x, axis=(0, 2))
+    halves = 0.5 * (profile[:_KE_LOG_CELLS] + profile[::-1][:_KE_LOG_CELLS])
+    distance = y[:_KE_LOG_CELLS]
+    kinematic = VISCOSITY / DENSITY
+    measured = halves / _KE_UTAU
+    expected = log_law_velocity(distance, _KE_UTAU, kinematic) / _KE_UTAU
+    errors = np.abs(measured - expected) / expected
+    others = {component: float(np.max(np.abs(volume(results, component)[0]))) / _KE_UTAU
+              for component in ('u_y', 'u_z')}
+    error = max(float(np.max(errors)), *(value * _KE_TOLERANCE / 1e-2 for value in others.values()))
+    return {'measured': float(measured[-1]), 'expected': float(expected[-1]), 'error': error,
+            'tolerance': _KE_TOLERANCE,
+            'details': {'u_plus': measured.tolist(), 'log_law_u_plus': expected.tolist(),
+                        'y_plus': (distance * _KE_UTAU / kinematic).tolist(),
+                        'centre_u_plus': float(profile[_KE_HALF] / _KE_UTAU),
+                        'cross_flow_over_u_tau (scaled so that 1e-2 meets the tolerance)': others}}
+
+
 # ---- porous media (Guo-Zhao): Brinkman channel, uniform Darcy-Forchheimer flow ----
 _POROUS_DT = _lattice_dt(1.0)  # s (cells of _TURBULENT_CELL, tau 1: nu_lat = 1/6)
 _KINEMATIC = VISCOSITY / DENSITY
@@ -922,6 +982,21 @@ FLUID_3D_CASES = (
                      f'{_TURBULENT_REFERENCE}'),
         specs=_turbulent_specs('Self-test: mixing-length channel (3D flow)', {'turbulence_model': 'mixing_length'}),
         check=_turbulent_check(_mixing_length)),
+    SelfTestCase(
+        name='fluid3d_k_epsilon_log_law', label='3D flow: k-epsilon log law in a turbulent channel (RANS)',
+        description=(f"fluid_flow_3d with turbulence_model 'k_epsilon' (standard constants, equilibrium wall functions "
+                     f'on the wall faces) in a {_KE_BOX[0] * 1e3:g} x {_KE_BOX[1] * 1e3:g} x {_KE_BOX[2] * 1e3:g} mm '
+                     f'channel of {_KE_CELL * 1e3:g} mm cells (periodic x and z, walls on y, half-height {_KE_HALF} '
+                     f'cells), Re_tau = u_tau h / nu = {_KE_RE_TAU:g} (relaxation_time 0.5 + {3 * _KE_NU_LATTICE:.3g}: '
+                     f'the molecular viscosity alone is below the lattice limit), body force G = {_KE_GRADIENT:.4g} '
+                     f'N/m^3, started from the log-law profile, stationary march (a mixing-length stage, then '
+                     f'k-epsilon; max_steps {_KE_MAX_STEPS} per stage). Reference: u_tau = sqrt(G h / rho) (exact '
+                     f'force balance) and the log law u+ = ln(y+) / {_KE_KAPPA:g} + {_KE_B:g} over the first '
+                     f'{_KE_LOG_CELLS} cells from each wall (y+ 31 .. 406, y / h <= 0.2; the first cell is set by the '
+                     'wall function, the others test the transported k and eps). error = max |u+ / u+_log - 1| (and '
+                     f'the cross flow); tolerance {_KE_TOLERANCE:g} (standard k-epsilon implies kappa ~0.43). Not in '
+                     'the cpu-vs-gpu parity set (two long marches).'),
+        specs=_ke_specs, check=_check_ke),
     SelfTestCase(
         name='fluid3d_power_law_channel', label='3D flow: power-law fluid in a channel',
         description=(f"fluid_flow_3d with viscosity_model 'power_law' (n = {_POWER_INDEX:g}, K = {_POWER_K:.4g} Pa s^n, "

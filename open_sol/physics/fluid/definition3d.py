@@ -64,14 +64,16 @@ _SETTINGS = (
 TURBULENCE_SETTINGS = (
     Param('turbulence_model', 'choice', 'none', label='Turbulence model', choices=tuple(TURBULENCE_MODELS),
           choice_labels=(('none', 'None (laminar)'), ('les_smagorinsky', 'LES: Smagorinsky'),
-                         ('mixing_length', 'RANS: mixing length')),
+                         ('mixing_length', 'RANS: mixing length'), ('k_epsilon', 'RANS: k-epsilon')),
           tip='How turbulence smaller than the cells is accounted for.\n\n'
               '- None: the flow is computed as is (laminar flow, or a fully resolved turbulent flow on a very fine '
               'mesh).\n'
               '- LES (Smagorinsky): a time-dependent run resolves the large eddies; the cells drain the energy of the '
               'smaller ones.\n'
               '- RANS (mixing length): the time-averaged flow of a wall-bounded turbulent flow (channels, pipes, '
-              'boundary layers) on a coarser mesh.',
+              'boundary layers) on a coarser mesh.\n'
+              '- RANS (k-epsilon): the time-averaged flow with transported turbulence (k, epsilon) and wall '
+              'functions, so the first cell may lie in the log layer (y+ 30 to 300); steady runs only.',
           help='Eddy viscosity nu_t added to the molecular one per cell and lattice step, from the local strain rate '
                '|S| = sqrt(2 S:S) of the non-equilibrium stress (tau+ = 1/2 + 3 (nu + nu_t) dt / dx^2 solved in '
                'closed form; TRT magic 3/16 kept per cell). les_smagorinsky is large-eddy simulation: nu_t = (C_s '
@@ -81,7 +83,19 @@ TURBULENCE_SETTINGS = (
                '(zero-equation) RANS closure: nu_t = l^2 |S|, l = min(0.41 d, mixing_length_max), d the distance to the '
                'nearest no-slip surface (solid cells, wall faces; periodic axes wrap, slip faces mirror, inlet / '
                'pressure faces open), without van Driest damping (overestimates nu_t in the viscous sublayer) and '
-               'without transport of turbulence (no k-epsilon / k-omega, no wall functions: resolve the wall).'),
+               'without transport of turbulence (no wall functions: resolve the wall). k_epsilon is the standard '
+               'two-equation RANS model (C_mu 0.09, C1 1.44, C2 1.92, sigma_k 1, sigma_eps 1.3, production limited to '
+               '20 eps), transported by one fused kernel per lattice step with a local pseudo time step (time_mode '
+               'stationary only: no URANS), nu_t = C_mu k^2 / eps into tau+ per cell; equilibrium wall functions on '
+               'the wall faces (log law kappa 0.41, B 5.2 at y1 = dx / 2, linear law below y+ ~11; the wall shear '
+               'enters as a force in the first cells and the lattice treats the wall as free slip; k and eps of the '
+               'first cell from u_tau). Interior solid cells keep no-slip bounce-back without a wall function '
+               '(resolve them or keep them out of the turbulent region); walls must be at rest; no velocity inlets '
+               '(no inlet turbulence boundary: drive by body forces or pressure faces, zero-gradient k and eps '
+               'there). The march starts with the mixing-length closure, then k and eps from its local equilibrium. '
+               'relaxation_time may set a molecular tau+ below the usual limit (high Reynolds numbers): the eddy '
+               'viscosity carries the stability, cells without enough are clamped and counted (warning). No k-omega '
+               '/ SST, no low-Reynolds damping functions, no realizability limiter.'),
     Param('smagorinsky_constant', 'float', 0.17, label='Smagorinsky constant', unit='1', min=0.0, min_exclusive=True,
           max=1.0,
           tip='Strength of the LES model; 0.1 to 0.2 is usual (0.1 for channel flows, 0.17 for decaying turbulence).',
@@ -549,6 +563,12 @@ def _turbulence_issues(vctx, settings_values, path, n_fluids):
     model = settings_values.get('turbulence_model', 'none')
     viscosity_model = settings_values.get('viscosity_model', 'newtonian')
     issues = []
+    if model == 'k_epsilon' and _time_mode(vctx, settings_values) != 'stationary':
+        issues.append(Issue('error', path, "turbulence_model 'k_epsilon' needs time_mode 'stationary' (steady RANS: "
+                                           'the transport takes a local pseudo time step)'))
+    if model == 'k_epsilon' and n_fluids > 1:
+        issues.append(Issue('error', path, "turbulence_model 'k_epsilon' needs one fluid material (uniform viscosity "
+                                           f'in the wall functions), got {n_fluids}'))
     if model == 'les_smagorinsky' and _time_mode(vctx, settings_values) == 'stationary':
         issues.append(Issue('info', path, "turbulence_model 'les_smagorinsky' in a steady march resolves no eddies: "
                                           'the result is the steady flow of a strain-dependent viscosity, not a '
@@ -582,8 +602,10 @@ def turbulence_memory_items(settings_values):
     if model == 'none' and settings_values.get('viscosity_model', 'newtonian') == 'newtonian':
         return ()
     items = (('local relaxation rate (turbulence / viscosity model, float32)', FLOAT32_BYTES),)
-    if model == 'mixing_length':
+    if model in ('mixing_length', 'k_epsilon'):
         items += (('mixing length^2 (float32)', FLOAT32_BYTES),)
+    if model == 'k_epsilon':
+        items += (('k, eps (2 buffers each), eddy viscosity, wall-function force (8 x float32)', 8 * FLOAT32_BYTES),)
     return items
 
 
@@ -763,6 +785,9 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _time_estimate(settings_values, mesh, context):
+    if settings_values.get('turbulence_model', 'none') == 'k_epsilon':
+        # two marches (mixing-length start, k-epsilon) of two launches per lattice step: booked as four launches
+        return time_estimate_3d(settings_values, mesh, context, launches_per_step=4)
     if settings_values.get('multiphase', 'none') != 'phase_field':
         return time_estimate_3d(settings_values, mesh, context)
     kinematic = multiphase_kinematic(settings_values, context,
@@ -947,7 +972,9 @@ FLUID_FLOW_3D = PhysicsType(
                 'flow fields. pressure is gauge pressure. No heat convection coupling yet. Turbulence '
                 '(turbulence_model): les_smagorinsky is LES (constant C_s, cell filter width, no wall damping); '
                 'mixing_length is an algebraic zero-equation RANS closure (Prandtl, no van Driest damping, no wall '
-                'functions); no k-epsilon / k-omega transport models. Both set a per-cell relaxation rate from the '
+                'functions); k_epsilon is the standard two-equation RANS model with equilibrium wall functions on the '
+                'wall faces (steady only, walls at rest, no velocity inlets, no wall function on interior solids); no '
+                'k-omega / SST. Both set a per-cell relaxation rate from the '
                 'local strain rate in the same lattice step (effective_viscosity output). Non-Newtonian '
                 '(viscosity_model, one fluid, no closure with it): power_law (capped at the material viscosity), '
                 'carreau, bingham (Papanastasiou-regularised: no rigid plug); no viscoelasticity or thixotropy. Two '

@@ -412,7 +412,10 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
         const float pi_norm = sqrtf(P[0] * P[0] + P[1] * P[1] + P[2] * P[2]
                                     + 2.f * (P[3] * P[3] + P[4] * P[4] + P[5] * P[5]));
         float tau = 1.f / wp;
-#if TURBULENCE
+#if TURBULENCE == 3
+        // k-epsilon: the lattice eddy viscosity of rans3d.ke_update in the turbulence field
+        tau += 3.f * mixing_length_sq[n];
+#elif TURBULENCE
         // eddy viscosity l^2 |S|, |S| = 3 Q / (sqrt(2) tau): tau = (tau0 + sqrt(tau0^2 + 18 sqrt(2) l^2 Q)) / 2
         const float length_sq = TURBULENCE == 1 ? model_params[0] : mixing_length_sq[n];
         tau = 0.5f * (tau + sqrtf(tau * tau + 25.455844f * length_sq * pi_norm));
@@ -765,7 +768,9 @@ def _local_rates_host(turbulence, viscosity_model, omega_plus, previous_omega, p
     """(omega+, omega-) of the local relaxation time (eddy viscosity or generalized Newtonian viscosity), clamped to
     model_params[1:3] (clamped counts the fluid cells clamped, as the kernel's atomics)."""
     tau = np.float32(1.0) / omega_plus * np.ones_like(pi_norm)
-    if turbulence:
+    if turbulence == 3:
+        tau = tau + np.float32(3.0) * mixing_length_sq
+    elif turbulence:
         length_sq = model_params[0] if turbulence == 1 else mixing_length_sq
         tau = np.float32(0.5) * (tau + np.sqrt(tau * tau + np.float32(25.455844) * length_sq * pi_norm))
     if viscosity_model:
@@ -865,7 +870,7 @@ def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0):
         if local:
             pi_norm = strain_norm_host(gathered, deviation, velocity, force_values)
             wp, wm = _local_rates_host(turbulence, viscosity_model, wp, effective, pi_norm,
-                                       mixing_length_sq.reshape(shape) if turbulence == 2 else None, model_params,
+                                       mixing_length_sq.reshape(shape) if turbulence in (2, 3) else None, model_params,
                                        clamped, fluid)
             np.copyto(effective, wp, where=fluid)
         out = _collide_host(gathered, deviation, velocity, force_values, wp, wm, inverse_porosity)
@@ -883,7 +888,8 @@ _STEP_KERNELS_3D = {}
 
 def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0):
     """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
-    model_params[0], 2 mixing length with the per-cell l^2) or a generalized Newtonian viscosity (0 Newtonian, 1 power
+    model_params[0], 2 mixing length with the per-cell l^2, 3 k-epsilon with the per-cell lattice nu_t in the same
+    argument) or a generalized Newtonian viscosity (0 Newtonian, 1 power
     law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D_x, D_y,
     D_z, E, eps) of the porous argument), or a two-phase field (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of
     the last two arguments, model_params[6:14]); porous media and multiphase take no local relaxation and not each

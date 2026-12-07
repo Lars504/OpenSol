@@ -2,7 +2,8 @@
 forcing; lattice3d kernels): steady (march to a steady state per solve) or transient (lattice steps per runner step);
 arrays on the Domain's array module (gpu and cpu backends). Optional turbulence closures relax each cell at its own
 rate (molecular + eddy viscosity from the local strain rate): 'les_smagorinsky' (LES, filter width = the cell) and
-'mixing_length' (zero-equation RANS, Prandtl mixing length kappa d to the nearest no-slip surface). multiphase
+'mixing_length' (zero-equation RANS, Prandtl mixing length kappa d to the nearest no-slip surface) and 'k_epsilon'
+(standard two-equation RANS with equilibrium wall functions on the wall faces, rans3d; steady only). multiphase
 'phase_field': two immiscible fluids (conservative Allen-Cahn phase field in fused kernels, phase_field3d; velocity-based
 hydrodynamics with a density ratio, lattice3d MULTIPHASE) with surface tension, gravity, a viscosity contrast and a
 wetting contact angle (transient only). Porous media (add_porous_medium):
@@ -20,6 +21,8 @@ from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE,
                       MAGIC_LAMBDA, force_to_lattice)
 from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
                         equilibrium_directions_3d, step_kernel_3d, to_physical_3d, velocity_check_3d)
+from .rans3d import (KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT, N_KE_PARAMS, ke_params,
+                     ke_update)
 from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
                             phase_extend)
 from .renderer import FluidRenderer3D
@@ -33,7 +36,7 @@ _PUBLISHED = ('u_x', 'u_y', 'u_z', 'u_abs', 'pressure')
 _SHOWN_FIELDS_3D = _PUBLISHED + FORCE_SLOTS_3D
 _AXIS_FACES_3D = {'x': ('x_lo', 'x_hi'), 'y': ('y_lo', 'y_hi'), 'z': ('z_lo', 'z_hi')}
 # turbulence closures: name -> the step kernel's TURBULENCE code (lattice3d.step_kernel_3d)
-TURBULENCE_MODELS = {'none': 0, 'les_smagorinsky': 1, 'mixing_length': 2}
+TURBULENCE_MODELS = {'none': 0, 'les_smagorinsky': 1, 'mixing_length': 2, 'k_epsilon': 3}
 KARMAN_CONSTANT = 0.41
 # generalized Newtonian viscosities: name -> the step kernel's VISCOSITY_MODEL code; the material viscosity is the
 # power-law cap, the Carreau zero-shear mu0 or the Bingham plastic viscosity mu_p
@@ -71,7 +74,15 @@ class FluidPhysics3D(PhysicsSolver):
     smagorinsky_constant, no wall damping) or 'mixing_length' (algebraic RANS: nu_t = l^2 |S|, l = min(kappa d,
     mixing_length_max) with d the distance to the nearest solid cell or wall face, no van Driest damping; 0 = no cap).
     |S| = sqrt(2 S:S) comes from the local non-equilibrium stress, so tau+ solves tau = tau0 + 3 nu_t(tau) per cell and
-    step (no extra launch).
+    step (no extra launch). 'k_epsilon' (time_mode 'stationary' only): standard k-epsilon (C_mu 0.09, C1 1.44, C2 1.92,
+    sigma_k 1, sigma_eps 1.3) transported by one fused kernel per lattice step (rans3d.ke_update, local pseudo time
+    step), nu_t = C_mu k^2 / eps into tau+ per cell; equilibrium wall functions on the wall faces (log law kappa 0.41, B
+    5.2 at y1 = dx/2: the lattice step treats wall faces as free slip and the wall shear rho u_tau^2 enters as a force
+    in the first cells); no wall function on interior solid cells (no-slip bounce-back, resolved), stationary walls
+    only, no velocity inlets (no inlet turbulence boundary), zero-gradient k and eps through pressure faces. The march
+    starts with the mixing-length closure, initializes k and eps from its local equilibrium, then marches k-epsilon.
+    The molecular tau+ may lie below 0.5 + MIN_TAU_OFFSET (high Reynolds numbers): the eddy viscosity carries the
+    stability, cells with too little are clamped (counted).
 
     viscosity_model (not with a turbulence model; one fluid: uniform viscosity and density): 'newtonian', 'power_law'
     (mu = K |S|^(n-1) [consistency_index K Pa s^n, flow_index n], capped at the material viscosity), 'carreau' (mu =
@@ -117,6 +128,9 @@ class FluidPhysics3D(PhysicsSolver):
         self.smagorinsky_constant = float(smagorinsky_constant)
         self.mixing_length_max = float(mixing_length_max)
         self._turbulence_code = TURBULENCE_MODELS[turbulence_model]
+        if turbulence_model == 'k_epsilon' and time_mode != 'stationary':
+            raise ValueError("turbulence_model 'k_epsilon' needs time_mode 'stationary' (steady RANS: the k-epsilon "
+                             'transport uses a local pseudo time step)')
         self._check_viscosity_model(viscosity_model, consistency_index, flow_index, carreau_time, viscosity_infinity,
                                     yield_stress, regularisation_time)
         self.viscosity_model = viscosity_model
@@ -232,8 +246,21 @@ class FluidPhysics3D(PhysicsSolver):
         # 1-element placeholders the kernel never reads otherwise
         placeholder = xp.zeros(1, dtype=DTYPE)
         self._omega_effective = xp.ones(shape, dtype=DTYPE) if self._local_relaxation else placeholder
-        self._mixing_length_sq = (xp.zeros(shape, dtype=DTYPE) if self.turbulence_model == 'mixing_length'
+        self._k_epsilon = self.turbulence_model == 'k_epsilon'
+        self._mixing_length_sq = (xp.zeros(shape, dtype=DTYPE) if self.turbulence_model in ('mixing_length',
+                                                                                               'k_epsilon')
                                   else placeholder)
+        # k-epsilon: k and eps in two buffers each (ke_update writes the other), the lattice eddy viscosity, the per-cell
+        # force (body forces + wall shear), the constants, the face kinds with the walls (the step gets them as slip)
+        # and the stage of the march (KE_MODE_*)
+        ke = self._k_epsilon
+        self._ke_k = [xp.zeros(shape, dtype=DTYPE) for _ in range(2)] if ke else None
+        self._ke_eps = [xp.ones(shape, dtype=DTYPE) for _ in range(2)] if ke else None
+        self._eddy_viscosity = xp.zeros(shape, dtype=DTYPE) if ke else placeholder
+        self._ke_force = xp.zeros((3,) + shape, dtype=DTYPE) if ke else None
+        self._ke_params = xp.zeros(N_KE_PARAMS, dtype=DTYPE) if ke else None
+        self._ke_face_kind = xp.zeros(len(FACES_3D), dtype=np.int32) if ke else None
+        self._ke_mode = KE_MODE_MIXING
         self._model_params = xp.zeros(N_MODEL_PARAMS, dtype=DTYPE)
         # phase field: the phase (1 = the material's fluid) in two buffers (phase_advance writes the other), the phase
         # with the wetting values on solid cells and its derivatives (d/dx, d/dy, d/dz, Laplacian) of each step
@@ -335,6 +362,8 @@ class FluidPhysics3D(PhysicsSolver):
                  'total_steps': self.total_steps}
         if self._multiphase:
             state['phase'] = host_copy(self._phase)
+        if self._k_epsilon and self._ke_mode == KE_MODE_TRANSPORT:
+            state['k_epsilon'] = (host_copy(self._ke_k[0]), host_copy(self._ke_eps[0]))
         if materials:
             state['viscosity'] = host_copy(self.domain.materials.viscosity)
             state['fluid'] = host_copy(self._fluid)
@@ -346,6 +375,10 @@ class FluidPhysics3D(PhysicsSolver):
         self.total_steps = state['total_steps']
         if 'phase' in state:
             write_host_into(self._phase, state['phase'])
+        if 'k_epsilon' in state and self._k_epsilon:
+            write_host_into(self._ke_k[0], state['k_epsilon'][0])
+            write_host_into(self._ke_eps[0], state['k_epsilon'][1])
+            self._ke_mode = KE_MODE_TRANSPORT
         if 'viscosity' in state:
             write_host_into(self.domain.materials.viscosity, state['viscosity'])
             write_host_into(self._fluid, state['fluid'])
@@ -678,7 +711,7 @@ class FluidPhysics3D(PhysicsSolver):
         nu_max, nu_min = (float(value) for value in to_host(xp.stack([nu_max, kinematic.min()])))
         del kinematic
         self._uniform_viscosity = nu_max if nu_max == nu_min else None
-        if self._viscosity_code or self._multiphase:
+        if self._viscosity_code or self._multiphase or self._k_epsilon:
             self._check_one_fluid(nu_max, nu_min)
         if self._multiphase:
             # phase 2 (density second_density, 0 = matched): dt_lbm and the march limits follow the phase of larger
@@ -695,7 +728,7 @@ class FluidPhysics3D(PhysicsSolver):
             self.window_shape, self._shear_free_counts(), periodic_axes, self.relaxation_time, nu_min / nu_max,
             self.max_steps)
         self._last_check_step = self.total_steps
-        if self.turbulence_model == 'mixing_length':
+        if self.turbulence_model in ('mixing_length', 'k_epsilon'):
             self._refresh_mixing_length()
         self._lattice_dirty = False
         self._relaxation_dt = None
@@ -711,6 +744,7 @@ class FluidPhysics3D(PhysicsSolver):
             xp.where(self._fluid, density, DTYPE(np.inf)).min(), density.max()])))
         if nu_max != nu_min or rho_min != rho_max:
             model = (f"multiphase {self.multiphase!r} (the material is phase 1)" if self._multiphase
+                     else "turbulence_model 'k_epsilon'" if self._k_epsilon
                      else f'viscosity_model {self.viscosity_model!r}')
             raise ValueError(f"{self.type_label} '{self.name}': {model} needs one fluid material (uniform viscosity "
                              f'and density), got kinematic viscosity {nu_min:.4g} .. {nu_max:.4g} m^2/s and density '
@@ -850,6 +884,8 @@ class FluidPhysics3D(PhysicsSolver):
             params[2] = TAU_CEILING
             params[3:6] = self._viscosity_model_params(dt)
             write_host_into(self._model_params, params)
+            if self._k_epsilon:
+                write_host_into(self._ke_params, ke_params(smallest / 3.0, KARMAN_CONSTANT))
         self._relaxation_dt = dt
 
     def _refresh_porous(self, dt):
@@ -871,7 +907,14 @@ class FluidPhysics3D(PhysicsSolver):
         self._porous_dirty = False
 
     def _check_tau_offset(self, dt, smallest):
-        """Raise below MIN_TAU_OFFSET, warn below TAU_OFFSET_WARNING (smallest lattice tau+ - 1/2)."""
+        """Raise below MIN_TAU_OFFSET, warn below TAU_OFFSET_WARNING (smallest lattice tau+ - 1/2); k_epsilon: warn
+        only (the eddy viscosity carries the stability; the step clamps cells below the limit)."""
+        if self._k_epsilon and smallest < TAU_OFFSET_WARNING:
+            self.runtime_warnings.append(
+                f'molecular lattice relaxation time 0.5 + {smallest:.3g} (k_epsilon): stable only where the eddy '
+                f'viscosity lifts tau+ above 0.5 + {MIN_TAU_OFFSET:g}; cells below are clamped (counted in the '
+                'summary): a high-Reynolds-number RANS run on a coarse mesh')
+            return
         if smallest < MIN_TAU_OFFSET:
             raise ValueError(f"{self.type_label} '{self.name}': time step {dt:.4g} s gives a lattice relaxation time "
                              f'tau = 0.5 + {smallest:.3g} in the least viscous fluid (needs > 0.5 + '
@@ -997,7 +1040,23 @@ class FluidPhysics3D(PhysicsSolver):
                                  f'periodic, got {FACE_KIND_NAMES[self.faces[lo].kind]} / '
                                  f'{FACE_KIND_NAMES[self.faces[hi].kind]}')
         write_host_into(self._face_values, values_host)
+        if self._k_epsilon:
+            self._check_wall_function_faces()
+            write_host_into(self._ke_face_kind, np.asarray(kinds, dtype=np.int32))
+            kinds = [FACE_SLIP if kind == FACE_WALL else kind for kind in kinds]   # the wall function replaces no-slip
         write_host_into(self._face_kind, np.asarray(kinds, dtype=np.int32))
+
+    def _check_wall_function_faces(self):
+        """k_epsilon: stationary wall faces only (the wall function takes the cell velocity relative to a wall at
+        rest), no velocity inlets (no inlet turbulence boundary)."""
+        for face, condition in self.faces.items():
+            if condition.kind == FACE_WALL and condition.profile is not None and np.any(condition.profile != 0.0):
+                raise ValueError(f"{self.type_label} '{self.name}': turbulence_model 'k_epsilon' takes stationary walls "
+                                 f'only (the wall function on {face} assumes a wall at rest)')
+            if condition.kind == FACE_VELOCITY:
+                raise ValueError(f"{self.type_label} '{self.name}': turbulence_model 'k_epsilon' takes no velocity "
+                                 f'inlet ({face}): no inlet turbulence boundary is built; drive the flow by a body '
+                                 'force or pressure faces')
 
     def _rescale_populations(self, old_dt, new_dt):
         """Re-equilibrate the populations at the same SI velocity and pressure for a new lattice time step."""
@@ -1036,12 +1095,16 @@ class FluidPhysics3D(PhysicsSolver):
         uniform = not self._relaxation_stride
         g_in, g_out = self._populations
         v_in, v_out = self._velocities
-        force = self._uniform_force if not self._force_stride else self._force_lattice
+        if self._k_epsilon:
+            force, force_stride, turbulence_field = self._ke_force, np.int32(1), self._eddy_viscosity
+        else:
+            force = self._uniform_force if not self._force_stride else self._force_lattice
+            force_stride, turbulence_field = self._force_stride, self._mixing_length_sq
         return (g_in, g_out, v_in, v_out, self._deviation, self._fluid,
                 self._uniform_omega_plus if uniform else self._omega_plus,
                 self._uniform_omega_minus if uniform else self._omega_minus,
                 force, self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride,
-                self._force_stride, self._omega_effective, self._mixing_length_sq, self._model_params,
+                force_stride, self._omega_effective, turbulence_field, self._model_params,
                 self._clamp_count, self._porous, self._phase, self._phase_derivatives)
 
     def _run_steps(self, n_steps):
@@ -1058,6 +1121,8 @@ class FluidPhysics3D(PhysicsSolver):
             fluid, face_kind = self._fluid, self._face_kind
             extended, derivatives = self._phase_extended, self._phase_derivatives
         for _ in range(n_steps):
+            if self._k_epsilon:
+                self._ke_step()
             if self._multiphase:
                 phase_extend(*launch, (self._phase, fluid, face_kind, wetting, wx, wy, wz, extended))
                 phase_derivatives(*launch, (extended, fluid, face_kind, wetting, wx, wy, wz, derivatives))
@@ -1069,6 +1134,19 @@ class FluidPhysics3D(PhysicsSolver):
                 phase_advance(*launch, (self._phase, self._velocities[0], derivatives, fluid, face_kind, mobility,
                                         sharpen, wx, wy, wz, self._phase_spare))
                 self._phase, self._phase_spare = self._phase_spare, self._phase
+
+    def _ke_step(self):
+        """One k-epsilon update (rans3d.ke_update) from the latest velocity: eddy viscosity and force of the next
+        lattice step, k and eps into the spare buffers (swapped); the initialization stage turns into transport."""
+        body = self._uniform_force if not self._force_stride else self._force_lattice
+        ke_update(*self._launch, (self._velocities[0], self._ke_k[0], self._ke_eps[0], self._ke_k[1], self._ke_eps[1],
+                                  self._eddy_viscosity, self._ke_force, body, self._force_stride, self._fluid,
+                                  self._ke_face_kind, self._mixing_length_sq, self._ke_params,
+                                  np.int32(self._ke_mode), *self._grid_args[:3], self._clamp_count))
+        self._ke_k.reverse()
+        self._ke_eps.reverse()
+        if self._ke_mode == KE_MODE_INITIALIZE:
+            self._ke_mode = KE_MODE_TRANSPORT
 
     def _velocity_change(self):
         """(max |u - u_saved| over the components, peak |u|) in lattice units: one pass, one 12-byte host read (with
@@ -1108,6 +1186,20 @@ class FluidPhysics3D(PhysicsSolver):
         return change, peak
 
     def _march_to_steady(self):
+        """The steady march; k_epsilon from a fresh start: a mixing-length march first (its count of unconverged
+        marches and warning are not kept), then k and eps from its local equilibrium and the k-epsilon march."""
+        if not self._k_epsilon or self._ke_mode != KE_MODE_MIXING:
+            self._march_stage()
+            return
+        unconverged, warning = self.n_unconverged, self.last_warning
+        self._march_stage()
+        warm_steps = self.last_march_steps
+        self.n_unconverged, self.last_warning = unconverged, warning
+        self._ke_mode = KE_MODE_INITIALIZE
+        self._march_stage()
+        self.last_march_steps += warm_steps
+
+    def _march_stage(self):
         """Lattice steps until the extrapolated remaining velocity change is <= tolerance * peak (or the change stalled
         at the float32 noise floor) on two checks in a row; else max steps (FluidPhysics._march_to_steady's rule)."""
         self.xp.copyto(self._saved, self._velocities[0])
