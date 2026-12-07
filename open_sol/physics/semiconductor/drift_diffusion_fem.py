@@ -7,9 +7,11 @@ import numpy as np
 from ...core.constants import ELEMENTARY_CHARGE, EPS0
 from ...fem.assembly import p1_edge_weights, p1_gradients, p1_lumped_weights
 from ...fem.diffusion import RING_ANGLE
+from .carrier_models import OPTIONAL_ARRAYS
 from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
 
 _NEGATIVE_WEIGHT_RTOL = 1e-9   # face coefficient below -this x the largest one counts as negative (non-Delaunay)
+NODAL_OUTPUTS = ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # per site (P1 nodal), the rest per element
 
 
 class FEMDriftDiffusionSystem(DriftDiffusionCore):
@@ -49,7 +51,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         tangents = self.face_tangent[self.element_faces]        # (m, 3, 2)
         self._tangent_solve = np.linalg.solve(np.einsum('mkc,mkd->mcd', tangents, tangents),
                                               np.transpose(tangents, (0, 2, 1)))   # (m, 2, 3)
-        self.element_doping = np.zeros(mesh.n_elements)         # N_D - N_A [1/m^3] of the doping features
+        self.element_doping = np.zeros((2, mesh.n_elements))    # N_D, N_A [1/m^3] of the doping features (summed)
         self.element_auger = np.zeros((2, mesh.n_elements))     # Auger C_n, C_p [m^6/s] per mesh element
         self._held = []          # ('contact' | 'gate', index, host bool per mesh element), later entries win shared nodes
         self.negative_faces = 0  # faces with a negative Poisson or carrier coefficient at the last set_inputs
@@ -64,12 +66,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         """Per-face sum of (m, 3) element-edge values."""
         return np.bincount(self.element_faces.ravel(), np.asarray(local_values, dtype=np.float64).ravel(), self.n_faces)
 
-    def add_doping(self, net_doping):
-        """Add N_D - N_A [1/m^3] per mesh element (0 outside the feature)."""
-        self.element_doping += np.asarray(net_doping, dtype=np.float64)
+    def add_doping(self, donors, acceptors):
+        """Add N_D and N_A [1/m^3] per mesh element (0 outside the feature)."""
+        self.element_doping[0] += np.asarray(donors, dtype=np.float64)
+        self.element_doping[1] += np.asarray(acceptors, dtype=np.float64)
 
     def clear_doping(self):
-        """Net doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
+        """Doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
         self.element_doping[...] = 0.0
 
     def set_auger(self, mask, electron_coefficient, hole_coefficient):
@@ -126,8 +129,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
 
         self.semiconductor = semiconductor
         self.charge_fraction = semiconductor_volume / self.cell_area
-        self.n_intrinsic = node_mean(values['n_intrinsic'])
-        self.doping = node_mean(self.element_doping[elements])
+        # band parameters of the node means (a heterojunction node takes the mean of both materials' chi, E_g, N_c, N_v)
+        self._set_bands({name: node_mean(values[name]) for name in ('n_intrinsic', *OPTIONAL_ARRAYS) if name in values},
+                        semiconductor)
+        self.donors, self.acceptors = (node_mean(part[elements]) for part in self.element_doping)
         self.lifetime_n = np.where(semiconductor, node_mean(values['lifetime_n']), 1.0)
         self.lifetime_p = np.where(semiconductor, node_mean(values['lifetime_p']), 1.0)
         self.radiative = node_mean(values['radiative_recombination'])
@@ -182,25 +187,22 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
     # --- outputs --------------------------------------------------------------------
 
     def outputs(self) -> tuple:
-        """(nodal, element) float64 arrays of the last solve on the full mesh: nodal V, N, P, phi_n, phi_p (0 on nodes
+        """(nodal, element) float64 arrays of the last solve on the full mesh: nodal NODAL_OUTPUTS (0 on nodes
         of no window element); per element E, Jn, Jp, J (x, y), net_doping, space_charge and recombination (0 off the
         window / semiconductor elements; J from the element's own Scharfetter-Gummel edge currents)."""
         mesh = self.mesh
         state = self._require_state()
-        psi = state[:, 0] * self.vt
-        electrons, holes = state[:, 1] * self.scale, state[:, 2] * self.scale
-        phi_n, phi_p = self._quasi_fermi(psi, electrons, holes)
+        site_values = self.site_outputs()
+        psi, electrons, holes = site_values['V'], site_values['N'], site_values['P']
         nodal = {}
-        for name, values in (('V', psi), ('N', electrons), ('P', holes), ('phi_n', phi_n), ('phi_p', phi_p)):
+        for name in NODAL_OUTPUTS:
             nodal[name] = np.zeros(mesh.n_points)
-            nodal[name][self.nodes] = values
+            nodal[name][self.nodes] = site_values[name]
 
         sites, semiconductor = self.element_sites, self.semiconductor_elements
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)
-        u = state[:, 0]
-        delta = (u[self.face_hi] - u[self.face_lo])[self.element_faces]               # (m, 3)
-        offset = None if self.face_log_intrinsic is None else self.face_log_intrinsic[self.element_faces]
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, offset)
+        d_n, d_p = self.face_arguments()
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[self.element_faces], d_p[self.element_faces])
         lo, hi = self.face_lo[self.element_faces], self.face_hi[self.element_faces]
         length = self.face_length[self.element_faces]
         # particle flux densities along t (lo -> hi) of the element's own SG currents; J_n = -q F_n, J_p = q F_p
@@ -208,12 +210,17 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         flux_p = self.vt * self.mobility_p[:, None] * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
         current_n = -ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_n)
         current_p = ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_p)
-        rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64))
+        rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64),
+                                         terms=self._carrier_terms(state[:, 1], state[:, 2]))
         lumped = self.lumped
         # element R = lumped-weighted mean of the node rates: its integral is the sum the continuity rows use
         recombination = np.where(semiconductor, (lumped * rate[sites]).sum(axis=1) / lumped.sum(axis=1), 0.0)
-        element_density = np.where(semiconductor, (holes[sites] - electrons[sites]).mean(axis=1), 0.0)
-        doping = np.where(semiconductor, self.element_doping[self.elements], 0.0)
+        # space charge: the element's own doping + the node means of P - N and of the ionisation deficit (N_D+ - N_A-)
+        # - (N_D - N_A) (0 with full ionisation)
+        node_charge = site_values['charge_density'] - self.doping
+        element_density = np.where(semiconductor, node_charge[sites].mean(axis=1), 0.0)
+        doping = np.where(semiconductor, self.element_doping[0, self.elements] - self.element_doping[1, self.elements],
+                          0.0)
         local = {'E_x': field[:, 0], 'E_y': field[:, 1],
                  'Jn_x': current_n[:, 0], 'Jn_y': current_n[:, 1], 'Jp_x': current_p[:, 0], 'Jp_y': current_p[:, 1],
                  'J_x': current_n[:, 0] + current_p[:, 0], 'J_y': current_n[:, 1] + current_p[:, 1],

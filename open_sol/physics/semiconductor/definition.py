@@ -26,11 +26,13 @@ from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end
+from .carrier_models import (BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, DEFAULT_REFERENCE_WORK_FUNCTION, FERMI_DIRAC,
+                             INTRINSIC_DENSITY, STATISTICS_CHOICES, CarrierModels)
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
-from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, SEMICONDUCTOR_PROPERTY_ARRAYS,
-                     SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
+from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, OPTIONAL_SEMICONDUCTOR_SCHEMA,
+                     SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
@@ -71,6 +73,48 @@ _SETTINGS = (
           help='Largest change of any contact or gate voltage per continuation step; about 4 V_T keeps Newton safe '
                'for forward-biased junctions.',
           tip='The applied voltages are raised in steps no larger than this; smaller steps are slower but safer.'),
+    Param('statistics', 'choice', BOLTZMANN, label='Carrier statistics', choices=STATISTICS_CHOICES,
+          choice_labels=((BOLTZMANN, 'Maxwell-Boltzmann'), (FERMI_DIRAC, 'Fermi-Dirac')),
+          help="'boltzmann': n = N_c exp(eta_n) (homojunction band model without incomplete ionisation: n = n_i "
+               "exp((psi - phi_n) / V_T), no density of states needed). 'fermi_dirac': n = N_c F_1/2(eta_n), p = N_v "
+               'F_1/2(eta_p) (degenerate doping, > ~1e25 1/m^3 in silicon); the Scharfetter-Gummel currents carry the '
+               'degeneracy factor in the drift term (generalised Einstein relation D / mu = V_T F_1/2 / F_-1/2), '
+               'recombination vanishes at n p = n_i^2 gamma_n gamma_p, contacts sit at Fermi-Dirac neutrality. Needs '
+               'dos_conduction and dos_valence in every semiconductor material. F_1/2: tabulated to ~1e-10 relative '
+               '(carrier_models / fermi_dirac.py).',
+          tip='How the electron and hole densities follow the Fermi level. Maxwell-Boltzmann is right for moderate '
+              'doping; Fermi-Dirac is needed for heavily doped (degenerate) regions and needs the effective densities '
+              'of states of the materials.'),
+    Param('incomplete_ionization', 'bool', False, label='Incomplete ionisation',
+          help='Ionised dopants N_D+ = N_D / (1 + g_D exp((E_Fn - E_c + dE_D) / kT)), N_A- = N_A / (1 + g_A exp((E_v - '
+               'E_Fp + dE_A) / kT)) in the space charge (Poisson, contacts, equilibrium) instead of N_D, N_A; dE = '
+               'donor_ionization_energy / acceptor_ionization_energy (E_c - E_D, E_A - E_v [eV]), g = donor_degeneracy '
+               '(default 2) / acceptor_degeneracy (default 4). Needs the densities of states and both energies in every '
+               'semiconductor material. Freeze-out at low temperature and the ~10 % un-ionised dopants of silicon at '
+               '1e24 1/m^3 follow; no impurity-band (Mott) transition: above ~3e24 1/m^3 (P in Si) it overestimates the '
+               'neutral fraction.',
+          tip='Only part of the dopant atoms give up their electron or hole at room temperature, less at low '
+              'temperature. Needs the dopant ionisation energies of the materials.'),
+    Param('band_model', 'choice', INTRINSIC_DENSITY, label='Band model', choices=BAND_MODEL_CHOICES,
+          choice_labels=((INTRINSIC_DENSITY, 'Intrinsic density (homojunctions)'),
+                         (BAND_EDGES, 'Band edges (heterojunctions)')),
+          help="'intrinsic_density': bands placed by n_i (and N_c, N_v where the statistics read them) about the "
+               "intrinsic level -q psi; a step in n_i shifts both bands by +-(V_T / 2) ln(ratio). 'band_edges': "
+               'E_c = E_vac - chi, E_v = E_c - E_g with the vacuum level E_vac = -q psi + reference_work_function, from '
+               'the materials electron_affinity chi, band_gap E_g, dos_conduction N_c and dos_valence N_v (n_i = sqrt(N_c '
+               'N_v) exp(-E_g / 2 kT) replaces n_intrinsic, which still marks the semiconductor): heterojunctions as '
+               'graded bands over the face between two materials (Scharfetter-Gummel band offsets: continuous '
+               'quasi-Fermi levels, no thermionic-emission barrier limit; resolve a spike with a fine mesh). Gate '
+               'work_function_difference is then gate work function - reference_work_function.',
+          tip='How the band edges are placed. Choose band edges for heterostructures of different materials (electron '
+              'affinity, band gap and densities of states per material).'),
+    Param('reference_work_function', 'float', DEFAULT_REFERENCE_WORK_FUNCTION, label='Reference work function',
+          unit='eV', visible_if=(('band_model', (BAND_EDGES,)),),
+          help='W_ref [eV]: vacuum level - (-q psi), so V = 0 is the energy W_ref below vacuum. Default 4.61 = the '
+               'intrinsic work function of silicon (chi 4.05 + E_g / 2 + (V_T / 2) ln(N_c / N_v)): with it V keeps the '
+               'intrinsic-level meaning of the intrinsic_density model in silicon. Shifts V only (not currents).',
+          tip='Energy below the vacuum level that the zero of the potential refers to; the default makes zero the '
+              'intrinsic level of silicon.'),
 )
 
 
@@ -98,10 +142,12 @@ _MATERIAL_PROPERTIES = (
                        tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
     _material_property('n_intrinsic', 'Intrinsic carrier density', '1/m^3', 0.0,
                        'n_i: cells with n_i > 0 are semiconductor, the rest insulators (Poisson only). Silicon 1.0e16 '
-                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. Where n_i varies (another material, an '
-                       'expression of heat_T) the face currents see the band offsets +-V_T ln(n_i ratio), split '
-                       'equally between the bands, so equilibrium carries no current; no electron-affinity offsets. '
-                       'Values below 1.2e-38 underflow the float32 material grid (validation error).',
+                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. band_model intrinsic_density: where n_i '
+                       'varies (another material, an expression of heat_T) the face currents see the band offsets +-V_T '
+                       'ln(n_i ratio), split equally between the bands (with N_c, N_v: placed by them), so equilibrium '
+                       'carries no current; heterojunction offsets need band_model band_edges, where the value only '
+                       'marks the semiconductor (n_i = sqrt(N_c N_v) exp(-E_g / 2 kT) replaces it). Values below 1.2e-38 '
+                       'underflow the float32 material grid (validation error).',
                        tip='Density of free electrons in the pure material; a value above zero makes the material a '
                            'semiconductor.\n\nSilicon about 1e16 per cubic metre.'),
     _material_property('mobility_n', 'Electron mobility', 'm^2/(V s)', 0.0,
@@ -126,6 +172,42 @@ _MATERIAL_PROPERTIES = (
                        'B of R_rad = B (n p - n_i^2); unset = 0. Silicon 1.1e-20, GaAs 7.2e-16.',
                        tip='Strength of direct (light-emitting) recombination; tiny in silicon, large in gallium '
                            'arsenide.'),
+    # carrier-model properties (optional arrays: allocated only when a material sets them; the settings statistics,
+    # incomplete_ionization and band_model say which ones every semiconductor material needs)
+    _material_property('dos_conduction', 'Conduction band effective density of states', '1/m^3', 0.0,
+                       'N_c: read by Fermi-Dirac statistics, incomplete ionisation and the band_edges model. Silicon '
+                       '2.86e25 at 300 K (2.86e19 cm^-3), GaAs 4.7e23, germanium 1.04e25. Not rescaled with '
+                       'temperature (make it depend on heat_T yourself: ~T^1.5).',
+                       tip='Effective number of conduction-band states per cubic metre; silicon about 2.9e25.',
+                       min_exclusive=True),
+    _material_property('dos_valence', 'Valence band effective density of states', '1/m^3', 0.0,
+                       'N_v, as dos_conduction. Silicon 3.10e25 (Green 1990: 3.1e19 cm^-3), GaAs 9.0e24, germanium '
+                       '6.0e24.',
+                       tip='Effective number of valence-band states per cubic metre; silicon about 3.1e25.',
+                       min_exclusive=True),
+    _material_property('electron_affinity', 'Electron affinity', 'eV', None,
+                       'chi: vacuum level - conduction band edge (band_model band_edges). Silicon 4.05, GaAs 4.07, '
+                       'Al0.3Ga0.7As ~3.74, germanium 4.0.',
+                       tip='Energy from the conduction band edge up to the vacuum level; silicon 4.05 eV.'),
+    _material_property('band_gap', 'Band gap', 'eV', 0.0,
+                       'E_g = E_c - E_v (band_model band_edges). Silicon 1.124 at 300 K, GaAs 1.424, Al0.3Ga0.7As '
+                       '~1.80, germanium 0.66. Not rescaled with temperature.',
+                       tip='Energy gap between the valence and the conduction band; silicon 1.12 eV.',
+                       min_exclusive=True),
+    _material_property('donor_ionization_energy', 'Donor ionisation energy', 'eV', 0.0,
+                       'dE_D = E_c - E_D of incomplete_ionization. Silicon: P 0.045, As 0.054, Sb 0.039; GaAs: Si '
+                       '0.0058.',
+                       tip='Energy that frees the electron of a donor atom; phosphorus in silicon 0.045 eV.'),
+    _material_property('acceptor_ionization_energy', 'Acceptor ionisation energy', 'eV', 0.0,
+                       'dE_A = E_A - E_v of incomplete_ionization. Silicon: B 0.045, Al 0.057, Ga 0.065; GaAs: C '
+                       '0.026.',
+                       tip='Energy that frees the hole of an acceptor atom; boron in silicon 0.045 eV.'),
+    _material_property('donor_degeneracy', 'Donor degeneracy factor', '1', 0.0,
+                       'g_D of incomplete_ionization; unset = 2 (spin).',
+                       tip='Ground-state degeneracy of a donor; 2 when empty.', min_exclusive=True),
+    _material_property('acceptor_degeneracy', 'Acceptor degeneracy factor', '1', 0.0,
+                       'g_A of incomplete_ionization; unset = 4 (spin and the two degenerate valence bands).',
+                       tip='Ground-state degeneracy of an acceptor; 4 when empty.', min_exclusive=True),
 )
 
 
@@ -245,6 +327,30 @@ def _material_issues(vctx, physics_spec, path):
     return issues
 
 
+def _carrier_model_issues(vctx, settings_values, path):
+    """Error per semiconductor material (n_intrinsic > 0) that leaves a property the carrier models read unset
+    (CarrierModels.required_arrays: the optional arrays would hold their defaults there)."""
+    try:
+        required = _carrier_models(settings_values).required_arrays()
+    except ValueError as error:
+        return [Issue('error', path, str(error))]
+    if not required:
+        return []
+    issues = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not evaluates_to(properties.get('n_intrinsic'), vctx.parameters,
+                                                  lambda value: value > 0.0):
+            continue
+        missing = [name for name in required if properties.get(name) is None]
+        if missing:
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}' is a semiconductor but sets no {', '.join(missing)}: the "
+                                f"drift_diffusion settings (statistics {settings_values['statistics']}, "
+                                f"incomplete_ionization {settings_values['incomplete_ionization']}, band_model "
+                                f"{settings_values['band_model']}) read them in every semiconductor cell"))
+    return issues
+
+
 def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     """The back end's size limit on the 3-unknown window system (scipy availability: the sparse_direct node, or
     Automatic falling back to cusolver_qr)."""
@@ -277,18 +383,26 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_linear_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(held_object_conflicts(vctx, physics_spec, _HELD_FEATURES, frozenset(), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
+    issues.extend(_carrier_model_issues(vctx, settings_values, path))
     if is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'drift_diffusion'))
     return issues
 
 
 # ---- factory callbacks ----
+def _carrier_models(values) -> CarrierModels:
+    """carrier_models.CarrierModels of the resolved settings."""
+    return CarrierModels(values['statistics'], bool(values['incomplete_ionization']), values['band_model'],
+                         float(values['reference_work_function']))
+
+
 def _create(ctx, physics_spec, values):
     physics_class = FEMDriftDiffusionPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else DriftDiffusionPhysics
     physics = physics_class(ctx.domain, temperature=values['temperature'],
                             linear_solver=ctx.solvers(physics_spec.name)['linear'],
                             tolerance=values['tolerance'], max_newton_iterations=values['max_iterations'],
-                            max_bias_step=values['max_bias_step'], axisymmetric=is_axisymmetric(values))
+                            max_bias_step=values['max_bias_step'], axisymmetric=is_axisymmetric(values),
+                            carrier_models=_carrier_models(values))
     physics.set_mirror_faces(mirror_faces(ctx.spec))   # contact currents / gate charges of the unfolded structure
     return physics
 
@@ -542,6 +656,10 @@ _POISSON_COO_ENTRIES_PER_CELL = 9   # 4 per interior face (2 faces per cell) + t
 # (pinned-set compare, slot bincount, L1 equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the
 # equilibrium update ~25 + _linear_solve ~15
 _COUPLED_NEWTON_NUMPY_CALLS = 285
+# extra numpy calls per coupled iteration of the carrier models (carrier_models.CarrierStatistics.terms): Fermi-Dirac
+# ~4 inverse-F_1/2 Newton steps of ~30 calls + the degeneracy terms ~40; incomplete ionisation ~30 (guesses)
+_FERMI_DIRAC_NUMPY_CALLS = 160
+_IONIZATION_NUMPY_CALLS = 30
 _FLOAT32_SMALLEST = 1.1754944e-38   # smallest normal float32: a smaller n_intrinsic underflows the MaterialGrid
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
@@ -589,17 +707,26 @@ def _counted(estimate, counter, plan_share, factorized_share=1.0):
     return replace(estimate, items=tuple(items))
 
 
-def _newton_part(context, label, cells, components, iterations, chord_steps, limit, per_step, counter, plans=True):
+def _model_numpy_calls(settings_values) -> int:
+    """Extra numpy calls per coupled Newton iteration of the carrier-model settings."""
+    calls = _FERMI_DIRAC_NUMPY_CALLS if settings_values['statistics'] == FERMI_DIRAC else 0
+    return calls + (_IONIZATION_NUMPY_CALLS if settings_values['incomplete_ionization'] else 0)
+
+
+def _newton_part(context, label, cells, components, iterations, chord_steps, limit, per_step, counter, plans=True,
+                 extra_calls=0):
     """Newton iterations (items labelled '<label>: ...') on the system of `components` unknowns per window cell: one
     solve of the 'linear' role each, the host Jacobian assembly and one factorisation for all but the chord steps (a
-    real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan)."""
+    real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
+    extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
     coupled = components == COMPONENTS
     coo_entries = (_COO_ENTRIES_PER_CELL if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
     assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
                            (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries),
-                            numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS if coupled else _POISSON_NEWTON_NUMPY_CALLS)),
+                            numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS + extra_calls if coupled
+                                        else _POISSON_NEWTON_NUMPY_CALLS)),
                            limit=limit, per_step=per_step, counter=counter, counter_scale=factorized_share)
     # priced on the scalar 5-point host LU curve at 3 n unknowns: the 3 x 3 cell blocks fill ~b^1.5 = 5x more (no
     # block size in te.HostLU yet); cuDSS likewise on its 5-point curves
@@ -664,17 +791,19 @@ def _time_estimate(settings_values, mesh, context):
     parts = [] if continued else [
         _newton_part(context, _EQUILIBRIUM_NEWTON, cells, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
+    extra_calls = _model_numpy_calls(settings_values)
     if per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
         parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
-                               ramp * newton_limit, False, ()),
+                               ramp * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS, float(NEWTON_ITERATIONS_PER_STEP_GUESS),
-                               float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False),
+                               float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False,
+                               extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
         iterations = cold + re_solves * NEWTON_ITERATIONS_PER_STEP_GUESS
         chord_steps = cold_chord + re_solves * CHORD_STEPS_PER_STEP_GUESS
         parts += [_newton_part(context, _NEWTON, cells, COMPONENTS, float(iterations), float(chord_steps),
-                               (ramp + re_solves) * newton_limit, False, newton_counter),
+                               (ramp + re_solves) * newton_limit, False, newton_counter, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     return te.combine(parts)
@@ -694,8 +823,10 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _DESCRIPTION = (
     'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry), finite volumes on the '
-    'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D - N_A) and continuity div J_n = q (R - G), '
-    'div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T, Boltzmann statistics), solved fully '
+    'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D+ - N_A-) and continuity div J_n = q (R - '
+    'G), div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T; settings statistics boltzmann / '
+    'fermi_dirac with the degeneracy factor in the drift term, incomplete_ionization, band_model intrinsic_density / '
+    'band_edges for heterojunctions as graded bands), solved fully '
     'coupled by Newton with sparse direct solves. psi (output V) is referred to the intrinsic level, equilibrium '
     'Fermi level at 0 V: neutral n-type silicon at 1e22 1/m^3 has V = V_T asinh(N_D / 2 n_i) = +0.36 V, an ohmic '
     'contact adds its voltage. Cells with n_intrinsic > 0 are semiconductor, the others insulators (Poisson only, '
@@ -705,13 +836,16 @@ _DESCRIPTION = (
     'Recombination: SRH (mid-gap trap) + radiative + Auger features; generation: generation features + the coupled '
     'slot. Each solve continues from the last solution, ramping voltages (max_bias_step) and generation, the first '
     'from equilibrium; a failed step is halved, a solve that cannot converge raises. Outputs: J = Jn + Jp (face '
-    'currents averaged to the centres), phi_n = V - V_T ln(N / n_i), phi_p = V + V_T ln(P / n_i), space_charge q (P - '
-    'N + N_D - N_A), recombination R (0 in contacts and insulators); all edge-extended into an EM PML ring. Contact '
+    'currents averaged to the centres), phi_n = V - V_T ln(N / n_i), phi_p = V + V_T ln(P / n_i) (Boltzmann '
+    'homojunction; in general the levels of the statistics), E_c / E_v band edges [eV] (0 unless the models read the '
+    'densities of states), space_charge q (P - N + N_D+ - N_A-), recombination R (0 in contacts and insulators); all '
+    'edge-extended into an EM PML ring. Contact '
     'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
-    '(absorption -> G), iterated by a stationary study. LIMITS: homojunctions only, constant mobilities (an '
-    'expression may make them field- or state-dependent), no Fermi-Dirac statistics or incomplete ionisation, no '
-    'transient (time_dependent re-solves the steady state when an input changed). Needs about 1-3 cells per Debye '
+    '(absorption -> G), iterated by a stationary study. LIMITS: heterojunctions only as graded bands (no '
+    'thermionic-emission or tunnelling interface condition), constant mobilities (an expression may make them field- or '
+    'state-dependent), no impurity-band transition, no transient (time_dependent re-solves the steady state when an '
+    'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
     '(edge-averaged elements, curved outlines faceted); a node takes the volume-weighted mean of its semiconductor '
     'elements (a junction on element edges has mixed doping at its nodes); a contact holds every node of its '
@@ -737,18 +871,19 @@ def _features():
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
-                                  help='Ionised donors N_D (1e22 = 1e16 cm^-3), e.g. a Gaussian implant profile in x, '
-                                       'y. A uniform value follows reuse_build (then starts cold from equilibrium).',
+                                  help='Donors N_D (1e22 = 1e16 cm^-3), all ionised unless the setting '
+                                       'incomplete_ionization; e.g. a Gaussian implant profile in x, y. A uniform value '
+                                       'follows reuse_build (then starts cold from equilibrium).',
                                   tip='Density of donor atoms (n-type doping) per cubic metre; 1e22 equals 1e16 '
                                       'per cubic centimetre.'),
                             Param('acceptors', 'float', 0.0, label='Acceptor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
-                                  help='Ionised acceptors N_A; follows reuse_build as donors.',
+                                  help='Acceptors N_A (ionisation as donors); follows reuse_build as donors.',
                                   tip='Density of acceptor atoms (p-type doping) per cubic metre.')),
                     summary='Adds donor and / or acceptor doping to the selected domains. Several doping features '
                             'add up.',
-                    description='Adds N_D - N_A to the net doping of the selected cells (features add; fully ionised; '
-                                'ignored in insulators). A step between features is an abrupt junction on cell edges '
+                    description='Adds N_D and N_A to the doping of the selected cells (features add; fully ionised '
+                                'unless the setting incomplete_ionization; ignored in insulators). A step between features is an abrupt junction on cell edges '
                                 '(triangles: the nodes there take the mean of both sides).',
                     apply=_apply_doping, grids=_BOTH_GRIDS),
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
@@ -760,8 +895,9 @@ def _features():
                             'reports the current through it, per metre of depth (of the whole ring when '
                             'axisymmetric).',
                     description='Holds every selected semiconductor cell (other selected cells stay insulators) at '
-                                'charge-neutral equilibrium with its own doping, shifted by the voltage: n p = n_i^2, '
-                                'n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / 2 n_i), at the cell centres '
+                                'charge-neutral equilibrium with its own doping, shifted by the voltage (Boltzmann, '
+                                'full ionisation: n p = n_i^2, n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / '
+                                '2 n_i); else the neutrality of the carrier models), at the cell centres '
                                 '(the drop starts at the outermost held centres). A later contact or gate takes shared '
                                 f'cells (validation warns). {_CONTACT_RESULT}',
                     apply=_apply_contact, result=_contact_result, grids=_BOTH_GRIDS),
@@ -776,7 +912,8 @@ def _features():
                                        'polysilicon on silicon ~ -0.56, p+ ~ +0.56. Referred to the intrinsic level, '
                                        'not the Fermi level: the flat-band voltage (= the textbook work-function '
                                        'difference) is phi_ms + V_bulk, V_bulk = V_T asinh(net doping / 2 n_i) '
-                                       '(p-type silicon at N_A = 1e23 1/m^3: -0.42 V).',
+                                       '(p-type silicon at N_A = 1e23 1/m^3: -0.42 V). band_model band_edges: gate work '
+                                       'function minus the setting reference_work_function.',
                                   tip='Work function of the gate minus that of the undoped semiconductor; zero for '
                                       'a gate whose Fermi level lies mid-gap, about -0.56 V for n-type polysilicon '
                                       'on silicon.')),
@@ -861,6 +998,7 @@ DRIFT_DIFFUSION = PhysicsType(
     mesh_method=_mesh_method,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=SEMICONDUCTOR_SCHEMA,
+    optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
@@ -883,7 +1021,8 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
-    return BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES
+    from .selftests_statistics import STATISTICS_SELFTEST_CASES
+    return BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
 
 
 def register(registry):

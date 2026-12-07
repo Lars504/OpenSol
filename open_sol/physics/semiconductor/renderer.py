@@ -22,6 +22,8 @@ SEMICONDUCTOR_FIELD_INFOS = {
                        parity='scalar'),
     'phi_p': FieldInfo('phi_p', 'Hole quasi-Fermi potential', unit='V', signed=True, cmap='RdBu_r',
                        parity='scalar'),
+    'E_c': FieldInfo('E_c', 'Conduction band edge', unit='eV', signed=True, cmap='RdBu_r', parity='scalar'),
+    'E_v': FieldInfo('E_v', 'Valence band edge', unit='eV', signed=True, cmap='RdBu_r', parity='scalar'),
     'net_doping': FieldInfo('net_doping', 'Net doping', unit='1/m^3', signed=True, cmap='RdBu_r', parity='even'),
     'space_charge': FieldInfo('space_charge', 'Space charge density', unit='C/m^3', signed=True, cmap='RdBu_r',
                               parity='scalar'),

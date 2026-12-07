@@ -14,6 +14,7 @@ from ...core.mirror import touch_factor
 from ...core.solver_base import PhysicsSolver
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
+from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .renderer import SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer
 
@@ -29,7 +30,12 @@ SEMICONDUCTOR_PROPERTY_ARRAYS = {
     'n_intrinsic': ('n_intrinsic',), 'mobility_n': ('mobility_n',), 'mobility_p': ('mobility_p',),
     'lifetime': ('lifetime_n', 'lifetime_p'), 'lifetime_n': ('lifetime_n',), 'lifetime_p': ('lifetime_p',),
     'radiative_recombination': ('radiative_recombination',),
+    **{name: (name,) for name in OPTIONAL_ARRAYS},   # carrier-model arrays (optional_material_schema)
 }
+# optional_material_schema of drift_diffusion: array -> (default, trigger properties); allocated only when a material sets
+# it. Densities of states default 0 and band gaps 0 (rejected where the models read them: carrier_models.band_parameters);
+# energies and affinities 0 (validation requires every semiconductor material to set what the models read).
+OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (DEFAULT_DEGENERACY.get(name, 0.0), (name,)) for name in OPTIONAL_ARRAYS}
 GENERATION_SLOT = 'generation'
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
@@ -40,6 +46,12 @@ _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
 def _is_number(value) -> bool:
     """True for a plain real number (a followed parameter value), False for None, arrays and field expressions."""
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
+def _masked_doping(mask_window, donors, acceptors):
+    """(N_D, N_A) flat window arrays [1/m^3] of scalar / window-array donors and acceptors under the flat mask."""
+    return (np.where(mask_window, np.ravel(np.asarray(donors, dtype=np.float64)), 0.0),
+            np.where(mask_window, np.ravel(np.asarray(acceptors, dtype=np.float64)), 0.0))
 
 
 def linear_size_issue(back_end, window_cells_x, window_cells_y):
@@ -76,7 +88,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
-                 max_bias_step=0.1, axisymmetric=False):
+                 max_bias_step=0.1, axisymmetric=False, carrier_models=None):
         if not (tolerance > 0.0 and int(max_newton_iterations) >= 1 and max_bias_step > 0.0):
             raise ValueError(f'need tolerance > 0, max_newton_iterations >= 1 and max_bias_step > 0, got {tolerance}, '
                              f'{max_newton_iterations}, {max_bias_step}')
@@ -84,6 +96,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
         self.thermal_voltage = thermal_voltage(self.temperature)
+        # statistics / ionisation / band model (carrier_models.CarrierModels; None: Boltzmann, full ionisation, n_i)
+        self.carrier_models = CarrierModels() if carrier_models is None else carrier_models
         # the build's 'linear' sparse_direct solver (ctx.solvers); a back_end choice (scripts) makes a private one,
         # whose counters work_counters then reports
         self._owns_linear_solver = not isinstance(linear_solver, SparseDirectSolver)
@@ -93,13 +107,15 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._newton_settings = (float(tolerance), int(max_newton_iterations), float(max_bias_step))
         self.contacts = []
         self.gates = []
-        self._doping_parts = []   # per add_doping: [flat window mask, donors, acceptors, net] (host; set_doping)
+        # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
+        self._doping_parts = []
         self.n_solves = 0
         self.fields = None
         self.system = None
         self._dirty = True
         self._solve_seconds = 0.0
         self.prepare(domain)
+        self.system.set_carrier_models(self.carrier_models)
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -134,8 +150,14 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
 
     def materials_changed(self, names) -> None:
-        if not set(self.material_schema).isdisjoint(names):
+        if not (set(self.material_schema).isdisjoint(names) and set(OPTIONAL_ARRAYS).isdisjoint(names)):
             self._dirty = True
+
+    def _material_names(self) -> tuple:
+        """MaterialGrid arrays the system reads: the schema + the allocated optional carrier-model arrays
+        (carrier_models.OPTIONAL_ARRAYS; carrier_models.band_parameters raises for a required one that is missing)."""
+        allocated = set(self.domain.materials.property_names())
+        return tuple(self.material_schema) + tuple(name for name in OPTIONAL_ARRAYS if name in allocated)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Solve when an input changed since the last solve (always at the first call)."""
@@ -165,9 +187,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
         handle for set_doping."""
         mask_window = self._host_window_mask(mask, 'doping').ravel()
         donors, acceptors = self._host_window_values(donors), self._host_window_values(acceptors)
-        net = np.where(mask_window, np.ravel(donors - acceptors), 0.0)
-        self.system.add_doping(net)
-        self._doping_parts.append([mask_window, donors, acceptors, net])   # host data (set_doping)
+        arrays = _masked_doping(mask_window, donors, acceptors)
+        self.system.add_doping(*arrays)
+        self._doping_parts.append([mask_window, donors, acceptors, arrays])   # host data (set_doping)
         self._dirty = True
         return len(self._doping_parts) - 1
 
@@ -182,10 +204,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if not all(np.all(np.isfinite(value) & (np.asarray(value) >= 0.0)) for value in (donors, acceptors)):
             raise ValueError(f"drift_diffusion '{self.name}': donors and acceptors must be finite and >= 0 [1/m^3], "
                              f'got {donors!r}, {acceptors!r}')
-        part[1:] = [donors, acceptors, np.where(mask_window, np.ravel(np.asarray(donors) - acceptors), 0.0)]
+        part[1:] = [donors, acceptors, _masked_doping(mask_window, donors, acceptors)]
         self.system.clear_doping()
-        for _, _, _, net in self._doping_parts:
-            self.system.add_doping(net)
+        for _, _, _, arrays in self._doping_parts:
+            self.system.add_doping(*arrays)
         self.system.forget_converged_state()
         self._dirty = True
 
@@ -377,7 +399,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         window = self.window
         materials = self.domain.materials
         host_materials = {name: to_host(getattr(materials, name)[window]).astype(np.float64).ravel()
-                          for name in self.material_schema}
+                          for name in self._material_names()}
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))

@@ -7,8 +7,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 ## Numerics
 - Geometry enters only through `face_length` (ring face area when axisymmetric) and `cell_area` (ring volume), so a new
   term built from them needs no axisymmetric branch; triangles carry 2 pi in their P1 weights.
-- SG face terms come only from `drift_diffusion.sg_bernoulli` (B(d) and B(-d) each evaluated, never B(d) + d, which
-  cancels at large -d; a varying n_i enters as band offsets +-ln(n_i ratio) on the face, zero for a uniform n_i).
+- SG face terms come only from `drift_diffusion.sg_bernoulli` of `_sg_arguments` (B(d) and B(-d) each evaluated, never
+  B(d) + d, which cancels at large -d). The arguments carry the band offsets `face_offset_n` / `_p` (differences of
+  `CarrierStatistics.offset_n` / `_p` = theta + ln N; None when uniform) and, under Fermi-Dirac, the degeneracy logs g:
+  a new transport term reads them there, never ln(n_i ratio) itself (the carrier_models header holds the conventions).
+- Carrier models (`carrier_models.py`, settings statistics / incomplete_ionization / band_model): Boltzmann with full
+  ionisation and the intrinsic_density model is `CarrierStatistics.trivial`, where `_carrier_terms` returns None and
+  every term must reduce to the classic one (no per-iteration statistics work). Their material arrays are
+  `optional_material_schema` (allocated only when a material sets them): read them through
+  `DriftDiffusionPhysics._material_names`, and `band_parameters` raises for a required one that is missing or invalid;
+  validation (`_carrier_model_issues`) requires every semiconductor material to set them. On triangles the band data
+  are node means like n_i (a heterojunction node mixes both materials).
+- Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
+  tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
 - Newton carrier error is |dn| / (n + min(n_i, neutral density)) (`carrier_error_floor`): the minority carriers
   converge too, at the cost of a few iterations where they are tiny.
 - Chord steps count in `newton_iterations` (and `chord_steps`): factorisations < iterations, so a self-test or time

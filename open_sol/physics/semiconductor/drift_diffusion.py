@@ -1,7 +1,9 @@
 """Host (numpy float64) drift-diffusion: Poisson + electron / hole continuity in scaled variables (u = psi / V_T, n / C_s,
-p / C_s), Scharfetter-Gummel face fluxes, Newton with bias / generation continuation on a graph of control volumes and
-faces (DriftDiffusionCore); DriftDiffusionSystem = the window cells of a tensor mesh (the triangle-mesh geometry is
-drift_diffusion_fem.py); linear solves through the sparse direct back ends (solvers.sparse_direct)."""
+p / C_s), Scharfetter-Gummel face fluxes with band / degeneracy offsets, Boltzmann or Fermi-Dirac statistics and
+incomplete ionisation (carrier_models.CarrierStatistics), Newton with bias / generation continuation on a graph of
+control volumes and faces (DriftDiffusionCore); DriftDiffusionSystem = the window cells of a tensor mesh (the
+triangle-mesh geometry is drift_diffusion_fem.py); linear solves through the sparse direct back ends
+(solvers.sparse_direct)."""
 import math
 
 import numpy as np
@@ -11,6 +13,7 @@ from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from .carrier_models import CarrierModels, CarrierStatistics, band_parameters
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -19,7 +22,7 @@ COMPONENTS = 3                   # unknowns per cell, interleaved: index 3 * cel
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
 _CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
-_UNIFORM_LOG_RATIO = 1e-12        # |ln(n_i,hi / n_i,lo)| below which a face counts as one n_i (round-off of node means)
+_UNIFORM_LOG_RATIO = 1e-12        # |band offset| below which a face counts as one material (round-off of node means)
 # secant predictor of a continuation step: carriers extrapolate in ln n (clipped: no overflow / underflow); Newton from
 # the prediction gets this share of the iteration limit before the step restarts from the last converged state
 _PREDICTOR_MAX_LOG_CHANGE = 200.0
@@ -64,14 +67,11 @@ def bernoulli(x):
     return np.where(small, 1.0 - 0.5 * x + x * x / 12.0, value)
 
 
-def sg_bernoulli(delta, log_intrinsic):
-    """((B(d_n), B(-d_n)), (B(d_p), B(-d_p))) of the SG face terms, d_n = delta + ln(n_i,hi / n_i,lo), d_p = delta -
-    it (log_intrinsic None: both delta); each B(-d) evaluated, never B(d) + d (cancels for d < -37)."""
-    if log_intrinsic is None:
-        pair = (bernoulli(delta), bernoulli(-delta))
-        return pair, pair
-    electron, hole = delta + log_intrinsic, delta - log_intrinsic
-    return (bernoulli(electron), bernoulli(-electron)), (bernoulli(hole), bernoulli(-hole))
+def sg_bernoulli(electron, hole):
+    """((B(d_n), B(-d_n)), (B(d_p), B(-d_p))) of the SG face arguments d_n = electron, d_p = hole (the same array object:
+    evaluated once); each B(-d) evaluated, never B(d) + d (cancels for d < -37)."""
+    pair = (bernoulli(electron), bernoulli(-electron))
+    return pair, (pair if hole is electron else (bernoulli(hole), bernoulli(-hole)))
 
 
 def bernoulli_derivative(x, b):
@@ -82,20 +82,13 @@ def bernoulli_derivative(x, b):
     return np.where(small, -0.5 + x / 6.0, b * (1.0 - b - safe) / safe)
 
 
-def neutral_equilibrium(net_doping, n_intrinsic):
-    """(u, n, p) of charge-neutral equilibrium (Fermi level 0): u = asinh(C / 2 n_i), n = n_i e^u, p = n_i e^-u, the
-    minority density as n_i^2 / majority (no cancellation); zeros where n_intrinsic is 0."""
-    semiconductor = n_intrinsic > 0.0
-    n_i = np.where(semiconductor, n_intrinsic, 1.0)
-    half = 0.5 * np.where(semiconductor, net_doping, 0.0)
-    root = np.sqrt(half * half + n_i * n_i)
-    majority = root + np.abs(half)
-    minority = n_i * n_i / majority
-    electrons = np.where(half >= 0.0, majority, minority)
-    holes = np.where(half >= 0.0, minority, majority)
-    u = np.arcsinh(half / n_i)
-    return (np.where(semiconductor, u, 0.0), np.where(semiconductor, electrons, 0.0),
-            np.where(semiconductor, holes, 0.0))
+def _face_offset(site_offset, semiconductor, lo, hi):
+    """Per-face hi - lo difference of a per-site band offset where both sites are semiconductor (else 0; round-off of
+    one material's node means zeroed), or None when every face has none."""
+    both = semiconductor[lo] & semiconductor[hi]
+    offset = np.where(both, site_offset[hi] - site_offset[lo], 0.0)
+    offset[np.abs(offset) < _UNIFORM_LOG_RATIO] = 0.0
+    return offset if np.any(offset) else None
 
 
 def _series_conductance(c_lo, c_hi, width_lo, width_hi, length):
@@ -128,34 +121,56 @@ class DriftDiffusionCore:
         # refactorised with previous= so its plan / analysis is reused while the pattern (the pinned set) holds; memory
         # outside the cupy pool / numpy (released by release_kept_factors)
         self._kept_factors = {}
-        # _PinnedPattern per unknown count (Poisson n, coupled 3 n): CSR pattern + slot maps of the Newton system, kept
-        # while the pinned set holds; both expand the scalar _SiteGraph (faces are fixed at construction: built once)
+        # _PinnedPattern per (layout, unknown count) (Poisson n, coupled 3 n): CSR pattern + slot maps of a Newton system,
+        # kept while the pinned set holds; each expands the scalar _SiteGraph (faces fixed at construction: built once)
         self._patterns = {}
         self._graph = None
         self._inputs_ready = False
         self._converged = None   # physical state + the applied voltages / generation it was converged for
         self._state = None       # scaled (N, 3) state of the last solve
+        self.models = CarrierModels()   # statistics / ionisation / band model (set_carrier_models)
+
+    def set_carrier_models(self, models) -> None:
+        """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
+        if not isinstance(models, CarrierModels):
+            raise TypeError(f'{self.label()}: set_carrier_models needs a CarrierModels, got {type(models).__name__}')
+        self.models = models
+        self._inputs_ready = False
 
     # --- inputs -------------------------------------------------------------------
 
+    def _set_bands(self, site_values, semiconductor):
+        """n_intrinsic and the band parameters per site (carrier_models.band_parameters of the site values {material
+        array: float64 per site} under self.models; ValueError for a missing / invalid required array)."""
+        self.bands = band_parameters(site_values, semiconductor, self.models, self.vt, self.label)
+        self.n_intrinsic = self.bands['n_intrinsic']
+
     def _finish_inputs(self):
-        """Scale, equilibrium and pinned unknowns, once set_inputs has written the per-site arrays vt, semiconductor
-        (bool), charge_fraction (semiconductor share of the control volume), n_intrinsic, doping (both 0 off the
-        semiconductor), lifetime_n / _p, radiative, auger_n / _p, generation (per control volume), contact_cells /
-        contact_index, gate_cells / gate_index, and the face arrays poisson_conductance, carrier_n, carrier_p."""
-        self.scale = float(max(np.max(np.abs(self.doping)), np.max(self.n_intrinsic)))
-        self.u_equilibrium, self.n_equilibrium, self.p_equilibrium = neutral_equilibrium(self.doping, self.n_intrinsic)
+        """Scale, carrier statistics, equilibrium and pinned unknowns, once set_inputs has written the per-site arrays
+        vt, semiconductor (bool), charge_fraction (semiconductor share of the control volume), bands / n_intrinsic
+        (_set_bands), donors, acceptors (0 off the semiconductor), lifetime_n / _p, radiative, auger_n / _p, generation
+        (per control volume), contact_cells / contact_index, gate_cells / gate_index, and the face arrays
+        poisson_conductance, carrier_n, carrier_p."""
+        semiconductor = self.semiconductor
+        self.donors = np.where(semiconductor, self.donors, 0.0)
+        self.acceptors = np.where(semiconductor, self.acceptors, 0.0)
+        self.doping = self.donors - self.acceptors
+        self.scale = float(max(np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic)))
+        self.statistics = CarrierStatistics(self.models, self.bands, self.donors, self.acceptors, semiconductor,
+                                            self.scale, self.label)
+        u_neutral, n_neutral, p_neutral = self.statistics.neutral()
+        self.u_equilibrium = u_neutral
+        self.n_equilibrium, self.p_equilibrium = n_neutral * self.scale, p_neutral * self.scale
         # Newton carrier error floor (scaled): min(n_i, the neutral density), so a minority carrier far below n_i is
         # converged relative to its own level, not to n_i (0 off the semiconductor)
         self.carrier_error_floor = np.stack([np.minimum(self.n_intrinsic, self.n_equilibrium),
                                              np.minimum(self.n_intrinsic, self.p_equilibrium)], axis=1) / self.scale
-        # SG band offsets ln(n_i,hi / n_i,lo) per face where n_i varies (else None): electrons drift in u + ln n_i,
-        # holes in u - ln n_i, so equilibrium n = n_i e^u, p = n_i e^-u carries no current
-        lo_intrinsic, hi_intrinsic = self.n_intrinsic[self.face_lo], self.n_intrinsic[self.face_hi]
-        both = (lo_intrinsic > 0.0) & (hi_intrinsic > 0.0)
-        log_ratio = np.where(both, np.log(np.where(both, hi_intrinsic, 1.0) / np.where(both, lo_intrinsic, 1.0)), 0.0)
-        log_ratio[np.abs(log_ratio) < _UNIFORM_LOG_RATIO] = 0.0   # node means of one material
-        self.face_log_intrinsic = log_ratio if np.any(log_ratio) else None
+        # SG band offsets per face where the bands vary (else None): electrons drift in u + theta_n + ln N_c (+ g_n),
+        # holes in u - theta_p - ln N_v (- g_p), so a flat quasi-Fermi level carries no current (carrier_models header;
+        # homojunction Boltzmann: +-ln(n_i,hi / n_i,lo))
+        lo, hi = self.face_lo, self.face_hi
+        self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
+        self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -310,23 +325,23 @@ class DriftDiffusionCore:
 
     def _equilibrium_state(self):
         """Scaled equilibrium state at zero applied voltage (gates at -work_function_difference): nonlinear Poisson
-        with Boltzmann carriers (Fermi level 0), Newton (chord steps near convergence) from the charge-neutral guess."""
+        with the carriers and ionised dopants of Fermi level 0 (self.statistics), Newton (chord steps near convergence)
+        from the charge-neutral guess."""
         voltages = np.zeros(len(self.contact_names) + len(self.gate_names))
         targets = self._targets(voltages)[:, 0]
         pinned = self.pinned[:, 0]
         u = np.where(pinned, targets, self.u_equilibrium)
-        n_intrinsic = self.n_intrinsic / self.scale   # 0 off the semiconductor
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
         for _ in range(self.max_newton_iterations):
             delta, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
-                residual, _ = self._poisson_system(u, n_intrinsic, jacobian=False)
+                residual, _ = self._poisson_system(u, jacobian=False)
                 residual[pinned] = u[pinned] - targets[pinned]
                 delta = self._chord_solve(chord, -residual)
                 chord_step = delta is not None
             if delta is None:
                 chord = None   # dropped before the next factorisation: one SuperLU factor alive at a time
-                residual, values = self._poisson_system(u, n_intrinsic)
+                residual, values = self._poisson_system(u)
                 residual[pinned] = u[pinned] - targets[pinned]
                 delta, chord = self._linear_solve(values, _POISSON_LAYOUT, pinned, -residual, 1)
             finite = bool(np.all(np.isfinite(delta)))
@@ -342,31 +357,29 @@ class DriftDiffusionCore:
             u = u + np.where(pinned, delta, _log_damped(delta))
             last_error = error
             if error <= self.tolerance:
-                boltzmann = np.where(self.semiconductor, u, 0.0)
+                electrons, holes, _, _ = self.statistics.equilibrium(u)
                 state = np.zeros((self.n_cells, COMPONENTS))
                 state[:, 0] = u
-                state[:, 1] = n_intrinsic * np.exp(boltzmann)
-                state[:, 2] = n_intrinsic * np.exp(-boltzmann)
+                state[:, 1] = electrons
+                state[:, 2] = holes
                 return state
         raise RuntimeError(f'{self.label()}: the equilibrium (nonlinear Poisson) solve did not converge in '
                            f'{self.max_newton_iterations} Newton iterations')
 
-    def _poisson_system(self, u, n_intrinsic, jacobian=True):
+    def _poisson_system(self, u, jacobian=True):
         """(residual, COO values in _POISSON_LAYOUT order) of the scaled equilibrium Poisson equation in u alone (n, p
-        Boltzmann); values None without jacobian (a chord step)."""
+        and the ionised dopants of Fermi level 0); values None without jacobian (a chord step)."""
         lo, hi = self.face_lo, self.face_hi
         g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
         flux = g * (u[lo] - u[hi])
         area = self.cell_area
         fraction = self.charge_fraction
-        exp_u = np.exp(np.where(self.semiconductor, u, 0.0))
-        electrons, holes = n_intrinsic * exp_u, n_intrinsic / exp_u
-        residual = (_face_sum(lo, hi, flux, self.n_cells) / area
-                    - fraction * (holes - electrons + self.doping / self.scale))
+        _, _, charge, charge_slope = self.statistics.equilibrium(u)
+        residual = _face_sum(lo, hi, flux, self.n_cells) / area - fraction * charge
         if not jacobian:
             return residual, None
         g_lo, g_hi = g / area[lo], g / area[hi]
-        return residual, self._layout_values(_POISSON_LAYOUT, (g_lo, -g_lo, g_hi, -g_hi, fraction * (electrons + holes)))
+        return residual, self._layout_values(_POISSON_LAYOUT, (g_lo, -g_lo, g_hi, -g_hi, -fraction * charge_slope))
 
     def _layout_values(self, layout, blocks):
         """Concatenated COO values of `blocks` (an array or scalar per layout block: per face, or per site), written by
@@ -452,56 +465,95 @@ class DriftDiffusionCore:
         lo, hi = self.face_lo, self.face_hi
         area = self.cell_area
         fraction = self.charge_fraction
+        terms = self._carrier_terms(n, p)
         g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
         flux_u = g * (u[lo] - u[hi])
-        delta = u[hi] - u[lo]
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, self.face_log_intrinsic)
+        d_n, d_p = self._sg_arguments(u, terms)
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
         flux_n = self.carrier_n * (n_lo * bn_minus - n_hi * bn_plus)
         flux_p = self.carrier_p * (p_lo * bp_plus - p_hi * bp_minus)
-        recombination, dr_dn, dr_dp = self._recombination(n, p)
+        recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
         residual = np.empty((self.n_cells, COMPONENTS))
-        residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * (p - n + self.doping / self.scale)
+        residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * self._charge(n, p, terms)
         residual[:, 1] = _face_sum(lo, hi, flux_n, self.n_cells) + source
         residual[:, 2] = _face_sum(lo, hi, flux_p, self.n_cells) + source
         if not jacobian:
             return residual, None
 
-        offset = self.face_log_intrinsic
-        delta_n, delta_p = (delta, delta) if offset is None else (delta + offset, delta - offset)
-        dn_dnlo, dn_dnhi = self.carrier_n * bn_minus, -self.carrier_n * bn_plus
-        dn_duhi = -self.carrier_n * (n_lo * bernoulli_derivative(-delta_n, bn_minus)
-                                     + n_hi * bernoulli_derivative(delta_n, bn_plus))
-        dp_dplo, dp_dphi = self.carrier_p * bp_plus, -self.carrier_p * bp_minus
-        dp_duhi = self.carrier_p * (p_lo * bernoulli_derivative(delta_p, bp_plus)
-                                    + p_hi * bernoulli_derivative(-delta_p, bp_minus))
+        # S_n = c_n (n_lo B(-d_n) - n_hi B(d_n)), d_n = du + offset_n + g_n,hi - g_n,lo (lam = dg / dn): dS_n / dd_n =
+        # -K_n; S_p = c_p (p_lo B(d_p) - p_hi B(-d_p)), d_p = du - offset_p - (g_p,hi - g_p,lo): dS_p / dd_p = K_p
+        k_n = self.carrier_n * (n_lo * bernoulli_derivative(-d_n, bn_minus) + n_hi * bernoulli_derivative(d_n, bn_plus))
+        k_p = self.carrier_p * (p_lo * bernoulli_derivative(d_p, bp_plus) + p_hi * bernoulli_derivative(-d_p, bp_minus))
+        dn_dnlo, dn_dnhi, dn_duhi = self.carrier_n * bn_minus, -self.carrier_n * bn_plus, -k_n
+        dp_dplo, dp_dphi, dp_duhi = self.carrier_p * bp_plus, -self.carrier_p * bp_minus, k_p
+        if terms is not None and terms.lam_n is not None:
+            dn_dnlo = dn_dnlo + k_n * terms.lam_n[lo]
+            dn_dnhi = dn_dnhi - k_n * terms.lam_n[hi]
+            dp_dplo = dp_dplo + k_p * terms.lam_p[lo]
+            dp_dphi = dp_dphi - k_p * terms.lam_p[hi]
+        # Poisson charge p - n + N_D+ - N_A-: d / dn = -(1 - dN_D+ / dn), d / dp = 1 - dN_A- / dp (residual -fraction x)
+        charge_n, charge_p = fraction, -fraction
+        if terms is not None and terms.d_donors_dn is not None:
+            charge_n = fraction * (1.0 - terms.d_donors_dn)
+            charge_p = -fraction * (1.0 - terms.d_acceptors_dp)
         g_lo, g_hi = g / area[lo], g / area[hi]
         volume_dr_dn, volume_dr_dp = area * dr_dn, area * dr_dp
         blocks = (   # _COUPLED_LAYOUT order
-            g_lo, -g_lo, g_hi, -g_hi, fraction, -fraction,
+            g_lo, -g_lo, g_hi, -g_hi, charge_n, charge_p,
             dn_dnlo, dn_dnhi, dn_duhi, -dn_duhi, -dn_dnlo, -dn_dnhi, -dn_duhi, dn_duhi,
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
             volume_dr_dn, volume_dr_dp, volume_dr_dn, volume_dr_dp, 0.0,
         )
         return residual, self._layout_values(_COUPLED_LAYOUT, blocks)
 
-    def _recombination(self, n, p, weight=None):
-        """(R / C_s, dR/dn, dR/dp) of SRH (mid-gap trap) + radiative + Auger recombination, R = (n p - n_i^2) (1 /
-        (tau_p (n + n_i) + tau_n (p + n_i)) + B + C_n n + C_p p); scaled n, p in, times weight (default
+    def _carrier_terms(self, n, p):
+        """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
+        classic terms: no per-iteration work)."""
+        return None if self.statistics.trivial else self.statistics.terms(n, p)
+
+    def _sg_arguments(self, u, terms):
+        """(d_n, d_p) per face: du + offset_n + dg_n and du - offset_p - dg_p (the same array when both are du)."""
+        lo, hi = self.face_lo, self.face_hi
+        delta = u[hi] - u[lo]
+        d_n = delta if self.face_offset_n is None else delta + self.face_offset_n
+        d_p = delta if self.face_offset_p is None else delta - self.face_offset_p
+        if terms is not None and terms.g_n is not None:
+            d_n = d_n + (terms.g_n[hi] - terms.g_n[lo])
+            d_p = d_p - (terms.g_p[hi] - terms.g_p[lo])
+        return d_n, d_p
+
+    def _charge(self, n, p, terms):
+        """Scaled space charge p - n + N_D+ - N_A- per site (full ionisation: the doping)."""
+        if terms is None or terms.ionized_donors is None:
+            return p - n + self.doping / self.scale
+        return p - n + terms.ionized_donors - terms.ionized_acceptors
+
+    def _recombination(self, n, p, weight=None, terms=None):
+        """(R / C_s, dR/dn, dR/dp) of SRH (mid-gap trap) + radiative + Auger recombination, R = (n p - n_i^2 gamma_n
+        gamma_p) (1 / (tau_p (n + n_i) + tau_n (p + n_i)) + B + C_n n + C_p p) (gamma: the Fermi-Dirac degeneracy
+        factors of `terms`, 1 for Boltzmann: zero at equilibrium); scaled n, p in, times weight (default
         charge_fraction: per control volume). Physical float64 products (C ~1e-43 m^6/s stays normal)."""
         scale = self.scale
         electrons, holes, n_i = n * scale, p * scale, self.n_intrinsic
-        excess = electrons * holes - n_i * n_i
+        degeneracy = None if terms is None else terms.degeneracy_product()
+        equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy
+        excess = electrons * holes - equilibrium
         denominator = self.lifetime_p * (electrons + n_i) + self.lifetime_n * (holes + n_i)
         denominator = np.where(self.semiconductor, denominator, 1.0)
         auger = self.auger_n * electrons + self.auger_p * holes
         rate = 1.0 / denominator + self.radiative + auger
         weight = self.charge_fraction if weight is None else weight
         recombination = weight * excess * rate
-        dr_dn = weight * (holes * rate - excess * self.lifetime_p / (denominator * denominator) + excess * self.auger_n)
-        dr_dp = weight * (electrons * rate - excess * self.lifetime_n / (denominator * denominator)
+        dexcess_dn, dexcess_dp = holes, electrons
+        if degeneracy is not None:   # d(n_i^2 gamma) / d(physical n) = n_i^2 gamma lam_n / C_s
+            dexcess_dn = holes - equilibrium * terms.lam_n / scale
+            dexcess_dp = electrons - equilibrium * terms.lam_p / scale
+        dr_dn = weight * (dexcess_dn * rate - excess * self.lifetime_p / (denominator * denominator)
+                          + excess * self.auger_n)
+        dr_dp = weight * (dexcess_dp * rate - excess * self.lifetime_n / (denominator * denominator)
                           + excess * self.auger_p)
         return recombination / scale, dr_dn, dr_dp
 
@@ -511,6 +563,14 @@ class DriftDiffusionCore:
             self._graph = _SiteGraph(self.face_lo, self.face_hi, self.n_cells)
         return self._graph
 
+    def _pattern(self, layout, components, pinned_rows):
+        """The kept _PinnedPattern of (layout, unknown count), rebuilt when the pinned set changed."""
+        key = (layout, components * self.n_cells)
+        pattern = self._patterns.get(key)
+        if pattern is None or not np.array_equal(pattern.pinned_rows, pinned_rows):
+            pattern = self._patterns[key] = _PinnedPattern(self._site_graph(), layout, components, pinned_rows)
+        return pattern
+
     def _linear_solve(self, values, layout, pinned_rows, rhs, components):
         """(solution, chord) of the sparse system of COO values in `layout` order (pinned rows as identity rows) on the
         kept _PinnedPattern, rows L1-equilibrated, through the linear solver's back end (counted there): real cuDSS /
@@ -518,9 +578,7 @@ class DriftDiffusionCore:
         'auto' runtime switches it to SuperLU (B1b) and the system is solved again there (a MUMPS / PARDISO refusal
         raises: no fallback). chord = (factor, row norms) for _chord_solve, None on cusolver_qr (QR keeps no factor)."""
         size = rhs.size
-        pattern = self._patterns.get(size)
-        if pattern is None or not np.array_equal(pattern.pinned_rows, pinned_rows):
-            pattern = self._patterns[size] = _PinnedPattern(self._site_graph(), layout, components, pinned_rows)
+        pattern = self._pattern(layout, components, pinned_rows)
         data = pattern.csr_values(values)
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])   # every row holds an entry
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
@@ -604,19 +662,35 @@ class DriftDiffusionCore:
         electron current out of the lower site is -q T_n, the hole current q T_p."""
         state = self._require_state()
         u, n, p = state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale
-        delta = u[self.face_hi] - u[self.face_lo]
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, self.face_log_intrinsic)
+        d_n, d_p = self._sg_arguments(u, self._carrier_terms(state[:, 1], state[:, 2]))
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
         lo, hi = self.face_lo, self.face_hi
         return (self.carrier_n * (n[lo] * bn_minus - n[hi] * bn_plus),
                 self.carrier_p * (p[lo] * bp_plus - p[hi] * bp_minus))
 
-    def _quasi_fermi(self, psi, electrons, holes):
-        """(phi_n, phi_p) [V] per site: psi -/+ V_T ln(n / n_i, p / n_i), 0 off the semiconductor."""
+    def face_arguments(self):
+        """(d_n, d_p) per face of the last state (the SG arguments of _sg_arguments)."""
+        state = self._require_state()
+        return self._sg_arguments(state[:, 0], self._carrier_terms(state[:, 1], state[:, 2]))
+
+    def site_outputs(self) -> dict:
+        """{name: per-site float64} of the last state: V, N, P, phi_n, phi_p [V], the band edges E_c, E_v [eV] (0 off the
+        semiconductor, and everywhere when the models read no density of states: CarrierModels.needs_densities_of_states)
+        and the space-charge density rho / q = P - N + N_D+ - N_A- [1/m^3] (0 off the semiconductor)."""
+        state = self._require_state()
+        u = state[:, 0]
+        terms = self.statistics.terms(state[:, 1], state[:, 2])
         semiconductor = self.semiconductor
-        n_i = np.where(semiconductor, self.n_intrinsic, 1.0)
-        phi_n = np.where(semiconductor, psi - self.vt * np.log(np.where(semiconductor, electrons, 1.0) / n_i), 0.0)
-        phi_p = np.where(semiconductor, psi + self.vt * np.log(np.where(semiconductor, holes, 1.0) / n_i), 0.0)
-        return phi_n, phi_p
+        phi_n, phi_p = self.statistics.quasi_fermi(u, terms)
+        psi = u * self.vt
+        if self.models.needs_densities_of_states:
+            band_c = np.where(semiconductor, -psi - self.vt * self.statistics.band_n, 0.0)
+            band_v = np.where(semiconductor, -psi + self.vt * self.statistics.band_p, 0.0)
+        else:
+            band_c = band_v = np.zeros(self.n_cells)
+        charge = np.where(semiconductor, self._charge(state[:, 1], state[:, 2], terms) * self.scale, 0.0)
+        return {'V': psi, 'N': state[:, 1] * self.scale, 'P': state[:, 2] * self.scale, 'phi_n': phi_n * self.vt,
+                'phi_p': phi_p * self.vt, 'E_c': band_c, 'E_v': band_v, 'charge_density': charge}
 
     def contact_currents(self, index):
         """(electron, hole) current [A/m per unit z length; A of the whole ring in (r, z)] flowing out of ohmic contact
@@ -627,7 +701,9 @@ class DriftDiffusionCore:
         member = self.contact_cells & (self.contact_index == index)
         out_of_lo = member[self.face_lo] & ~member[self.face_hi]
         out_of_hi = member[self.face_hi] & ~member[self.face_lo]
-        recombination, _, _ = self._recombination(state[:, 1], state[:, 2])   # per control volume, / C_s
+        # per control volume, / C_s
+        recombination, _, _ = self._recombination(state[:, 1], state[:, 2],
+                                                  terms=self._carrier_terms(state[:, 1], state[:, 2]))
         volume_source = float(np.sum(self.cell_area[member] * (recombination[member] * self.scale
                                                                 - self.generation[member])))
         electron = -ELEMENTARY_CHARGE * (float(np.sum(flux_n[out_of_lo])) - float(np.sum(flux_n[out_of_hi]))
@@ -641,16 +717,16 @@ class DriftDiffusionCore:
         diffusion parts of its boundary faces + its volume terms (>= |electron| + |hole|); near equilibrium the net
         currents cancel to roundoff of this (the conservation check's scale)."""
         state = self._require_state()
-        u, n, p = state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale
+        n, p = state[:, 1] * self.scale, state[:, 2] * self.scale
+        terms = self._carrier_terms(state[:, 1], state[:, 2])
         member = self.contact_cells & (self.contact_index == index)
         boundary = member[self.face_lo] != member[self.face_hi]
         lo, hi = self.face_lo[boundary], self.face_hi[boundary]
-        delta = u[hi] - u[lo]
-        offset = None if self.face_log_intrinsic is None else self.face_log_intrinsic[boundary]
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, offset)
+        d_n, d_p = self._sg_arguments(state[:, 0], terms)
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[boundary], d_p[boundary])
         gross_n = np.abs(self.carrier_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
         gross_p = np.abs(self.carrier_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
-        recombination, _, _ = self._recombination(state[:, 1], state[:, 2])
+        recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=terms)
         volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
                                                   + np.abs(self.generation[member])))
         return ELEMENTARY_CHARGE * float(np.sum(gross_n) + np.sum(gross_p) + 2.0 * volume)
@@ -690,7 +766,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         # cell area [m^2] per unit z length, or ring volume [m^3] when axisymmetric
         self.cell_area = self.metric.volume.full().ravel()
         self._build_faces()
-        self.net_doping = np.zeros(self.n_cells)                         # N_D - N_A [1/m^3] of the doping features
+        self.doping_parts = np.zeros((2, self.n_cells))   # N_D, N_A [1/m^3] of the doping features (summed)
         self.auger = np.zeros((2, self.n_cells))   # Auger C_n, C_p [m^6/s] of the auger_recombination features
         self.contact_index = np.full(self.n_cells, -1, dtype=np.int64)   # ohmic contact holding a cell, -1 none
         self.gate_index = np.full(self.n_cells, -1, dtype=np.int64)
@@ -719,13 +795,14 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self.face_distance = 0.5 * (self.face_width_lo + self.face_width_hi)
         self.face_is_x = np.arange(self.face_lo.size) < self.n_x_faces
 
-    def add_doping(self, net_doping):
-        """Add N_D - N_A [1/m^3] (flat window array, 0 outside the feature)."""
-        self.net_doping += np.asarray(net_doping, dtype=np.float64)
+    def add_doping(self, donors, acceptors):
+        """Add N_D and N_A [1/m^3] (flat window arrays, 0 outside the feature)."""
+        self.doping_parts[0] += np.asarray(donors, dtype=np.float64)
+        self.doping_parts[1] += np.asarray(acceptors, dtype=np.float64)
 
     def clear_doping(self):
-        """Net doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
-        self.net_doping[...] = 0.0
+        """Doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
+        self.doping_parts[...] = 0.0
 
     def set_auger(self, mask, electron_coefficient, hole_coefficient):
         """Auger coefficients C_n, C_p [m^6/s] on the flat window mask (a later feature takes shared cells)."""
@@ -768,8 +845,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
                 raise ValueError(f'{self.label()}: {name} must be > 0 in every semiconductor cell')
         self.semiconductor = semiconductor
         self.charge_fraction = semiconductor.astype(np.float64)   # a cell is wholly semiconductor or insulator
-        self.n_intrinsic = np.where(semiconductor, n_intrinsic, 0.0)
-        self.doping = np.where(semiconductor, self.net_doping, 0.0)
+        self._set_bands(materials, semiconductor)
+        self.donors, self.acceptors = self.doping_parts.copy()
         self.contact_cells = (self.contact_index >= 0) & semiconductor
         self.gate_cells = self.gate_index >= 0
         for index, name in enumerate(self.contact_names):
@@ -807,24 +884,23 @@ class DriftDiffusionSystem(DriftDiffusionCore):
 
     def outputs(self) -> dict:
         """{field: (wx, wy) float64} of the last solve: V, N, P, E, J (total, electron, hole), quasi-Fermi potentials,
-        net doping, space charge and recombination (0 outside the free semiconductor cells)."""
+        band edges, net doping, space charge (ionised dopants) and recombination (0 outside the free semiconductor
+        cells)."""
         state = self._require_state()
         shape = self.shape
-        psi = state[:, 0] * self.vt
-        electrons, holes = state[:, 1] * self.scale, state[:, 2] * self.scale
+        sites = self.site_outputs()
+        psi = sites['V']
         flux_n, flux_p = self._face_fluxes()
         lo, hi = self.face_lo, self.face_hi
         current_n = -ELEMENTARY_CHARGE * flux_n / self.face_length    # A/m^2 along +x / +y (lower -> upper cell)
         current_p = ELEMENTARY_CHARGE * flux_p / self.face_length
         field = -(psi[hi] - psi[lo]) / self.face_distance
-        semiconductor = self.semiconductor
-        recombination, _, _ = self._recombination(state[:, 1], state[:, 2])
-        free = semiconductor & ~self.contact_cells
-        phi_n, phi_p = self._quasi_fermi(psi, electrons, holes)
-        outputs = {'V': psi, 'N': electrons, 'P': holes, 'phi_n': phi_n, 'phi_p': phi_p,
-                   'net_doping': self.doping,
-                   'space_charge': ELEMENTARY_CHARGE * np.where(semiconductor, holes - electrons + self.doping, 0.0),
-                   'recombination': np.where(free, recombination * self.scale, 0.0)}
+        recombination, _, _ = self._recombination(state[:, 1], state[:, 2],
+                                                  terms=self._carrier_terms(state[:, 1], state[:, 2]))
+        free = self.semiconductor & ~self.contact_cells
+        outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
+        outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
+                        'recombination': np.where(free, recombination * self.scale, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}
         outputs['E_x'], outputs['E_y'] = self._face_average(field)
         outputs['Jn_x'], outputs['Jn_y'] = self._face_average(current_n)
