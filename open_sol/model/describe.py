@@ -1077,7 +1077,8 @@ _RESULTS_NOTES = (
         'injections, drift_diffusion ohmic contacts; no mirror planes), heat_balance (heat on tensor meshes, last '
         'solve: heat input + boundary inflow = losses + stored rate), acoustic_energy_balance '
         '(pressure_acoustics_transient: the discrete energy change since t = 0 = load + held-value work - impedance '
-        'losses), resonance_q_positive (resonance tables of a '
+        'losses), ray_energy_balance (ray_acoustics: emitted = absorbed + escaped + leaked + remaining + dropped ray '
+        'energy), resonance_q_positive (resonance tables of a '
         'physics without gain media: max -1/Q). Above warn_above a warning line; above fail_above an error line and '
         'status failed (completed / partial runs; message names the check). Results of every sweep value are '
         'checked, solver balances only on the last build.',

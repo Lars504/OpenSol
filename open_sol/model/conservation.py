@@ -36,6 +36,8 @@ CHECKS = {
     'heat_balance': (1e-3, 5e-2, 'heat input = net boundary outflow + losses + stored heat rate'),
     'acoustic_energy_balance': (1e-6, 1e-3, 'discrete acoustic energy change = load + held-value work - damping '
                                             'losses (time-stepped pressure acoustics)'),
+    'ray_energy_balance': (1e-9, 1e-6, 'emitted ray energy = wall + air absorption + escaped + leaked + remaining + '
+                                       'dropped (ray acoustics)'),
     # PML artefacts give growing modes in passive structures too: a warning, never a failure
     'resonance_q_positive': (1e-6, None, 'passive resonances decay: max over rows of -1/Q (0 when every Q > 0)'),
 }

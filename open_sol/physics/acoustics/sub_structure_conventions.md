@@ -158,6 +158,21 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
+## ray_acoustics (`ray_trace.py`, `solver_rays.py`, `definition_rays.py`)
+- Energy rays, no phase; per metre of depth (J/m, J/m^3). The trace and its receiver / ledger formulas: ray_trace
+  header. One trace per step() (stationary study: a sink, traced once); a repeated step re-traces the same rays
+  (seeded draws), so results do not accumulate across calls.
+- Walls are edges between a fluid and a non-fluid element (obstacles, a PML ring) or the mesh's outer edge, plus
+  wall / open_boundary edges inside the fluid (thin two-sided walls: reflection uses n either way). Properties: the
+  obstacle's on its outline, the settings' on the window edge, then wall / open_boundary features in order. Collinear
+  touching straight edges of one property merge (a rectangle room is 4 segments): the per-bounce cost is rays x
+  segments, so a fine mesh does not slow the trace, but curved outlines and many obstacles do (no acceleration grid).
+- A ray skips the wall it just left; a corner hit picks one of the two walls (parameter slack), the other follows at
+  a tiny distance. A ray finding no wall ahead is booked as leaked (counter leaked_rays): a gap, not physics.
+- Receivers count chords at their midpoint time: arrivals spread over 2 R / c; the evenly spaced fan makes the direct
+  and specular parts deterministic (no noise), diffuse reflections use xp.random.RandomState(seed) (cpu and gpu
+  differ). The exposure map samples a ray subset (field_rays) on a square grid read at the element centroids.
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -185,6 +200,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pressure_acoustics_bem: 3D / axisymmetric kernels, higher-order panels, a fast multipole or H-matrix (dense only),
   interior or half-space problems (a ground plane by image kernels), coupling to pressure_acoustics FEM or to a solid,
   reduced sweeps, a far-field / directivity output.
+- ray_acoustics: 3D, frequency bands (absorption per octave), source directivity and time signals, beam / cone
+  tracing or image-source hybrids, a spatial acceleration grid for many walls, edge diffraction, transmission through
+  thin walls, room-acoustic parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study.
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
   eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case
