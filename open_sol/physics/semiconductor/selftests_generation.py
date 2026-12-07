@@ -1,6 +1,7 @@
 """Field-driven generation self-tests of drift_diffusion on a host DriftDiffusionSystem (no model run): the edge-based
 impact ionisation rate of a uniform-field bar against alpha(E) |J| / q over its free volume, with the published
-coefficient formulas evaluated here independently. Registered by definition._selftest_cases."""
+coefficient formulas evaluated here independently, and the Hurkx band-to-band tunnelling rate of a depleted bar against
+A D E^P exp(-B / E). Registered by definition._selftest_cases."""
 import math
 
 import numpy as np
@@ -86,6 +87,23 @@ def _check_impact(results_by_name):
     return _scaled(errors, {name: 1e-10 for name in errors})
 
 
+def _check_tunneling(results_by_name):
+    """Hurkx band-to-band tunnelling of a depleted uniform-field bar against A D E^P exp(-B / E) over the free length;
+    D = (n p - n_i^2) / ((n + n_i)(p + n_i)) ~ -1."""
+    prefactor, field_b, power = 4e15, 1.9e9, 2.5
+    errors = {}
+    for field, carriers in ((8e7, 1e10), (1.5e8, 1e14)):
+        system = _bar(300.0, lambda system, mask: system.set_band_to_band_tunneling(mask, prefactor, field_b, power))
+        _set_state(system, field, carriers, carriers)
+        free = np.arange(_CELLS)[1:-1]
+        measured = float(np.sum(system.field_generation()[free] * system.cell_area[free]))
+        depletion = (carriers * carriers - _N_I * _N_I) / ((carriers + _N_I) * (carriers + _N_I))
+        rate = prefactor * depletion * field ** power * math.exp(-field_b / field)
+        expected = rate * (free.size - 1) * _DX * _HEIGHT
+        errors[f'E_{field:.1e}'] = abs(measured - expected) / abs(expected)
+    return _scaled(errors, {name: 1e-10 for name in errors})
+
+
 GENERATION_SELFTEST_CASES = (
     SelfTestCase(
         name='semiconductor_impact_ionization_rate',
@@ -98,4 +116,13 @@ GENERATION_SELFTEST_CASES = (
                      'Overstraeten-de Man silicon with gamma(T) at 300 K / 3e7 V/m and 400 K / 4e7 V/m, Okuto-Crowell '
                      'silicon at 350 K / 3e7 V/m; tolerance 1e-10 relative, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_impact),
+    SelfTestCase(
+        name='semiconductor_band_to_band_tunneling_rate',
+        label='Drift-diffusion: edge-based band-to-band tunnelling rate',
+        description=('DriftDiffusionCore.field_generation of the band_to_band_tunneling terms (Hurkx, silicon A 4e15 '
+                     '1/(m^3 s), B 1.9e9 V/m, P 2.5) on the bar of semiconductor_impact_ionization_rate held in a '
+                     'uniform field with depleted carriers (n = p = 1e10 at 8e7 V/m, 1e14 at 1.5e8 V/m): the summed net '
+                     'rate against A D E^P exp(-B / E) x the free edge length x height, D = (n p - n_i^2) / ((n + '
+                     'n_i)(p + n_i)) written out here; tolerance 1e-10 relative, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_tunneling),
 )

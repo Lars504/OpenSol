@@ -29,7 +29,7 @@ from ...solvers.sparse_direct import expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
-from .definition_field_generation import IMPACT_FEATURE
+from .definition_field_generation import IMPACT_FEATURE, TUNNELING_FEATURE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .drift_diffusion import COMPONENTS
@@ -893,8 +893,9 @@ _DESCRIPTION = (
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'LIMITS: heterojunctions only as graded bands (no '
     'thermionic-emission or tunnelling interface condition), mobility models: doping (Arora / Masetti / Caughey-Thomas) '
-    'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation edge-based on '
-    'tensor meshes only, no impurity-band transition, '
+    'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation and local '
+    'band-to-band tunnelling (Hurkx) edge-based on tensor meshes only, no trap-assisted tunnelling, '
+    'no impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
     'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
@@ -1112,6 +1113,7 @@ def _features():
                                 'add); acts on free semiconductor cells only.',
                     apply=_apply_generation, grids=_BOTH_GRIDS),
         IMPACT_FEATURE,
+        TUNNELING_FEATURE,
         ADMITTANCE_FEATURE,
     )
 
