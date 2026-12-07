@@ -1,4 +1,4 @@
-"""Model-layer definition of 'coefficient_form_pde' (equation-based modelling, COMSOL's Coefficient Form PDE):
+"""Model-layer definition of 'coefficient_form_pde' (equation-based modelling, coefficient-form PDE):
 settings, features (coefficients, Dirichlet, flux, initial values, probe, eigenvalue table), validation of the
 coefficient expressions, the memory estimate, the template and the selftests. Loaded lazily by the registry
 (physics/pde/__init__.py must not import it)."""
@@ -313,7 +313,7 @@ def _memory_estimate(settings_values, mesh, context):
 
 # ---- type ----
 _DESCRIPTION = (
-    'Equation-based modelling (COMSOL Coefficient Form PDE): for each of n_variables dependent variables u, v, w solve '
+    'Equation-based modelling (coefficient-form PDE): for each of n_variables dependent variables u, v, w solve '
     'e_a u_tt + d_a u_t + div(-c grad u - alpha u + gamma) + beta . grad u + a u = f with coefficients that are '
     'expressions of parameters, x, y (z), t, every dependent variable and its gradient (ux, uy, ...) and the coupled '
     'sources coupled_1..3 (per element; written by a coupling such as field_transfer from any physics). Coefficients '

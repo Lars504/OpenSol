@@ -1,4 +1,4 @@
-"""Model-layer definition of 'moving_mesh' (ALE mesh displacement, COMSOL's Moving Mesh / Deformed Geometry):
+"""Model-layer definition of 'moving_mesh' (ALE mesh displacement, moving mesh / deformed geometry):
 settings, features (prescribed deformation of domains, prescribed boundary displacement, mesh slip, probe), validation,
 memory estimate and the selftest loader (the cases live in coupling/selftests_ale.py, with the couplings that use the
 mesh). Loaded lazily by the registry (physics/ale/__init__.py must not import it)."""

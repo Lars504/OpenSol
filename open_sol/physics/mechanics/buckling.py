@@ -7,7 +7,7 @@ load), smallest positive first, and their mode shapes; host numpy / scipy on the
 # K inner product, so ARPACK regular mode 2 (OP = K^-1 (-K_sigma)) converges to the largest algebraic mu = 1 / lambda,
 # i.e. the smallest positive load factors, without a guessed shift. mu <= MU_FLOOR x max |mu| are no buckling loads
 # under this load sign (tension or the load reversed: their lambda < 0 or infinite) and are dropped. Every load,
-# prescribed displacement, initial stress and thermal strain scales with lambda together (COMSOL's linear buckling);
+# prescribed displacement, initial stress and thermal strain scales with lambda together (the standard linear buckling pencil);
 # an initial stress that should stay fixed needs a nonlinear (load-stepped) analysis instead.
 import math
 from dataclasses import dataclass
