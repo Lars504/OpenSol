@@ -28,7 +28,8 @@ from ...solvers.sparse_direct import expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
-from .definition_field_generation import IMPACT_FEATURE, TUNNELING_FEATURE
+from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
+                                          TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
@@ -467,9 +468,11 @@ _COO_ENTRIES_PER_FACE, _COO_ENTRIES_PER_SITE = 20, 7
 _COO_ARRAYS = 3
 # field-driven generation features extend newton_layout: impact ionisation 24 face blocks (+48 COO per cell; the
 # neighbour n / p columns of both continuity rows: +8 CSR entries), band-to-band tunnelling 16 face blocks (+32 COO, no
-# new CSR entry); the host LU heuristic scales with the CSR entries (uncalibrated). Per face of a cell (x 3 in 3D):
+# new CSR entry), trap-assisted tunnelling 8 face blocks (+16 COO, no new CSR entry); the host LU heuristic scales with
+# the CSR entries (uncalibrated). Per face of a cell (x 3 in 3D):
 _IMPACT_COO_PER_FACE, _IMPACT_CSR_PER_FACE = 24, 4
 _TUNNELING_COO_PER_FACE = 16
+_TRAP_TUNNELING_COO_PER_FACE = 8
 
 
 def _coupled_entries(physics_spec, dimensions=2) -> tuple:
@@ -477,7 +480,9 @@ def _coupled_entries(physics_spec, dimensions=2) -> tuple:
     the enabled features' layout blocks."""
     types = {feature.type for feature in physics_spec.features if feature.enabled}
     impact, tunneling = 'impact_ionization' in types, 'band_to_band_tunneling' in types
-    coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE)
+    trap = TRAP_TUNNELING_FEATURE_TYPE in types
+    coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE
+                        + trap * _TRAP_TUNNELING_COO_PER_FACE)
     return coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
 
 
@@ -944,8 +949,8 @@ _DESCRIPTION = (
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation and local '
-    'band-to-band tunnelling (Hurkx) edge-based on tensor meshes only, no trap-assisted tunnelling, '
-    'no impurity-band transition, '
+    'band-to-band tunnelling (Hurkx or Kane) edge-based and trap-assisted tunnelling (Hurkx field-enhanced SRH) on '
+    'tensor meshes only, no non-local tunnelling, no impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
     'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
@@ -1164,6 +1169,7 @@ def _features():
                     apply=_apply_generation, grids=_BOTH_GRIDS),
         IMPACT_FEATURE,
         TUNNELING_FEATURE,
+        TRAP_TUNNELING_FEATURE,
         THERMIONIC_FEATURE,
         ADMITTANCE_FEATURE,
     )

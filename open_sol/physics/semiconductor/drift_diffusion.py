@@ -15,7 +15,8 @@ from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, 
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .carrier_models import (BAND_EDGES, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN,
                              CarrierModels, CarrierStatistics, band_parameters, doping_mobility, impact_coefficients,
-                             ionization_rate, saturation_factor, tunneling_field_factor)
+                             ionization_rate, saturation_factor, trap_tunneling_factor, trap_tunneling_field,
+                             tunneling_field_factor)
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -65,6 +66,11 @@ _IMPACT_BLOCKS = tuple((side, row, column_side, column) for side, row in ((_LO, 
 _TUNNELING_BLOCKS = tuple((side, row, column_side, column)
                           for side, other in ((_LO, _HI), (_HI, _LO)) for row in (1, 2)
                           for column_side, column in ((side, 0), (other, 0), (side, 1), (side, 2)))
+# trap-assisted tunnelling: the field of a site is the gradient of psi over its faces, so its rate depends on u of the
+# neighbours; per face d Delta_lo / d(u_hi, u_lo) on rows n_lo, p_lo and d Delta_hi / d(u_hi, u_lo) on n_hi, p_hi (the
+# site's own n / p derivatives join the recombination site blocks; no new pattern entry)
+_TRAP_TUNNELING_BLOCKS = tuple((side, row, column_side, 0) for row in (1, 2) for side in (_LO, _HI)
+                               for column_side in (_HI, _LO))
 
 
 class ContinuationFailed(Exception):
@@ -151,6 +157,9 @@ class DriftDiffusionCore:
         self.tunneling_features = []
         self._impact = None
         self._tunneling = None
+        # trap_assisted_tunneling features (mask, m*_n / m_0, m*_p / m_0) and their site / face data
+        self.trap_tunneling_features = []
+        self._trap_tunneling = None
         # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
         self.thermionic_features = []
         self._thermionic = None
@@ -198,10 +207,12 @@ class DriftDiffusionCore:
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
         self._prepare_saturation()
         self._prepare_field_generation()
+        self._prepare_trap_tunneling()
         self._prepare_thermionic()
         # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
-                              + (_TUNNELING_BLOCKS if self._tunneling is not None else ()))
+                              + (_TUNNELING_BLOCKS if self._tunneling is not None else ())
+                              + (_TRAP_TUNNELING_BLOCKS if self._trap_tunneling is not None else ()))
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -520,8 +531,9 @@ class DriftDiffusionCore:
         # field-driven generation (impact ionisation, band-to-band tunnelling): same source on both continuity rows
         impact = None if self._impact is None else self._impact_terms(u, flux_n, flux_p)
         tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
-        if impact is not None or tunneling is not None:
-            residual[:, 1:] += self._site_source(impact, tunneling)[:, None]
+        trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
+        if impact is not None or tunneling is not None or trap is not None:
+            residual[:, 1:] += self._site_source(impact, tunneling, trap)[:, None]
         if not jacobian:
             return residual, None
 
@@ -558,6 +570,10 @@ class DriftDiffusionCore:
             charge_p = -fraction * (1.0 - terms.d_acceptors_dp)
         g_lo, g_hi = g / area[lo], g / area[hi]
         volume_dr_dn, volume_dr_dp = area * dr_dn, area * dr_dp
+        if trap is not None:   # the trap-assisted tunnelling excess joins the SRH site derivatives
+            sites, _, trap_dn, trap_dp, _ = trap
+            volume_dr_dn[sites] += trap_dn
+            volume_dr_dp[sites] += trap_dp
         blocks = (   # _COUPLED_LAYOUT order
             g_lo, -g_lo, g_hi, -g_hi, charge_n, charge_p,
             dn_dnlo, dn_dnhi, dn_duhi, -dn_duhi, -dn_dnlo, -dn_dnhi, -dn_duhi, dn_duhi,
@@ -568,6 +584,8 @@ class DriftDiffusionCore:
             blocks += self._impact_blocks(impact, flux_n, flux_p, (dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi))
         if tunneling is not None:
             blocks += self._tunneling_blocks(tunneling)
+        if trap is not None:
+            blocks += self._trap_tunneling_blocks(trap)
         return residual, self._layout_values(self.newton_layout, blocks)
 
     def _impact_blocks(self, impact, flux_n, flux_p, flux_derivatives):
@@ -601,6 +619,14 @@ class DriftDiffusionCore:
         lo_side = (full(-slope_lo), full(slope_lo), full(dn_lo), full(dp_lo))
         hi_side = (full(slope_hi), full(-slope_hi), full(dn_hi), full(dp_hi))
         return lo_side * 2 + hi_side * 2
+
+    def _trap_tunneling_blocks(self, trap):
+        """_TRAP_TUNNELING_BLOCKS values (per face, 0 off the faces touching a trap-assisted tunnelling site): d Delta_lo
+        / d(u_hi, u_lo) = (c_lo, -c_lo) on rows n_lo, p_lo and d Delta_hi / d(u_hi, u_lo) = (c_hi, -c_hi) on n_hi, p_hi."""
+        _, _, _, _, (faces, c_lo, c_hi) = trap
+        lower, upper = np.zeros(self.face_lo.size), np.zeros(self.face_lo.size)
+        lower[faces], upper[faces] = c_lo, c_hi
+        return (lower, -lower, upper, -upper) * 2
 
     def _face_coefficients(self, u):
         """(c_n, c_p, dc_n / du_hi, dc_p / du_hi) per face: the SG coefficients carrier_n / _p, times the Caughey-Thomas
@@ -708,6 +734,14 @@ class DriftDiffusionCore:
             raise ValueError(f'{self.label()}: band_to_band_tunneling needs A >= 0, B > 0 and P >= 0, got {values}')
         self.tunneling_features.append((np.asarray(mask, dtype=bool).copy(), *values))
 
+    def set_trap_assisted_tunneling(self, mask, electron_mass, hole_mass):
+        """A trap_assisted_tunneling feature (Hurkx field enhancement of SRH: tau / (1 + Gamma(E))) on the flat window
+        mask (a later feature takes shared cells): tunnelling masses m* / m_0 > 0 of electrons and holes."""
+        values = (float(electron_mass), float(hole_mass))
+        if not all(math.isfinite(value) and value > 0.0 for value in values):
+            raise ValueError(f'{self.label()}: trap_assisted_tunneling needs tunnelling masses > 0, got {values}')
+        self.trap_tunneling_features.append((np.asarray(mask, dtype=bool).copy(), *values))
+
     supports_field_generation = False   # the edge-volume weighting of the field-driven terms holds on tensor meshes
     # thermionic emission replaces the face term between two cell-centred materials (tensor meshes); the box method's
     # nodes sit on the interface (one node, mixed material: no face across it)
@@ -772,6 +806,84 @@ class DriftDiffusionCore:
             slope = coefficient * np.where(a < 0.0, lower * forward, upper * backward)   # dS / da
             parts.append((faces, coefficient * forward, -coefficient * backward, sign * slope))
         return tuple(parts)
+
+    def _prepare_trap_tunneling(self):
+        """Site / face data of trap_assisted_tunneling (None without): the free semiconductor sites of the features
+        (contacts excluded), the faces touching them, per face its axis and 1 / (the number of faces of that axis at its
+        lower / upper site) (the site field is the mean face field per axis: the central-difference gradient), and per
+        site the Hurkx fields F_Gamma of electrons and holes. ValueError off tensor meshes."""
+        self._trap_tunneling = None
+        if not self.trap_tunneling_features:
+            return
+        if not self.supports_field_generation:
+            raise ValueError(f'{self.label()}: trap_assisted_tunneling runs on tensor meshes only (the site field '
+                             'is the per-axis face gradient)')
+        masses = np.zeros((2, self.n_cells))
+        for mask, electron_mass, hole_mass in self.trap_tunneling_features:
+            masses[:, mask] = np.array([[electron_mass], [hole_mass]])
+        sites = np.flatnonzero(self.semiconductor & ~self.contact_cells & (masses[0] > 0.0))
+        if not sites.size:
+            return
+        lo, hi, axis = self.face_lo, self.face_hi, self.face_axis
+        axes, cells = len(self.shape), self.n_cells
+        counts = (np.bincount(axis * cells + lo, minlength=axes * cells)
+                  + np.bincount(axis * cells + hi, minlength=axes * cells)).reshape(axes, cells)
+        inverse = 1.0 / np.maximum(counts, 1)
+        touched = np.zeros(cells, dtype=bool)
+        touched[sites] = True
+        faces = np.flatnonzero(touched[lo] | touched[hi])
+        face_axis = axis[faces]
+        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        reference = trap_tunneling_field(temperature, masses[:, sites])   # (2, sites): F_Gamma of electrons, holes
+        self._trap_tunneling = (sites, faces, face_axis, inverse[face_axis, lo[faces]], inverse[face_axis, hi[faces]],
+                                reference)
+
+    def _trap_tunneling_terms(self, u, n, p, terms):
+        """(sites, Delta, dDelta/dn, dDelta/dp, (faces, c_lo, c_hi)) of trap-assisted tunnelling: Delta = volume (R_tat -
+        R_srh) / C_s per site, the SRH rate with tau_n / (1 + Gamma_n(E)), tau_p / (1 + Gamma_p(E)) minus the plain one
+        (a recombination term; < 0 generation where depleted), E = |grad psi| of the site (per axis the mean of its face
+        fields V_T du / length); d/dn, d/dp per scaled carrier (the recombination site blocks) and c = dDelta_site /
+        du_hi of each face for its lower / upper site (dDelta / du_lo = -c)."""
+        sites, faces, axis, inverse_lo, inverse_hi, reference = self._trap_tunneling
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        cells, axes = self.n_cells, len(self.shape)
+        length = self.face_field_length[faces]
+        component = self.vt * (u[hi] - u[lo]) / length   # face field along +axis [V/m] (sign of -E)
+        gradient = (np.bincount(axis * cells + lo, component * inverse_lo, axes * cells)
+                    + np.bincount(axis * cells + hi, component * inverse_hi, axes * cells)).reshape(axes, cells)
+        field = np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
+        gamma_n, dgamma_n = trap_tunneling_factor(field, reference[0])
+        gamma_p, dgamma_p = trap_tunneling_factor(field, reference[1])
+        scale = self.scale
+        electrons, holes, n_i = n[sites] * scale, p[sites] * scale, self.n_intrinsic[sites]
+        degeneracy = None if terms is None else terms.degeneracy_product()
+        equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy[sites]
+        excess = electrons * holes - equilibrium
+        tau_n, tau_p = self.lifetime_n[sites], self.lifetime_p[sites]
+        shift_n, shift_p = electrons + n_i, holes + n_i
+        plain = tau_p * shift_n + tau_n * shift_p
+        short_n, short_p = tau_n / (1.0 + gamma_n), tau_p / (1.0 + gamma_p)
+        effective = short_p * shift_n + short_n * shift_p
+        weight = self.cell_area[sites] * self.charge_fraction[sites]
+        difference = 1.0 / effective - 1.0 / plain
+        delta = weight * excess * difference / scale
+        dexcess_dn, dexcess_dp = holes, electrons
+        if degeneracy is not None:   # d(n_i^2 gamma) / d(physical n) = n_i^2 gamma lam_n / C_s
+            dexcess_dn = holes - equilibrium * terms.lam_n[sites] / scale
+            dexcess_dp = electrons - equilibrium * terms.lam_p[sites] / scale
+        # per scaled carrier = per physical carrier of the physical rate (C_s cancels)
+        d_dn = weight * (dexcess_dn * difference - excess * (short_p / effective ** 2 - tau_p / plain ** 2))
+        d_dp = weight * (dexcess_dp * difference - excess * (short_n / effective ** 2 - tau_n / plain ** 2))
+        # d effective / dE = -(short_p shift_n Gamma_p' / (1 + Gamma_p) + short_n shift_p Gamma_n' / (1 + Gamma_n))
+        d_effective = -(short_p * shift_n * dgamma_p / (1.0 + gamma_p) + short_n * shift_p * dgamma_n / (1.0 + gamma_n))
+        d_field = -weight * excess * d_effective / (effective ** 2 * scale)   # d Delta / d|E|
+        # d|E| / du_hi of a face = (gradient_axis / |E|) V_T / (length x faces of that axis at the site); 0 at E = 0
+        per_field = np.zeros(cells)
+        per_field[sites] = np.where(field > 0.0, d_field / np.where(field > 0.0, field, 1.0), 0.0)
+        base = self.vt / length
+        c_lo = per_field[lo] * gradient[axis, lo] * base * inverse_lo
+        c_hi = per_field[hi] * gradient[axis, hi] * base * inverse_hi
+        return sites, delta, d_dn, d_dp, (faces, c_lo, c_hi)
 
     def _prepare_field_generation(self):
         """Face data of the impact_ionization / band_to_band_tunneling features (None without): faces between two free
@@ -862,8 +974,9 @@ class DriftDiffusionCore:
         return faces, q_lo, q_hi, parts
 
     def field_generation(self):
-        """Per-site net rate [1/(m^3 s)] of the last state from band-to-band tunnelling minus impact ionisation
-        (recombination positive), per control volume; zeros without the features."""
+        """Per-site net rate [1/(m^3 s)] of the last state from band-to-band tunnelling plus the trap-assisted
+        tunnelling excess over SRH minus impact ionisation (recombination positive), per control volume; zeros without
+        the features."""
         state = self._require_state()
         source = self._field_source(state[:, 0], state[:, 1], state[:, 2],
                                     self._carrier_terms(state[:, 1], state[:, 2]))
@@ -873,17 +986,23 @@ class DriftDiffusionCore:
     def _field_source(self, u, n, p, terms, fluxes=None):
         """Scaled per-site source (+ = recombination; area-integrated, as `area (R - G)` of the continuity rows) of the
         field-driven terms, or None without them; fluxes: the scaled SG face terms (S_n, S_p) when known."""
-        if self._impact is None and self._tunneling is None:
+        if not self._has_field_source():
             return None
         impact = None
         if self._impact is not None:
             impact = self._impact_terms(u, *(self._scaled_fluxes(u, n, p, terms) if fluxes is None else fluxes))
         tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
-        return self._site_source(impact, tunneling)
+        trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
+        return self._site_source(impact, tunneling, trap)
 
-    def _site_source(self, impact, tunneling):
-        """Scaled per-site source of _impact_terms / _tunneling_terms results (either None): -P / 2 to both sites of an
-        impact face, Q_lo / Q_hi to the sites of a tunnelling face."""
+    def _has_field_source(self):
+        """Whether a field-driven site term (impact ionisation, band-to-band or trap-assisted tunnelling) is active."""
+        return self._impact is not None or self._tunneling is not None or self._trap_tunneling is not None
+
+    def _site_source(self, impact, tunneling, trap=None):
+        """Scaled per-site source of _impact_terms / _tunneling_terms / _trap_tunneling_terms results (any None): -P / 2
+        to both sites of an impact face, Q_lo / Q_hi to the sites of a tunnelling face, Delta to a trap-assisted
+        tunnelling site."""
         source = np.zeros(self.n_cells)
         lo, hi = self.face_lo, self.face_hi
         if impact is not None:
@@ -893,6 +1012,9 @@ class DriftDiffusionCore:
         if tunneling is not None:
             faces, q_lo, q_hi, _ = tunneling
             source += np.bincount(lo[faces], q_lo, self.n_cells) + np.bincount(hi[faces], q_hi, self.n_cells)
+        if trap is not None:
+            sites, delta = trap[0], trap[1]
+            source[sites] += delta
         return source
 
     def _scaled_fluxes(self, u, n, p, terms):
@@ -1316,7 +1438,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
                                                   terms=self._carrier_terms(state[:, 1], state[:, 2]))
         free = self.semiconductor & ~self.contact_cells
         recombination = recombination * self.scale
-        if self._impact is not None or self._tunneling is not None:   # + tunnelling - impact ionisation (net)
+        if self._has_field_source():   # + tunnelling (band-to-band, trap-assisted excess) - impact ionisation (net)
             recombination = recombination + self.field_generation()
         outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],

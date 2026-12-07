@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.constants import ELEMENTARY_CHARGE, HBAR, K_B
 from .fermi_dirac import degeneracy_log, inverse_fermi_half
 
 BOLTZMANN, FERMI_DIRAC = 'boltzmann', 'fermi_dirac'
@@ -416,3 +417,48 @@ def tunneling_field_factor(field, b, power):
     exponent = np.where(live, exponent, 0.0)
     value = np.where(live, safe ** power * np.exp(-exponent), 0.0)
     return value, np.where(live, value * (power + exponent) / safe, 0.0)
+
+
+# Kane local model: R = A D E^2 / sqrt(E_g) exp(-B E_g^1.5 / E) (E_g in eV, E in V/m), silicon A = 3.5e21 eV^0.5 cm^-1
+# s^-1 V^-2 = 3.5e23 eV^0.5 m^-1 s^-1 V^-2, B = 2.25e7 V cm^-1 eV^-1.5 = 2.25e9 V m^-1 eV^-1.5, E_g 1.12 eV
+HURKX_MODEL, KANE_MODEL = 'hurkx', 'kane'
+TUNNELING_MODELS = (HURKX_MODEL, KANE_MODEL)
+KANE_SILICON = (3.5e23, 2.25e9, 1.12)   # (A, B, E_g [eV])
+
+
+def kane_tunneling_parameters(prefactor, field, band_gap):
+    """(A', B', P) of the Kane model in the Hurkx form A' D (E / 1 V/m)^P exp(-B' / E): A' = A / sqrt(E_g), B' = B
+    E_g^1.5, P = 2 (E_g in eV). ValueError for A < 0, B <= 0 or E_g <= 0."""
+    values = (float(prefactor), float(field), float(band_gap))
+    if not (all(math.isfinite(value) for value in values) and values[0] >= 0.0 and values[1] > 0.0
+            and values[2] > 0.0):
+        raise ValueError(f'kane_tunneling_parameters: needs A >= 0, B > 0 and E_g > 0, got {values}')
+    return values[0] / math.sqrt(values[2]), values[1] * values[2] ** 1.5, 2.0
+
+
+# ---- trap-assisted tunnelling ----
+# Hurkx, Klaassen and Knuvers 1992: SRH with tau / (1 + Gamma), Gamma = 2 sqrt(3 pi) (E / F) exp((E / F)^2) the field
+# enhancement of a mid-gap trap, F = sqrt(24 m* (kT)^3) / (q hbar) (3.7e7 V/m in silicon at 300 K with m* = 0.25 m_0).
+# The closed form holds while the optimum tunnelling energy stays above the trap (E below a few F); its exp argument is
+# clipped at _TRAP_EXP_LIMIT (derivative of the clipped part 0), far beyond where the model applies.
+ELECTRON_MASS = 9.1093837015e-31   # [kg]
+HURKX_TUNNELING_MASS = 0.25        # m* / m_0 of electrons and holes (Hurkx et al. 1992)
+_TRAP_EXP_LIMIT = 200.0            # (E / F)^2 clip: Gamma ~1e88, tau / (1 + Gamma) stays a normal float64
+
+
+def trap_tunneling_field(temperature, mass_ratio):
+    """F_Gamma = sqrt(24 m* (kT)^3) / (q hbar) [V/m] at `temperature` [K] for m* = mass_ratio m_0 (arrays broadcast)."""
+    thermal = K_B * float(temperature)
+    return np.sqrt(24.0 * np.asarray(mass_ratio, dtype=np.float64) * ELECTRON_MASS * thermal ** 3) / (
+        ELEMENTARY_CHARGE * HBAR)
+
+
+def trap_tunneling_factor(field, reference):
+    """(Gamma, dGamma / dE) of Gamma = 2 sqrt(3 pi) (E / F) exp((E / F)^2) at |E| = field >= 0, F = reference."""
+    ratio = np.asarray(field, dtype=np.float64) / reference
+    square = ratio * ratio
+    live = square < _TRAP_EXP_LIMIT
+    growth = np.exp(np.minimum(square, _TRAP_EXP_LIMIT))
+    coefficient = 2.0 * math.sqrt(3.0 * math.pi)
+    gamma = coefficient * ratio * growth
+    return gamma, coefficient * growth * (1.0 + np.where(live, 2.0 * square, 0.0)) / reference

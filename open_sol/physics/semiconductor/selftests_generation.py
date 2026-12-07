@@ -1,12 +1,13 @@
 """Field-driven generation self-tests of drift_diffusion on a host DriftDiffusionSystem (no model run): the edge-based
 impact ionisation rate of a uniform-field bar against alpha(E) |J| / q over its free volume, with the published
-coefficient formulas evaluated here independently, and the Hurkx band-to-band tunnelling rate of a depleted bar against
-A D E^P exp(-B / E). Registered by definition._selftest_cases."""
+coefficient formulas evaluated here independently, the Hurkx and Kane band-to-band tunnelling rates of a depleted bar
+against A D E^P exp(-B / E) and A_K D E^2 / sqrt(E_g) exp(-B_K E_g^1.5 / E), and the Hurkx trap-assisted tunnelling
+excess of a plate at an oblique uniform field. Registered by definition._selftest_cases."""
 import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, K_B
+from ...core.constants import ELEMENTARY_CHARGE, HBAR, K_B
 from ...model.schema import SelfTestCase
 from .selftests_statistics import _scaled
 
@@ -106,6 +107,79 @@ def _check_tunneling(results_by_name):
     return _scaled(errors, {name: 1e-10 for name in errors})
 
 
+def _check_kane(results_by_name):
+    """Kane band-to-band tunnelling (carrier_models.kane_tunneling_parameters, silicon A_K, B_K and E_g 1.12 / 0.66 eV)
+    of a depleted uniform-field bar against A_K D E^2 / sqrt(E_g) exp(-B_K E_g^1.5 / E) over the free length."""
+    from .carrier_models import kane_tunneling_parameters
+    kane_a, kane_b = 3.5e23, 2.25e9
+    errors = {}
+    for gap, field in ((1.12, 1e8), (0.66, 4e7)):
+        parameters = kane_tunneling_parameters(kane_a, kane_b, gap)
+        system = _bar(300.0, lambda system, mask: system.set_band_to_band_tunneling(mask, *parameters))
+        carriers = 1e10
+        _set_state(system, field, carriers, carriers)
+        free = np.arange(_CELLS)[1:-1]
+        measured = float(np.sum(system.field_generation()[free] * system.cell_area[free]))
+        depletion = (carriers * carriers - _N_I * _N_I) / ((carriers + _N_I) * (carriers + _N_I))
+        rate = kane_a * depletion * field ** 2 / math.sqrt(gap) * math.exp(-kane_b * gap ** 1.5 / field)
+        expected = rate * (free.size - 1) * _DX * _HEIGHT
+        errors[f'E_g_{gap}'] = abs(measured - expected) / abs(expected)
+    return _scaled(errors, {name: 1e-10 for name in errors})
+
+
+_PLATE = (7, 5)   # cells of the trap-assisted tunnelling plate (10 nm each)
+
+
+def _check_trap_tunneling(results_by_name):
+    """Hurkx trap-assisted tunnelling on a 7 x 5 plate held at a uniform oblique field with depleted carriers: per free
+    cell the field_generation excess against the SRH rate with tau / (1 + Gamma) minus the plain one, Gamma = 2 sqrt(3
+    pi) (E / F) exp((E / F)^2), F = sqrt(24 m* m_0 (kT)^3) / (q hbar) written out here (|E| exact: the potential is
+    linear, so every central and one-sided cell gradient is)."""
+    from ...solvers.sparse_direct import SparseDirectSolver
+    from .drift_diffusion import COMPONENTS, DriftDiffusionSystem
+    nx, ny = _PLATE
+    cells = nx * ny
+    tau_n, tau_p, masses = 1e-6, 3e-7, (0.25, 0.4)
+    temperature = 300.0
+    vt = K_B * temperature / ELEMENTARY_CHARGE
+    errors = {}
+    for field_x, field_y in ((2.4e7, 1.8e7), (5e7, -3e7)):
+        system = DriftDiffusionSystem(np.full(nx, _DX), np.full(ny, _DX), label=_label,
+                                      linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+        system.set_trap_assisted_tunneling(np.ones(cells, dtype=bool), *masses)
+        system.add_doping(np.full(cells, _DONORS), np.zeros(cells))
+        contact = np.zeros(cells, dtype=bool)
+        contact[0] = True
+        system.add_contact('corner', contact, 0.0)
+        materials = {'eps_dc_xx': np.full(cells, 11.7), 'eps_dc_yy': np.full(cells, 11.7),
+                     'n_intrinsic': np.full(cells, _N_I), 'mobility_n': np.full(cells, _MU_N),
+                     'mobility_p': np.full(cells, _MU_P), 'lifetime_n': np.full(cells, tau_n),
+                     'lifetime_p': np.full(cells, tau_p), 'radiative_recombination': np.zeros(cells)}
+        system.set_inputs(materials, np.zeros(cells), vt)
+        x = ((np.arange(nx) + 0.5) * _DX)[:, None]
+        y = ((np.arange(ny) + 0.5) * _DX)[None, :]
+        carriers = 1e12
+        state = np.empty((cells, COMPONENTS))
+        state[:, 0] = (-(field_x * x + field_y * y) / vt).ravel()
+        state[:, 1] = carriers / system.scale
+        state[:, 2] = carriers / system.scale
+        system._finish(state, np.zeros(1), np.zeros(cells))
+        measured = system.field_generation()[1:]
+        magnitude = math.hypot(field_x, field_y)
+        thermal = K_B * temperature
+        enhancement = []
+        for mass in masses:
+            reference = math.sqrt(24.0 * mass * 9.1093837015e-31 * thermal ** 3) / (ELEMENTARY_CHARGE * HBAR)
+            ratio = magnitude / reference
+            enhancement.append(2.0 * math.sqrt(3.0 * math.pi) * ratio * math.exp(ratio * ratio))
+        excess, shift = carriers * carriers - _N_I * _N_I, carriers + _N_I
+        plain = tau_p * shift + tau_n * shift
+        enhanced = tau_p / (1.0 + enhancement[1]) * shift + tau_n / (1.0 + enhancement[0]) * shift
+        expected = excess * (1.0 / enhanced - 1.0 / plain)
+        errors[f'E_{magnitude:.2e}'] = float(np.max(np.abs(measured - expected))) / abs(expected)
+    return _scaled(errors, {name: 1e-10 for name in errors})
+
+
 GENERATION_SELFTEST_CASES = (
     SelfTestCase(
         name='semiconductor_impact_ionization_rate',
@@ -127,4 +201,24 @@ GENERATION_SELFTEST_CASES = (
                      'rate against A D E^P exp(-B / E) x the free edge length x height, D = (n p - n_i^2) / ((n + '
                      'n_i)(p + n_i)) written out here; tolerance 1e-10 relative, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_tunneling),
+    SelfTestCase(
+        name='semiconductor_kane_tunneling_rate',
+        label='Drift-diffusion: Kane band-to-band tunnelling rate',
+        description=('band_to_band_tunneling model kane (carrier_models.kane_tunneling_parameters, silicon A_K 3.5e23 '
+                     'eV^0.5/(m s V^2), B_K 2.25e9 V/(m eV^1.5)) on the bar of semiconductor_impact_ionization_rate, '
+                     'depleted (n = p = 1e10), at E_g 1.12 eV / 1e8 V/m and 0.66 eV / 4e7 V/m: the summed net rate '
+                     'against A_K D E^2 / sqrt(E_g) exp(-B_K E_g^1.5 / E) x the free edge length x height written out '
+                     'here; tolerance 1e-10 relative, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_kane),
+    SelfTestCase(
+        name='semiconductor_trap_assisted_tunneling_rate',
+        label='Drift-diffusion: Hurkx trap-assisted tunnelling rate',
+        description=('trap_assisted_tunneling (m*_n 0.25, m*_p 0.4) on a 7 x 5 plate of 10 nm cells (N_D 1e23, '
+                     'tau_n 1e-6 s, tau_p 3e-7 s, a contact on one corner cell) held at a linear potential of field '
+                     '(2.4e7, 1.8e7) and (5e7, -3e7) V/m with depleted carriers (n = p = 1e12): per free cell the '
+                     'field_generation excess against the SRH rate with tau / (1 + Gamma) minus the plain one, Gamma = '
+                     '2 sqrt(3 pi) (E / F) exp((E / F)^2), F = sqrt(24 m* m_0 (kT)^3) / (q hbar) written out here '
+                     '(both field components and the one-sided edge gradients enter); max relative error, tolerance '
+                     '1e-10, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_trap_tunneling),
 )

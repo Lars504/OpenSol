@@ -303,6 +303,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                                prefactor, field, power)
         self._dirty = True
 
+    def set_trap_assisted_tunneling(self, mask, electron_mass, hole_mass) -> None:
+        """Hurkx trap-assisted tunnelling (SRH lifetimes / (1 + Gamma(E)), tunnelling masses m* / m_0) on the free
+        cells under mask; tensor meshes."""
+        self.system.set_trap_assisted_tunneling(self._host_window_mask(mask, 'trap_assisted_tunneling').ravel(),
+                                                electron_mass, hole_mass)
+        self._dirty = True
+
     def add_generation(self, mask, rate) -> None:
         """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array; 3D also an (nx, ny, 1) layer or a
         BoxValues) to generation_ext under mask."""

@@ -115,17 +115,20 @@ def _check_neutrality(results_by_name):
     return _scaled(errors, tolerances)
 
 
-def _test_system(models, mobility=False, field_generation=False, thermionic=False):
+def _test_system(models, mobility=False, field_generation=False, thermionic=False, trap_tunneling=False, rows=1):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
     impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
     SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them). thermionic:
-    thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux)."""
+    thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux). trap_tunneling:
+    trap_assisted_tunneling (m* 0.25 / 0.4) on every cell. rows 2: the same 8 cells as 4 x 2 cells of 2 nm (flat
+    order, so the state varies along both axes and the site field has two components)."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .carrier_models import CHYNOWETH
     from .drift_diffusion import DriftDiffusionSystem
     cells = 8
-    system = DriftDiffusionSystem(np.full(cells, 2e-9), np.full(1, 1e-6), label=_label,
+    height = np.full(1, 1e-6) if rows == 1 else np.full(rows, 2e-9)
+    system = DriftDiffusionSystem(np.full(cells // rows, 2e-9), height, label=_label,
                                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     system.set_carrier_models(models)
     if mobility:   # Arora doping mobility (no Jacobian term) and Caughey-Thomas saturation on every face
@@ -136,7 +139,9 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
         system.set_band_to_band_tunneling(np.ones(cells, dtype=bool), 1e15, 1e7, 2.5)
     if thermionic:
         system.set_thermionic_emission(np.ones(cells, dtype=bool), 1.12e6, 3.2e5)
-    left =np.arange(cells) < cells // 2
+    if trap_tunneling:
+        system.set_trap_assisted_tunneling(np.ones(cells, dtype=bool), 0.25, 0.4)
+    left = np.arange(cells) < cells // 2
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
     system.set_auger(np.ones(cells, dtype=bool), 2.8e-43, 9.9e-44)
     contact = np.zeros(cells, dtype=bool)
@@ -207,6 +212,9 @@ def _jacobian_cases():
         ('boltzmann_impact_tunneling', CarrierModels(), {'field_generation': True}),
         ('fermi_dirac_thermionic', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'thermionic': True}),
         ('boltzmann_band_edges_thermionic', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'thermionic': True}),
+        ('boltzmann_trap_tunneling', CarrierModels(), {'trap_tunneling': True}),
+        ('fermi_dirac_trap_tunneling_2d', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'trap_tunneling': True, 'rows': 2, 'field_generation': True}),
     )
 
 
@@ -271,7 +279,10 @@ STATISTICS_SELFTEST_CASES = (
                      'equilibrium (degenerate electrons): Fermi-Dirac statistics with incomplete ionisation and band '
                      'edges, and Boltzmann homojunction statistics, each also with Arora doping and Caughey-Thomas '
                      'field-dependent mobility on every face, and both with impact ionisation (Chynoweth) and Hurkx '
-                     'band-to-band tunnelling on every free face. Error: max over free rows of the row max |J - J_fd| '
+                     'band-to-band tunnelling on every free face, thermionic emission across the heterojunction face '
+                     '(Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, and '
+                     'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
+                     'two-component site field). Error: max over free rows of the row max |J - J_fd| '
                      '/ row max |J_fd|, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
 )

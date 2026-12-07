@@ -36,6 +36,11 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.
+- trap_assisted_tunneling is a site term, not edge-based: the site field is the per-axis mean of its face fields
+  (`face_axis`, counts of faces per axis per site from `_prepare_trap_tunneling`), so its u derivatives reach the
+  neighbours through face blocks (`_TRAP_TUNNELING_BLOCKS`, existing pattern entries) and its n / p derivatives are
+  added into the recombination site blocks. Kane band-to-band tunnelling is the Hurkx path with converted (A, B, P)
+  (`kane_tunneling_parameters`, applied in the definition): the core knows one local BTBT form.
 - thermionic_emission (`_prepare_thermionic`, tensor only, band_edges only) replaces the SG flux and its Jacobian on
   the faces of a band edge step (per carrier, faces touching a contact excluded): `_coupled_system` overwrites the
   flux and derivative arrays of those faces after the SG / lam blocks, and `_carrier_fluxes` does the same for
