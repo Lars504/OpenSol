@@ -465,3 +465,14 @@ A new accepted sync joins this list.
 - The adjoint solves on the forward `linear_solver` (A_solve is symmetric) into kept buffers: pcg CUDA graphs key on the
   solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
   n_solves / last_* record.
+
+## External circuits (`circuit`)
+- numpy only: netlist parse (R L C K V I E F G H X), dense complex MNA (`ANALYSES`: stationary = DC values with L
+  shorted / C open / K ignored, harmonic, backward Euler), FieldCircuit. K elements live in `Netlist.couplings`, not
+  in `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
+  The field devices enter as V =
+  Z I + V0 from a Schur complement on the field's own factor (one extra field solve per device, cached until
+  `operator_changed`), never as bordered rows: the field factor and its recycling stay untouched. A physics owning a
+  circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
+  `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
+- The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).

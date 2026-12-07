@@ -3,16 +3,15 @@ tensor or triangle meshes: settings, coils with solid conductors, material vocab
 plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
-from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes, solver_item,
-                                     solver_items, window_cell_count)
-from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...fem.diffusion import FEM_FILL_FACTOR, cudss_back_end, lagrange_entries_per_dof
+                                     MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
+                                     window_cell_count)
+from ...core.solve_method import SolveMethod
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
@@ -21,11 +20,12 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          make_point_probe, material_follows_state, optional_material_param,
                                          reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.host_direct import factor_label, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import size_issue
-from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
-from .circuit import COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
+from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
+from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
+                               harmonic_direct_method, host_ldlt_factor_items)
+from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
                                         _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, _apply_current_source,
                                         validate_magnetic_common)
@@ -211,11 +211,12 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
 
 
 def _validate_coil(vctx, physics_spec, feature_spec, values):
-    """A voltage drive needs a solid conductor."""
+    """A voltage drive needs a solid conductor; a circuit drive an external_circuit feature (triangle meshes only:
+    the feature's grids)."""
     if values.get('drive') == 'voltage' and values.get('conductor') == 'stranded':
         return [Issue('warning', feature_path(physics_spec, feature_spec),
                       "drive 'voltage' applies to conductor 'solid' only: a stranded coil is driven by its current")]
-    return []
+    return validate_circuit_drive(vctx, physics_spec, feature_spec, values)
 
 
 def _validate_ac(vctx, physics_spec, settings_values):
@@ -256,114 +257,14 @@ _FEM_CSR_COPIES = 6
 
 
 def _cudss_items(context, n_unknowns, entries) -> dict:
-    """from_items groups of the 'linear' cuDSS LDL^T of the complex symmetric host system (RecycledFactor:
-    factorize_host at the first solve, so run items; refactorised on its plan when the operator follows a state: index
-    maps kept, refresh peak transient), its solve vectors (transient) and the factor outside the pool, with the labels
-    of its solve-method steps ('factor', 'solve'); empty groups on another back end."""
-    from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
-                                             index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
-                                             solve_buffer_bytes, solve_peak_bytes)
-    back_end = cudss_back_end(context.solvers)
-    if back_end is None:
-        return {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0, 'factor': [],
-                'solve': []}
-    mixed = back_end == 'cudss_mixed'
-    run_items = [('cuDSS lower-triangle CSR copies (complex128)',
-                  operator_copy_bytes(n_unknowns, entries, COMPLEX128_BYTES, symmetric=True, mixed=mixed)),
-                 ('cuDSS rhs buffer and row scale', solve_buffer_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
-    solve_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (complex128; mixed: the GMRES basis)',
-                    solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
-    refactor_items = []
-    if material_follows_state(context, _OPERATOR_PROPERTY_NAMES):   # refactorize on the plan: the device route
-        run_items.append(('cuDSS index maps of the refactorisations', index_map_bytes(n_unknowns, entries)))
-        refactor_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
-                               refresh_peak_bytes(entries, COMPLEX128_BYTES, symmetry_check=True,
-                                                  n_unknowns=n_unknowns, mixed=mixed)))
-    permanent, extra = factor_device_bytes(n_unknowns, entries, COMPLEX128_BYTES, 2, mixed)
-    run_items, solve_items, refactor_items = (solver_items('linear', group)
-                                              for group in (run_items, solve_items, refactor_items))
-    external_items = [(solver_item('linear', f"cuDSS LDL^T factor (complex128, {'mixed' if mixed else 'double'})"),
-                       permanent)]
-    return {'run_items': run_items, 'transient_items': solve_items + refactor_items, 'external_items': external_items,
-            'external_extra': extra,
-            'factor': ([label for label, _ in run_items + external_items]
-                       + [HeldObject(label, until='factorise') for _, label, _ in refactor_items]),
-            'solve': [HeldObject(label, until='solve') for _, label, _ in solve_items]}
-
-
-# run-time item labels of _time_estimate (the solve method names them)
-_HOST_BUILD_ITEM = 'window assembly and host build'
-_FIELD_UPDATE_ITEM = 'source and field update'
-_REBUILD_ITEM = 'operator rebuild'
-_RECYCLED_ITEM = 'recycled-factor GMRES iterations'
+    """harmonic_direct.cudss_ldlt_items with this type's operator properties."""
+    return cudss_ldlt_items(context, n_unknowns, entries, _OPERATOR_PROPERTY_NAMES)
 
 
 def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -> SolveMethod:
-    """SolveMethod of a magnetic_fields_ac re-solve (MagneticACPhysics on the tensor window: the host system built in
-    the study; MagneticACFEMPhysics on triangles: built by finalize, run time of the 'linear' job only), mirroring
-    RecycledFactor: one complex factor, re-solves on it; an operator following a state rebuilds the system and solves by
-    GMRES on the old factor (cuDSS: refactorises on its plan). sites = (count, where the unknowns sit), labels: the
-    memory labels per step ('assembled', 'factor', 'solve', 'fields')."""
-    count, where = sites
-    frequency = float(settings_values['frequency'])
-    from ...model.schema import solver_backend
-    from ...solvers.sparse_direct import expected_back_end
-    linear = context.solvers.get('linear')   # 'auto' as the runtime resolves it (run backend, size)
-    back_end = ('scipy_splu' if linear is None else
-                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
-                                  n_unknowns=int(count) + int(rows)))
-    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
-    on_cudss = linear_solver_cudss(context.solvers)
-    circuit = f' plus {rows} circuit row(s) for the solid conductors' if rows else ''
-    built = (f"Ampere's law with the eddy currents at {frequency:.6g} Hz links each of the {int(count):,} unknowns to "
-             f'its neighbours: one complex matrix{circuit}.')
-    factorise, solved = direct_solve_steps(
-        'linear', back_end, symmetric=True,
-        factorised='whenever a material changes' if rebuilds and on_cudss else 'once',
-        solution='One solve gives the vector potential with its phase everywhere; a new source only needs another '
-                 'solve.',
-        factor=(() if not triangles else tuple(labels['assembled'])) + tuple(labels['factor']),
-        solve=labels['solve'])
-    steps = [] if triangles else [MethodStep('assemble', 'Turn the equations into one matrix', built,
-                                             creates=tuple(labels['assembled']), work=(_HOST_BUILD_ITEM,))]
-    steps += [factorise, solved]
-    if rebuilds and not on_cudss:
-        steps.append(MethodStep(
-            'recycle', 'Re-solve after a material change (GMRES on the old factors)',
-            'When a material follows another physics, the matrix is rebuilt and solved by a few iterations that use '
-            'the old factors as a guide; only when those fail is it factorised again.',
-            role='linear', terms=('gmres',), work=() if triangles else (_REBUILD_ITEM, _RECYCLED_ITEM)))
-    elif rebuilds and not triangles:
-        steps[0] = replace(steps[0], also_work=(_REBUILD_ITEM,))
-    steps.append(MethodStep('fields', 'Write the fields back to the mesh',
-                            'B, H, the eddy currents and the losses become the fields on the mesh; the coil currents, '
-                            'voltages and impedances are summed.',
-                            creates=tuple(labels['fields']), work=() if triangles else (_FIELD_UPDATE_ITEM,)))
-    if triangles:
-        set_up = (f'The vector potential is one complex unknown on each of the {int(count):,} {where}{circuit}. '
-                  f'The build already turns the equations at {frequency:.6g} Hz into one complex matrix; it is '
-                  'factorised at the first solve.')
-    else:
-        set_up = (f'The vector potential is one complex unknown in each of the {int(count):,} {where}. The build '
-                  'checks the permeabilities and the held cells on a real copy of the equations; the complex matrix '
-                  'is built in the study.')
-    return SolveMethod(tuple(steps), set_up=set_up)
-
-
-def _host_factor_items(context, superlu_label, superlu_bytes, n_unknowns, entries) -> tuple:
-    """Host items of the 'linear' factor: SuperLU at its heuristic; a MUMPS / PARDISO back end (double only, the role)
-    that heuristic x host_direct.superlu_bytes_scale (complex symmetric LDL^T: RecycledFactor asks symmetric=True;
-    uncalibrated) + its own copies (host_direct.solver_host_bytes); none on cuDSS (_cudss_estimate)."""
-    if linear_solver_cudss(context.solvers):
-        return ()
-    back_end = host_direct_back_end(context.solvers)
-    if back_end is None:
-        return ((superlu_label, int(superlu_bytes)),)
-    label = factor_label(back_end)
-    return ((f'{label} LDL^T factor (complex128, SuperLU heuristic scaled, uncalibrated)',
-             int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=True, complex_values=True))),
-            (f'{label} solver copies (equilibrated operator, row scale)',
-             solver_host_bytes(n_unknowns, entries, complex_values=True, symmetric=True)))
+    """harmonic_direct.harmonic_direct_method of a magnetic_fields_ac re-solve (MagneticACPhysics on the tensor window:
+    the host system built in the study; MagneticACFEMPhysics on triangles: built by finalize)."""
+    return harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, _OPERATOR_PROPERTY_NAMES)
 
 
 def _triangle_memory_estimate(settings_values, mesh, context):
@@ -377,7 +278,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings_values))).weights.size
     local = 6 if order == 2 else 3
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
-    factor_items = _host_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                       FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries)
     built_items = (('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
@@ -406,7 +307,7 @@ def _memory_estimate(settings_values, mesh, context):
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     n_rows = _circuit_rows(context.physics_spec)
-    factor_items = _host_factor_items(context, 'SuperLU L + U factors (heuristic)',
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (heuristic)',
                                       host_lu_bytes(window_cells + n_rows), window_cells + n_rows, 5 * window_cells)
     built_items = (('host matrices (kept stencil and eliminated; operator and rows while building, bordered per '
                     'solve; complex128)', 4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
@@ -447,14 +348,18 @@ def _assembly_only_system_estimate(window_cells) -> MemoryEstimate:
 # following a state field; calibrate from the 'linear' role counters gmres_iterations / recycled_solves)
 RECYCLED_GMRES_ITERATIONS_GUESS = 8
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
+# public names of the Params the other harmonic types share (same Param objects across types)
+MAGNETIC_AC_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES
+FREQUENCY_PARAM = _FREQUENCY_PARAM
 
 
 def _circuit_rows(physics_spec) -> int:
-    """Bordered circuit rows: enabled coils with conductor 'solid' and drive 'current' (raw params, defaults filled)."""
+    """Bordered rows: enabled solid coils driven by a current or an external circuit (raw params, defaults filled; the
+    circuit's own MNA rows are a small dense system, not counted)."""
     return sum(1 for feature in physics_spec.features
                if feature.enabled and feature.type == 'coil' and isinstance(feature.params, dict)
                and feature.params.get('conductor', 'stranded') == 'solid'
-               and feature.params.get('drive', 'current') == 'current')
+               and feature.params.get('drive', 'current') in ('current', CIRCUIT_DRIVE))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -463,6 +368,7 @@ def _time_estimate(settings_values, mesh, context):
     operator following a state is rebuilt and solved by recycled-factor GMRES (cuDSS: refactorised on its plan); per
     step of a time_dependent study when driven. Triangles: the 'linear' work on the FEM unknowns only."""
     rows = _circuit_rows(context.physics_spec)
+    ports = circuit_port_count(context.physics_spec)
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     per_step = context.time_dependent and driven
@@ -486,6 +392,7 @@ def _time_estimate(settings_values, mesh, context):
                           solves_kind='exact' if rebuilds else kind, per_step=per_step and not rebuilds,
                           factorizations=1.0, factorizations_per_step=False)
         host = {} if on_cudss else {'backend': 'cpu'}   # SuperLU: factorize_host on either backend
+        counts['solves'] += ports * counts['factorizations']   # FieldCircuit: one solve per port column and operator
         return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=2, **counts,
                                    **host)
 
@@ -505,19 +412,19 @@ def _time_estimate(settings_values, mesh, context):
     update_ops = (te.HostStream(2 * _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * cells
                                 + 2 * COMPLEX128_CSR_ENTRY_BYTES * nnz),
                   te.Transfer(_N_FIELDS * FLOAT32_BYTES * cells), te.PythonCalls(80))
-    items = [te.TimeItem(_HOST_BUILD_ITEM, 'build', 1.0, 'exact', build_ops)]
-    items.append(te.TimeItem(_FIELD_UPDATE_ITEM, 'solve', 1.0 if per_step else 1.0 + later, kind, update_ops,
+    items = [te.TimeItem(HOST_BUILD_ITEM, 'build', 1.0, 'exact', build_ops)]
+    items.append(te.TimeItem(FIELD_UPDATE_ITEM, 'solve', 1.0 if per_step else 1.0 + later, kind, update_ops,
                              per_step=per_step, counter=('solvers', context.name, 'counters', 'solves')))
     linear = linear_work(unknowns, nnz)
     if rebuilds and later > 0 and on_cudss:
-        items.append(te.TimeItem(_REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step))
+        items.append(te.TimeItem(REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step))
     elif rebuilds and later > 0:
         gmres_ops = (te.HostSolve(unknowns, 2, True),
                      te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * nnz + 4 * COMPLEX128_BYTES * unknowns),
                      # complex Gram-Schmidt against half the Krylov basis on average
                      te.DenseFlops(8.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True))
-        items += [te.TimeItem(_REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step),
-                  te.TimeItem(_RECYCLED_ITEM, 'iteration', later * RECYCLED_GMRES_ITERATIONS_GUESS,
+        items += [te.TimeItem(REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step),
+                  te.TimeItem(RECYCLED_ITEM, 'iteration', later * RECYCLED_GMRES_ITERATIONS_GUESS,
                               'guess', gmres_ops, limit=later * RECYCLE_MAX_ITERATIONS, per_step=per_step,
                               counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations'))]
     return te.combine((te.TimeEstimate(tuple(items)), linear))
@@ -554,12 +461,16 @@ _FEATURES = (
                               tip='- Stranded winding: many thin turns, the current is spread evenly.\n'
                                   '- Solid conductor: one massive bar or ring; the current redistributes by the skin '
                                   'and proximity effects.'),
-                        Param('drive', 'choice', 'current', label='Drive', choices=DRIVES,
-                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage')),
-                              visible_if=(('conductor', ('solid',)),),
-                              help="'current': one circuit row, the solve finds v; 'voltage': the solve finds the "
-                                   'current. Stranded coils are current-driven.',
-                              tip='Whether the current or the voltage of the conductor is given.'),
+                        Param('drive', 'choice', 'current', label='Drive', choices=(*DRIVES, CIRCUIT_DRIVE),
+                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage'),
+                                             (CIRCUIT_DRIVE, 'External circuit')),
+                              help="'current': one circuit row, the solve finds v; 'voltage' (solid only): the solve "
+                                   "finds the current; 'circuit' (triangle meshes, stranded or solid): an "
+                                   'external_circuit feature of this physics names the coil in an X line and solves '
+                                   'its current with the field (current, voltage and phase are then ignored). Stranded '
+                                   'coils are otherwise current-driven.',
+                              tip='Whether the current or the voltage of the conductor is given, or an external '
+                                  'circuit drives it.'),
                         Param('current', 'float', 1.0, label='Current amplitude', unit='A',
                               visible_if=(('conductor', ('stranded',)), ('drive', ('current',))),
                               help='Peak, per turn (solid: total; a conductor reaching a mirror plane reports '
@@ -594,6 +505,7 @@ _FEATURES = (
                 summary='Records the amplitude of the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
+    external_circuit_feature(('coil',), (TRIANGLE_MESH,)),   # MagneticACFEMPhysics only (its circuit_ports)
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())

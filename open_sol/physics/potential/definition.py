@@ -248,6 +248,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
           for name in POCKELS_TENSOR_ARRAYS),
     ),
 }
+MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the harmonic type reuses these Param objects
 
 
 # ---- feature texts ----
@@ -1387,7 +1388,9 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader."""
+    """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader; then
+    electric_currents_ac (definition_ac, which imports this module's sigma_dc / eps_dc Params)."""
+    from .definition_ac import register as register_ac
     registry.register_physics(ELECTRIC_CURRENTS)
     registry.register_physics(ELECTROSTATICS)
     registry.register_template(
@@ -1395,3 +1398,4 @@ def register(registry):
         summary='Electric heater beside a silicon waveguide: a current heats a gold strip, the heat raises the '
                 "waveguide's refractive index, and the guided light gains a phase of about 0.1 rad. Steady state.")
     registry.register_selftests(_selftest_cases)
+    register_ac(registry)

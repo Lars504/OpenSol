@@ -8,6 +8,7 @@ _EXPORTS = {
     'face_divergence_source': '.solver',
     'MagneticACPhysics': '.solver_ac', 'ACCoilRegion': '.solver_ac',
     'MagneticPhysics3D': '.solver3d',
+    'MagneticACFEMPhysics3D': '.solver_ac_fem3d',
     'MagneticFields2D': '.fields', 'MagneticFieldsAC2D': '.fields', 'MagneticFields3D': '.fields',
     'MagneticRenderer': '.renderer', 'MagneticACRenderer': '.renderer', 'MagneticRenderer3D': '.renderer',
     'MAGNETIC_SCHEMA': '.materials', 'MAGNETIC_PROPERTY_ARRAYS': '.materials',

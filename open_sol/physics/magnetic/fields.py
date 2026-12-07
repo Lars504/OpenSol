@@ -82,3 +82,12 @@ class MagneticFieldsAC2D:
         self.ny = ny
         for name in AC_FIELD_NAMES:
             setattr(self, name, xp.zeros((nx, ny), dtype=DTYPE))
+
+
+# magnetic_fields_ac_3d (tetrahedra): per-element float32 phasor fields (exp(+j omega t), peak amplitudes; element
+# means), magnitudes |phasor| and the time-averaged loss / energy densities. J is the total current density (stranded
+# coils + eddy currents).
+AC_3D_FIELD_NAMES = (*(f'B_{axis}_{part}' for axis in 'xyz' for part in ('re', 'im')), 'B_abs',
+                     *(f'J_{axis}_{part}' for axis in 'xyz' for part in ('re', 'im')), 'J_abs',
+                     'q_eddy', 'q_magnetic', 'w_mag')
+AC_3D_PROBE_COMPONENTS = ('B_abs', 'J_abs')   # fields a magnetic_fields_ac_3d probe may record (at the point)

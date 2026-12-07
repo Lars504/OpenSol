@@ -96,6 +96,7 @@ _MATERIAL_PROPERTIES = (
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
 )
+MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
 
 
 # ---- feature texts ----

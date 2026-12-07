@@ -1,0 +1,39 @@
+"""Transforms of the loss -> heat couplings of coupling/definitions_acdc.py: the period-averaged eddy + magnetic loss of
+magnetic_fields_ac_3d (state fields q_eddy + q_magnetic) and the window-averaged eddy + hysteresis loss of
+magnetic_fields_transient (its take_loss_power port); per-element float32 buffers on the source's backend, kept between
+transfers (a slot that keeps the array by reference sees the next transfer's values)."""
+from ...core.backend import array_module_of
+from ...core.constants import DTYPE
+
+
+class StateLossHeatSource:
+    """CouplingTerm transform (field, magnetic, heat) -> field + the other named state fields of the source [W/m^3]
+    (e.g. q_eddy + q_magnetic of the last AC solve)."""
+
+    def __init__(self, extra_fields):
+        self.extra_fields = tuple(extra_fields)
+        self.buffer = None
+
+    def __call__(self, field, magnetic, heat):
+        xp = array_module_of(field)
+        if self.buffer is None:
+            self.buffer = xp.empty(field.shape, dtype=DTYPE)
+        self.buffer[...] = field
+        state = magnetic.state()
+        for name in self.extra_fields:
+            xp.add(self.buffer, state[name], out=self.buffer)
+        return self.buffer
+
+
+class TransientLossHeatSource:
+    """CouplingTerm transform (q_eddy, magnetic_fields_transient, heat) -> the mean eddy + hysteresis loss [W/m^3]
+    since the previous transfer (magnetic.take_loss_power, which restarts the window); None (the slot keeps its last
+    value) when the magnetic physics did not step since."""
+
+    def __init__(self):
+        self.buffer = None
+
+    def __call__(self, q_eddy, magnetic, heat):
+        if self.buffer is None:
+            self.buffer = array_module_of(q_eddy).zeros(q_eddy.shape, dtype=DTYPE)
+        return self.buffer if magnetic.take_loss_power(self.buffer) else None

@@ -183,6 +183,56 @@ def _check_solid_strip(results_by_name):
                                                               * _Y_MIRROR_FACTOR * _WIDTH))
 
 
+# ---- external circuit (solid and stranded conductors) ----
+_CIRCUIT_SOURCE = 1e-3                  # V/m AC amplitude (planar circuit values per m of length)
+_CIRCUIT_SERIES = 2e-4                  # Ohm/m
+_CIRCUIT_NETLIST = f'V1 in 0 AC {_CIRCUIT_SOURCE:g}\nR1 in a {_CIRCUIT_SERIES:g}\nX1 a 0 bar'
+_CIRCUIT_TOLERANCE = 1e-8               # linear field: the circuit Schur complement is exact (float64 round-off only)
+_CIRCUIT_TURNS = 5
+
+
+def _circuit_specs():
+    """Per conductor ('solid', 'stranded'): the strip current-driven (the reference impedance) and in the netlist."""
+    specs = {}
+    for conductor in ('solid', 'stranded'):
+        for drive in ('current', 'circuit'):
+            features = [_mirror_y(),
+                        FeatureSpec('bar', 'coil', ['band'], {'conductor': conductor, 'drive': drive,
+                                                              'current': _STRIP_CURRENT, 'turns': _CIRCUIT_TURNS})]
+            if drive == 'circuit':
+                features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _CIRCUIT_NETLIST}))
+            specs[f'{conductor}_{drive}'] = _ac_fem_model(
+                f'Self-test: {conductor} strip, {drive} drive (magnetic_fields_ac triangles)', features,
+                [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['band'])],
+                [_band_rectangle('band', *_BAND)], _STRIP_FREQUENCY)
+    return specs
+
+
+def _check_circuit(results_by_name):
+    """Z = V / I of the current-driven strip; the netlist current V1 / (R1 + Z), the coil's reported current against
+    the X1 current and KVL (all unfolded over the y mirror planes, as the coil reports them)."""
+    errors, tolerances, measured = {}, {}, {}
+    for conductor in ('solid', 'stranded'):
+        reference = results_by_name[f'{conductor}_current'].result(_MAGNETIC, 'bar')
+        impedance = (complex(reference['voltage_re'], reference['voltage_im'])
+                     / complex(reference['current_re'], reference['current_im']))
+        expected = _CIRCUIT_SOURCE / (_CIRCUIT_SERIES + impedance)
+        results = results_by_name[f'{conductor}_circuit']
+        rows = {row[0]: row for row in results.result(_MAGNETIC, 'circuit')['rows']}
+        current = complex(float(rows['X1'][4]), float(rows['X1'][5]))
+        coil = results.result(_MAGNETIC, 'bar')
+        coil_current = complex(coil['current_re'], coil['current_im'])
+        voltage = complex(float(rows['X1'][2]), float(rows['X1'][3]))
+        coil_voltage = complex(coil['voltage_re'], coil['voltage_im'])
+        errors[f'{conductor}_current'] = abs(current - expected) / abs(expected)
+        errors[f'{conductor}_coil_current'] = abs(coil_current - current) / abs(current)
+        errors[f'{conductor}_coil_voltage'] = abs(coil_voltage - voltage) / abs(voltage)
+        errors[f'{conductor}_kvl'] = abs(_CIRCUIT_SERIES * current + voltage - _CIRCUIT_SOURCE) / _CIRCUIT_SOURCE
+        measured[conductor] = [current.real, current.imag]
+    tolerances = {name: _CIRCUIT_TOLERANCE for name in errors}
+    return scaled_worst_result(errors, tolerances, measured=measured)
+
+
 # ---- cases ----
 _LAYOUT_TEXT = (f'P2 on uniform {_ELEMENT * 1e6:g} um triangles of a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window '
                 '(symmetry y faces: 1D in x / r), copper sigma_dc 5.8e7 S/m, cpu backend, one host SuperLU solve')
@@ -221,4 +271,14 @@ AC_FEM_SELFTEST_CASES = (
                      f'(eddy_loss = Re(V I*) / 2, exact for the shared quadrature) to {_IDENTITY_TOLERANCE:g}. error = '
                      'the largest error over its tolerance; tolerance 1.'),
         specs=_solid_strip_specs, check=_check_solid_strip),
+    SelfTestCase(
+        name='magnet_ac_fem_circuit', label='Magnetic fields AC on triangles: strip in an external circuit',
+        description=(f'magnetic_fields_ac {_LAYOUT_TEXT}: the copper strip of magnet_ac_fem_solid_strip as a solid '
+                     f'conductor and as a {_CIRCUIT_TURNS}-turn stranded coil at f = {_STRIP_FREQUENCY:g} Hz, each '
+                     'current-driven (its impedance Z = V / I, unfolded over the y mirror planes) and with drive '
+                     f"circuit in '{'; '.join(_CIRCUIT_NETLIST.splitlines())}' (planar: per m): the X1 current "
+                     'against V1 / (R1 + Z), the coil result current and voltage against the X1 row and KVL, '
+                     f'tolerance {_CIRCUIT_TOLERANCE:g} (linear field: the Schur complement is exact). error = the '
+                     'largest error over its tolerance; tolerance 1.'),
+        specs=_circuit_specs, check=_check_circuit),
 )

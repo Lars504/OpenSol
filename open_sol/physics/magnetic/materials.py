@@ -2,7 +2,9 @@
 (always), remanence and saturation arrays (magnetostatics, allocated only when a material sets them), the static
 conductivity shared
 with electric_currents and the magnetic loss mu_dc_loss (magnetic_fields_ac, allocated only when set); the
-magnetostatics_3d vocabulary (mu_dc per axis incl. zz, three remanence components, J_s)."""
+magnetostatics_3d vocabulary (mu_dc per axis incl. zz, three remanence components, J_s); magnetic_fields_transient's
+(mu_dc, sigma_dc and the optional Jiles-Atherton arrays)."""
+from .hysteresis import JA_PARAMETERS
 
 # mu_dc = 1 by default: every cell takes part in the solve (vacuum), unlike sigma_dc = 0 of electric_currents.
 MAGNETIC_SCHEMA = {'mu_dc_xx': 1.0, 'mu_dc_yy': 1.0}
@@ -43,3 +45,27 @@ MAGNETIC_3D_PROPERTY_ARRAYS = {
     'mu_dc_zz': ('mu_dc_zz',), **{name: (name,) for name in (*REMANENCE_3D_ARRAYS, SATURATION_ARRAY)},
 }
 PERMEABILITY_3D_ARRAYS = frozenset(MAGNETIC_3D_SCHEMA)
+
+# magnetic_fields_ac_3d: mu_dc and the electric_currents conductivity arrays per axis (a sigma_dc(heat_T) update
+# reaches both), the imaginary permeability mu_dc_loss allocated only when set.
+CONDUCTIVITY_3D_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'})
+MAGNETIC_AC_3D_SCHEMA = {**MAGNETIC_3D_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_zz': 0.0}
+MAGNETIC_AC_3D_PROPERTY_ARRAYS = {
+    'mu_dc': ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
+    'mu_dc_zz': ('mu_dc_zz',), 'mu_dc_loss': ('mu_dc_loss',),
+    'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'), 'sigma_dc_xx': ('sigma_dc_xx',),
+    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',),
+}
+
+# magnetic_fields_transient: mu_dc (linear elements), the electric_currents conductivity arrays (eddy currents) and the
+# Jiles-Atherton parameters of hysteresis.py (optional arrays, allocated only when a material sets one; an element is
+# hysteretic where ja_ms > 0, its mu_dc then unused).
+MAGNETIC_TRANSIENT_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
+# + the permanent-magnet remanence of linear elements (H = nu (B - B_r), optional like the Jiles-Atherton set)
+OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {name: (0.0, (name,)) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS)}
+MAGNETIC_TRANSIENT_PROPERTY_ARRAYS = {
+    'mu_dc': ('mu_dc_xx', 'mu_dc_yy'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
+    'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
+    **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS)},
+}
+TRANSIENT_OPERATOR_ARRAYS = frozenset(MAGNETIC_TRANSIENT_SCHEMA)

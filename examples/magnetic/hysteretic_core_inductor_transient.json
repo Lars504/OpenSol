@@ -1,0 +1,63 @@
+{
+  "title": "Inductor with a hysteretic steel core on a sine voltage: B-H loop, distorted current, core loss (magnetic fields transient + circuit)",
+  "description": "A 100-turn winding on one leg of a square steel frame is fed from a 50 Hz sine voltage: the voltage sets the flux, the Jiles-Atherton core answers with a peaked magnetising current and a hysteresis loop.\n\n### Model\n- `magnetic_fields_transient` on uniform 1 mm triangles, planar, depth 20 mm, insulation on the outer faces of an 80 mm air box.\n- `core`: a 40 x 40 mm steel frame with 10 mm legs (a 20 x 20 mm window), Jiles-Atherton (Ms 1.6e6 A/m, a 1100 A/m, k 400 A/m, c 0.2, alpha 1.6e-3), no conductivity (laminated: no eddy current).\n- `go` / `ret`: the two 6 x 16 mm sides of a 100-turn copper winding around the left leg (fill factor 0.5), drive 'circuit'.\n- `circuit`: V1 = 8 V cos(2 pi 50 t) (SIN with phase 90 deg, so the flux starts at its zero crossing without a DC offset) through R1 = 0.1 Ohm into the winding.\n- Two periods in 200 backward-Euler steps (100 per period); each step is a Newton loop on the hysteretic elements.\n\n### What to look at\n- The flux linkage follows the integral of the voltage: amplitude about V / omega = 25 mWb, so the 10 mm x 20 mm leg reaches about 1.2 T.\n- `loop` (B-H loop in the right leg): the first quarter period is the virgin curve, then the closed loop; its area per volume is the hysteresis loss per cycle.\n- `circuit` current_R1: peaked where the core saturates (no closed form).\n\n### Derived values tab\n`E_hyst`: hysteresis energy over both periods [J] (not checked); `P_hyst`: its mean over the run [W].",
+  "version": 1,
+  "parameters": [
+    {"name": "f_drive", "expression": 50.0, "description": "drive frequency [Hz]"},
+    {"name": "V_amp", "expression": 8.0, "description": "sine voltage amplitude [V] (written into the netlist)"},
+    {"name": "N_turns", "expression": 100, "description": "winding turns"},
+    {"name": "depth", "expression": "20*mm", "description": "out-of-plane depth [m]"},
+    {"name": "t_end", "expression": "2/f_drive", "description": "run duration: two periods [s]"},
+    {"name": "dt_step", "expression": "1/(100*f_drive)", "description": "time step: 100 per period [s]"}
+  ],
+  "domain": {"size_x": "80*mm", "size_y": "80*mm"},
+  "geometry": [
+    {"name": "frame", "kind": "rectangle", "params": {"x0": "20*mm", "y0": "20*mm", "x1": "60*mm", "y1": "60*mm"}},
+    {"name": "window", "kind": "rectangle", "params": {"x0": "30*mm", "y0": "30*mm", "x1": "50*mm", "y1": "50*mm"}},
+    {"name": "core", "kind": "difference", "params": {"base": "frame", "subtract": ["window"]}},
+    {"name": "go", "kind": "rectangle", "params": {"x0": "31*mm", "y0": "32*mm", "x1": "37*mm", "y1": "48*mm"}},
+    {"name": "ret", "kind": "rectangle", "params": {"x0": "13*mm", "y0": "32*mm", "x1": "19*mm", "y1": "48*mm"}},
+    {"name": "right_leg", "kind": "point", "params": {"x": "55.3*mm", "y": "40.2*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null,
+     "properties": {"ja_ms": 1.6e6, "ja_a": 1100.0, "ja_k": 400.0, "ja_c": 0.2, "ja_alpha": 1.6e-3},
+     "dispersion": null, "selection": ["core"]},
+    {"name": "copper", "library": null, "properties": {"sigma_dc": 5.8e7}, "dispersion": null,
+     "selection": ["go", "ret"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "thickness": "depth", "nonlinear_tolerance": 1e-8,
+                   "nonlinear_max_iterations": 50},
+      "features": [
+        {"name": "go", "type": "coil", "selection": ["go"],
+         "params": {"drive": "circuit", "direction": "+z", "turns": 100, "fill_factor": 0.5}, "enabled": true},
+        {"name": "ret", "type": "coil", "selection": ["ret"],
+         "params": {"drive": "circuit", "direction": "-z", "turns": 100, "fill_factor": 0.5}, "enabled": true},
+        {"name": "circuit", "type": "external_circuit", "selection": [],
+         "params": {"netlist": "* cosine voltage (SIN phase 90 deg) through a source resistance\nV1 in 0 SIN(0 8 50 0 0 90)\nR1 in a 0.1\nX1 a b go\nX2 b 0 ret"},
+         "enabled": true},
+        {"name": "loop", "type": "bh_loop", "selection": ["right_leg"], "params": {"axis": "y"}, "enabled": true},
+        {"name": "B_leg", "type": "probe", "selection": ["right_leg"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "1*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_abs", "magnetic.H_y"], "sweep": null},
+  "derived_values": [
+    {"name": "E_hyst", "expression": "magnetic_hysteresis_energy", "selection": [], "operation": "mean"},
+    {"name": "P_hyst", "expression": "magnetic_hysteresis_energy/t_end", "selection": [], "operation": "mean"}
+  ],
+  "analytic_curves": []
+}
