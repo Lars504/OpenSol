@@ -43,7 +43,7 @@ from .selftests import HEATED_SLAB_TEMPLATE_DESCRIPTION, HEATED_SLAB_TEMPLATE_SU
 from .selftests_3d import HEATED_CHIP_TEMPLATE_DESCRIPTION, HEATED_CHIP_TEMPLATE_SUMMARY, heated_chip_3d_spec
 from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_TEMPLATE_SUMMARY,
                                       waveguide_thermal_noise_spec)
-from .solver import RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
+from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, WEIGHTINGS,
@@ -64,6 +64,7 @@ _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # ac
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
+_PHASE_SOLVES_GUESS = 3.0         # transient solves per step with a phase_change (time estimate)
 MIN_EM_STEPS_PER_SOLVE = 100     # EM steps per heat solve below which the CG solves dominate the run time
 # a heat boundary feature on an EM mirror plane (definition_helpers.mirror_face_issues; error in thermal_noise, whose
 # x 2 per mirror assumes the even, insulated mirror)
@@ -430,6 +431,12 @@ def _apply_out_of_plane_convection(ctx, solver, feature_spec, values, selection)
     return None
 
 
+def _apply_phase_change(ctx, solver, feature_spec, values, selection):
+    """Latent heat on the selected cells (HeatPhysics.add_phase_change; transient steps only)."""
+    solver.add_phase_change(ctx.domain_mask(selection.entities), values['T_pc'], values['dT'], values['L'])
+    return None
+
+
 def _apply_initial_temperature(ctx, solver, feature_spec, values, selection):
     solver.set_initial_temperature(ctx.domain_mask(selection.entities), values['temperature'])
     return None
@@ -523,6 +530,24 @@ def _validate_initial_temperature(vctx, physics_spec, feature_spec, values):
                       'initial temperature only drives transient heat; a steady solve uses it as the starting '
                       'guess and as the temperature of non-conducting cells')]
     return []
+
+
+def _validate_phase_change(vctx, physics_spec, feature_spec, values):
+    """Info in a steady solve (latent heat only acts in transient steps); error for two enabled phase_change features
+    whose selections may overlap (one transition per cell)."""
+    issues = []
+    path = feature_path(physics_spec, feature_spec)
+    if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
+        issues.append(Issue('info', path, 'latent heat only acts in transient steps (a time-dependent study with '
+                                          "time_mode 'transient'); a steady solve ignores it"))
+    for other in physics_spec.features:
+        if other is feature_spec:
+            break
+        if (other.enabled and other.type == 'phase_change'
+                and _selections_overlap(other.selection, feature_spec.selection)):
+            issues.append(Issue('error', path, f"its selection may overlap that of phase_change '{other.name}': a "
+                                               'cell has one transition, make the selections disjoint'))
+    return issues
 
 
 def _has_anchor(vctx, physics_spec):
@@ -799,6 +824,18 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
         ('thermal noise operator (host CSR)', 5 * cells * (FLOAT64_BYTES + 4)),
         ('thermal noise SuperLU factor (host)', host_lu_bytes(cells)),
         ('thermal noise vectors (host)', 6 * cells * COMPLEX128_BYTES)))
+
+
+def _phase_change_memory(values, n_selected_cells, mesh):
+    """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
+    build; per transient step the unknown copy (window, float64) and ~12 float64 work vectors per phase cell."""
+    if mesh.kind != TENSOR_MESH:   # refused on element meshes (FeatureType.grids): nothing allocated
+        return MemoryEstimate()
+    cells = window_cell_count(mesh)
+    selected = int(n_selected_cells)
+    return MemoryEstimate.from_items(
+        items=(('phase change cell arrays', 5 * selected * FLOAT64_BYTES + cells),),
+        run_items=(('phase change step work', cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
 
 
 def _triangle_issues(vctx, settings_values, path):
@@ -1132,11 +1169,16 @@ def _time_estimate(settings_values, mesh, context):
                         counter=rhs.counter)
         return combine_time((estimate, TimeEstimate((host,))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
+    iterations = optimization
+    if transient and any(feature.enabled and feature.type == 'phase_change'
+                         for feature in context.physics_spec.features):
+        # enthalpy Newton per step: ~3 solves (a melting front), each on a refreshed capacity (uncalibrated guess)
+        iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
     return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
                                    cross_term=context.material_sets('k_xy'), transient=transient,
                                    time_step=settings_values['time_step'], held=held,
                                    operator_changes=operator_changes or optimization is not None,
-                                   iterations=optimization,
+                                   iterations=iterations,
                                    face_value_updates=time_following_values(context.physics_spec))
 
 
@@ -1584,6 +1626,35 @@ _FEATURES = (
                             'only as the starting guess and for cells that neither conduct nor lose heat (validation '
                             'info).',
                 apply=_apply_initial_temperature, validate=_validate_initial_temperature, grids=_FEM_GRIDS),
+    FeatureType('phase_change', 'Phase change (latent heat)', 'domain_condition', 'domain',
+                params=(Param('T_pc', 'float', 273.15, label='Phase change temperature', unit='K', min=0.0,
+                              min_exclusive=True,
+                              help='Centre of the transition (melting point): solid below T_pc - dT / 2, liquid '
+                                   'above T_pc + dT / 2.',
+                              tip='Temperature at which the material melts or solidifies, e.g. 273.15 K for ice.'),
+                        Param('dT', 'float', 1.0, label='Transition interval', unit='K', min=0.0, min_exclusive=True,
+                              help='Width of the smoothed transition; the latent heat is released over it. A few '
+                                   'times the temperature change of one time step keeps the iteration short; a pure '
+                                   'substance melting at one temperature needs dT small against the temperature '
+                                   'differences of interest.',
+                              tip='Temperature range over which the material changes phase. Smaller is sharper but '
+                                  'needs shorter time steps.'),
+                        Param('L', 'float', 3.34e5, label='Latent heat', unit='J/kg', min=0.0,
+                              help='Latent heat of fusion per mass (ice 3.34e5, paraffin ~2e5, aluminium 3.97e5).',
+                              tip='Heat absorbed per kilogram to melt the material (released again when it '
+                                  'freezes).')),
+                summary='Adds the latent heat of melting and solidification to the selected domains, so they '
+                        'absorb heat at their melting temperature without warming up.',
+                description='Enthalpy H = cp T + L alpha(T) per kg with the smoothed liquid fraction alpha = 3 s^2 - 2 '
+                            's^3, s = (T - T_pc) / dT + 1/2 clipped to [0, 1] (output field phase_indicator = alpha, '
+                            '0 outside phase_change domains). Each implicit-Euler step iterates Newton on H (the '
+                            'apparent capacity rho (cp + L d alpha / dT) at the iterate, its temperature recovered '
+                            'per cell from the linearised enthalpy) until no cell moves by more than 1e-6 dT (at most '
+                            '40 solves, then a run warning): energy-conserving for any dT and step. Needs rho and cp; '
+                            'a steady solve ignores it (validation info). Tensor meshes only; one phase_change per '
+                            'cell (overlaps are an error).',
+                apply=_apply_phase_change, validate=_validate_phase_change, grids=(TENSOR_MESH,),
+                memory_estimate=_phase_change_memory),
     FeatureType('temperature_probe', 'Temperature probe', 'probe', 'point',
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records the temperature at a point after every heat solve.',
@@ -1679,6 +1750,7 @@ def _selftest_cases():
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
+    from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
     from .selftests_radiation import RADIATION_SELFTEST_CASES
     from .selftests_surfaces_3d import SURFACE_3D_SELFTEST_CASES
     from .selftests_thermal_noise import THERMAL_NOISE_SELFTEST_CASES
@@ -1687,7 +1759,8 @@ def _selftest_cases():
     return (SELFTEST_CASES + AXISYMMETRIC_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + SELFTEST_CASES_3D
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
-            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES)
+            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
+            + PHASE_CHANGE_SELFTEST_CASES)
 
 
 def register(registry):

@@ -15,7 +15,7 @@ from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
-from .renderer import HeatRenderer
+from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT,
                      check_radiating_temperature, check_radiation, check_time_settings, radiation_linearisation,
                      radiation_unconverged)
@@ -307,7 +307,7 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
         self.prepare(domain)
 
     def renderer(self):
-        return FEMFieldRenderer(self, 'heat', HeatRenderer.field_infos, self._time_label)
+        return FEMFieldRenderer(self, 'heat', FEM_FIELD_INFOS, self._time_label)
 
     fem_field = FEMHeatMixin._field
 

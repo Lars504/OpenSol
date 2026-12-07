@@ -30,6 +30,13 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
+- Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
+  temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
+  the interval at large steps). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
+  `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
+  (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
+  next step's start), so heat_balance books the latent storage of the phase cells under losses. FEM renderers drop
+  `phase_indicator` (`renderer.FEM_FIELD_INFOS`).
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).

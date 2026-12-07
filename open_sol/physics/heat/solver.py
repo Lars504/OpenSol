@@ -34,6 +34,11 @@ REMEDY_TEXT = 'Anchor every conducting region, or solve in transient mode with r
 # its convergence = the largest change of a radiating cell's T between two linearisations over the largest T
 RADIATION_MAX_ITERATIONS = 50
 RADIATION_TOLERANCE = 1e-7
+# Phase change (latent heat, transient steps only): enthalpy Newton iterations per step, converged when the largest
+# temperature change of a phase cell between two iterations is below PHASE_TOLERANCE x its transition interval dT
+PHASE_MAX_ITERATIONS = 40
+PHASE_TOLERANCE = 1e-6
+_ENTHALPY_INVERSION_ITERATIONS = 80   # safeguarded Newton per cell (bisection alone gains 2^-80 of L / cp)
 
 
 # Rules HeatPhysics and solver_fem.FEMHeatMixin (triangles, tetrahedra) share.
@@ -77,6 +82,33 @@ def radiation_unconverged(name, iterations, radiating) -> str:
     return (f"heat '{name}': the radiation re-linearisation did not converge in {iterations} solves (largest "
             f'relative temperature change on radiating {radiating} above {RADIATION_TOLERANCE:g}); the last solve is '
             'kept')
+
+def phase_fraction(temperature, centre, width, xp) -> tuple:
+    """(liquid fraction alpha, d alpha / dT [1/K]) of the smoothed phase change: alpha = 3 s^2 - 2 s^3 with
+    s = clip((T - T_pc) / dT + 1/2, 0, 1) (0 below T_pc - dT / 2, 1 above T_pc + dT / 2, C1 at both ends)."""
+    s = xp.clip((temperature - centre) / width + 0.5, 0.0, 1.0)
+    return s * s * (3.0 - 2.0 * s), 6.0 * s * (1.0 - s) / width
+
+
+def invert_phase_enthalpy(target, start_temperature, start_fraction, cp, latent, centre, width, guess, xp):
+    """Per cell the T with cp (T - T_n) + L (alpha(T) - alpha_n) = target [J/kg] (T_n = start_temperature): Newton
+    safeguarded by the bracket the bounds 0 <= alpha <= 1 give (the function is increasing: slope >= cp > 0)."""
+    low = start_temperature + (target - latent * (1.0 - start_fraction)) / cp
+    high = start_temperature + (target + latent * start_fraction) / cp
+    temperature = xp.clip(guess, low, high)
+    for _ in range(_ENTHALPY_INVERSION_ITERATIONS):
+        fraction, slope = phase_fraction(temperature, centre, width, xp)
+        residual = cp * (temperature - start_temperature) + latent * (fraction - start_fraction) - target
+        low = xp.where(residual <= 0.0, temperature, low)
+        high = xp.where(residual >= 0.0, temperature, high)
+        newton = temperature - residual / (cp + latent * slope)
+        updated = xp.where((newton >= low) & (newton <= high), newton, 0.5 * (low + high))
+        moved = float(xp.max(xp.abs(updated - temperature) / width))   # one host sync per Newton step
+        temperature = updated
+        if moved <= 1e-13:
+            break
+    return temperature
+
 
 def _rise_to_temperature_host(rise, reference_temperature, temperature):
     """numpy twin of _rise_to_temperature (float64 sum, float32 result)."""
@@ -148,7 +180,13 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # T of the linearisation] (device arrays of the system dtype; float64 values)
         self._radiation = []
         self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
-        self.runtime_warnings = []      # append-only study log (an unconverged radiation loop)
+        self.runtime_warnings = []      # append-only study log (an unconverged radiation / phase-change loop)
+        # phase change (add_phase_change; transient steps only): {'cells' flat window, 'grid_cells' flat full grid,
+        # 'centre' T_pc, 'width' dT, 'latent' L} per-cell device arrays (float64), the window bool 'mask'; None = none
+        self._phase = None
+        self._phase_capacity = None   # (cells, rho V L d alpha / dT [J/K]) of the last phase iteration (C / dt part)
+        self._phase_drive = None      # (cells, -rho V dH / dt [W]) the last phase iteration left in extra_rhs
+        self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
         self._init_design()
 
         self.prepare(domain)
@@ -237,8 +275,11 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             if (system.operator_dirty or solve_time_step != self._assembled_time_step
                     or (transient and self._capacity_stale)):
                 self._assemble(solve_time_step)   # also resyncs a stale rise from T
-            system.build_rhs(self._Q_window, self._applied_source_window)
-            system.solve()
+            if transient and self._phase is not None:
+                self._solve_phase_change(solve_time_step)
+            else:
+                system.build_rhs(self._Q_window, self._applied_source_window)
+                system.solve()
         else:
             if iterations > 1:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'cells'))
@@ -474,6 +515,115 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         ix, iy, *iz = self.domain.pos_to_cell(*position)
         self.add_point_heat_source(ix, iy, line_power, *iz)
 
+    def add_phase_change(self, mask, T_pc, dT, L) -> None:
+        """Latent heat L [J/kg] released / absorbed over T_pc -/+ dT / 2 [K] (smoothstep liquid fraction,
+        phase_fraction) on the window cells under mask; transient steps solve the enthalpy form (_solve_phase_change),
+        a steady solve ignores it. ValueError on cells another phase change already covers."""
+        if not (math.isfinite(T_pc) and T_pc > 0.0 and math.isfinite(dT) and dT > 0.0 and math.isfinite(L)
+                and L >= 0.0):
+            raise ValueError(f"heat '{self.name}': phase change needs T_pc > 0 K, dT > 0 K and L >= 0 J/kg, got "
+                             f'{T_pc}, {dT}, {L}')
+        xp = self.xp
+        system = self.system
+        mask_window = xp.asarray(system.window_mask(mask, 'phase change'), dtype=bool)
+        if self._phase is not None and bool(xp.any(mask_window & self._phase['mask'])):
+            raise ValueError(f"heat '{self.name}': two phase_change features cover the same cells; one material "
+                             'has one transition per cell: make their selections disjoint')
+        cells = xp.flatnonzero(mask_window.ravel())
+        local = xp.unravel_index(cells, system.window_shape)
+        grid_cells = xp.ravel_multi_index(tuple(index + window.start for index, window in zip(local, system.window)),
+                                          system.grid_shape)
+        count = cells.shape
+        added = {'cells': cells, 'grid_cells': grid_cells, 'centre': xp.full(count, float(T_pc)),
+                 'width': xp.full(count, float(dT)), 'latent': xp.full(count, float(L))}
+        if self._phase is None:
+            self._phase = dict(added, mask=mask_window)
+        else:
+            for key, values in added.items():
+                self._phase[key] = xp.concatenate((self._phase[key], values))
+            self._phase['mask'] = self._phase['mask'] | mask_window
+
+    def phase_indicator(self):
+        """Liquid fraction alpha(T) in [0, 1] of the phase_change cells (0 elsewhere), window float32."""
+        xp = self.xp
+        indicator = xp.zeros(self.system.window_shape, dtype=DTYPE)
+        phase = self._phase
+        if phase is not None and int(phase['cells'].size):
+            temperature = self.fields.T.reshape(-1)[phase['grid_cells']].astype(np.float64)
+            fraction, _ = phase_fraction(temperature, phase['centre'], phase['width'], xp)
+            indicator.reshape(-1)[phase['cells']] = fraction.astype(DTYPE)
+        return indicator
+
+    def _solve_phase_change(self, time_step) -> None:
+        """One implicit-Euler step with latent heat (enthalpy H = cp T + L alpha(T) per kg): Newton on H with the
+        temperature recovered per cell. Iteration k solves rho V (H(T_k) + H'(T_k) (T - T_k) - H(T_n)) / dt +
+        conduction = sources (the capacity rho V H'(T_k) / dt, the free phase cells' previous unknown set to T_k, the
+        drive -rho V (H(T_k) - H(T_n)) / dt in extra_rhs), then sets each phase cell to the T whose H equals that
+        linearised enthalpy (invert_phase_enthalpy), so every iterate conserves the cell's energy; stops when no phase
+        cell moves by more than PHASE_TOLERANCE dT (else a run warning, the last iterate kept)."""
+        xp = self.xp
+        system = self.system
+        dtype = system.dtype
+        phase = self._phase
+        if self._phase_drive is not None:   # the last step's drive leaves the system before this step's first solve
+            old_cells, old_drive = self._phase_drive
+            system.add_cell_loss(old_cells, xp.zeros(old_cells.shape, dtype=dtype), -old_drive)
+            self._phase_drive = None
+        free = system.free.reshape(-1)[phase['cells']] > 0   # held phase cells keep their held value
+        cells = phase['cells'][free]
+        if not int(cells.size):
+            self._phase_capacity = None
+            if system.operator_dirty and not system.refresh_capacity(self._capacity_over_dt(time_step)):
+                self._assemble(time_step)
+            system.build_rhs(self._Q_window, self._applied_source_window)
+            system.solve()
+            return
+        grid_cells = phase['grid_cells'][free]
+        centre, width, latent = (phase[key][free] for key in ('centre', 'width', 'latent'))
+        materials = self.domain.materials
+        density = materials.rho.reshape(-1)[grid_cells].astype(np.float64)
+        heat_capacity = materials.cp.reshape(-1)[grid_cells].astype(np.float64)
+        if not bool(xp.all((density > 0.0) & (heat_capacity > 0.0))):
+            raise ValueError(f"heat '{self.name}': phase change needs rho > 0 and cp > 0 in every free phase-change "
+                             'cell of a transient step: set them on the selected materials')
+        mass = density * system.cell_area.reshape(-1)[cells].astype(np.float64)   # kg (planar 2D: per m of depth)
+        unknown = system.unknown
+        start_unknown = unknown.copy()   # theta^n of every cell: the previous unknown of the non-phase rows
+        start_temperature = start_unknown[cells].astype(np.float64) + self.T0
+        start_fraction, _ = phase_fraction(start_temperature, centre, width, xp)
+        temperature = start_temperature
+        zeros = xp.zeros(cells.shape, dtype=dtype)
+        drive_old = zeros
+        for iteration in range(PHASE_MAX_ITERATIONS):
+            fraction, slope = phase_fraction(temperature, centre, width, xp)
+            enthalpy = heat_capacity * (temperature - start_temperature) + latent * (fraction - start_fraction)
+            self._phase_capacity = (cells, mass * latent * slope)
+            drive = (-mass * enthalpy / time_step).astype(dtype)
+            system.add_cell_loss(cells, zeros, drive - drive_old)
+            drive_old = drive
+            self._phase_drive = (cells, drive)
+            if not system.refresh_capacity(self._capacity_over_dt(time_step)):
+                self._assemble(time_step)
+            xp.copyto(unknown, start_unknown)
+            unknown[cells] = (temperature - self.T0).astype(dtype)
+            system.build_rhs(self._Q_window, self._applied_source_window)
+            system.solve()
+            solved = unknown[cells].astype(np.float64) + self.T0
+            target = enthalpy + (heat_capacity + latent * slope) * (solved - temperature)
+            recovered = invert_phase_enthalpy(target, start_temperature, start_fraction, heat_capacity, latent,
+                                              centre, width, solved, xp)
+            unknown[cells] = (recovered - self.T0).astype(dtype)
+            change = float(xp.max(xp.abs(recovered - temperature) / width))
+            temperature = recovered
+            if iteration:
+                self.phase_iterations += 1
+            if change <= PHASE_TOLERANCE:
+                return
+        self.runtime_warnings.append(
+            f"heat '{self.name}': the phase-change iteration did not converge in {PHASE_MAX_ITERATIONS} solves at "
+            f't = {self.time:.6g} s (largest change {change:.3g} dT above {PHASE_TOLERANCE:g}); the last iterate is '
+            'kept: shorten time_step or widen dT')
+
     def set_initial_temperature(self, mask, T) -> None:
         """Write T [K] (scalar or full-grid array; 3D also a layer or a BoxValues) on window cells under mask."""
         system = self.system
@@ -620,7 +770,11 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         window = system.window
         dtype = system.dtype
         heat_capacity = materials.rho[window].astype(dtype) * materials.cp[window].astype(dtype) * system.cell_area
-        return heat_capacity / time_step
+        capacity_over_dt = heat_capacity / time_step
+        if self._phase_capacity is not None:   # the latent part rho V L d alpha / dT of the current phase iterate
+            cells, latent_capacity = self._phase_capacity
+            capacity_over_dt.reshape(-1)[cells] += (latent_capacity / time_step).astype(dtype)
+        return capacity_over_dt
 
     def _sync_rise_from_temperature(self):
         _temperature_to_rise(self._T_window, self.T0, self.system.unknown2d)
