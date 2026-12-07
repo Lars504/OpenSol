@@ -1,6 +1,6 @@
 """drift_diffusion on a triangle mesh: FEMDriftDiffusionPhysics, the DriftDiffusionPhysics API over the box-method
 FEMDriftDiffusionSystem (P1 nodes of the window elements). State arrays per element (D12: V, N, P, phi at the element
-centroid, E / J element vectors); V, N, P, phi_n, phi_p rendered nodal (P1), the rest per element."""
+centroid, E / J element vectors); V, N, P, phi_n, phi_p, E_c, E_v rendered nodal (P1), the rest per element."""
 import time
 
 import numpy as np
@@ -16,12 +16,12 @@ from ...solvers.host_direct import factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .drift_diffusion import COMPONENTS
-from .drift_diffusion_fem import FEMDriftDiffusionSystem
+from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .solver import DriftDiffusionPhysics
 
-NODAL_FIELDS = ('V', 'N', 'P', 'phi_n', 'phi_p')   # P1 nodal in fem_field; their state arrays = centroid means
-_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p')     # 0 in insulator elements
+NODAL_FIELDS = NODAL_OUTPUTS   # P1 nodal in fem_field; their state arrays = centroid means
+_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # 0 in insulator elements
 _SMALLER_MODEL = 'coarsen the triangle mesh (larger elements away from junctions) or shrink the domain'
 
 
@@ -60,6 +60,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         mesh = domain.mesh
         domain.materials.add_properties(self.material_schema)
         self.window = slice(None)   # every per-element array is whole (the base class indexes with it)
+        self.grid_shape = self.window_shape = (mesh.n_elements,)
         self.fields = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in SEMICONDUCTOR_FIELD_INFOS}
         tolerance, max_iterations, max_bias_step = self._newton_settings
         self.system = FEMDriftDiffusionSystem(mesh, label=lambda: f"drift_diffusion '{self.name}'",
@@ -92,7 +93,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         return self.element_map
 
     def fem_field(self, component) -> tuple:
-        """(DofMap, host float64 coefficients): V, N, P, phi_n, phi_p nodal (P1), the rest per element."""
+        """(DofMap, host float64 coefficients): NODAL_FIELDS nodal (P1), the rest per element."""
         if component in self.nodal:
             return self.full, self.nodal[component]
         if component in self.fields:
@@ -116,12 +117,13 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
     def _solve(self):
         if not self._finalized:
             self.finalize()
+        self.release_small_signal()   # linearised about the previous DC state
         start = time.perf_counter()
         xp = self.xp
         system = self.system
         materials = self.domain.materials
         host_materials = {name: np.asarray(to_host(getattr(materials, name)), dtype=np.float64)
-                          for name in self.material_schema}
+                          for name in self._material_names()}
         generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
                       + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
         system.set_inputs(host_materials, generation, self.thermal_voltage)

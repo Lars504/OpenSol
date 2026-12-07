@@ -4,12 +4,14 @@ weights x the element's eps or mobility, Scharfetter-Gummel along the edge), con
 the Newton core is DriftDiffusionCore. Host numpy float64."""
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, EPS0
+from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
 from ...fem.assembly import p1_edge_weights, p1_gradients, p1_lumped_weights
 from ...fem.diffusion import RING_ANGLE
+from .carrier_models import OPTIONAL_ARRAYS, impact_coefficients, ionization_rate, tunneling_field_factor
 from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
 
 _NEGATIVE_WEIGHT_RTOL = 1e-9   # face coefficient below -this x the largest one counts as negative (non-Delaunay)
+NODAL_OUTPUTS = ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # per site (P1 nodal), the rest per element
 
 
 class FEMDriftDiffusionSystem(DriftDiffusionCore):
@@ -49,8 +51,9 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         tangents = self.face_tangent[self.element_faces]        # (m, 3, 2)
         self._tangent_solve = np.linalg.solve(np.einsum('mkc,mkd->mcd', tangents, tangents),
                                               np.transpose(tangents, (0, 2, 1)))   # (m, 2, 3)
-        self.element_doping = np.zeros(mesh.n_elements)         # N_D - N_A [1/m^3] of the doping features
+        self.element_doping = np.zeros((2, mesh.n_elements))    # N_D, N_A [1/m^3] of the doping features (summed)
         self.element_auger = np.zeros((2, mesh.n_elements))     # Auger C_n, C_p [m^6/s] per mesh element
+        self.saturation_inputs = np.zeros((4, mesh.n_elements))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
         self._held = []          # ('contact' | 'gate', index, host bool per mesh element), later entries win shared nodes
         self.negative_faces = 0  # faces with a negative Poisson or carrier coefficient at the last set_inputs
 
@@ -64,12 +67,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         """Per-face sum of (m, 3) element-edge values."""
         return np.bincount(self.element_faces.ravel(), np.asarray(local_values, dtype=np.float64).ravel(), self.n_faces)
 
-    def add_doping(self, net_doping):
-        """Add N_D - N_A [1/m^3] per mesh element (0 outside the feature)."""
-        self.element_doping += np.asarray(net_doping, dtype=np.float64)
+    def add_doping(self, donors, acceptors):
+        """Add N_D and N_A [1/m^3] per mesh element (0 outside the feature)."""
+        self.element_doping[0] += np.asarray(donors, dtype=np.float64)
+        self.element_doping[1] += np.asarray(acceptors, dtype=np.float64)
 
     def clear_doping(self):
-        """Net doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
+        """Doping 0 everywhere (DriftDiffusionPhysics.set_doping adds every feature again)."""
         self.element_doping[...] = 0.0
 
     def set_auger(self, mask, electron_coefficient, hole_coefficient):
@@ -126,8 +130,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
 
         self.semiconductor = semiconductor
         self.charge_fraction = semiconductor_volume / self.cell_area
-        self.n_intrinsic = node_mean(values['n_intrinsic'])
-        self.doping = node_mean(self.element_doping[elements])
+        # band parameters of the node means (a heterojunction node takes the mean of both materials' chi, E_g, N_c, N_v)
+        self._set_bands({name: node_mean(values[name]) for name in ('n_intrinsic', *OPTIONAL_ARRAYS) if name in values},
+                        semiconductor)
+        self.donors, self.acceptors = (node_mean(part[elements]) for part in self.element_doping)
         self.lifetime_n = np.where(semiconductor, node_mean(values['lifetime_n']), 1.0)
         self.lifetime_p = np.where(semiconductor, node_mean(values['lifetime_p']), 1.0)
         self.radiative = node_mean(values['radiative_recombination'])
@@ -139,10 +145,20 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.poisson_conductance = self._face_sum_of(self.ring_factor * p1_edge_weights(
             self.mesh, elements, permittivity, axisymmetric=self.axisymmetric))
         # SG face coefficients d = V_T sum over the edge's elements of mu_K w_K [m^2/s] (edge-averaged FE)
-        self.mobility_n = np.where(semiconductor_elements, values['mobility_n'], 0.0)
-        self.mobility_p = np.where(semiconductor_elements, values['mobility_p'], 0.0)
+        element_doping = self.element_doping[:, elements].sum(axis=0)   # N_D + N_A of doping_dependent_mobility
+        self.mobility_n, self.mobility_p = self._mobility_overrides(
+            np.where(semiconductor_elements, values['mobility_n'], 0.0),
+            np.where(semiconductor_elements, values['mobility_p'], 0.0), element_doping, semiconductor_elements,
+            index=elements)
         self.carrier_n = self.vt * self._face_sum_of(self.mobility_n[:, None] * self.unit_weights)
         self.carrier_p = self.vt * self._face_sum_of(self.mobility_p[:, None] * self.unit_weights)
+        # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
+        # their means); mu0 = c / (V_T sum of the edge weights), E = V_T |du| / edge length
+        inputs = self.saturation_inputs[:, elements]
+        covered = node_mean((inputs[0] > 0.0).astype(np.float64)) > 1.0 - 1e-12
+        self.site_saturation = np.where(covered, np.stack([node_mean(row) for row in inputs]), 0.0)
+        self.face_mobility_weight = self._face_sum_of(self.unit_weights)
+        self.face_field_length = self.face_length
         self.negative_faces = int(sum(np.count_nonzero(face < -_NEGATIVE_WEIGHT_RTOL * max(float(np.max(face)), 0.0))
                                       for face in (self.poisson_conductance, self.carrier_n, self.carrier_p)))
         # generation of the free semiconductor elements, lumped to the nodes, per control volume
@@ -150,6 +166,162 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         element_generation = np.asarray(generation, dtype=np.float64)[elements]
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
+
+    # --- surface (Lombardi) mobility -----------------------------------------------------------
+
+    def _feature_faces(self, mask):
+        """bool per face of a feature mask (per mesh element): the edges of its semiconductor window elements."""
+        selected = np.asarray(mask, dtype=bool)[self.elements] & self.semiconductor_elements
+        faces = np.zeros(self.face_lo.size, dtype=bool)
+        faces[self.element_faces[selected].ravel()] = True
+        return faces
+
+    def _surface_normal_field(self, u):
+        """|E| perpendicular to each edge [V/m]: the mean over its semiconductor window elements of |E_K x t| (the
+        exact P1 field of the element; 0 on edges of no semiconductor element)."""
+        vector = -self.vt * np.einsum('mk,mkc->mc', u[self.element_sites], self.gradients)
+        tangent = self.face_tangent[self.element_faces]   # (m, 3, 2)
+        normal = np.abs(vector[:, None, 0] * tangent[..., 1] - vector[:, None, 1] * tangent[..., 0])
+        weight = np.broadcast_to(self.semiconductor_elements[:, None], normal.shape).astype(np.float64)
+        counts = self._face_sum_of(weight)
+        return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)
+
+    # --- element-based field generation ---------------------------------------------------
+
+    def _prepare_field_generation(self):
+        """Element data of impact_ionization / band_to_band_tunneling (None without): element-based on triangles (the
+        tensor meshes' edge-based form counts each edge's own projection of E and J, which depends on the edge
+        directions here). Per selected semiconductor window element: its sites and faces, per local edge the lo / hi
+        local nodes (one-hot), 1 / length, the corner weights (the lumped control-volume shares; 0 at a node held by a
+        contact, which keeps contact_currents exact face sums), the P1 gradients, the least-squares edge map, the
+        mobilities and the model coefficients (0 on elements of the other feature)."""
+        self._impact = self._tunneling = None
+        self._element_field = None
+        if not (self.impact_features or self.tunneling_features):
+            return
+        elements = self.elements
+        temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        selected = np.zeros(elements.size, dtype=bool)
+        impact = tunneling = None
+        if self.impact_features:
+            impact = np.zeros((6, elements.size))   # a_n, b_n, a_p, b_p, field exponent k, exponent m
+            for mask, model, coefficients in self.impact_features:
+                where = np.asarray(mask, dtype=bool)[elements]
+                given = (None,) * 4 if coefficients is None else coefficients
+                a_n, b_n, k, m = impact_coefficients(model, temperature, 'electron', given[0], given[1])
+                a_p, b_p, _, _ = impact_coefficients(model, temperature, 'hole', given[2], given[3])
+                impact[:, where] = np.array([a_n, b_n, a_p, b_p, k, m])[:, None]
+                selected |= where
+        if self.tunneling_features:
+            tunneling = np.zeros((3, elements.size))   # A, B, P
+            for mask, prefactor, field, power in self.tunneling_features:
+                where = np.asarray(mask, dtype=bool)[elements]
+                tunneling[:, where] = np.array([prefactor, field, power])[:, None]
+                selected |= where
+        chosen = np.flatnonzero(selected & self.semiconductor_elements)
+        if not chosen.size:
+            return
+        sites, faces = self.element_sites[chosen], self.element_faces[chosen]
+        free = (self.semiconductor & ~self.contact_cells).astype(np.float64)
+        # local edge k joins local nodes (k + 1, k + 2) mod 3; which of them is the face's lower site
+        first, second = np.array([1, 2, 0]), np.array([2, 0, 1])
+        first_is_lo = sites[:, first] == self.face_lo[faces]
+        lo_local = np.where(first_is_lo, first, second)
+        hi_local = np.where(first_is_lo, second, first)
+        nodes = np.arange(3)
+        # ordered (row node, column node) pairs of different nodes: the face between them is the third node's edge
+        pair_rows, pair_columns = np.array([0, 0, 1, 1, 2, 2]), np.array([1, 2, 0, 2, 0, 1])
+        pair_edges = 3 - pair_rows - pair_columns
+        self._element_field = {
+            'sites': sites,
+            'lower': (lo_local[:, :, None] == nodes).astype(np.float64),   # (m, edge, node)
+            'upper': (hi_local[:, :, None] == nodes).astype(np.float64),
+            'faces': faces,
+            'inverse_length': 1.0 / self.face_length[faces],
+            'weights': self.lumped[chosen] * free[sites],
+            'gradients': self.gradients[chosen],
+            'tangent_solve': self._tangent_solve[chosen],
+            'mobility': (self.mobility_n[chosen], self.mobility_p[chosen]),
+            'impact': None if impact is None else impact[:, chosen],
+            'tunneling': None if tunneling is None else tunneling[:, chosen],
+            'pair_rows': pair_rows, 'pair_columns': pair_columns,
+            'pair_faces': faces[:, pair_edges],
+            'pair_is_lo': lo_local[:, pair_edges] == pair_rows,
+        }
+
+    def _element_field_terms(self, u, n, p, terms, jacobian=True):
+        """DriftDiffusionCore._element_field_terms on triangles. Per element K: E_K = -V_T sum_k u_k grad phi_k (exact
+        P1 gradient); impact ionisation G_K = alpha_n(|E_K|) |F_n,K| + alpha_p(|E_K|) |F_p,K| with F the element's
+        particle flux density vector from its three SG edge terms (the least-squares map of the outputs' currents),
+        -G_K x weight_k to each corner; band-to-band tunnelling A h(|E_K|) D_k x weight_k with each corner's own D.
+        The derivatives are exact (through the P1 gradient, the edge map, the SG terms incl. degeneracy and the
+        field_dependent_mobility factor)."""
+        data = self._element_field
+        sites, weights, gradients = data['sites'], data['weights'], data['gradients']
+        vt, scale, cells = self.vt, self.scale, self.n_cells
+        count = sites.shape[0]
+        vector = -vt * np.einsum('mk,mkc->mc', u[sites], gradients)   # E_K [V/m]
+        field = np.sqrt(np.einsum('mc,mc->m', vector, vector))
+        live = field > 0.0
+        # d|E_K| / du_j = -V_T (E . grad phi_j) / |E| (0 at E = 0)
+        field_du = np.where(live[:, None], -vt * np.einsum('mc,mjc->mj', vector, gradients)
+                            / np.where(live, field, 1.0)[:, None], 0.0)
+        node_source = np.zeros((count, 3))
+        local = np.zeros((count, 3, 3, 3)) if jacobian else None   # [element, row node, column node, component]
+        if data['impact'] is not None:
+            a_n, b_n, a_p, b_p, power, exponent = data['impact']
+            alpha_n, dalpha_n = ionization_rate(field, a_n, b_n, power, exponent)
+            alpha_p, dalpha_p = ionization_rate(field, a_p, b_p, power, exponent)
+            unit_n, unit_p = self._unit_fluxes(u, n, p, terms)
+            faces, lower, upper, solve = data['faces'], data['lower'], data['upper'], data['tangent_solve']
+            rate = np.zeros(count)
+            rate_derivative = np.zeros((count, 3, 3)) if jacobian else None   # d G_K / d(node, component)
+            for alpha, dalpha, mobility, (q, d_lo, d_hi, d_du), component in (
+                    (alpha_n, dalpha_n, data['mobility'][0], unit_n, 1),
+                    (alpha_p, dalpha_p, data['mobility'][1], unit_p, 2)):
+                coefficient = vt * mobility[:, None] * data['inverse_length']   # flux density per unit q, per edge
+                flux = np.einsum('mce,me->mc', solve, coefficient * q[faces])   # scaled 1/(m^2 s)
+                magnitude = np.sqrt(np.einsum('mc,mc->m', flux, flux))
+                rate += alpha * magnitude
+                if not jacobian:
+                    continue
+                present = magnitude > 0.0
+                slope = np.where(present[:, None], np.einsum('mc,mce->me', flux, solve) * coefficient
+                                 / np.where(present, magnitude, 1.0)[:, None], 0.0)   # d|F| / dq_e
+                weight = alpha[:, None] * slope
+                rate_derivative[:, :, 0] += ((dalpha * magnitude)[:, None] * field_du
+                                             + np.einsum('me,mej->mj', weight * d_du[faces], upper - lower))
+                rate_derivative[:, :, component] += (np.einsum('me,mej->mj', weight * d_lo[faces], lower)
+                                                     + np.einsum('me,mej->mj', weight * d_hi[faces], upper))
+            node_source -= weights * rate[:, None]
+            if jacobian:
+                local -= weights[:, :, None, None] * rate_derivative[:, None, :, :]
+        if data['tunneling'] is not None:
+            prefactor, field_b, power = data['tunneling']
+            factor, dfactor = tunneling_field_factor(field, field_b, power)
+            ratio, dratio_dn, dratio_dp = self._tunneling_ratio(n, p, terms)
+            strength = weights * prefactor[:, None]
+            node_source += strength * factor[:, None] * ratio[sites] / scale
+            if jacobian:
+                local[..., 0] += ((strength * ratio[sites] / scale)[:, :, None]
+                                  * (dfactor[:, None] * field_du)[:, None, :])
+                diagonal = np.arange(3)
+                local[:, diagonal, diagonal, 1] += strength * factor[:, None] * dratio_dn[sites]
+                local[:, diagonal, diagonal, 2] += strength * factor[:, None] * dratio_dp[sites]
+        flat_sites = sites.ravel()
+        source = np.bincount(flat_sites, node_source.ravel(), cells)
+        if not jacobian:
+            return source, None, None, None
+        diagonal = np.arange(3)
+        own = tuple(np.bincount(flat_sites, local[:, diagonal, diagonal, component].ravel(), cells)
+                    for component in range(3))
+        values = local[:, data['pair_rows'], data['pair_columns'], :]   # (m, 6 pairs, 3 components)
+        is_lo, pair_faces, n_faces = data['pair_is_lo'], data['pair_faces'].ravel(), self.face_lo.size
+        lower_rows = tuple(np.bincount(pair_faces, np.where(is_lo, values[..., component], 0.0).ravel(), n_faces)
+                           for component in range(3))
+        upper_rows = tuple(np.bincount(pair_faces, np.where(is_lo, 0.0, values[..., component]).ravel(), n_faces)
+                           for component in range(3))
+        return source, own, lower_rows, upper_rows
 
     def _resolve_held(self, semiconductor_elements):
         """contact / gate index per site from the held element masks in feature order (later ones win shared nodes);
@@ -182,38 +354,46 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
     # --- outputs --------------------------------------------------------------------
 
     def outputs(self) -> tuple:
-        """(nodal, element) float64 arrays of the last solve on the full mesh: nodal V, N, P, phi_n, phi_p (0 on nodes
+        """(nodal, element) float64 arrays of the last solve on the full mesh: nodal NODAL_OUTPUTS (0 on nodes
         of no window element); per element E, Jn, Jp, J (x, y), net_doping, space_charge and recombination (0 off the
         window / semiconductor elements; J from the element's own Scharfetter-Gummel edge currents)."""
         mesh = self.mesh
         state = self._require_state()
-        psi = state[:, 0] * self.vt
-        electrons, holes = state[:, 1] * self.scale, state[:, 2] * self.scale
-        phi_n, phi_p = self._quasi_fermi(psi, electrons, holes)
+        site_values = self.site_outputs()
+        psi, electrons, holes = site_values['V'], site_values['N'], site_values['P']
         nodal = {}
-        for name, values in (('V', psi), ('N', electrons), ('P', holes), ('phi_n', phi_n), ('phi_p', phi_p)):
+        for name in NODAL_OUTPUTS:
             nodal[name] = np.zeros(mesh.n_points)
-            nodal[name][self.nodes] = values
+            nodal[name][self.nodes] = site_values[name]
 
         sites, semiconductor = self.element_sites, self.semiconductor_elements
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)
-        u = state[:, 0]
-        delta = (u[self.face_hi] - u[self.face_lo])[self.element_faces]               # (m, 3)
-        offset = None if self.face_log_intrinsic is None else self.face_log_intrinsic[self.element_faces]
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, offset)
+        d_n, d_p = self.face_arguments()
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[self.element_faces], d_p[self.element_faces])
         lo, hi = self.face_lo[self.element_faces], self.face_hi[self.element_faces]
         length = self.face_length[self.element_faces]
-        # particle flux densities along t (lo -> hi) of the element's own SG currents; J_n = -q F_n, J_p = q F_p
-        flux_n = self.vt * self.mobility_n[:, None] * (electrons[lo] * bn_minus - electrons[hi] * bn_plus) / length
-        flux_p = self.vt * self.mobility_p[:, None] * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
+        # particle flux densities along t (lo -> hi) of the element's own SG currents (x the edge's field_dependent_mobility
+        # factor); J_n = -q F_n, J_p = q F_p
+        factor_n, factor_p = (factor[self.element_faces] for factor in self.face_mobility_factors())
+        flux_n = (self.vt * self.mobility_n[:, None] * factor_n * (electrons[lo] * bn_minus - electrons[hi] * bn_plus)
+                  / length)
+        flux_p = self.vt * self.mobility_p[:, None] * factor_p * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
         current_n = -ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_n)
         current_p = ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_p)
-        rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64))
+        rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64),
+                                         terms=self._carrier_terms(state[:, 1], state[:, 2]))
+        if self._has_field_source():   # + band-to-band tunnelling - impact ionisation, per semiconductor volume
+            fraction = np.where(self.charge_fraction > 0.0, self.charge_fraction, 1.0)
+            rate = rate + self.field_generation() / (fraction * self.scale)
         lumped = self.lumped
         # element R = lumped-weighted mean of the node rates: its integral is the sum the continuity rows use
         recombination = np.where(semiconductor, (lumped * rate[sites]).sum(axis=1) / lumped.sum(axis=1), 0.0)
-        element_density = np.where(semiconductor, (holes[sites] - electrons[sites]).mean(axis=1), 0.0)
-        doping = np.where(semiconductor, self.element_doping[self.elements], 0.0)
+        # space charge: the element's own doping + the node means of P - N and of the ionisation deficit (N_D+ - N_A-)
+        # - (N_D - N_A) (0 with full ionisation)
+        node_charge = site_values['charge_density'] - self.doping
+        element_density = np.where(semiconductor, node_charge[sites].mean(axis=1), 0.0)
+        doping = np.where(semiconductor, self.element_doping[0, self.elements] - self.element_doping[1, self.elements],
+                          0.0)
         local = {'E_x': field[:, 0], 'E_y': field[:, 1],
                  'Jn_x': current_n[:, 0], 'Jn_y': current_n[:, 1], 'Jp_x': current_p[:, 0], 'Jp_y': current_p[:, 1],
                  'J_x': current_n[:, 0] + current_p[:, 0], 'J_y': current_n[:, 1] + current_p[:, 1],

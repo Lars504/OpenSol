@@ -9,8 +9,7 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items,
-                                     window_cell_count)
+                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
@@ -18,19 +17,28 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          material_follows_state, merged_materials, mirror_feature_issues,
                                          numpy_calls, reports_model_checks, resolved_back_end)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                              resolve_values, solver_backend)
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                              Param, PhysicsType, resolve_values, solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end
+from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
+                             DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
+                             MASETTI, STATISTICS_CHOICES, CarrierModels)
+from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
+                                          TUNNELING_FEATURE)
+from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
+from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE
+from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
+                                      small_signal_time)
 from .drift_diffusion import COMPONENTS
-from .renderer import SEMICONDUCTOR_FIELD_INFOS
+from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
-from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, SEMICONDUCTOR_PROPERTY_ARRAYS,
-                     SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
+from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, OPTIONAL_SEMICONDUCTOR_SCHEMA,
+                     SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
@@ -71,6 +79,48 @@ _SETTINGS = (
           help='Largest change of any contact or gate voltage per continuation step; about 4 V_T keeps Newton safe '
                'for forward-biased junctions.',
           tip='The applied voltages are raised in steps no larger than this; smaller steps are slower but safer.'),
+    Param('statistics', 'choice', BOLTZMANN, label='Carrier statistics', choices=STATISTICS_CHOICES,
+          choice_labels=((BOLTZMANN, 'Maxwell-Boltzmann'), (FERMI_DIRAC, 'Fermi-Dirac')),
+          help="'boltzmann': n = N_c exp(eta_n) (homojunction band model without incomplete ionisation: n = n_i "
+               "exp((psi - phi_n) / V_T), no density of states needed). 'fermi_dirac': n = N_c F_1/2(eta_n), p = N_v "
+               'F_1/2(eta_p) (degenerate doping, > ~1e25 1/m^3 in silicon); the Scharfetter-Gummel currents carry the '
+               'degeneracy factor in the drift term (generalised Einstein relation D / mu = V_T F_1/2 / F_-1/2), '
+               'recombination vanishes at n p = n_i^2 gamma_n gamma_p, contacts sit at Fermi-Dirac neutrality. Needs '
+               'dos_conduction and dos_valence in every semiconductor material. F_1/2: tabulated to ~1e-10 relative '
+               '(carrier_models / fermi_dirac.py).',
+          tip='How the electron and hole densities follow the Fermi level. Maxwell-Boltzmann is right for moderate '
+              'doping; Fermi-Dirac is needed for heavily doped (degenerate) regions and needs the effective densities '
+              'of states of the materials.'),
+    Param('incomplete_ionization', 'bool', False, label='Incomplete ionisation',
+          help='Ionised dopants N_D+ = N_D / (1 + g_D exp((E_Fn - E_c + dE_D) / kT)), N_A- = N_A / (1 + g_A exp((E_v - '
+               'E_Fp + dE_A) / kT)) in the space charge (Poisson, contacts, equilibrium) instead of N_D, N_A; dE = '
+               'donor_ionization_energy / acceptor_ionization_energy (E_c - E_D, E_A - E_v [eV]), g = donor_degeneracy '
+               '(default 2) / acceptor_degeneracy (default 4). Needs the densities of states and both energies in every '
+               'semiconductor material. Freeze-out at low temperature and the ~10 % un-ionised dopants of silicon at '
+               '1e24 1/m^3 follow; no impurity-band (Mott) transition: above ~3e24 1/m^3 (P in Si) it overestimates the '
+               'neutral fraction.',
+          tip='Only part of the dopant atoms give up their electron or hole at room temperature, less at low '
+              'temperature. Needs the dopant ionisation energies of the materials.'),
+    Param('band_model', 'choice', INTRINSIC_DENSITY, label='Band model', choices=BAND_MODEL_CHOICES,
+          choice_labels=((INTRINSIC_DENSITY, 'Intrinsic density (homojunctions)'),
+                         (BAND_EDGES, 'Band edges (heterojunctions)')),
+          help="'intrinsic_density': bands placed by n_i (and N_c, N_v where the statistics read them) about the "
+               "intrinsic level -q psi; a step in n_i shifts both bands by +-(V_T / 2) ln(ratio). 'band_edges': "
+               'E_c = E_vac - chi, E_v = E_c - E_g with the vacuum level E_vac = -q psi + reference_work_function, from '
+               'the materials electron_affinity chi, band_gap E_g, dos_conduction N_c and dos_valence N_v (n_i = sqrt(N_c '
+               'N_v) exp(-E_g / 2 kT) replaces n_intrinsic, which still marks the semiconductor): heterojunctions as '
+               'graded bands over the face between two materials (Scharfetter-Gummel band offsets: continuous '
+               'quasi-Fermi levels; resolve a spike with a fine mesh, or add the thermionic_emission feature for an '
+               'abrupt barrier). Gate work_function_difference is then gate work function - reference_work_function.',
+          tip='How the band edges are placed. Choose band edges for heterostructures of different materials (electron '
+              'affinity, band gap and densities of states per material).'),
+    Param('reference_work_function', 'float', DEFAULT_REFERENCE_WORK_FUNCTION, label='Reference work function',
+          unit='eV', visible_if=(('band_model', (BAND_EDGES,)),),
+          help='W_ref [eV]: vacuum level - (-q psi), so V = 0 is the energy W_ref below vacuum. Default 4.61 = the '
+               'intrinsic work function of silicon (chi 4.05 + E_g / 2 + (V_T / 2) ln(N_c / N_v)): with it V keeps the '
+               'intrinsic-level meaning of the intrinsic_density model in silicon. Shifts V only (not currents).',
+          tip='Energy below the vacuum level that the zero of the potential refers to; the default makes zero the '
+              'intrinsic level of silicon.'),
 )
 
 
@@ -87,8 +137,8 @@ _EPS_DC_TIP = ('Relative permittivity for static fields; empty means vacuum, 1.\
 _MATERIAL_PROPERTIES = (
     # eps_dc, eps_dc_xx / _yy: kind, unit, bounds and flags as the electrostatics entries (registry rule)
     _material_property('eps_dc', 'Static relative permittivity', '1', 1.0,
-                       'Sets eps_dc_xx and eps_dc_yy (component entries override it); unset = 1. Silicon 11.7, silica '
-                       '3.9.',
+                       'Sets eps_dc_xx, eps_dc_yy and eps_dc_zz (component entries override it; zz read only in 3D '
+                       'models); unset = 1. Silicon 11.7, silica 3.9.',
                        tip=_EPS_DC_TIP),
     _material_property('eps_dc_xx', 'Static relative permittivity along x', '1', 1.0,
                        'Overrides eps_dc for this axis.',
@@ -96,16 +146,23 @@ _MATERIAL_PROPERTIES = (
     _material_property('eps_dc_yy', 'Static relative permittivity along y', '1', 1.0,
                        'Overrides eps_dc for this axis.',
                        tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
+    _material_property('eps_dc_zz', 'Static relative permittivity along z', '1', 1.0,
+                       'Overrides eps_dc for this axis (3D models; 2D ignores it).',
+                       tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static relative "
+                           "permittivity' for this direction."),
     _material_property('n_intrinsic', 'Intrinsic carrier density', '1/m^3', 0.0,
                        'n_i: cells with n_i > 0 are semiconductor, the rest insulators (Poisson only). Silicon 1.0e16 '
-                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. Where n_i varies (another material, an '
-                       'expression of heat_T) the face currents see the band offsets +-V_T ln(n_i ratio), split '
-                       'equally between the bands, so equilibrium carries no current; no electron-affinity offsets. '
-                       'Values below 1.2e-38 underflow the float32 material grid (validation error).',
+                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. band_model intrinsic_density: where n_i '
+                       'varies (another material, an expression of heat_T) the face currents see the band offsets +-V_T '
+                       'ln(n_i ratio), split equally between the bands (with N_c, N_v: placed by them), so equilibrium '
+                       'carries no current; heterojunction offsets need band_model band_edges, where the value only '
+                       'marks the semiconductor (n_i = sqrt(N_c N_v) exp(-E_g / 2 kT) replaces it). Values below 1.2e-38 '
+                       'underflow the float32 material grid (validation error).',
                        tip='Density of free electrons in the pure material; a value above zero makes the material a '
                            'semiconductor.\n\nSilicon about 1e16 per cubic metre.'),
     _material_property('mobility_n', 'Electron mobility', 'm^2/(V s)', 0.0,
-                       'No built-in doping or field dependence (give an expression). Lightly doped silicon 0.135 '
+                       'Low-field value; the features doping_dependent_mobility (replaces it) and field_dependent_mobility '
+                       '(saturates it), or an expression. Lightly doped silicon 0.135 '
                        '(1350 cm^2/Vs), at 1e24 1/m^3 ~0.03.',
                        tip='How easily electrons drift in an electric field; silicon about 0.135.'),
     _material_property('mobility_p', 'Hole mobility', 'm^2/(V s)', 0.0,
@@ -126,6 +183,42 @@ _MATERIAL_PROPERTIES = (
                        'B of R_rad = B (n p - n_i^2); unset = 0. Silicon 1.1e-20, GaAs 7.2e-16.',
                        tip='Strength of direct (light-emitting) recombination; tiny in silicon, large in gallium '
                            'arsenide.'),
+    # carrier-model properties (optional arrays: allocated only when a material sets them; the settings statistics,
+    # incomplete_ionization and band_model say which ones every semiconductor material needs)
+    _material_property('dos_conduction', 'Conduction band effective density of states', '1/m^3', 0.0,
+                       'N_c: read by Fermi-Dirac statistics, incomplete ionisation and the band_edges model. Silicon '
+                       '2.86e25 at 300 K (2.86e19 cm^-3), GaAs 4.7e23, germanium 1.04e25. Not rescaled with '
+                       'temperature (make it depend on heat_T yourself: ~T^1.5).',
+                       tip='Effective number of conduction-band states per cubic metre; silicon about 2.9e25.',
+                       min_exclusive=True),
+    _material_property('dos_valence', 'Valence band effective density of states', '1/m^3', 0.0,
+                       'N_v, as dos_conduction. Silicon 3.10e25 (Green 1990: 3.1e19 cm^-3), GaAs 9.0e24, germanium '
+                       '6.0e24.',
+                       tip='Effective number of valence-band states per cubic metre; silicon about 3.1e25.',
+                       min_exclusive=True),
+    _material_property('electron_affinity', 'Electron affinity', 'eV', None,
+                       'chi: vacuum level - conduction band edge (band_model band_edges). Silicon 4.05, GaAs 4.07, '
+                       'Al0.3Ga0.7As ~3.74, germanium 4.0.',
+                       tip='Energy from the conduction band edge up to the vacuum level; silicon 4.05 eV.'),
+    _material_property('band_gap', 'Band gap', 'eV', 0.0,
+                       'E_g = E_c - E_v (band_model band_edges). Silicon 1.124 at 300 K, GaAs 1.424, Al0.3Ga0.7As '
+                       '~1.80, germanium 0.66. Not rescaled with temperature.',
+                       tip='Energy gap between the valence and the conduction band; silicon 1.12 eV.',
+                       min_exclusive=True),
+    _material_property('donor_ionization_energy', 'Donor ionisation energy', 'eV', 0.0,
+                       'dE_D = E_c - E_D of incomplete_ionization. Silicon: P 0.045, As 0.054, Sb 0.039; GaAs: Si '
+                       '0.0058.',
+                       tip='Energy that frees the electron of a donor atom; phosphorus in silicon 0.045 eV.'),
+    _material_property('acceptor_ionization_energy', 'Acceptor ionisation energy', 'eV', 0.0,
+                       'dE_A = E_A - E_v of incomplete_ionization. Silicon: B 0.045, Al 0.057, Ga 0.065; GaAs: C '
+                       '0.026.',
+                       tip='Energy that frees the hole of an acceptor atom; boron in silicon 0.045 eV.'),
+    _material_property('donor_degeneracy', 'Donor degeneracy factor', '1', 0.0,
+                       'g_D of incomplete_ionization; unset = 2 (spin).',
+                       tip='Ground-state degeneracy of a donor; 2 when empty.', min_exclusive=True),
+    _material_property('acceptor_degeneracy', 'Acceptor degeneracy factor', '1', 0.0,
+                       'g_A of incomplete_ionization; unset = 4 (spin and the two degenerate valence bands).',
+                       tip='Ground-state degeneracy of an acceptor; 4 when empty.', min_exclusive=True),
 )
 
 
@@ -148,6 +241,22 @@ def _apply_auger(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_doping_mobility(ctx, solver, feature_spec, values, selection):
+    """doping_dependent_mobility: the model (caughey_thomas with its parameters) on the selected cells."""
+    electron = hole = None
+    if values['model'] == CAUGHEY_THOMAS:
+        electron = tuple(float(values[f'{name}_n']) for name in _CAUGHEY_THOMAS_PARAMS)
+        hole = tuple(float(values[f'{name}_p']) for name in _CAUGHEY_THOMAS_PARAMS)
+    solver.set_doping_mobility(ctx.domain_mask(selection.entities), values['model'], electron, hole)
+    return None
+
+
+def _apply_field_mobility(ctx, solver, feature_spec, values, selection):
+    solver.set_field_mobility(ctx.domain_mask(selection.entities), values['saturation_velocity_n'],
+                              values['saturation_velocity_p'], values['beta_n'], values['beta_p'])
+    return None
+
+
 def _apply_generation(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     solver.add_generation(mask, ctx.eval_field(values['rate'], mask=mask))
@@ -155,7 +264,8 @@ def _apply_generation(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_contact(ctx, solver, feature_spec, values, selection):
-    region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'])
+    region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'],
+                                      values['ac_voltage'])
     ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                           lambda voltage: solver.set_contact_voltage(region, voltage), solver,
                           f"feature '{feature_spec.name}'")
@@ -164,7 +274,7 @@ def _apply_contact(ctx, solver, feature_spec, values, selection):
 
 def _apply_gate(ctx, solver, feature_spec, values, selection):
     region = solver.add_gate(feature_spec.name, ctx.domain_mask(selection.entities), values['voltage'],
-                             values['work_function_difference'])
+                             values['work_function_difference'], values['ac_voltage'])
     ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                           lambda voltage: solver.set_gate_voltage(region, voltage), solver,
                           f"feature '{feature_spec.name}'")
@@ -245,6 +355,39 @@ def _material_issues(vctx, physics_spec, path):
     return issues
 
 
+def _interface_issues(physics_spec, settings_values, path):
+    """thermionic_emission needs band_model band_edges (the offsets and densities of states of each material)."""
+    if settings_values['band_model'] == BAND_EDGES or not any(
+            feature.enabled and feature.type == THERMIONIC_FEATURE_TYPE for feature in physics_spec.features):
+        return []
+    return [Issue('error', path, "thermionic_emission needs the setting band_model 'band_edges' (the band offsets and "
+                                 'N_c / N_v of each material set the barrier and the Richardson velocity)')]
+
+
+def _carrier_model_issues(vctx, settings_values, path):
+    """Error per semiconductor material (n_intrinsic > 0) that leaves a property the carrier models read unset
+    (CarrierModels.required_arrays: the optional arrays would hold their defaults there)."""
+    try:
+        required = _carrier_models(settings_values).required_arrays()
+    except ValueError as error:
+        return [Issue('error', path, str(error))]
+    if not required:
+        return []
+    issues = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not evaluates_to(properties.get('n_intrinsic'), vctx.parameters,
+                                                  lambda value: value > 0.0):
+            continue
+        missing = [name for name in required if properties.get(name) is None]
+        if missing:
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}' is a semiconductor but sets no {', '.join(missing)}: the "
+                                f"drift_diffusion settings (statistics {settings_values['statistics']}, "
+                                f"incomplete_ionization {settings_values['incomplete_ionization']}, band_model "
+                                f"{settings_values['band_model']}) read them in every semiconductor cell"))
+    return issues
+
+
 def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     """The back end's size limit on the 3-unknown window system (scipy availability: the sparse_direct node, or
     Automatic falling back to cusolver_qr)."""
@@ -255,10 +398,22 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
-    sides = mesh.npml_sides
-    issue = linear_size_issue(back_end, mesh.nx - sides['x_lo'] - sides['x_hi'],
-                              mesh.ny - sides['y_lo'] - sides['y_hi'])
+    issue = linear_size_issue(back_end, *mesh.window_axis_cells)   # 3D: (wx, wy, wz)
     return [] if issue is None else [Issue(issue[0], path, issue[1])]
+
+
+def _three_d_issues(vctx, settings_values, path):
+    """Rules of a 3D model (DriftDiffusionSystem3D): a Cartesian tensor mesh (tetrahedra: refused by grids), geometry
+    planar."""
+    issues = []
+    if is_axisymmetric(settings_values):
+        issues.append(Issue('error', path, "drift_diffusion in a 3D model is Cartesian: use geometry 'planar' (an "
+                                           'axisymmetric (r, z) solve is a 2D model)'))
+    mesh = vctx.mesh
+    if mesh is not None and mesh.kind != TENSOR_MESH:
+        issues.append(Issue('error', path, 'drift_diffusion in a 3D model runs on a tensor (rectangular-cell) mesh '
+                                           'only; tetrahedra are not supported yet'))
+    return issues
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
@@ -277,18 +432,30 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_linear_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(held_object_conflicts(vctx, physics_spec, _HELD_FEATURES, frozenset(), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
-    if is_axisymmetric(settings_values):
+    issues.extend(_carrier_model_issues(vctx, settings_values, path))
+    issues.extend(_interface_issues(physics_spec, settings_values, path))
+    issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
+    if vctx.spec.is_3d:
+        issues.extend(_three_d_issues(vctx, settings_values, path))
+    elif is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'drift_diffusion'))
     return issues
 
 
 # ---- factory callbacks ----
+def _carrier_models(values) -> CarrierModels:
+    """carrier_models.CarrierModels of the resolved settings."""
+    return CarrierModels(values['statistics'], bool(values['incomplete_ionization']), values['band_model'],
+                         float(values['reference_work_function']))
+
+
 def _create(ctx, physics_spec, values):
     physics_class = FEMDriftDiffusionPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else DriftDiffusionPhysics
     physics = physics_class(ctx.domain, temperature=values['temperature'],
                             linear_solver=ctx.solvers(physics_spec.name)['linear'],
                             tolerance=values['tolerance'], max_newton_iterations=values['max_iterations'],
-                            max_bias_step=values['max_bias_step'], axisymmetric=is_axisymmetric(values))
+                            max_bias_step=values['max_bias_step'], axisymmetric=is_axisymmetric(values),
+                            carrier_models=_carrier_models(values))
     physics.set_mirror_faces(mirror_faces(ctx.spec))   # contact currents / gate charges of the unfolded structure
     return physics
 
@@ -296,12 +463,40 @@ def _create(ctx, physics_spec, values):
 # Host bytes per window cell of one Newton step: ~47 COO entries (drift_diffusion._COUPLED_LAYOUT: 20 face blocks x 2
 # faces per cell + 7 site blocks), three 8-byte arrays each: the kept CSR slot map (int64, its _PinnedPattern), the
 # block values and their concatenation (float64); rows / cols are never formed (the pattern expands the scalar site
-# graph).
-_COO_ENTRIES_PER_CELL = 47
+# graph). 3D (DriftDiffusionSystem3D): 3 faces per voxel, 67 COO entries. CSR entries once duplicates are summed (the
+# cuDSS device copies): _base_csr_entries.
+_COO_ENTRIES_PER_FACE, _COO_ENTRIES_PER_SITE = 20, 7
 _COO_ARRAYS = 3
-# CSR entries per window cell of that Jacobian once duplicates are summed (the cuDSS device copies): Poisson row 5 V
-# + n + p, each continuity row 5 of its carrier + 5 V + the other carrier (recombination)
-_CSR_ENTRIES_PER_CELL = 29
+# field-driven generation features extend newton_layout: impact ionisation 24 face blocks (+48 COO per cell; the
+# neighbour n / p columns of both continuity rows: +8 CSR entries), band-to-band tunnelling 16 face blocks (+32 COO, no
+# new CSR entry), trap-assisted tunnelling 8 face blocks (+16 COO, no new CSR entry); the host LU heuristic scales with
+# the CSR entries (uncalibrated). Per face of a cell (x 3 in 3D):
+_IMPACT_COO_PER_FACE, _IMPACT_CSR_PER_FACE = 24, 4
+_TUNNELING_COO_PER_FACE = 16
+_TRAP_TUNNELING_COO_PER_FACE = 8
+
+
+def _coupled_entries(physics_spec, dimensions=2) -> tuple:
+    """(COO, CSR) entries per window cell (3D: voxel; `dimensions` faces per cell) of the coupled Newton Jacobian with
+    the enabled features' layout blocks."""
+    types = {feature.type for feature in physics_spec.features if feature.enabled}
+    impact, tunneling = 'impact_ionization' in types, 'band_to_band_tunneling' in types
+    trap = TRAP_TUNNELING_FEATURE_TYPE in types
+    coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE
+                        + trap * _TRAP_TUNNELING_COO_PER_FACE)
+    return coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
+
+
+def _base_csr_entries(dimensions) -> int:
+    """CSR entries per cell without field-driven terms: Poisson row (2 d + 1) V + n + p, continuity rows (2 d + 1)
+    carrier + (2 d + 1) V + the other carrier (29 in 2D, 39 in 3D)."""
+    stencil = 2 * dimensions + 1
+    return stencil + 2 + 2 * (2 * stencil + 1)
+
+
+def _dimensions(context) -> int:
+    """2, or 3 in a 3D model (tensor voxels)."""
+    return 3 if context.spec.is_3d else 2
 
 
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
@@ -309,6 +504,10 @@ _CSR_ENTRIES_PER_CELL = 29
 # scalar 5-point heuristic (fem.diffusion FEM_FILL_FACTOR 2 x the tensor's 3): uncalibrated
 _COO_ENTRIES_PER_EDGE = 20
 _COO_ENTRIES_PER_NODE = 7
+# element-based impact ionisation / band-to-band tunnelling: 12 face blocks + 2 site blocks (the neighbour n / p columns
+# of both continuity rows: new CSR entries within these COO counts, which bound the CSR)
+_ELEMENT_FIELD_COO_PER_EDGE, _ELEMENT_FIELD_COO_PER_NODE = 12, 2
+_ELEMENT_FIELD_ARRAYS_PER_ELEMENT = 100   # float64 element data + the per-call 3 x 3 x 3 local derivatives (rough)
 _TRIANGLE_LU_FILL = 6.0
 _TRIANGLE_HOST_ARRAYS_PER_NODE = 42      # float64 nodal state, inputs and outputs
 _TRIANGLE_HOST_ARRAYS_PER_ELEMENT = 42   # float64 gradients, weights, least-squares map, element outputs
@@ -335,7 +534,8 @@ def _cudss_items(context, unknowns, csr_entries, poisson_unknowns, poisson_entri
     coupled = held_bytes(unknowns, csr_entries)
     # the cold start's Poisson LU is released before the coupled one is planned: its whole life is one phase before
     poisson = held_bytes(poisson_unknowns, poisson_entries) + refactor_bytes(poisson_unknowns, poisson_entries)
-    permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, 2, mixed, symmetric=False)
+    permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, _dimensions(context), mixed,
+                                           symmetric=False)
     poisson_item, refactor_item, solve_item = solver_items('linear', (
         ('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
          phase_before_items(poisson, coupled)),
@@ -389,6 +589,11 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         host_items += factor_items + [matrix_item]
         labels['factor'] = [label for label, _ in factor_items]
         labels['assembled'].append(matrix_item[0])
+    # frequency_response: the complex small-signal LU (the SuperLU heuristic priced complex) and its host arrays
+    small_signal = small_signal_memory_items(context, sizes['unknowns'], sizes['csr_entries'],
+                                             sizes['superlu_bytes'] / _REAL_LU_SCALE)
+    host_items += small_signal['host_items']
+    groups['external_items'] = groups['external_items'] + small_signal['external_items']
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
     return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
 
@@ -467,12 +672,16 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     (uncalibrated)."""
     nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
     entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
+    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
+    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})
+    if element_field:   # element-based: _ELEMENT_FIELD_BLOCKS
+        entries += _ELEMENT_FIELD_COO_PER_EDGE * edges + _ELEMENT_FIELD_COO_PER_NODE * nodes
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    per_element = _TRIANGLE_HOST_ARRAYS_PER_ELEMENT + element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
     inputs_item = ('nodal and element arrays (float64)',
-                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes
-                                    + _TRIANGLE_HOST_ARRAYS_PER_ELEMENT * elements))
+                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
     # COO entries bound the coupled CSR; cuDSS Poisson: the P1 node graph; run time not estimated on triangles
     return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
                             {'unknowns': COMPONENTS * nodes, 'coo_entries': entries, 'csr_entries': entries,
@@ -503,22 +712,30 @@ def _memory_estimate(settings_values, mesh, context):
     _cudss_items instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate. With the solve method."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
-    window_cells = window_cell_count(mesh)
+    dimensions = _dimensions(context)
+    window_cells = math.prod(mesh.window_axis_cells)   # 3D: voxels
     unknowns = COMPONENTS * window_cells
-    entries = _COO_ENTRIES_PER_CELL * window_cells
-    items = [(f'fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
-              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * int(mesh.n_cells))]
+    coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec, dimensions)
+    base_csr = _base_csr_entries(dimensions)
+    entries = coo_per_cell * window_cells
+    field_count = len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
+    items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
-    inputs_item = ('state, inputs and face arrays (float64)', _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * window_cells)
-    # cuDSS Poisson: the 5-point window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar fill entry of
-    # the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell
-    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (window_cells, 'cells'), True,
+    inputs_item = ('state, inputs and face arrays (float64)',
+                   (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)) * FLOAT64_BYTES * window_cells)
+    # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
+    # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
+    label = ('SuperLU L + U factors (heuristic)' if dimensions == 2 else
+             'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated for drift-diffusion)')
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item,
+                            (window_cells, 'cells' if dimensions == 2 else 'voxels'), True,
                             {'unknowns': unknowns, 'coo_entries': entries,
-                             'csr_entries': _CSR_ENTRIES_PER_CELL * window_cells,
-                             'poisson_unknowns': window_cells, 'poisson_entries': 5 * window_cells,
-                             'superlu_label': 'SuperLU L + U factors (heuristic)',
-                             'superlu_bytes': 3 * _REAL_LU_SCALE * host_lu_bytes(unknowns),
-                             'factor_entries': _CSR_ENTRIES_PER_CELL * window_cells})
+                             'csr_entries': csr_per_cell * window_cells,
+                             'poisson_unknowns': window_cells, 'poisson_entries': (2 * dimensions + 1) * window_cells,
+                             'superlu_label': label,
+                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, dimensions) * csr_per_cell
+                                               / base_csr),
+                             'factor_entries': csr_per_cell * window_cells})
 
 
 # run-time estimate guesses (calibrate from the summary physics counters newton_iterations / continuation_steps /
@@ -542,6 +759,10 @@ _POISSON_COO_ENTRIES_PER_CELL = 9   # 4 per interior face (2 faces per cell) + t
 # (pinned-set compare, slot bincount, L1 equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the
 # equilibrium update ~25 + _linear_solve ~15
 _COUPLED_NEWTON_NUMPY_CALLS = 285
+# extra numpy calls per coupled iteration of the carrier models (carrier_models.CarrierStatistics.terms): Fermi-Dirac
+# ~4 inverse-F_1/2 Newton steps of ~30 calls + the degeneracy terms ~40; incomplete ionisation ~30 (guesses)
+_FERMI_DIRAC_NUMPY_CALLS = 160
+_IONIZATION_NUMPY_CALLS = 30
 _FLOAT32_SMALLEST = 1.1754944e-38   # smallest normal float32: a smaller n_intrinsic underflows the MaterialGrid
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
@@ -589,23 +810,34 @@ def _counted(estimate, counter, plan_share, factorized_share=1.0):
     return replace(estimate, items=tuple(items))
 
 
-def _newton_part(context, label, cells, components, iterations, chord_steps, limit, per_step, counter, plans=True):
+def _model_numpy_calls(settings_values) -> int:
+    """Extra numpy calls per coupled Newton iteration of the carrier-model settings."""
+    calls = _FERMI_DIRAC_NUMPY_CALLS if settings_values['statistics'] == FERMI_DIRAC else 0
+    return calls + (_IONIZATION_NUMPY_CALLS if settings_values['incomplete_ionization'] else 0)
+
+
+def _newton_part(context, label, cells, components, iterations, chord_steps, limit, per_step, counter, plans=True,
+                 extra_calls=0):
     """Newton iterations (items labelled '<label>: ...') on the system of `components` unknowns per window cell: one
     solve of the 'linear' role each, the host Jacobian assembly and one factorisation for all but the chord steps (a
-    real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan)."""
+    real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
+    extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
     coupled = components == COMPONENTS
-    coo_entries = (_COO_ENTRIES_PER_CELL if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
+    dimensions = _dimensions(context)
+    poisson_entries = _POISSON_COO_ENTRIES_PER_CELL + 4 * (dimensions - 2)   # 4 per face, d faces per cell
+    coo_entries = (_coupled_entries(context.physics_spec, dimensions)[0] if coupled else poisson_entries) * cells
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
     assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
                            (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries),
-                            numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS if coupled else _POISSON_NEWTON_NUMPY_CALLS)),
+                            numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS + extra_calls if coupled
+                                        else _POISSON_NEWTON_NUMPY_CALLS)),
                            limit=limit, per_step=per_step, counter=counter, counter_scale=factorized_share)
     # priced on the scalar 5-point host LU curve at 3 n unknowns: the 3 x 3 cell blocks fill ~b^1.5 = 5x more (no
     # block size in te.HostLU yet); cuDSS likewise on its 5-point curves
     value_bytes = FLOAT64_BYTES   # real LU on every back end (cuDSS and SuperLU)
     solver = context.solver_work('linear', unknowns=components * cells, nnz=coo_entries, value_bytes=value_bytes,
-                                 dimensions=2,
+                                 dimensions=dimensions,
                                  solves=iterations, solves_kind='guess', factorizations=factorizations,
                                  factorizations_kind='guess', per_step=per_step,
                                  # cuDSS: factorize_values refreshes device values (the device curve) and defers each
@@ -664,19 +896,23 @@ def _time_estimate(settings_values, mesh, context):
     parts = [] if continued else [
         _newton_part(context, _EQUILIBRIUM_NEWTON, cells, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
+    extra_calls = _model_numpy_calls(settings_values)
     if per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
         parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
-                               ramp * newton_limit, False, ()),
+                               ramp * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS, float(NEWTON_ITERATIONS_PER_STEP_GUESS),
-                               float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False),
+                               float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False,
+                               extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
         iterations = cold + re_solves * NEWTON_ITERATIONS_PER_STEP_GUESS
         chord_steps = cold_chord + re_solves * CHORD_STEPS_PER_STEP_GUESS
         parts += [_newton_part(context, _NEWTON, cells, COMPONENTS, float(iterations), float(chord_steps),
-                               (ramp + re_solves) * newton_limit, False, newton_counter),
+                               (ramp + re_solves) * newton_limit, False, newton_counter, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
+    parts.append(small_signal_time(context, COMPONENTS * cells,   # frequency_response
+                                   _coupled_entries(context.physics_spec, _dimensions(context))[1] * cells))
     return te.combine(parts)
 
 
@@ -685,17 +921,22 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     if mesh_kind == TRIANGLE_MESH:
         return ('Charge and current balance in small cells around the triangle corners, with currents along every '
                 'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
-                'become straight segments between nodes). Every setting and feature works here; the linear solver '
-                'must be the direct solver on the CPU or cuDSS on the GPU.', [])
+                'become straight segments between nodes). Every setting works here, and every feature except '
+                'trap-assisted tunnelling and thermionic emission; the linear solver must be the direct solver on the '
+                'CPU or cuDSS on the GPU.', [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
             'density changes.', [])
 
 
 # ---- texts ----
 _DESCRIPTION = (
-    'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry), finite volumes on the '
-    'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D - N_A) and continuity div J_n = q (R - G), '
-    'div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T, Boltzmann statistics), solved fully '
+    'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry; in a 3D model on the voxels of '
+    'a tensor mesh, with x, y and z faces, eps_dc_zz, the extra outputs E_z, J_z, Jn_z, Jp_z and contact currents '
+    'in A / gate charges in C; no tetrahedra, no cusolver_qr), finite volumes on the '
+    'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D+ - N_A-) and continuity div J_n = q (R - '
+    'G), div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T; settings statistics boltzmann / '
+    'fermi_dirac with the degeneracy factor in the drift term, incomplete_ionization, band_model intrinsic_density / '
+    'band_edges for heterojunctions as graded bands), solved fully '
     'coupled by Newton with sparse direct solves. psi (output V) is referred to the intrinsic level, equilibrium '
     'Fermi level at 0 V: neutral n-type silicon at 1e22 1/m^3 has V = V_T asinh(N_D / 2 n_i) = +0.36 V, an ohmic '
     'contact adds its voltage. Cells with n_intrinsic > 0 are semiconductor, the others insulators (Poisson only, '
@@ -705,13 +946,25 @@ _DESCRIPTION = (
     'Recombination: SRH (mid-gap trap) + radiative + Auger features; generation: generation features + the coupled '
     'slot. Each solve continues from the last solution, ramping voltages (max_bias_step) and generation, the first '
     'from equilibrium; a failed step is halved, a solve that cannot converge raises. Outputs: J = Jn + Jp (face '
-    'currents averaged to the centres), phi_n = V - V_T ln(N / n_i), phi_p = V + V_T ln(P / n_i), space_charge q (P - '
-    'N + N_D - N_A), recombination R (0 in contacts and insulators); all edge-extended into an EM PML ring. Contact '
+    'currents averaged to the centres), phi_n = V - V_T ln(N / n_i), phi_p = V + V_T ln(P / n_i) (Boltzmann '
+    'homojunction; in general the levels of the statistics), E_c / E_v band edges [eV] (0 unless the models read the '
+    'densities of states), space_charge q (P - N + N_D+ - N_A-), recombination R (0 in contacts and insulators); all '
+    'edge-extended into an EM PML ring. Contact '
     'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
-    '(absorption -> G), iterated by a stationary study. LIMITS: homojunctions only, constant mobilities (an '
-    'expression may make them field- or state-dependent), no Fermi-Dirac statistics or incomplete ionisation, no '
-    'transient (time_dependent re-solves the steady state when an input changed). Needs about 1-3 cells per Debye '
+    '(absorption -> G), iterated by a stationary study. frequency_response study: small-signal AC analysis about the '
+    'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
+    'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
+    'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
+    'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
+    'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
+    'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
+    'in the Jacobian or the AC analysis), impact ionisation and local '
+    'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles, '
+    'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, no non-local tunnelling, no '
+    'impurity-band transition, '
+    'no transient (time_dependent re-solves the steady state when an '
+    'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
     '(edge-averaged elements, curved outlines faceted); a node takes the volume-weighted mean of its semiconductor '
     'elements (a junction on element edges has mixed doping at its nodes); a contact holds every node of its '
@@ -732,36 +985,121 @@ _CONTACT_RESULT = (
     "structure's, x 2 per plane its held cells (nodes) reach.")
 
 
+_CAUGHEY_THOMAS_PARAMS = ('mu_min', 'mu_max', 'reference_doping', 'alpha')
+_CAUGHEY_THOMAS_UNITS = {'mu_min': 'm^2/(V s)', 'mu_max': 'm^2/(V s)', 'reference_doping': '1/m^3', 'alpha': '1'}
+_CAUGHEY_THOMAS_LABELS = {'mu_min': 'minimum mobility', 'mu_max': 'maximum mobility',
+                          'reference_doping': 'reference doping', 'alpha': 'exponent'}
+
+
+def _caughey_thomas_params():
+    """mu_min / mu_max / reference_doping / alpha per carrier (_n, _p; silicon defaults), visible for caughey_thomas."""
+    params = []
+    for suffix, carrier, word in (('n', 'electron', 'Electron'), ('p', 'hole', 'Hole')):
+        for name, default in zip(_CAUGHEY_THOMAS_PARAMS, CAUGHEY_THOMAS_SILICON[carrier]):
+            params.append(Param(f'{name}_{suffix}', 'float', default,
+                                label=f'{word} {_CAUGHEY_THOMAS_LABELS[name]}', unit=_CAUGHEY_THOMAS_UNITS[name],
+                                min=0.0, min_exclusive=name != 'mu_min',
+                                visible_if=(('model', (CAUGHEY_THOMAS,)),),
+                                help=f'{_CAUGHEY_THOMAS_LABELS[name].capitalize()} of mu = mu_min + (mu_max - mu_min) / '
+                                     f'(1 + (N / N_ref)^alpha), {carrier}s; default silicon (Caughey and Thomas '
+                                     '1967, 300 K, no temperature scaling).',
+                                tip=f'{word} {_CAUGHEY_THOMAS_LABELS[name]} of the Caughey-Thomas doping model.'))
+    return tuple(params)
+
+
+_AC_VOLTAGE_PARAM = Param(
+    'ac_voltage', 'float', 0.0, label='AC voltage', unit='V',
+    help='Small-signal drive amplitude (phase 0, exp(+j omega t)) of a frequency_response study, which linearises the '
+         'DC solution at the voltage above; 0 = AC ground. The admittance is linear in it (any non-zero value, e.g. '
+         f'1). Ignored by the other studies; one driven terminal per {ADMITTANCE_FEATURE.name}.',
+    tip='Amplitude of the small AC voltage of a frequency response study; 0 holds the terminal at AC ground.')
+
+
 def _features():
     return (
+        FeatureType('doping_dependent_mobility', 'Doping-dependent mobility', 'domain_condition', 'domain',
+                    params=(Param('model', 'choice', ARORA, label='Model', choices=DOPING_MOBILITY_MODELS,
+                                  choice_labels=((CAUGHEY_THOMAS, 'Caughey-Thomas (own parameters)'),
+                                                 (ARORA, 'Arora (silicon, temperature-scaled)'),
+                                                 (MASETTI, 'Masetti (silicon, As / B)')),
+                                  help="Low-field mobility of the total doping N = N_D + N_A (doping features). "
+                                       "'arora': Arora, Hauser and Roulston 1982 silicon, mu = mu_min tn^-0.57 + mu_d "
+                                       'tn^-2.33 / (1 + (N / (N_ref tn^2.4))^(0.88 tn^-0.146)), tn = T / 300 K '
+                                       '(electrons mu_min 88, mu_d 1252 cm^2/Vs, N_ref 1.26e17 cm^-3; holes 54.3, 407, '
+                                       "2.35e17). 'masetti': Masetti, Severi and Solmi 1983 silicon (As electrons, B "
+                                       "holes; lattice term (T / 300 K)^-2.5 / -2.2). 'caughey_thomas': mu_min + "
+                                       '(mu_max - mu_min) / (1 + (N / N_ref)^alpha) with the parameters below (silicon '
+                                       'defaults, no temperature scaling).',
+                                  tip='Formula for how the mobility falls with the doping density; Arora and Masetti '
+                                      'are silicon fits, Caughey-Thomas takes your own parameters.'),
+                            *_caughey_thomas_params()),
+                    summary='Replaces the material mobilities of the selected semiconductor domains by a function of '
+                            'the local doping (Arora, Masetti or Caughey-Thomas).',
+                    description='Sets mobility_n and mobility_p of the selected semiconductor cells (triangles: '
+                                'elements) from the total doping N_D + N_A of the doping features there, at the '
+                                'temperature setting, replacing the material values (a later feature takes shared '
+                                'cells). The doping, not the carriers, is read: no Newton coupling. Combines with '
+                                'field_dependent_mobility (the low-field mu0 of the face).',
+                    apply=_apply_doping_mobility, grids=_BOTH_GRIDS),
+        FeatureType('field_dependent_mobility', 'Field-dependent mobility', 'domain_condition', 'domain',
+                    params=(Param('saturation_velocity_n', 'float', 1.07e5, label='Electron saturation velocity',
+                                  unit='m/s', min=0.0, min_exclusive=True,
+                                  help='v_sat,n; silicon 1.07e5 (Canali 1975, 300 K), GaAs ~7.7e4 (no negative '
+                                       'differential mobility).',
+                                  tip='Largest drift speed of electrons in a strong field; silicon about 1e5 m/s.'),
+                            Param('saturation_velocity_p', 'float', 8.37e4, label='Hole saturation velocity',
+                                  unit='m/s', min=0.0, min_exclusive=True,
+                                  help='v_sat,p; silicon 8.37e4.',
+                                  tip='Largest drift speed of holes in a strong field.'),
+                            Param('beta_n', 'float', 1.109, label='Electron exponent', unit='1', min=1.0,
+                                  help='beta of mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta); silicon electrons '
+                                       '1.109 (Canali et al. 1975 at 300 K; 2 is a common simplification).',
+                                  tip='Sharpness of the transition to the saturated speed for electrons.'),
+                            Param('beta_p', 'float', 1.213, label='Hole exponent', unit='1', min=1.0,
+                                  help='beta for holes; silicon 1.213 (Canali et al. 1975 at 300 K).',
+                                  tip='Sharpness of the transition to the saturated speed for holes.')),
+                    summary='Lets the electron and hole drift speeds saturate in strong electric fields '
+                            '(Caughey-Thomas high-field mobility).',
+                    description='mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta) on every face (triangles: edge) '
+                                'between two cells (nodes) of the selection, mu0 the face low-field mobility '
+                                '(material or doping_dependent_mobility) and E = |psi_hi - psi_lo| / the face distance '
+                                '(edge length): the electric field along the face, so the drift current of a uniform '
+                                'bar saturates exactly; in Newton (exact Jacobian). The diffusion part scales with the '
+                                'same factor (D = mu V_T). A face with one site outside keeps mu0; triangles: a node '
+                                'saturates when all its semiconductor elements are selected (their mean v_sat, beta).',
+                    apply=_apply_field_mobility, grids=_BOTH_GRIDS),
+        SURFACE_MOBILITY_FEATURE,
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
-                                  help='Ionised donors N_D (1e22 = 1e16 cm^-3), e.g. a Gaussian implant profile in x, '
-                                       'y. A uniform value follows reuse_build (then starts cold from equilibrium).',
+                                  help='Donors N_D (1e22 = 1e16 cm^-3), all ionised unless the setting '
+                                       'incomplete_ionization; e.g. a Gaussian implant profile in x, y. A uniform value '
+                                       'follows reuse_build (then starts cold from equilibrium).',
                                   tip='Density of donor atoms (n-type doping) per cubic metre; 1e22 equals 1e16 '
                                       'per cubic centimetre.'),
                             Param('acceptors', 'float', 0.0, label='Acceptor density', unit='1/m^3', min=0.0,
                                   field_dependent=True, follows_parameters=True,
-                                  help='Ionised acceptors N_A; follows reuse_build as donors.',
+                                  help='Acceptors N_A (ionisation as donors); follows reuse_build as donors.',
                                   tip='Density of acceptor atoms (p-type doping) per cubic metre.')),
                     summary='Adds donor and / or acceptor doping to the selected domains. Several doping features '
                             'add up.',
-                    description='Adds N_D - N_A to the net doping of the selected cells (features add; fully ionised; '
-                                'ignored in insulators). A step between features is an abrupt junction on cell edges '
+                    description='Adds N_D and N_A to the doping of the selected cells (features add; fully ionised '
+                                'unless the setting incomplete_ionization; ignored in insulators). A step between features is an abrupt junction on cell edges '
                                 '(triangles: the nodes there take the mean of both sides).',
                     apply=_apply_doping, grids=_BOTH_GRIDS),
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
                     params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
                                   help='Applied voltage (Fermi level at -voltage in energy); follows reuse_build.',
-                                  tip='Voltage applied to the contact.'),),
+                                  tip='Voltage applied to the contact.'),
+                            _AC_VOLTAGE_PARAM),
                     result_kind='table',
                     summary='Turns the selected semiconductor cells into an ideal ohmic contact at a fixed voltage and '
                             'reports the current through it, per metre of depth (of the whole ring when '
                             'axisymmetric).',
                     description='Holds every selected semiconductor cell (other selected cells stay insulators) at '
-                                'charge-neutral equilibrium with its own doping, shifted by the voltage: n p = n_i^2, '
-                                'n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / 2 n_i), at the cell centres '
+                                'charge-neutral equilibrium with its own doping, shifted by the voltage (Boltzmann, '
+                                'full ionisation: n p = n_i^2, n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / '
+                                '2 n_i); else the neutrality of the carrier models), at the cell centres '
                                 '(the drop starts at the outermost held centres). A later contact or gate takes shared '
                                 f'cells (validation warns). {_CONTACT_RESULT}',
                     apply=_apply_contact, result=_contact_result, grids=_BOTH_GRIDS),
@@ -776,10 +1114,12 @@ def _features():
                                        'polysilicon on silicon ~ -0.56, p+ ~ +0.56. Referred to the intrinsic level, '
                                        'not the Fermi level: the flat-band voltage (= the textbook work-function '
                                        'difference) is phi_ms + V_bulk, V_bulk = V_T asinh(net doping / 2 n_i) '
-                                       '(p-type silicon at N_A = 1e23 1/m^3: -0.42 V).',
+                                       '(p-type silicon at N_A = 1e23 1/m^3: -0.42 V). band_model band_edges: gate work '
+                                       'function minus the setting reference_work_function.',
                                   tip='Work function of the gate minus that of the undoped semiconductor; zero for '
                                       'a gate whose Fermi level lies mid-gap, about -0.56 V for n-type polysilicon '
-                                      'on silicon.')),
+                                      'on silicon.'),
+                            _AC_VOLTAGE_PARAM),
                     result_kind='table',
                     summary='Turns the selected insulating domains into a gate electrode at a fixed voltage and reports '
                             'its charge, as in a metal-oxide-semiconductor capacitor or modulator.',
@@ -840,13 +1180,18 @@ def _features():
                     description='Adds the rate to generation_ext on the selected cells (features and the coupled slot '
                                 'add); acts on free semiconductor cells only.',
                     apply=_apply_generation, grids=_BOTH_GRIDS),
+        IMPACT_FEATURE,
+        TUNNELING_FEATURE,
+        TRAP_TUNNELING_FEATURE,
+        THERMIONIC_FEATURE,
+        ADMITTANCE_FEATURE,
     )
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
 DRIFT_DIFFUSION = PhysicsType(
     name=DRIFT_DIFFUSION_TYPE_NAME,
-    label='Semiconductor (drift-diffusion, 2D)',
+    label='Semiconductor (drift-diffusion)',
     default_instance_name='semiconductor',
     family='',
     group='electrical',
@@ -861,10 +1206,12 @@ DRIFT_DIFFUSION = PhysicsType(
     mesh_method=_mesh_method,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=SEMICONDUCTOR_SCHEMA,
+    optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
     state_fields=_FIELD_INFOS,
-    output_fields=_FIELD_INFOS,
+    output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values()),   # E_z, J_z, Jn_z, Jp_z: 3D only
+    dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D (validate: _three_d_issues)
     source_slots=_SLOT_DOCS,
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
     uses_dispersion=False,
     create=_create,
@@ -880,10 +1227,18 @@ DRIFT_DIFFUSION = PhysicsType(
 
 def _selftest_cases():
     """The drift_diffusion SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_3d import THREE_D_SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
-    return BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES
+    from .selftests_generation import GENERATION_SELFTEST_CASES
+    from .selftests_interfaces import INTERFACE_SELFTEST_CASES
+    from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
+    from .selftests_statistics import STATISTICS_SELFTEST_CASES
+    from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
+    return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
+            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
+            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES)
 
 
 def register(registry):

@@ -7,8 +7,68 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 ## Numerics
 - Geometry enters only through `face_length` (ring face area when axisymmetric) and `cell_area` (ring volume), so a new
   term built from them needs no axisymmetric branch; triangles carry 2 pi in their P1 weights.
-- SG face terms come only from `drift_diffusion.sg_bernoulli` (B(d) and B(-d) each evaluated, never B(d) + d, which
-  cancels at large -d; a varying n_i enters as band offsets +-ln(n_i ratio) on the face, zero for a uniform n_i).
+- SG face terms come only from `drift_diffusion.sg_bernoulli` of `_sg_arguments` (B(d) and B(-d) each evaluated, never
+  B(d) + d, which cancels at large -d). The arguments carry the band offsets `face_offset_n` / `_p` (differences of
+  `CarrierStatistics.offset_n` / `_p` = theta + ln N; None when uniform) and, under Fermi-Dirac, the degeneracy logs g:
+  a new transport term reads them there, never ln(n_i ratio) itself (the carrier_models header holds the conventions).
+- Carrier models (`carrier_models.py`, settings statistics / incomplete_ionization / band_model): Boltzmann with full
+  ionisation and the intrinsic_density model is `CarrierStatistics.trivial`, where `_carrier_terms` returns None and
+  every term must reduce to the classic one (no per-iteration statistics work). Their material arrays are
+  `optional_material_schema` (allocated only when a material sets them): read them through
+  `DriftDiffusionPhysics._material_names`, and `band_parameters` raises for a required one that is missing or invalid;
+  validation (`_carrier_model_issues`) requires every semiconductor material to set them. On triangles the band data
+  are node means like n_i (a heterojunction node mixes both materials).
+- 3D (`drift_diffusion_3d.DriftDiffusionSystem3D`, tensor Domain3D, Cartesian only; tetrahedra refused): faces are the
+  x, then y, then z blocks, each in C order of the window with one cell fewer along its axis (`face_axis`);
+  `_face_average` and the per-face eps read that order, so a new tensor face family keeps it. face_length is the face
+  area and cell_area the voxel volume, so every core term (and the edge-based generation) is unchanged. Feature values
+  reach the physics as (nx, ny, nz) masks and scalars, full-grid arrays, (nx, ny, 1) layers or BoxValues: read them
+  through `_device_window_values` / `_host_window_values`, never `value[self.window]`.
+- Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
+  and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
+  outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before
+  carrier_n is formed, so it needs no Newton term.
+- Field-driven generation (impact_ionization, band_to_band_tunneling) is edge-based on tensor meshes (2D and 3D): per
+  face between two free semiconductor sites, the field along the face and the edge volume face distance x face area,
+  half to each site, so it needs every face family to tile the window once (`supports_field_generation`). Triangles
+  override `_prepare_field_generation` with an element-based form (`drift_diffusion_fem._element_field_terms`: P1 field,
+  element current vector from `_unit_fluxes`, lumped to the corner nodes; its Jacobian goes through
+  `_ELEMENT_FIELD_BLOCKS`). `_unit_fluxes` recomputes the SG terms per unit base coefficient because a triangle face's
+  base coefficient can be 0 (right angles): never divide a face term by carrier_n / _p. Faces touching a contact
+  (triangles: contact nodes) carry none, which keeps `contact_currents` exact face sums; a new term that does put a source into a held site must add it there. Each adds
+  its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
+  neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
+  are appended in the layout's order.
+- surface_mobility (Lombardi) is lagged, not in Newton: `solve` wraps `_solve_state` in a re-solve loop that applies
+  the normal field of each converged state (`_update_surface_mobility`) until the factors settle; carrier_n / _p then
+  hold bulk x factor and `bulk_carrier_n / _p` the material values. Anything that needs a mobility relative to the
+  bulk (per-element currents, `_unit_fluxes`, `face_mobility_factors`) multiplies `surface_factor_n / _p` in. The
+  normal field needs diagonal neighbours (not in the site graph), which is why it is not a Newton term; the AC
+  analysis therefore misses d mu / d E_perp.
+- trap_assisted_tunneling is a site term, not edge-based: the site field is the per-axis mean of its face fields
+  (`face_axis`, counts of faces per axis per site from `_prepare_trap_tunneling`), so its u derivatives reach the
+  neighbours through face blocks (`_TRAP_TUNNELING_BLOCKS`, existing pattern entries) and its n / p derivatives are
+  added into the recombination site blocks. Kane band-to-band tunnelling is the Hurkx path with converted (A, B, P)
+  (`kane_tunneling_parameters`, applied in the definition): the core knows one local BTBT form.
+- thermionic_emission (`_prepare_thermionic`, tensor only, band_edges only) replaces the SG flux and its Jacobian on
+  the faces of a band edge step (per carrier, faces touching a contact excluded): `_coupled_system` overwrites the
+  flux and derivative arrays of those faces after the SG / lam blocks, and `_carrier_fluxes` does the same for
+  `_scaled_fluxes` / `_face_fluxes`. A new consumer of the face currents must go through `_carrier_fluxes`, never the
+  bare SG expression, or it disagrees with the Newton residual on interface faces.
+- Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
+  tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks.
+- Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
+  `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
+  the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal
+  currents are the reactions J x of the held rows on an unpinned pattern (conduction) plus j omega x the Poisson
+  reaction (displacement): Kirchhoff then holds algebraically, the residual is reported. The conduction reactions are
+  differences of SG terms of size ~ gross x V_ac / V_T, so at low frequency a contact's AC current hits a round-off
+  floor (~1e-10 A/m at 1e23 1/m^3, 2.5 nm) as the DC currents do; a gate's displacement current has none. On triangles
+  a gate also holds its semiconductor interface nodes, whose carrier charge is subtracted from the AC gate current
+  (Gauss on the held nodes) while the DC gate_charge is the D flux alone.
+- frequency_response makes drift_diffusion a solved physics (FrequencyResponseSolver): it is not stepped by the
+  background stage, so `reset_frequency_response` solves DC itself; couplings reading it are refused there, keep it a
+  background physics with StudySpec.solved_physics. A new DC solve (`_solve`) frees the analysis (its state is gone).
 - Newton carrier error is |dn| / (n + min(n_i, neutral density)) (`carrier_error_floor`): the minority carriers
   converge too, at the cost of a few iterations where they are tiny.
 - Chord steps count in `newton_iterations` (and `chord_steps`): factorisations < iterations, so a self-test or time
