@@ -35,7 +35,7 @@ open_sol/
 │                    # mirror planes, cut cells, grid transfers, resonance finder
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
-│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
+│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents(_ac),
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
