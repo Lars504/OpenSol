@@ -216,6 +216,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   window element (window positions `_hysteretic`, where ja_ms > 0). The model is inverse (B in, H out) and
   component-wise; `evaluate` never mutates, `accept(trial)` commits after the Newton loop converged. Its JA arrays are
   optional material arrays (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`); a JA change after the first step raises.
+  Explicit Euler sub-increments are never coarsened: an evaluation needing more than `MAX_SUBSTEPS` raises (also on a
+  diverging Newton trial, which then reads as a time-step error; there is no step rejection).
 - Newton: operator = K(dH/dB, swapped per axis as the linear nu) + M_sigma / dt, one new revision per iteration
   (RecycledFactor recycles the previous factor by GMRES first); a model without hysteretic elements keeps one
   operator per dt and solves each step once. Non-convergence raises (no silent last iterate).

@@ -40,7 +40,8 @@ _SETTINGS = (
     Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
           help='Backward-Euler step (dt_limit). First order: keep it well below the waveform period (50 steps per '
                'period or more for hysteresis loops) and the eddy-current time mu sigma L^2 of interest. Hysteretic '
-               'elements integrate Jiles-Atherton in sub-increments of 2e-3 mu0 Ms (at most 400 per step).',
+               'elements integrate Jiles-Atherton in sub-increments of 2e-3 mu0 Ms; a step needing more than 20000 '
+               '(|dB| > 40 mu0 Ms) raises.',
           tip='Length of one time step. Use at least 50 steps per period of the excitation.'),
     Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True,
           help='Out-of-plane length of the planar model: coil flux linkages, voltages and resistances, energies and '

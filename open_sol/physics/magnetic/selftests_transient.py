@@ -149,6 +149,20 @@ def _standalone_loop(properties, times):
     return values
 
 
+def _cap_raises(properties) -> bool:
+    """True when one evaluation past MAX_SUBSTEPS sub-increments raises instead of coarsening them."""
+    import numpy as np   # lazy, as the model under test
+    from .hysteresis import MAX_SUBSTEP_FRACTION, MAX_SUBSTEPS, JilesAtherton
+    model = JilesAtherton(*(np.array([float(properties[name])]) for name in
+                            ('ja_ms', 'ja_a', 'ja_k', 'ja_c', 'ja_alpha')))
+    flux = 1.01 * MAX_SUBSTEPS * MAX_SUBSTEP_FRACTION * MU0 * float(properties['ja_ms'])
+    try:
+        model.evaluate(np.array([[flux, 0.0]]))
+    except RuntimeError:
+        return True
+    return False
+
+
 def _loop_area(H, B) -> float:
     """sum (H_k + H_k-1) / 2 (B_k - B_k-1) over the given points."""
     return sum(0.5 * (H[k] + H[k - 1]) * (B[k] - B[k - 1]) for k in range(1, len(H)))
@@ -183,6 +197,7 @@ def _check_ja(results_by_name):
             expected = float(loop['loop_energy_density']) * _JA_SIZE[0] * _JA_SIZE[1] * _JA_THICKNESS
             checks.add_error('hysteresis_energy', abs(energy - expected) / abs(expected), _JA_ENERGY_TOLERANCE)
             details['loss_per_cycle_J_m3'] = area
+            checks.add('substep_cap_raises', _cap_raises(properties), 'RuntimeError past MAX_SUBSTEPS')
         else:
             ms, a, c = (float(float32_value(properties[name])) for name in ('ja_ms', 'ja_a', 'ja_c'))
             error = max(abs(b - MU0 * (h + c * ms * _langevin(h / a))) for h, b in zip(H, B)) / scale
@@ -285,7 +300,7 @@ TRANSIENT_SELFTEST_CASES = (
                      f'and the H_x probe against the applied field ({_JA_PROBE_TOLERANCE:g}, float32). Reversible '
                      f'({_JA_REVERSIBLE}: k so large that Mirr stays 0, so M = c Man): B against mu0 (H + c Ms L(H / '
                      f'a)) and a vanishing loop area, tolerance {_JA_REVERSIBLE_TOLERANCE:g} (explicit Euler '
-                     'sub-increments).'),
+                     'sub-increments); one evaluation past the sub-increment cap raises.'),
         specs=lambda: {'hysteretic': _ja_spec(_JA_HYSTERETIC), 'reversible': _ja_spec(_JA_REVERSIBLE)},
         check=_check_ja),
 )
