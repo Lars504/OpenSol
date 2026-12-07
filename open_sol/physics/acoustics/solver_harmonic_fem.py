@@ -346,6 +346,7 @@ class AcousticHarmonicBase(PhysicsSolver):
         self.boundary_layers = []        # thermoviscous.BoundaryLayer (2D walls)
         self.fluid_attenuations = []     # thermoviscous.FluidAttenuation
         self._losses = None              # thermoviscous.LossOperators of the built system, or None (lossless)
+        self.structure_couplings = []    # structure_coupling.StructureCoupling (at most one; bound per study)
         self.system = None
         self.pml = None
         self._system_dirty = True
@@ -395,6 +396,8 @@ class AcousticHarmonicBase(PhysicsSolver):
             parts.append(f'{self.background.text()}, {self._background_terms.n_source_elements:,} source elements')
         if self._losses is not None:
             parts.append(f'thermoviscous losses: {self._losses.n_terms} frequency-dependent terms')
+        for coupling in self.structure_couplings:
+            parts.append(f"structure coupling with '{coupling.solid_name}' (monolithic per frequency)")
         self.finalize_notes = ['; '.join(parts)]
 
     def materials_changed(self, names) -> None:
@@ -430,9 +433,13 @@ class AcousticHarmonicBase(PhysicsSolver):
     def work_counters(self) -> dict:
         """Frequency solves, assemblies and assembly_seconds (system build wall time; factorisations are the 'linear'
         role's record)."""
-        return {'frequency_solves': self.n_frequency_solves,
-                'assemblies': 0 if self.system is None else self.system.n_assemblies,
-                'assembly_seconds': self.assembly_seconds}
+        counters = {'frequency_solves': self.n_frequency_solves,
+                    'assemblies': 0 if self.system is None else self.system.n_assemblies,
+                    'assembly_seconds': self.assembly_seconds}
+        if self.structure_couplings:   # monolithic fluid-solid solves (their factorisations: this object's runtime)
+            counters['coupled_solves'] = sum(coupling.n_solves for coupling in self.structure_couplings)
+            counters['coupled_seconds'] = sum(coupling.factor_seconds for coupling in self.structure_couplings)
+        return counters
 
     # --- definition API -----------------------------------------------------
     def set_mirror_faces(self, faces) -> None:
@@ -520,6 +527,38 @@ class AcousticHarmonicBase(PhysicsSolver):
             raise ValueError(f'{self._label()}: the thermoviscous boundary layer selects no wall')
         self.boundary_layers.append(BoundaryLayer(entities, fluid))
         self._system_dirty = True
+
+    def add_structure_coupling(self, coupling) -> None:
+        """Two-way coupling with a solid_mechanics solid (structure_coupling.StructureCoupling): its member elements
+        leave the fluid (as a rigid obstacle) and the frequency solves become monolithic; one per physics, triangles
+        only."""
+        if self.dimensions != 2:
+            raise ValueError(f'{self._label()}: a structure coupling is built on triangle meshes only')
+        if self.structure_couplings:
+            raise ValueError(f'{self._label()}: one structure_coupling per physics (several solids: one solid physics '
+                             'holding them all)')
+        self.add_obstacle(coupling.members)
+        coupling.acoustics = self
+        self.structure_couplings.append(coupling)
+
+    @property
+    def fluid_elements(self) -> np.ndarray:
+        """Bool per element of the built system's fluid (active) elements (builds when stale)."""
+        if self._system_dirty or self.system is None:
+            self._build_system()
+        return self._active
+
+    def coupled_inputs(self, omega) -> tuple:
+        """(system, p_b at the system dofs or None) of a monolithic solve at omega [rad/s] (structure_coupling): the
+        system built, its frequency load and held offsets of omega set as a direct solve sets them."""
+        if self._system_dirty or self.system is None:
+            self._build_system()
+        if self.system.reduced_model is not None:
+            raise RuntimeError(f'{self._label()}: a structure coupling solves directly, but a reduced model is planned')
+        self._set_direct_load(omega)
+        background = (None if self._background_terms is None
+                      else np.asarray(self._background_nodal_at(omega)[self.system.global_ids], dtype=np.complex128))
+        return self.system, background
 
     def has_losses(self) -> bool:
         return bool(self.narrow_regions or self.boundary_layers or self.fluid_attenuations)
@@ -664,6 +703,8 @@ class AcousticHarmonicBase(PhysicsSolver):
         self.reduced_sweep, self._field_policy, self._unpublished_omega = None, None, None
         if self.system is not None:
             self.system.clear_reduced()
+        for coupling in self.structure_couplings:   # every reset precedes the study's first solve of any physics
+            coupling.bind()
 
     def plan_frequency_response(self, frequencies, options):
         """ReducedSweepSolver hook (after reset_frequency_response): options {method, tolerance, moments, max_points,
@@ -672,6 +713,9 @@ class AcousticHarmonicBase(PhysicsSolver):
         held offsets -> its info dict."""
         from ...fem.reduced_harmonic import HarmonicLoad, PowerCoefficient
         method = options.get('method', 'direct')
+        if method != 'direct' and self.structure_couplings:
+            raise ValueError(f"{self._label()}: sweep_method '{method}' reduces one physics, but structure_coupling "
+                             "solves the fluid and the solid in one system per frequency: use sweep_method 'direct'")
         if method != 'direct' and self.has_losses():
             raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, but the "
                              'thermoviscous / attenuation losses are not (sqrt(omega), Bessel functions): use '
@@ -713,21 +757,12 @@ class AcousticHarmonicBase(PhysicsSolver):
         system = self.system
         omega = 2.0 * math.pi * frequency
         fields = wants_fields(self._field_policy, frequency)
-        if system.reduced_model is not None:
+        if self.structure_couplings:   # one monolithic fluid-solid solve (shared with the solid's own call)
+            system.store_coupled_solution(self.structure_couplings[0].fluid_solution(omega), omega)
+        elif system.reduced_model is not None:
             system.solve(omega, fields=fields)
         else:
-            load = np.zeros(self.full.n_dofs, dtype=np.complex128)
-            for vector, power in self._frequency_loads:
-                load += (1j * omega) ** power * vector
-            offsets = None
-            if self._background_terms is not None:
-                background_nodal, background_load = self._background_at(omega)
-                load += background_load
-                if self._losses is not None:   # the loss operator on p_b (total-field form, module header)
-                    load -= self._losses.full_product(omega, background_nodal)
-                offsets = -background_nodal
-            system.set_frequency_load(load)
-            system.set_held_offsets(offsets)
+            self._set_direct_load(omega)
             system.solve(omega)
         self.n_frequency_solves += 1
         if fields:
@@ -735,9 +770,27 @@ class AcousticHarmonicBase(PhysicsSolver):
         self._unpublished_omega = None if fields else omega
         self._record(frequency, omega)
 
+    def _set_direct_load(self, omega) -> None:
+        """The system's frequency load ((j omega)^power loads + the background's) and held offsets (-p_b) of a direct
+        solve at omega [rad/s]."""
+        load = np.zeros(self.full.n_dofs, dtype=np.complex128)
+        for vector, power in self._frequency_loads:
+            load += (1j * omega) ** power * vector
+        offsets = None
+        if self._background_terms is not None:
+            background_nodal, background_load = self._background_at(omega)
+            load += background_load
+            if self._losses is not None:   # the loss operator on p_b (total-field form, module header)
+                load -= self._losses.full_product(omega, background_nodal)
+            offsets = -background_nodal
+        self.system.set_frequency_load(load)
+        self.system.set_held_offsets(offsets)
+
     def publish_frequency_response(self):
         """ReducedSweepSolver hook: show the last solved frequency when the field policy skipped it (direct values, or
-        V y of a fields-free reduced solve)."""
+        V y of a fields-free reduced solve); a structure coupling's monolithic factor is dropped (end of the sweep)."""
+        for coupling in self.structure_couplings:
+            coupling.release()
         omega, self._unpublished_omega = self._unpublished_omega, None
         if omega is None or self.system is None:
             return
@@ -1191,6 +1244,17 @@ class AcousticHarmonicSystem(ScalarHarmonicSystem):
         if self.loss_terms is None:
             return None, None
         return self.loss_terms.system_matrix(omega), None
+
+    def store_coupled_solution(self, solution, omega) -> None:
+        """A system-numbering solution (held values included) solved outside, by structure_coupling's monolithic
+        system, as the last direct solve at omega [rad/s] (values, linear outputs)."""
+        solution = np.asarray(solution, dtype=np.complex128)
+        if solution.shape != (self.global_ids.size,):
+            raise ValueError(f'{self.label()}: a coupled solution of shape {solution.shape}, the system has '
+                             f'{self.global_ids.size} dofs')
+        self._store_solution(solution.copy())
+        self.last_omega = float(omega)
+        self.n_solves += 1
 
 
 def _weight_values(weight, points, kept):

@@ -1,0 +1,155 @@
+"""Model-layer definition of the pressure_acoustics feature structure_coupling (two-way acoustic-structure interaction
+with a solid_mechanics physics in the frequency_response study): param, validation, apply and the bounded memory /
+run-time items; joined to the pressure_acoustics features by definition_harmonic. Runtime: structure_coupling.py
+(imported by the apply only: the definitions never load the mechanics solver)."""
+from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, solver_item
+from ...core.constants import TRIANGLE_MESH
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...model.definition_helpers import azimuthal_order_of, is_axisymmetric
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
+
+FEATURE = 'structure_coupling'
+_SOLID_TYPE = 'solid_mechanics'   # = mechanics.definition.SOLID_TYPE_NAME (the triangles solid)
+_PLANE_STRAIN = 'plane_strain'    # = mechanics.solver.PLANE_STRAIN
+_MIXED = 'mixed'                  # = mechanics.viscoelastic.MIXED
+# bounded unknowns of the monolithic system per scalar full-mesh dof: the pressure + two displacement components (the
+# solid and the fluid each cover a part of the mesh; both whole: the bound), and its stored entries per scalar entry
+# (fluid 1, solid 2 x 2 components, the interface blocks inside)
+_UNKNOWNS_PER_DOF = 3
+_ENTRIES_PER_ENTRY = 5
+# host CSR copies of a frequency: the solid's summed free block, the fluid block, bmat's result and the equilibrated
+# copy of factorize_host
+_MONOLITHIC_COPIES = 4
+_FACTOR_ITEM = 'structure coupling: monolithic fluid-solid factor (complex SuperLU FEM heuristic, bounded)'
+_COPIES_ITEM = 'structure coupling: monolithic system copies per frequency (bounded)'
+
+_PARAMS = (
+    Param('solid_physics', 'ref', '', label='Solid physics', ref_kind='physics',
+          help='The solid_mechanics physics (triangles, the same mesh) whose solid domains this feature selects: the '
+               'fluid pressure loads the solid and the solid normal acceleration drives the fluid on their shared '
+               'edges, in one complex system per frequency.',
+          tip='The structure physics that vibrates with the sound.'),
+)
+
+
+def coupled_size(mesh, order) -> tuple:
+    """(unknowns, stored entries) bound of the monolithic system on a TriangleMeshEstimate at element order `order`."""
+    dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if int(order) == 2 else 0)
+    entries = lagrange_entries_per_dof(mesh, order) * dofs
+    return float(_UNKNOWNS_PER_DOF * dofs), float(_ENTRIES_PER_ENTRY * entries)
+
+
+def coupled(context) -> bool:
+    """True when the estimated physics holds an enabled structure_coupling."""
+    physics_spec = getattr(context, 'physics_spec', None)
+    return physics_spec is not None and any(feature.enabled and feature.type == FEATURE
+                                            for feature in physics_spec.features)
+
+
+def _apply(ctx, solver, feature_spec, values, selection):
+    from ...core.backend import to_host   # lazy: definitions never load the backend at import
+    from .structure_coupling import StructureCoupling
+    coupling = StructureCoupling(feature_spec.name, values['solid_physics'],
+                                 to_host(ctx.domain_mask(selection.entities)), ctx.sim.physics)
+    solver.add_structure_coupling(coupling)
+    return coupling
+
+
+def _physics_named(spec, name):
+    try:
+        return spec.physics_by_name(name)
+    except KeyError:
+        return None
+
+
+def _settings(vctx, physics):
+    try:
+        physics_type = vctx.registry.physics_type(physics.type)
+    except KeyError:
+        return None
+    return vctx.values(physics_type.settings, physics.settings)
+
+
+def _validate(vctx, physics_spec, feature_spec, values):
+    """One coupling per physics and per solid; the named physics a planar plane-strain or axisymmetric m = 0
+    solid_mechanics in the displacement formulation with the fluid's geometry; a direct frequency sweep."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    own = [feature for feature in physics_spec.features if feature.enabled and feature.type == FEATURE]
+    if len(own) > 1 and own[-1] is feature_spec:
+        issues.append(Issue('error', path, f'{len(own)} structure_coupling features: one per physics (several solid '
+                                           'domains: select them all in one, in one solid physics)'))
+    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
+        issues.append(Issue('warning', path, f'structure_coupling acts in the frequency_response study only (this one '
+                                             f'is {vctx.study_type}): the selected domains stay rigid obstacles'))
+    else:
+        settings = vctx.spec.study.settings if isinstance(vctx.spec.study.settings, dict) else {}
+        method = settings.get('sweep_method', 'direct')
+        if method != 'direct':
+            issues.append(Issue('error', path, f"sweep_method '{method}' reduces each physics alone, but the coupling "
+                                               "solves fluid and solid together: use sweep_method 'direct'"))
+    name = values['solid_physics']
+    solid = _physics_named(vctx.spec, name) if name else None
+    if solid is None:   # empty or unknown: the generic ref checks report it
+        return issues
+    if solid.type != _SOLID_TYPE:
+        issues.append(Issue('error', path, f"solid_physics '{name}' is a {solid.type}: a structure coupling needs a "
+                                           f'{_SOLID_TYPE} physics on the same triangle mesh'))
+        return issues
+    for other in vctx.spec.physics:
+        if other is physics_spec:
+            continue
+        if any(feature.enabled and feature.type == FEATURE and isinstance(feature.params, dict)
+               and feature.params.get('solid_physics') == name for feature in other.features):
+            issues.append(Issue('error', path, f"'{name}' is coupled by '{other.name}' too: one structure_coupling "
+                                               'per solid'))
+    solid_settings, fluid_settings = _settings(vctx, solid), _settings(vctx, physics_spec)
+    if not solid_settings or not fluid_settings:
+        return issues
+    if is_axisymmetric(solid_settings) != is_axisymmetric(fluid_settings):
+        issues.append(Issue('error', path, f"the solid '{name}' and '{physics_spec.name}' need the same geometry "
+                                           '(both planar or both axisymmetric)'))
+    if azimuthal_order_of(solid_settings):
+        issues.append(Issue('error', path, f"the solid '{name}' has azimuthal_order "
+                                           f'{azimuthal_order_of(solid_settings)}: the fluid is m = 0 (set 0)'))
+    if not is_axisymmetric(solid_settings) and solid_settings.get('out_of_plane', _PLANE_STRAIN) != _PLANE_STRAIN:
+        issues.append(Issue('error', path, f"the solid '{name}' needs out_of_plane plane_strain (the fluid is per "
+                                           'metre of depth)'))
+    if solid_settings.get('formulation') == _MIXED:
+        issues.append(Issue('error', path, f"the solid '{name}' uses the mixed formulation: set formulation "
+                                           'displacement for a structure coupling'))
+    return issues
+
+
+def _memory_estimate(values, n_selected_cells, mesh, context):
+    """Bounded (the whole mesh as both fluid and solid, quadratic): the host complex SuperLU factor of the monolithic
+    system (on a cuDSS / MUMPS / PARDISO back end it is that back end's factor: booked as the host bound) and its
+    per-frequency CSR copies (uncalibrated)."""
+    if mesh is None or mesh.kind != TRIANGLE_MESH:
+        return MemoryEstimate()
+    unknowns, entries = coupled_size(mesh, 2)
+    factor = int(FEM_FILL_FACTOR * host_lu_bytes(int(unknowns), dimensions=2))
+    return MemoryEstimate.from_items(host_items=(
+        (solver_item('linear', _FACTOR_ITEM), factor),
+        (_COPIES_ITEM, int(_MONOLITHIC_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries))))
+
+
+STRUCTURE_COUPLING_FEATURES = (
+    FeatureType(FEATURE, 'Structure coupling', 'domain_condition', 'domain', params=_PARAMS, apply=_apply,
+                validate=_validate, memory_estimate=_memory_estimate, memory_estimate_context=True,
+                grids=(TRIANGLE_MESH,),
+                summary='Lets the sound and a vibrating solid act on each other: the selected solid domains of a '
+                        'solid mechanics physics feel the sound pressure, and their motion makes sound.',
+                description='Two-way acoustic-structure interaction in the frequency_response study (exp(+j omega '
+                            't)): the selected domains (elements of the named solid_mechanics physics on the same '
+                            'triangle mesh) leave the fluid; on their edges with the fluid the solid takes the '
+                            'traction -p n and the fluid the normal acceleration -omega^2 u . n. Each frequency is one '
+                            'complex symmetric factorisation of [[A_s, w S], [w S^T, (w / omega^2) A_f]] (S = int N n '
+                            'phi ds, w = 2 pi axisymmetric) by this physics\' linear role, row-equilibrated; the solid '
+                            "records, shows and reports reactions as in its own solve (the fluid traction an external "
+                            'load), a background field loads the solid with its p_b. Planar plane-strain or '
+                            'axisymmetric m = 0 solids in the displacement formulation; one coupling per physics and '
+                            "per solid; sweep_method 'direct' only (selftest "
+                            'pressure_acoustics_structure_coupling: a piston-driven elastic layer radiating into a '
+                            'fluid).'),
+)

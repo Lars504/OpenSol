@@ -41,6 +41,7 @@ from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
+from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size
 from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
@@ -570,7 +571,7 @@ def _material_issues(vctx, physics_spec, path):
         return []
     obstacles = set()
     for feature in physics_spec.features:
-        if feature.enabled and feature.type == 'rigid_obstacle':
+        if feature.enabled and feature.type in ('rigid_obstacle', 'structure_coupling'):   # both leave the fluid
             obstacles.update(vctx.objects(feature.selection))
     issues, carriers = [], 0
     for material, properties, _ in selected_material_data(vctx.spec, unresolved=True):
@@ -1155,7 +1156,10 @@ def _time_estimate(settings_values, mesh, context):
     # SuperLU factors the complex HarmonicPencil.reduced
     pencil_route = cudss or host_direct_back_end(context.solvers) is not None
     complex_factor = _pencil_terms(settings_values, context, three_d)[1] or not pencil_route
-    linear = context.solver_work('linear', unknowns=float(dofs), nnz=float(entries),
+    unknowns, stored = float(dofs), float(entries)
+    if coupled(context) and not three_d:   # structure_coupling: one complex monolithic factor (bounded) instead
+        (unknowns, stored), complex_factor = coupled_size(mesh, order), True
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=stored,
                                  value_bytes=COMPLEX128_BYTES if complex_factor else FLOAT64_BYTES,
                                  rhs=1.0 if complex_factor else 2.0, dimensions=3 if three_d else 2,
                                  solves=sweep['solves'],
@@ -1331,6 +1335,7 @@ _FEATURES = (
                             'interfaces on side; extras area [m^2, planar m], weight_integral, side. p is continuous, '
                             'so side picks faces, not a field side; p_b enters exactly. E.g. |<p_top> - <p_bottom>| / '
                             'p_max by a derived curve of two features (side +y, -y).'),
+    *STRUCTURE_COUPLING_FEATURES,
 )
 
 PRESSURE_ACOUSTICS = PhysicsType(
@@ -1354,7 +1359,9 @@ PRESSURE_ACOUSTICS = PhysicsType(
                 'default to sound hard; the symmetry / antisymmetry features make outer faces even / odd model mirror '
                 'planes (sound hard / soft); boundary features act on the window edge of outer faces and on object '
                 'outlines (2D) / interfaces (3D). Probe and surface series per frequency are complex: <c>_re / _im / '
-                '_abs / _phase. v_* = j grad p / (omega rho) per element. Snapshots per frequency are labelled "f = '
+                '_abs / _phase. v_* = j grad p / (omega rho) per element. The structure_coupling feature (triangles) '
+                'solves a solid_mechanics solid with the fluid in one monolithic system per frequency (two-way). '
+                'Snapshots per frequency are labelled "f = '
                 '<Hz> Hz".',
     settings=_SETTINGS,
     features=_FEATURES,
@@ -1383,8 +1390,9 @@ def _selftest_cases():
     """The pressure_acoustics SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_harmonic import HARMONIC_SELFTEST_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
+    from .selftests_coupling import COUPLING_SELFTEST_CASES
     from .selftests_thermoviscous import THERMOVISCOUS_SELFTEST_CASES
-    return HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES
+    return HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES + COUPLING_SELFTEST_CASES
 
 
 def register(registry):

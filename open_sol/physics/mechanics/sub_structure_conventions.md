@@ -151,6 +151,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   shown by `publish_frequency_response`. Readouts of a whole-field weight (physics drives) are HarmonicSystem
   functionals instead (`set_functionals`: `last_functionals` = W^H x on every solve route, reduced models included;
   `solve_columns` for more right-hand sides on the last direct factor), never rows of x.
+- Triangles: `harmonic_coupling` (None) / `harmonic_parts()` are the only hook of the acoustics' structure_coupling
+  (acoustics sub file): set, solve_frequency_response takes (x, A x) from it instead of `_harmonic_solve` and keeps x
+  as `_unpublished_solution`. Keep both additive; the monolithic solve lives in physics/acoustics.
 - azimuthal_order m >= 1 (triangles) is driven by prescribed displacements or a physics drive only (cos(m phi) loads
   are refused); a support's F_x is sum R_r - sum R_phi at m = 1 (the net force along phi = 0), both components 0 at
   m >= 2; its W = sum R u_held takes every component. Triangles: record rows and the residual are solid-map rows, `held` /

@@ -127,6 +127,24 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Explicit: P1 only (row-sum lumping of P2 gives non-positive vertex masses); the Gershgorin dt is conservative (an
   equilateral mesh reaches ~0.7 h / c x courant). The time estimate guesses dt as 0.7 h_min / c_max (uncalibrated).
 
+## pressure_acoustics structure_coupling (`structure_coupling.py`, `definition_coupling.py`)
+- Two-way acoustic-structure interaction is a pressure_acoustics feature, not a coupling type: the two physics share no
+  arrays per tick, they share one monolithic factor per frequency. Equations, weights (solid whole rings 2 pi r, fluid
+  per radian r) and the symmetrisation: structure_coupling header.
+- Acoustics imports mechanics, never the reverse: the solid only has the class attribute `harmonic_coupling` (checked
+  in its solve_frequency_response) and the public `harmonic_parts()`. Binding happens in the acoustics'
+  reset_frequency_response (every reset precedes the first solve of any physics) from the simulation's live physics
+  mapping captured at apply (`ctx.sim.physics`), not through the PhysicsDriveSolver stage ('Optical drives').
+- Whichever physics the study calls first solves; each side takes its part once (`_take`), so a repeated frequency
+  re-solves and a solid outside the solved physics still lets the fluid solve. The binding outlives the study (a later
+  frequency_response of the solid alone is still coupled; the solid's eigenfrequency study is not affected).
+- The selected domains become rigid obstacles of the fluid (and count as such in the material warning); an element
+  both fluid (rho, sound_speed) and stiff outside the selection raises. The factor runs on the acoustics' 'linear'
+  runtime (factorize_host symmetric with |diag|^-1/2 equilibration) and is dropped in publish_frequency_response.
+- Estimates are bounded: the time estimate books the monolithic factor (3 x the full-mesh scalar dofs) in place of the
+  fluid's, the feature books its host factor and copies; the solid still books its own factorisations (not made when
+  coupled).
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -148,6 +166,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pressure_acoustics_transient: tetrahedra, a time-domain PML (only rho c impedance absorbs), symmetry /
   antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
   fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
+- structure_coupling: transient (time-domain) acoustic-structure interaction, tetrahedra / solid_mechanics_3d, several
+  solids or couplings per physics, m >= 1, the mixed u-p solid, reduced sweeps of the monolithic pencil, a coupled
+  power-balance conservation record, a calibrated estimate (the solid's own factor items are still booked).
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
   eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case

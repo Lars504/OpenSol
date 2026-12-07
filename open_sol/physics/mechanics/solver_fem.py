@@ -114,6 +114,10 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     piezoelectric = False   # electrode features are tensor only (validation)
     guided = False          # no 2.5D modes on triangles (validation)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
+    # an external two-way harmonic coupling that solves this solid inside its own monolithic system (acoustics
+    # structure_coupling.StructureCoupling, bound by the acoustics): solid_solution(omega, load, operators) -> (x, A x
+    # + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response; None = solved alone
+    harmonic_coupling = None
 
     def __init__(self, domain, linear_solver=None, eigen_solver=None, target_frequency: float = 0.0,
                  geometry: str = 'planar', out_of_plane: str = PLANE_STRAIN, thickness=None,
@@ -1018,6 +1022,17 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
             harmonic.set_output_rows(self._harmonic_output_rows())
         return harmonic.solve(omega, self._harmonic_fixed(operators), load, fields=fields, product_at_rows=True)
 
+    def harmonic_parts(self) -> tuple:
+        """(load, HarmonicOperators, held values, operator) of a driven solve over every unknown, for an external
+        monolithic system (harmonic_coupling): A(omega) = operator + j operators.loss - omega^2 operators.mass + sum_k
+        c_k(omega) X_k of operators.terms (host CSR, the unknown numbering of system.dofs x components), the relaxed
+        prestress solved first as _harmonic_system does."""
+        load, operators = self._harmonic_inputs()
+        if self.prestressed and (self._prestress is None or self._prestress[0]):
+            self.solve_static_state(with_loads=False)
+        operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
+        return load, operators, self._harmonic_fixed(operators), operator
+
     def _current_harmonic(self):
         """The kept HarmonicSystem when it belongs to the current harmonic operators (a loss / density change drops
         them only), else None."""
@@ -1071,7 +1086,11 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         fields = wants_fields(self._field_policy, frequency)
         omega = 2.0 * math.pi * frequency
         load, operators = self._harmonic_inputs()
-        solution, product = self._harmonic_solve(omega, load, operators, fields)
+        if self.harmonic_coupling is None:
+            solution, product = self._harmonic_solve(omega, load, operators, fields)
+        else:   # solved inside the coupling's monolithic system; kept for a fields-free publish
+            solution, product = self.harmonic_coupling.solid_solution(omega, load, operators)
+            self._unpublished_solution = None if fields else solution
         self.frequency_points.append(FrequencyPoint(frequency, {}))
         displacement, _ = self._split_harmonic(solution, operators)
         residual, _ = self._split_harmonic(product - load, operators)
