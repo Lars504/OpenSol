@@ -1,17 +1,24 @@
-"""SPICE-like external circuits coupled to field solvers (numpy only): netlist parsing (R, L, C, independent V / I
-sources with DC, AC, SIN and PWL specs, X field devices), modified nodal analysis (MNA) in the frequency domain and by
-backward Euler in time, and FieldCircuit, the coupling a field physics holds as its `circuit` attribute.
+"""SPICE-like external circuits coupled to field solvers (numpy only): netlist parsing (R, L, C, mutual inductances K,
+independent V / I sources with DC, AC, SIN and PWL specs, linear controlled sources E / F / G / H, X field devices),
+modified nodal analysis (MNA) at DC, in the frequency domain and by backward Euler in time, and FieldCircuit, the
+coupling a field physics holds as its `circuit` attribute.
 
 Netlist: one element per line, '*' starts a comment line, ';' an inline comment; node '0' (or 'gnd') is ground; values
 take SPICE suffixes (f p n u m k meg g t; trailing unit letters ignored: 10uF, 1kOhm).
     R<name> n+ n- value          L<name> n+ n- value          C<name> n+ n- value
+    K<name> L<a> L<b> k          mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+)
     V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(vo va freq [td [theta [phase_deg]]])] [PWL(t1 v1 t2 v2 ...)]
     I<name> n+ n- (as V; the current flows from n+ through the source to n-)
+    E<name> n+ n- nc+ nc- gain   v(n+) - v(n-) = gain (v(nc+) - v(nc-))
+    G<name> n+ n- nc+ nc- gm     current gm (v(nc+) - v(nc-)) from n+ through the source to n-
+    H<name> n+ n- <branch> r     v(n+) - v(n-) = r I(branch)
+    F<name> n+ n- <branch> gain  current gain I(branch) from n+ through the source to n-
     X<name> n+ n- <feature>      a coil / terminal feature of the physics with drive 'circuit' (current from n+ into
                                  the device, out at n-; device voltage v(n+) - v(n-))
-A bare number after the nodes of a source is its DC value. Harmonic solves use the AC phasors (a source without AC is
-0, as in a SPICE AC analysis); transient solves use SIN / PWL when given, else DC, and start from rest (zero inductor
-currents and capacitor voltages).
+<branch> names an element with a branch current (V, L, X, E, H; its current from n+ through it to n-). A bare number
+after the nodes of a source is its DC value. Harmonic solves use the AC phasors (a source without AC is 0, as in a
+SPICE AC analysis); stationary (DC) solves the DC values with inductors shorted and capacitors open; transient solves
+use SIN / PWL when given, else DC, and start from rest (zero inductor currents and capacitor voltages).
 
 Field coupling (Schur complement on the field factor): a field physics provides circuit_ports(host) -> [(target,
 column, voltage_scale, series, offset)] for its circuit-driven devices (target.name = the X element's feature; the
@@ -27,7 +34,9 @@ import numpy as np
 
 GROUND_NAMES = ('0', 'gnd')
 ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
-                 'X': 'field_device'}
+                 'E': 'vcvs', 'F': 'cccs', 'G': 'vccs', 'H': 'ccvs', 'K': 'mutual_inductance', 'X': 'field_device'}
+BRANCH_KINDS = 'VLXEH'   # elements with a branch-current unknown (the controllers of F / H)
+ANALYSES = ('stationary', 'harmonic', 'transient')
 _SUFFIXES = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3, 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
 _NUMBER = re.compile(r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[fpnumkgt])?[a-z]*$', re.IGNORECASE)
 _WAVEFORM = re.compile(r'\b(SIN|PWL)\s*\(([^)]*)\)', re.IGNORECASE)
@@ -75,20 +84,26 @@ class SourceSpec:
 @dataclass(frozen=True)
 class Element:
     """One netlist element: name (as written), kind (ELEMENT_KINDS letter), node indices (-1 = ground), value (R, L,
-    C; NaN otherwise), source (V / I) or device (X: the feature name)."""
+    C; the gain / transconductance / transresistance of E, G, H, F; k of K; NaN otherwise), source (V / I), device
+    (X: the feature name), control (E / G: the controlling node pair), controller (F / H: the controlling branch
+    element's name as written; K: the two inductor names)."""
     name: str
     kind: str
     nodes: tuple
     value: float = math.nan
     source: SourceSpec | None = None
     device: str = ''
+    control: tuple = ()
+    controller: tuple = ()
 
 
 @dataclass(frozen=True)
 class Netlist:
-    """Parsed netlist: node names (index order, ground excluded) and elements in netlist order."""
+    """Parsed netlist: node names (index order, ground excluded), elements in netlist order (K excluded) and the K
+    couplings."""
     nodes: tuple
     elements: tuple
+    couplings: tuple = ()
 
     @property
     def devices(self) -> tuple:
@@ -97,8 +112,8 @@ class Netlist:
 
     @property
     def branch_elements(self) -> tuple:
-        """Elements with a branch-current unknown (V, L, X) in netlist order."""
-        return tuple(element for element in self.elements if element.kind in 'VLX')
+        """Elements with a branch-current unknown (BRANCH_KINDS) in netlist order."""
+        return tuple(element for element in self.elements if element.kind in BRANCH_KINDS)
 
     @property
     def n_unknowns(self) -> int:
@@ -148,15 +163,23 @@ def _source_spec(tokens, label) -> SourceSpec:
 
 
 def parse_netlist(text, label='netlist') -> Netlist:
-    """Netlist of the text (module header grammar); ValueError naming the line on any error."""
+    """Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
+    inductor, an F / H naming no branch element, a pair coupled twice)."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f'{label}: the netlist is empty')
-    nodes, elements, names = {}, [], set()
+    nodes, elements, couplings, names = {}, [], [], set()
+    lines = {}   # upper-case element name -> where (for the reference checks)
 
     def node_index(name):
         if name.lower() in GROUND_NAMES:
             return -1
         return nodes.setdefault(name, len(nodes))
+
+    def pair_of(tokens, first, where, name, what):
+        pair = (node_index(tokens[first]), node_index(tokens[first + 1]))
+        if pair[0] == pair[1]:
+            raise ValueError(f'{where}: {name} {what} node {tokens[first]!r} to itself')
+        return pair
 
     for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.split(';', 1)[0].strip()
@@ -171,13 +194,20 @@ def parse_netlist(text, label='netlist') -> Netlist:
         if name.upper() in names:
             raise ValueError(f'{where}: duplicate element name {name!r}')
         names.add(name.upper())
+        lines[name.upper()] = where
+        if kind == 'K':
+            if len(tokens) != 4:
+                raise ValueError(f'{where}: {name} takes exactly L<a> L<b> k')
+            value = parse_value(tokens[3], f'{where} {name}')
+            if not 0.0 < abs(value) <= 1.0:
+                raise ValueError(f'{where}: {name} needs 0 < |k| <= 1, got {value}')
+            couplings.append(Element(name, kind, (), value=value, controller=(tokens[1], tokens[2])))
+            continue
         if len(tokens) < 4 and kind != 'V' and kind != 'I':
             raise ValueError(f'{where}: {name} needs two nodes and a value / feature')
         if len(tokens) < 3:
             raise ValueError(f'{where}: {name} needs two nodes')
-        pair = (node_index(tokens[1]), node_index(tokens[2]))
-        if pair[0] == pair[1]:
-            raise ValueError(f'{where}: {name} connects node {tokens[1]!r} to itself')
+        pair = pair_of(tokens, 1, where, name, 'connects')
         if kind in 'RLC':
             if len(tokens) != 4:
                 raise ValueError(f'{where}: {name} takes exactly n+ n- value')
@@ -187,18 +217,46 @@ def parse_netlist(text, label='netlist') -> Netlist:
             elements.append(Element(name, kind, pair, value=value))
         elif kind in 'VI':
             elements.append(Element(name, kind, pair, source=_source_spec(tokens[3:], f'{where} {name}')))
+        elif kind in 'EG':
+            if len(tokens) != 6:
+                raise ValueError(f'{where}: {name} takes exactly n+ n- nc+ nc- value')
+            control = pair_of(tokens, 3, where, name, 'is controlled by')
+            elements.append(Element(name, kind, pair, value=parse_value(tokens[5], f'{where} {name}'),
+                                    control=control))
+        elif kind in 'FH':
+            if len(tokens) != 5:
+                raise ValueError(f'{where}: {name} takes exactly n+ n- <branch element> value')
+            elements.append(Element(name, kind, pair, value=parse_value(tokens[4], f'{where} {name}'),
+                                    controller=(tokens[3],)))
         else:
             if len(tokens) != 4:
                 raise ValueError(f'{where}: {name} takes exactly n+ n- <feature>')
             elements.append(Element(name, kind, pair, device=tokens[3]))
     if not elements:
         raise ValueError(f'{label}: the netlist has no element')
+    kinds = {element.name.upper(): element.kind for element in elements}
+    for element in elements:
+        if element.kind in 'FH':
+            controller = element.controller[0]
+            if kinds.get(controller.upper(), '') not in BRANCH_KINDS or controller.upper() == element.name.upper():
+                raise ValueError(f'{lines[element.name.upper()]}: {element.name} names {controller!r}, which is no '
+                                 f'other element with a branch current ({", ".join(BRANCH_KINDS)})')
+    coupled = set()
+    for coupling in couplings:
+        first, second = (inductor.upper() for inductor in coupling.controller)
+        where = lines[coupling.name.upper()]
+        if kinds.get(first) != 'L' or kinds.get(second) != 'L' or first == second:
+            raise ValueError(f'{where}: {coupling.name} must name two different inductors, got '
+                             f'{coupling.controller[0]!r}, {coupling.controller[1]!r}')
+        if frozenset((first, second)) in coupled:
+            raise ValueError(f'{where}: {coupling.name} couples a pair of inductors coupled before')
+        coupled.add(frozenset((first, second)))
     devices = [element.device for element in elements if element.kind == 'X']
     if len(set(devices)) != len(devices):
         raise ValueError(f'{label}: a feature is named by more than one X element')
     if not nodes:
         raise ValueError(f'{label}: every element connects ground to ground')
-    return Netlist(tuple(nodes), tuple(elements))
+    return Netlist(tuple(nodes), tuple(elements), tuple(couplings))
 
 
 @dataclass
@@ -230,7 +288,7 @@ class FieldCircuit:
         self._responses = None     # (n_unknowns, k) field solutions per port column, None after an operator change
         self.state = CircuitState()
         self.last = None            # {element name: (voltage, current)} of the last solve
-        self.last_kind = ''         # 'harmonic' | 'transient'
+        self.last_kind = ''         # 'stationary' | 'harmonic' | 'transient'
         self.history = []           # transient: (time, {element: current}) per committed step
         self._pending = None        # transient: (state, history row) of the last solve until commit()
         self.n_solves = 0
@@ -260,6 +318,12 @@ class FieldCircuit:
         self._pending = None
 
     # --- field coupling ---------------------------------------------------------
+    def solve_stationary(self, physics, host, rhs) -> np.ndarray:
+        """Field solution of a stationary (DC) solve with the circuit closed through the devices: the sources' DC
+        values, inductors shorted, capacitors open (the physics' ports give its DC device relations)."""
+        return self._coupled_solve(physics, host, rhs, lambda impedance, open_voltage, ports: self._solve_mna(
+            'stationary', ports=ports, impedance=impedance, open_voltage=open_voltage))
+
     def solve_harmonic(self, physics, host, rhs) -> np.ndarray:
         """Field solution of the harmonic solve at physics.omega with the circuit closed through the devices."""
         omega = float(physics.omega)
@@ -306,14 +370,18 @@ class FieldCircuit:
 
     # --- MNA ----------------------------------------------------------------------
     def _solve_mna(self, mode, omega=0.0, time=0.0, dt=None, ports=(), impedance=None, open_voltage=None):
-        """Dense complex MNA solve (harmonic: phasors at omega; transient: backward Euler from self.state); returns the
-        X branch currents in netlist order and records the element voltages / currents."""
+        """Dense complex MNA solve (stationary: DC values, L shorted, C open; harmonic: phasors at omega; transient:
+        backward Euler from self.state); returns the X branch currents in netlist order and records the element
+        voltages / currents."""
+        if mode not in ANALYSES:
+            raise ValueError(f'{self.label}: unknown circuit analysis {mode!r}')
         netlist = self.netlist
         n_nodes = len(netlist.nodes)
         size = netlist.n_unknowns
         matrix = np.zeros((size, size), dtype=np.complex128)
         rhs = np.zeros(size, dtype=np.complex128)
         branch = {element.name: n_nodes + k for k, element in enumerate(netlist.branch_elements)}
+        by_name = {name.upper(): row for name, row in branch.items()}   # F / H / K references, case-insensitive
         device_rows = [branch[element.name] for element in netlist.devices]
         transient = mode == 'transient'
         previous = self.state
@@ -328,6 +396,11 @@ class FieldCircuit:
             stamp(n, n, value)
             stamp(p, n, -value)
             stamp(n, p, -value)
+
+        def transconductance(nodes, control, value):   # current value (v(c+) - v(c-)) leaving p, entering n
+            for row, sign in zip(nodes, (1.0, -1.0)):
+                stamp(row, control[0], sign * value)
+                stamp(row, control[1], -sign * value)
 
         def inject(nodes, current):   # current into node p, out of node n
             p, n = nodes
@@ -351,7 +424,7 @@ class FieldCircuit:
                 if transient:
                     conductance(nodes, element.value / dt)
                     inject(nodes, element.value / dt * previous.voltages.get(element.name, 0.0))
-                else:
+                elif mode == 'harmonic':
                     conductance(nodes, 1j * omega * element.value)
             elif kind == 'L':
                 row = branch[element.name]
@@ -359,17 +432,42 @@ class FieldCircuit:
                 if transient:
                     matrix[row, row] -= element.value / dt
                     rhs[row] -= element.value / dt * previous.currents.get(element.name, 0.0)
-                else:
+                elif mode == 'harmonic':
                     matrix[row, row] -= 1j * omega * element.value
             elif kind == 'V':
                 row = branch[element.name]
                 branch_kcl(nodes, row)
-                rhs[row] = element.source.at(time) if transient else element.source.ac
+                rhs[row] = self._source_value(element, mode, time)
             elif kind == 'I':
-                value = element.source.at(time) if transient else element.source.ac
-                inject(nodes, -value)   # flows from n+ through the source to n-: out of n+
+                inject(nodes, -self._source_value(element, mode, time))   # from n+ through the source to n-
+            elif kind == 'E':
+                row = branch[element.name]
+                branch_kcl(nodes, row)
+                stamp(row, element.control[0], -element.value)
+                stamp(row, element.control[1], element.value)
+            elif kind == 'G':
+                transconductance(nodes, element.control, element.value)
+            elif kind == 'H':
+                row = branch[element.name]
+                branch_kcl(nodes, row)
+                matrix[row, by_name[element.controller[0].upper()]] -= element.value
+            elif kind == 'F':
+                controller = by_name[element.controller[0].upper()]
+                stamp(nodes[0], controller, element.value)
+                stamp(nodes[1], controller, -element.value)
             else:
                 branch_kcl(nodes, branch[element.name])
+        if mode != 'stationary':   # K: v_a gains M dI_b / dt and v_b M dI_a / dt (nothing at DC)
+            inductors = {element.name.upper(): element for element in netlist.elements if element.kind == 'L'}
+            for coupling in netlist.couplings:
+                first, second = (name.upper() for name in coupling.controller)
+                mutual = coupling.value * math.sqrt(inductors[first].value * inductors[second].value)
+                for row, other in ((by_name[first], inductors[second]), (by_name[second], inductors[first])):
+                    if transient:
+                        matrix[row, branch[other.name]] -= mutual / dt
+                        rhs[row] -= mutual / dt * previous.currents.get(other.name, 0.0)
+                    else:
+                        matrix[row, branch[other.name]] -= 1j * omega * mutual
         if device_rows:
             rows = np.asarray(device_rows)
             matrix[np.ix_(rows, rows)] -= impedance
@@ -385,6 +483,13 @@ class FieldCircuit:
         self._record(mode, solution, branch, omega, time, dt)
         return solution[rows] if device_rows else np.zeros(0, dtype=np.complex128)
 
+    @staticmethod
+    def _source_value(element, mode, time) -> complex:
+        """V / I source value of an analysis: DC, the AC phasor, or the transient waveform at `time`."""
+        if mode == 'transient':
+            return element.source.at(time)
+        return element.source.dc if mode == 'stationary' else element.source.ac
+
     def _record(self, mode, solution, branch, omega, time, dt):
         """Element voltages / currents of a solve; transient: the new state and a history row."""
         def node_voltage(index):
@@ -392,6 +497,7 @@ class FieldCircuit:
 
         transient = mode == 'transient'
         previous = self.state
+        by_name = {name.upper(): row for name, row in branch.items()}
         last = {}
         for element in self.netlist.elements:
             voltage = complex(node_voltage(element.nodes[0]) - node_voltage(element.nodes[1]))
@@ -399,9 +505,14 @@ class FieldCircuit:
                 current = voltage / element.value
             elif element.kind == 'C':
                 current = (element.value / dt * (voltage - previous.voltages.get(element.name, 0.0)) if transient
-                           else 1j * omega * element.value * voltage)
+                           else 1j * omega * element.value * voltage if mode == 'harmonic' else 0j)
             elif element.kind == 'I':
-                current = complex(element.source.at(time) if transient else element.source.ac)
+                current = complex(self._source_value(element, mode, time))
+            elif element.kind == 'G':
+                control = element.control
+                current = element.value * complex(node_voltage(control[0]) - node_voltage(control[1]))
+            elif element.kind == 'F':
+                current = element.value * complex(solution[by_name[element.controller[0].upper()]])
             else:
                 current = complex(solution[branch[element.name]])
             last[element.name] = (voltage, complex(current))

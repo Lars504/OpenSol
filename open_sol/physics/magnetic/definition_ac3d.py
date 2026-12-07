@@ -15,7 +15,7 @@ from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, Physics
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldlt_factor_items
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
@@ -241,8 +241,10 @@ def _time_estimate(settings_values, mesh, context):
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
+    ports = circuit_port_count(context.physics_spec)   # one field solve per circuit port column and operator
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=16,
-                                 dimensions=3, solves=solves, solves_kind=kind, per_step=False,
+                                 dimensions=3, solves=solves + ports * (solves if rebuilds else 1.0),
+                                 solves_kind=kind, per_step=False,
                                  factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)

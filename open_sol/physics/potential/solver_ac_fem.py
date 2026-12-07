@@ -95,8 +95,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
 
     def __init__(self, domain, frequency: float, discretization: str = 'quadratic', axisymmetric: bool = False,
                  thickness: float = 1.0, host_solver=None):
-        if not (math.isfinite(frequency) and frequency > 0.0):
-            raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
+        if not (math.isfinite(frequency) and frequency >= 0.0):
+            raise ValueError(f'{self.type_label} needs a finite frequency >= 0 Hz (0: DC conduction), got {frequency}')
         if discretization not in ORDERS:
             raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
         if not (math.isfinite(thickness) and thickness > 0.0):
@@ -186,8 +186,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
         """New frequency [Hz] (a reused sweep build): the operator is rebuilt; RecycledFactor solves by GMRES on the
         old factor or refactorises."""
         frequency = float(frequency)
-        if not (math.isfinite(frequency) and frequency > 0.0):
-            raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
+        if not (math.isfinite(frequency) and frequency >= 0.0):
+            raise ValueError(f'{self.type_label} needs a finite frequency >= 0 Hz (0: DC conduction), got {frequency}')
         if frequency != self.frequency:
             self.frequency = frequency
             self.omega = 2.0 * math.pi * frequency
@@ -337,7 +337,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         impedance = voltage / current if current != 0 else _NAN
         return {'voltage_re': voltage.real, 'voltage_im': voltage.imag, 'current_re': current.real,
                 'current_im': current.imag, 'impedance_re': impedance.real, 'impedance_im': impedance.imag,
-                'power': 0.5 * (voltage * np.conj(current)).real, 'drive': terminal.drive}
+                'power': self._mean_square() * (voltage * np.conj(current)).real, 'drive': terminal.drive}
 
     def add_probe_at(self, point, component: str = 'V_abs') -> FieldProbe:
         """Record |V| [V], arg V [deg], |E| [V/m] or |J| [A/m^2] at a point [m] ((x, y) or (x, y, z)) whenever step
@@ -453,7 +453,22 @@ class PotentialACFEMPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
         if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
             raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
+        if self.omega == 0.0 and not (sigma[window] > 0.0).all():
+            raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
+                             'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
+                             'or use a frequency > 0)')
+        self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
         return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
+
+    @property
+    def stationary(self) -> bool:
+        """0 Hz: DC conduction; the 'phasors' are the DC values, so squared magnitudes are not halved (q_joule = sigma
+        E^2, w_e = eps E^2 / 2, power V I) and external circuits use their sources' DC values."""
+        return self.omega == 0.0
+
+    def _mean_square(self) -> float:
+        """Time average of a squared phasor magnitude: 1 / 2 (peak phasors), 1 at 0 Hz (DC values)."""
+        return 1.0 if self.stationary else 0.5
 
     def _build_host(self):
         """Complex operator over the window elements, the reduction (held / tied dofs) and P^T K P."""
@@ -522,7 +537,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
-            solution = self.circuit.solve_harmonic(self, host, rhs)
+            solution = (self.circuit.solve_stationary(self, host, rhs) if self.stationary
+                        else self.circuit.solve_harmonic(self, host, rhs))
         solution = np.asarray(solution)[:host.n_unknowns]
         values = host.prolong @ solution + held_values
         self.values = values
@@ -549,9 +565,10 @@ class PotentialACFEMPhysics(PhysicsSolver):
         return potential, gradient, weights
 
     def _publish(self):
-        """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 and their
-        totals (x scale); float32 state copies."""
+        """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 (0 Hz:
+        sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies."""
         admittivity = self._host.admittivity
+        mean_square = self._mean_square()
         values = {name: np.zeros(self.window.size) for name in self._field_names}
         joule = energy = 0.0
         axes = 'xyz'[:self.dimensions]
@@ -564,8 +581,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
             mean_field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
             mean_current = local * mean_field
             squared = np.abs(gradient) ** 2
-            joule_density = 0.5 * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
-            energy_density = 0.25 * np.einsum('mqc,mc,mq->m', squared, local.imag / self.omega, weights)
+            joule_density = mean_square * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
+            energy_density = 0.5 * mean_square * np.einsum('mqc,mc,mq->m', squared, self._permittivity[chunk],
+                                                           weights)
             values['V_re'][chunk] = mean_potential.real
             values['V_im'][chunk] = mean_potential.imag
             values['V_abs'][chunk] = np.abs(mean_potential)

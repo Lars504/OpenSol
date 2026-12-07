@@ -22,9 +22,10 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
+from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
                                harmonic_direct_method, host_ldlt_factor_items)
-from .circuit import COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
+from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
                                         _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, _apply_current_source,
                                         validate_magnetic_common)
@@ -210,11 +211,12 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
 
 
 def _validate_coil(vctx, physics_spec, feature_spec, values):
-    """A voltage drive needs a solid conductor."""
+    """A voltage drive needs a solid conductor; a circuit drive an external_circuit feature (triangle meshes only:
+    the feature's grids)."""
     if values.get('drive') == 'voltage' and values.get('conductor') == 'stranded':
         return [Issue('warning', feature_path(physics_spec, feature_spec),
                       "drive 'voltage' applies to conductor 'solid' only: a stranded coil is driven by its current")]
-    return []
+    return validate_circuit_drive(vctx, physics_spec, feature_spec, values)
 
 
 def _validate_ac(vctx, physics_spec, settings_values):
@@ -352,11 +354,12 @@ FREQUENCY_PARAM = _FREQUENCY_PARAM
 
 
 def _circuit_rows(physics_spec) -> int:
-    """Bordered circuit rows: enabled coils with conductor 'solid' and drive 'current' (raw params, defaults filled)."""
+    """Bordered rows: enabled solid coils driven by a current or an external circuit (raw params, defaults filled; the
+    circuit's own MNA rows are a small dense system, not counted)."""
     return sum(1 for feature in physics_spec.features
                if feature.enabled and feature.type == 'coil' and isinstance(feature.params, dict)
                and feature.params.get('conductor', 'stranded') == 'solid'
-               and feature.params.get('drive', 'current') == 'current')
+               and feature.params.get('drive', 'current') in ('current', CIRCUIT_DRIVE))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -365,6 +368,7 @@ def _time_estimate(settings_values, mesh, context):
     operator following a state is rebuilt and solved by recycled-factor GMRES (cuDSS: refactorised on its plan); per
     step of a time_dependent study when driven. Triangles: the 'linear' work on the FEM unknowns only."""
     rows = _circuit_rows(context.physics_spec)
+    ports = circuit_port_count(context.physics_spec)
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     per_step = context.time_dependent and driven
@@ -388,6 +392,7 @@ def _time_estimate(settings_values, mesh, context):
                           solves_kind='exact' if rebuilds else kind, per_step=per_step and not rebuilds,
                           factorizations=1.0, factorizations_per_step=False)
         host = {} if on_cudss else {'backend': 'cpu'}   # SuperLU: factorize_host on either backend
+        counts['solves'] += ports * counts['factorizations']   # FieldCircuit: one solve per port column and operator
         return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=2, **counts,
                                    **host)
 
@@ -456,12 +461,16 @@ _FEATURES = (
                               tip='- Stranded winding: many thin turns, the current is spread evenly.\n'
                                   '- Solid conductor: one massive bar or ring; the current redistributes by the skin '
                                   'and proximity effects.'),
-                        Param('drive', 'choice', 'current', label='Drive', choices=DRIVES,
-                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage')),
-                              visible_if=(('conductor', ('solid',)),),
-                              help="'current': one circuit row, the solve finds v; 'voltage': the solve finds the "
-                                   'current. Stranded coils are current-driven.',
-                              tip='Whether the current or the voltage of the conductor is given.'),
+                        Param('drive', 'choice', 'current', label='Drive', choices=(*DRIVES, CIRCUIT_DRIVE),
+                              choice_labels=(('current', 'Current'), ('voltage', 'Voltage'),
+                                             (CIRCUIT_DRIVE, 'External circuit')),
+                              help="'current': one circuit row, the solve finds v; 'voltage' (solid only): the solve "
+                                   "finds the current; 'circuit' (triangle meshes, stranded or solid): an "
+                                   'external_circuit feature of this physics names the coil in an X line and solves '
+                                   'its current with the field (current, voltage and phase are then ignored). Stranded '
+                                   'coils are otherwise current-driven.',
+                              tip='Whether the current or the voltage of the conductor is given, or an external '
+                                  'circuit drives it.'),
                         Param('current', 'float', 1.0, label='Current amplitude', unit='A',
                               visible_if=(('conductor', ('stranded',)), ('drive', ('current',))),
                               help='Peak, per turn (solid: total; a conductor reaching a mirror plane reports '
@@ -496,6 +505,7 @@ _FEATURES = (
                 summary='Records the amplitude of the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
+    external_circuit_feature(('coil',), (TRIANGLE_MESH,)),   # MagneticACFEMPhysics only (its circuit_ports)
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())

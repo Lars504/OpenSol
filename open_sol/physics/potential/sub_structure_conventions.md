@@ -66,8 +66,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
   (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss.
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
-  `circuit` (n_rows, drives, operator_changed, solve_harmonic); circuit-driven terminals need an external_circuit
-  feature (validation and finalize refuse them otherwise).
+  `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
+  external_circuit feature (validation and finalize refuse them otherwise).
+- frequency 0 is stationary DC conduction (`stationary`): sigma_dc > 0 is required in every window element (an
+  insulator would leave its potential undetermined: `_admittivity` raises), the values are DC values, so the squared
+  magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
+  the circuit solves its DC values (`solve_stationary`).
 - Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes, no
   couplings (no Joule-heat slot to heat yet).
 

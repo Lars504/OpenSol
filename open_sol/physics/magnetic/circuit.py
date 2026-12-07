@@ -13,6 +13,7 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 
 CONDUCTORS = ('stranded', 'solid')   # coil kinds of magnetic_fields_ac
 DRIVES = ('current', 'voltage')       # solid-conductor drives (stranded coils are always current-driven)
+CIRCUIT_DRIVE = 'circuit'             # coil drive of an external circuit (triangle meshes: MagneticACFEMPhysics)
 # Per-coil results (table columns after 'feature', scalars <coil>_<key>) of magnetic_fields_ac.
 COIL_RESULT_KEYS = ('current_re', 'current_im', 'voltage_re', 'voltage_im', 'resistance', 'inductance', 'power')
 _SMALLER_TRIANGLE_MODEL = 'coarsen the mesh away from the conductors, use linear elements or shrink the domain'
@@ -71,14 +72,18 @@ def coil_result_values(current, voltage, omega, conductor, drive) -> dict:
             'power': 0.5 * (voltage * np.conj(current)).real, 'conductor': conductor, 'drive': drive}
 
 
-def coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor) -> tuple:
-    """(drive, complex value) of an AC coil after the shared checks (ValueError): a stranded coil is current-driven;
-    value = current (or a solid conductor's voltage) x e^(j phase deg)."""
-    if conductor not in CONDUCTORS or drive not in DRIVES:
-        raise ValueError(f"coil '{name}': conductor must be one of {CONDUCTORS} and drive one of {DRIVES}, got "
+def coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor, allow_circuit=False) -> tuple:
+    """(drive, complex value) of an AC coil after the shared checks (ValueError): a stranded coil is current-driven
+    unless an external circuit drives it; value = current (or a solid conductor's voltage) x e^(j phase deg), 0 for
+    drive CIRCUIT_DRIVE (the circuit solves the current; only MagneticACFEMPhysics passes allow_circuit)."""
+    drives = DRIVES + ((CIRCUIT_DRIVE,) if allow_circuit else ())
+    if conductor not in CONDUCTORS or drive not in drives:
+        raise ValueError(f"coil '{name}': conductor must be one of {CONDUCTORS} and drive one of {drives}, got "
                          f'{conductor!r}, {drive!r}')
     if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
         raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
+    if drive == CIRCUIT_DRIVE:
+        return drive, 0j
     drive = 'current' if conductor == 'stranded' else drive
     rotation = complex(np.exp(1j * math.radians(float(phase))))
     return drive, (float(current) if drive == 'current' else float(voltage)) * rotation

@@ -17,7 +17,7 @@ from ...fem.magnetostatics import (assemble_curl_tangent, block_load, block_mass
 from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
+from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance, triangle_size_issue)
 from .fields import AC_FIELD_NAMES
 from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS
@@ -43,6 +43,14 @@ class FEMACCoilRegion:
     fill_factor: float
     area: float
     mirror_factor: float = 1.0
+
+
+@dataclass(eq=False)
+class CircuitDevice:
+    """Port target of a coil with drive 'circuit' (core.circuit sets circuit_current, the complex current of the
+    unfolded coil [A] that the external circuit solved; the coil region itself stays frozen)."""
+    name: str
+    circuit_current: complex = 0j
 
 
 @dataclass(frozen=True, eq=False)
@@ -92,6 +100,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver)
         self.system = None
+        self.circuit = None          # external circuit coupling (core.circuit.FieldCircuit), None without one
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -110,6 +119,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._axis_tolerance = window_inset(mesh.window)
         self.fields = ElementFields(AC_FIELD_NAMES, mesh.n_elements, self.xp)
         self.coils = []
+        self._circuit_devices = {}   # coil name -> CircuitDevice of the coils with drive 'circuit'
+        self._bordered = None        # bordered host matrix of the last solve (circuit_solve)
         self.probes = []             # (FieldProbe, node)
         self.values = np.zeros(self.system.full.n_dofs, dtype=np.complex128)   # full-mesh A of the last solve
         self._potential = None       # window dof values of the last solve
@@ -127,7 +138,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def finalize(self) -> None:
         """Assemble the host system early: a non-positive permeability, a floating region or an oversized system fails
-        before the first solve."""
+        before the first solve; so does a coil with drive 'circuit' that no external circuit names."""
+        unbound = [name for name in self._circuit_devices
+                   if self.circuit is None or not self.circuit.drives(self._circuit_devices[name])]
+        if unbound:
+            raise ValueError(f"{self._label()}: coil(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
         self._build_host()
 
     def materials_changed(self, names) -> None:
@@ -219,7 +235,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """One log line: back end, unknowns, circuit rows, solves, factorisations and recycled solves."""
         if self._host is None:
             return None
-        n_rows = sum(1 for conductor in self._host.conductors if conductor.drive == 'current')
+        n_rows = sum(1 for conductor in self._host.conductors if conductor.drive == 'current') + (
+            0 if self.circuit is None else self.circuit.n_rows)
         solver = self.host_solver
         return (f'{solver.back_end} P{self.order} triangles at {self.frequency:.4g} Hz, {self._host.free.size:,} '
                 f'unknowns + {n_rows} circuit rows, {self._n_harmonic_solves} solves, '
@@ -248,15 +265,22 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                  conductor: str = 'stranded', drive: str = 'current', voltage: float = 0.0,
                  fill_factor: float = 1.0) -> FEMACCoilRegion:
         """Stranded coil (J = turns * I / area, I = current e^(j phase deg)) or solid conductor (circuit row: drive
-        'current' prescribes I, 'voltage' the loop voltage, V/m planar, V axisymmetric), as on tensor meshes."""
-        drive, value = coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor)
+        'current' prescribes I, 'voltage' the loop voltage, V/m planar, V axisymmetric), as on tensor meshes; drive
+        'circuit' (either conductor): an external circuit sets the current through the port protocol of core.circuit
+        (circuit_ports)."""
+        drive, value = coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor,
+                                  allow_circuit=True)
+        if any(coil.name == name for coil in self.coils):
+            raise ValueError(f"{self._label()}: duplicate coil name '{name}'")
         elements = self._element_mask(mask, f"coil '{name}'")
         area = float(self._area[elements].sum())
         if not area > 0.0:
             raise ValueError(f"coil '{name}' selects no window element")
         coil = FEMACCoilRegion(name, elements, conductor, drive, value, int(turns), float(fill_factor), area,
                                self._coil_mirror_factor(name, self._coil_touched_faces(elements), conductor == 'solid'))
-        if conductor == 'stranded':
+        if drive == CIRCUIT_DRIVE:
+            self._circuit_devices[name] = CircuitDevice(name)
+        elif conductor == 'stranded':
             density = coil.turns * value / area
             self.fields.J_applied_re += self.xp.asarray(np.where(elements, density.real, 0.0), dtype=DTYPE)
             self.fields.J_applied_im += self.xp.asarray(np.where(elements, density.imag, 0.0), dtype=DTYPE)
@@ -275,12 +299,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         ring = self._ring()
         elements = coil.elements
         if coil.conductor == 'stranded':
-            current = coil.value
+            current = self._stranded_current(coil)
             linkage = coil.turns * ring * complex(self._element_potential_integrals[elements].sum()) / coil.area
-            sigma = host.sigma[elements]
-            path = ring * self._measure[elements]   # x-y area, or 2 pi r over the r-z area
-            resistance_dc = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
-            voltage = coil.mirror_factor * (resistance_dc * current + 1j * self.omega * linkage)
+            voltage = coil.mirror_factor * (self._stranded_resistance(coil) * current + 1j * self.omega * linkage)
         else:
             row = next(conductor for conductor in host.conductors if conductor.name == coil.name)
             drive_value = self._conductor_drives[coil.name]
@@ -306,13 +327,75 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def solution_state(self, materials=False) -> dict:
         """TriangleMagneticBase.solution_state plus the full-mesh complex A and nodal B of the display."""
         nodal_flux = None if self._nodal_flux is None else self._nodal_flux.copy()
-        return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux}
+        return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux,
+                'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back (A and the nodal B are replaced per solve, never written in place)."""
         super().restore_solution(state)
         self.values = state['values'].copy()
         self._nodal_flux = None if state['nodal_flux'] is None else state['nodal_flux'].copy()
+        if set(state['circuit_currents']) != set(self._circuit_devices):
+            raise ValueError(f"{self._label()}: the saved circuit-driven coils differ from this physics' coils")
+        for name, current in state['circuit_currents'].items():
+            self._circuit_devices[name].circuit_current = current
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(device, column, voltage_scale, series, offset)] of the circuit-driven coils on the bordered system of the
+        solve (free dofs, then one row per current-driven / circuit-driven solid conductor). Stranded: column = (turns
+        / area) int phi over the winding on the free dofs (J = turns I / area), V = m (R_dc I + j omega ring column .
+        A) with the held dofs' part as offset; solid: the border row's rhs I / (j omega m), V = ring v (m: the
+        mirror_factor, stranded images in series, solid ones in parallel)."""
+        if not self._circuit_devices:
+            return []
+        system = self.system
+        n_free = host.free.size
+        size = n_free + sum(1 for conductor in host.conductors if conductor.drive == 'current')
+        border = {conductor.name: n_free + k for k, conductor in
+                  enumerate(c for c in host.conductors if c.drive == 'current')}
+        ring = self._ring()
+        ports = []
+        for coil in self.coils:
+            if coil.drive != CIRCUIT_DRIVE:
+                continue
+            column = np.zeros(size, dtype=np.complex128)
+            factor = coil.mirror_factor
+            if coil.conductor == 'stranded':
+                load = (coil.turns / coil.area) * block_load(system.blocks, self._point_values(
+                    coil.elements.astype(np.float64)), system.dofs.n_dofs)
+                column[:n_free] = load[host.free]
+                scale = 1j * self.omega * ring * factor
+                ports.append((self._circuit_devices[coil.name], column, scale,
+                              factor * self._stranded_resistance(coil),
+                              scale * complex(load[host.fixed] @ host.fixed_values)))
+            else:
+                column[border[coil.name]] = 1.0 / (1j * self.omega * factor)
+                ports.append((self._circuit_devices[coil.name], column, 1j * self.omega * ring * factor, 0.0, 0.0))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the bordered system of the current solve for an rhs of its size (the kept factor)."""
+        return self._factor.solve(self._bordered, rhs, self._operator_revision)
+
+    def _stranded_current(self, coil) -> complex:
+        """Complex current of a stranded coil: prescribed, or the last circuit solve's."""
+        return self._circuit_devices[coil.name].circuit_current if coil.drive == CIRCUIT_DRIVE else coil.value
+
+    def _stranded_resistance(self, coil) -> float:
+        """R_dc of the drawn stranded winding [Ohm/m planar, Ohm axisymmetric] from the host sigma_dc."""
+        elements = coil.elements
+        path = self._ring() * self._measure[elements]   # x-y area, or 2 pi r over the r-z area
+        return stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, self._host.sigma[elements])
+
+    def _circuit_density(self, count) -> np.ndarray:
+        """(count,) complex turns I / area of the circuit-driven stranded coils (J_total; their prescribed J_applied
+        stays 0)."""
+        density = np.zeros(count, dtype=np.complex128)
+        for coil in self.coils:
+            if coil.drive == CIRCUIT_DRIVE and coil.conductor == 'stranded':
+                density[coil.elements] += coil.turns * self._stranded_current(coil) / coil.area
+        return density
 
     # --- display fields -----------------------------------------------------------
     def fem_field(self, component) -> tuple:
@@ -411,7 +494,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if coil.conductor == 'stranded':
                 stranded |= coil.elements
         sigma_eddy = np.where(held | stranded, 0.0, sigma)
-        n_rows = sum(1 for coil in self.coils if coil.conductor == 'solid' and coil.drive == 'current')
+        n_rows = sum(1 for coil in self.coils
+                     if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
         on_cudss = self.host_solver.back_end in CUDSS_BACK_ENDS   # cuDSS: its own estimate after planning guards it
         issue = None if on_cudss else triangle_size_issue(free.size + n_rows, self.order, self.host_solver.back_end)
         if issue is not None and issue[0] == 'error':
@@ -453,18 +537,23 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             conductance = quadrature_integral(system.blocks, self._point_values(conducting, 2 * radius_power))
             free_load = load[free]
             positions = np.flatnonzero(free_load != 0.0)
-            value = coil.value if coil.drive == 'current' or not self._axisymmetric else coil.value / (2.0 * math.pi)
-            conductors.append(ConductorRow(coil.name, positions, free_load[positions], coil.drive, value,
+            circuit = coil.drive == CIRCUIT_DRIVE   # a current-driven row whose current the circuit sets (port rhs)
+            value = (0j if circuit else coil.value if coil.drive == 'current' or not self._axisymmetric
+                     else coil.value / (2.0 * math.pi))
+            conductors.append(ConductorRow(coil.name, positions, free_load[positions],
+                                           'current' if circuit else coil.drive, value,
                                            float(conductance), complex(load[fixed] @ fixed_values)))
             loads[coil.name] = load
         self._host = _FEMHostSystem(free, fixed, fixed_values, rows[:, free].tocsr(), rows[:, fixed] @ fixed_values,
                                     tuple(conductors), loads, nu_xx, nu_yy, sigma, sigma_eddy, held)
         self._operator_revision += 1
         self._host_dirty = False
+        if self.circuit is not None:
+            self.circuit.operator_changed()
 
     def _solve(self):
-        """One complex solve of the bordered system (RecycledFactor); stores the window dof values, the full-mesh A
-        and the solid conductors' v_k."""
+        """One complex solve of the bordered system (RecycledFactor; closed through the external circuit when one drives
+        coils); stores the window dof values, the full-mesh A and the solid conductors' v_k."""
         host = self._host
         system = self.system
         density = np.where(system.window_elements,
@@ -472,7 +561,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                            + 1j * _host(self.fields.J_applied_im), 0.0)
         loads = block_load(system.blocks, self._point_values(density), system.dofs.n_dofs)
         matrix, rhs = bordered_system(host.matrix_free, loads[host.free] - host.lift, host.conductors, self.omega)
-        solution = self._factor.solve(matrix, rhs, self._operator_revision)
+        self._bordered = matrix
+        if self.circuit is None:
+            solution = self._factor.solve(matrix, rhs, self._operator_revision)
+        else:
+            solution = self.circuit.solve_harmonic(self, host, rhs)
         n_free = host.free.size
         potential = np.empty(system.dofs.n_dofs, dtype=np.complex128)
         potential[host.fixed] = host.fixed_values
@@ -521,7 +614,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         centroid = np.where(window, self.values[system.full.element_dofs] @ lagrange_basis(self.order, CENTROID)[0][0],
                             0.0)
         J_total = (_host(self.fields.J_coupled) + _host(self.fields.J_applied_re) + 1j * _host(self.fields.J_applied_im)
-                   + J_conduction)
+                   + J_conduction + self._circuit_density(count))
         values = {'A_re': centroid.real, 'A_im': centroid.imag, 'A_abs': np.abs(centroid),
                   'B_x_re': mean_flux[:, 0].real, 'B_x_im': mean_flux[:, 0].imag,
                   'B_y_re': mean_flux[:, 1].real, 'B_y_im': mean_flux[:, 1].imag,

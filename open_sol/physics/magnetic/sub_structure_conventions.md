@@ -180,6 +180,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   curl blocks and constraints only (its real 'linear' wrapper is never factorised). Load, mass, circuit rows and the
   loss integral on one rule make the circuit row and the Poynting identity exact to round-off. A solid conductor
   touching the axis raises (int sigma / r dA diverges); validation cannot see it.
+- External circuits (triangles only; the tensor `coil_drive` refuses drive 'circuit'): the port target is a mutable
+  `CircuitDevice` (the coil region stays frozen). A circuit-driven solid conductor is a current-driven bordered row
+  with value 0 whose rhs the port column (1 / (j omega m) on its border row) carries; a stranded one has J_applied 0
+  and the column (turns / area) int phi; `circuit_solve` solves the bordered matrix of the current solve
+  (`_bordered`). Mirror images: stranded in series (V x m), solid in parallel (I x m), as the coil results.
 - Factor (`circuit.RecycledFactor`, both meshes): complex symmetric, not Hermitian: LDL^T through
   `MAGNETIC_AC_LINEAR_ROLE` ('auto' = cudss on triangles). A cuDSS factor is not recyclable (an operator change
   refactorises on its plan); a SuperLU / MUMPS / PARDISO one is (GMRES on the old factor). complex64 'mixed' is

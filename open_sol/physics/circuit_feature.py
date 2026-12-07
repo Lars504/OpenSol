@@ -1,8 +1,9 @@
 """The selection-free 'external_circuit' feature shared by the field physics that couple to core.circuit.FieldCircuit
-(electric_currents_ac terminals, magnetic_fields_ac_3d coils, magnetic_fields_transient coils): the netlist Param, its
-validation against the physics' circuit-driven features, the apply (solver.circuit = FieldCircuit) and the table
-result. A physics adding it implements the port protocol of core.circuit (circuit_ports / circuit_solve) and calls
-circuit.solve_harmonic or solve_transient in its solve."""
+(electric_currents_ac terminals, also at 0 Hz; magnetic_fields_ac coils on triangles; magnetic_fields_ac_3d and
+magnetic_fields_transient coils): the netlist Param, its validation against the physics' circuit-driven features, the
+apply (solver.circuit = FieldCircuit), the table result, validate_circuit_drive of the device features and the port
+count of the estimates. A physics adding it implements the port protocol of core.circuit (circuit_ports /
+circuit_solve) and calls circuit.solve_stationary, solve_harmonic or solve_transient in its solve."""
 from ..core.circuit import ELEMENT_KINDS, RESULT_COLUMNS, FieldCircuit, parse_netlist
 from ..model.schema import FeatureType, Issue, Param, feature_path
 
@@ -11,11 +12,14 @@ _DEFAULT_NETLIST = 'V1 in 0 AC 1\nR1 in a 1\nX1 a 0 coil'
 
 _NETLIST_HELP = (
     "One element per line ('*' comment lines, ';' inline comments; node 0 or gnd is ground; SPICE suffixes f p n u m k "
-    'meg g t): R<name> n+ n- ohms, L<name> n+ n- henries, C<name> n+ n- farads, V<name> / I<name> n+ n- [DC v] [AC mag '
-    '[phase_deg]] [SIN(vo va freq [td [theta [phase_deg]]])] [PWL(t1 v1 t2 v2 ...)] (I flows from n+ through the source '
-    'to n-), X<name> n+ n- <feature>: a {devices} feature of this physics with drive circuit (current from n+ into the '
-    'device). Frequency-domain physics use the AC phasors (no AC = 0, as a SPICE AC analysis); transient physics use '
-    'SIN / PWL, else DC, from rest. No mutual inductances or controlled sources.')
+    'meg g t): R<name> n+ n- ohms, L<name> n+ n- henries, C<name> n+ n- farads, K<name> L<a> L<b> k (M = k sqrt(La '
+    'Lb), 0 < |k| <= 1, dots at n+), V<name> / I<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(vo va freq [td [theta '
+    '[phase_deg]]])] [PWL(t1 v1 t2 v2 ...)] (I flows from n+ through the source to n-), E<name> / G<name> n+ n- nc+ '
+    'nc- gain (voltage / current controlled by v(nc+) - v(nc-)), H<name> / F<name> n+ n- <branch> gain (controlled by '
+    'the current of a V, L, X, E or H element), X<name> n+ n- <feature>: a {devices} feature of this physics with '
+    'drive circuit (current from n+ into the device). Frequency-domain physics use the AC phasors (no AC = 0, as a '
+    'SPICE AC analysis); stationary (0 Hz / DC) solves the DC values with inductors shorted and capacitors open; '
+    'transient physics use SIN / PWL, else DC, from rest.')
 
 
 def _apply_circuit(ctx, solver, feature_spec, values, selection):
@@ -56,6 +60,14 @@ def _make_validate(device_feature_types):
                                                    "'circuit'"))
         return issues
     return validate
+
+
+def circuit_port_count(physics_spec, device_feature_types=('coil',)) -> int:
+    """Enabled device features with drive 'circuit' (raw params): FieldCircuit solves the field once per port column
+    and operator, on top of the physics' own solves (estimates)."""
+    return sum(1 for feature in physics_spec.features
+               if feature.enabled and feature.type in device_feature_types and isinstance(feature.params, dict)
+               and feature.params.get('drive') == 'circuit')
 
 
 def validate_circuit_drive(vctx, physics_spec, feature_spec, values):

@@ -223,20 +223,98 @@ def _check_rlc(results_by_name):
         checks.add_error(name, abs(value - expected) / abs(expected), _EXACT, measured=[value.real, value.imag],
                          expected=[expected.real, expected.imag])
     checks.add_error('current_balance', abs(current + _ground_current(results, 'ground')) / abs(current), _EXACT)
+    _check_dc(checks, results_by_name['dc'])
+    for name, error in _netlist_identity_errors().items():
+        checks.add_error(name, error, _EXACT)
     return checks.result()
+
+
+# 0 Hz: DC conduction through the same circuit with a DC source (L1 shorted, C1 open)
+_DC_NETLIST = _RLC_NETLIST.replace('V1 in 0 AC 1', 'V1 in 0 DC 1')
+
+
+def _dc_spec():
+    spec = _rlc_spec()
+    spec.title = 'DC currents: bar driven through a circuit at 0 Hz (planar triangles)'
+    physics = spec.physics[0]
+    physics.settings['frequency'] = 0.0
+    physics.features[-1].params['netlist'] = _DC_NETLIST
+    return spec
+
+
+def _check_dc(checks, results):
+    """I_R1 = 1 V / (R1 + R_bar), R_bar = L / (sigma W t) (L1 shorted, C1 open), the terminal voltage I R_bar, the
+    DC power V I = joule_loss = int sigma E^2 (not halved)."""
+    resistance = _RLC_SIZE[0] / (float32_value(_RLC_SIGMA) * _RLC_SIZE[1] * _RLC_THICKNESS)
+    expected = 1.0 / (_RLC_PARTS['R1'] + resistance)
+    voltage, current, power = _terminal(results, 'drive')
+    for name, value, target in (('dc_R1_current', _circuit_current(results, 'R1'), expected),
+                                ('dc_terminal_voltage', voltage, expected * resistance),
+                                ('dc_terminal_current', current, expected),
+                                ('dc_C1_current', _circuit_current(results, 'C1') + expected, expected)):
+        checks.add_error(name, abs(value - target) / abs(target), _EXACT, measured=[value.real, value.imag])
+    checks.add_error('dc_power', abs(power - expected ** 2 * resistance) / (expected ** 2 * resistance), _EXACT)
+    checks.add_error('dc_joule', abs(_derived(results, 'joule_loss') - power) / power, _EXACT)
+
+
+class _NoField:
+    """A field physics without ports (the pure-netlist identities)."""
+    omega = 2.0 * math.pi * 1e3
+
+    @staticmethod
+    def circuit_ports(host):
+        return []
+
+    @staticmethod
+    def circuit_solve(rhs):
+        return rhs
+
+
+# K transformer (harmonic) and E / F / G / H sources (stationary) against their closed forms
+_TRANSFORMER = 'V1 p 0 AC 1\nL1 p 0 1m\nL2 s 0 4m\nK1 L1 L2 0.5\nR2 s 0 10'
+_CONTROLLED = ('V1 a 0 DC 2\nR1 a 0 1k\nE1 b 0 a 0 3\nR2 b 0 2k\nH1 c 0 V1 100\nR3 c 0 1k\nG1 0 d a 0 1m\n'
+               'R4 d 0 500\nF1 0 e V1 2\nR5 e 0 250')
+
+
+def _netlist_identity_errors() -> dict:
+    """Relative errors of core.circuit against hand solutions: the K1-coupled primary current 1 / (j w L1 + w^2 M^2 /
+    (R2 + j w L2)) and secondary current; v(b) = 3 v(a), v(c) = 100 I(V1), v(d) = 1m v(a) 500, v(e) = 2 I(V1) 250 with
+    I(V1) = -2 mA (the branch current from n+ through the source)."""
+    import numpy as np   # lazy: selftests import no numerics at module level
+    from ...core.circuit import FieldCircuit
+    field = _NoField()
+    omega = field.omega
+    transformer = FieldCircuit(_TRANSFORMER, 'transformer')
+    transformer.solve_harmonic(field, None, np.zeros(1, dtype=np.complex128))
+    mutual = 0.5 * math.sqrt(1e-3 * 4e-3)
+    primary = 1.0 / (1j * omega * 1e-3 + omega ** 2 * mutual ** 2 / (10.0 + 1j * omega * 4e-3))
+    secondary = -1j * omega * mutual * primary / (10.0 + 1j * omega * 4e-3)
+    errors = {'k_primary': abs(transformer.last['L1'][1] - primary) / abs(primary),
+              'k_secondary': abs(transformer.last['L2'][1] - secondary) / abs(secondary)}
+    controlled = FieldCircuit(_CONTROLLED, 'controlled')
+    controlled.solve_stationary(field, None, np.zeros(1, dtype=np.complex128))
+    expected = {'R2': 6.0, 'R3': -0.2, 'R4': 1.0, 'R5': -1.0}
+    for element, voltage in expected.items():
+        errors[f'controlled_{element}'] = abs(controlled.last[element][0] - voltage) / abs(voltage)
+    errors['controlled_kind'] = 0.0 if controlled.last_kind == 'stationary' else 1.0
+    return errors
 
 
 CURRENTS_AC_SELFTEST_CASES = (
     SelfTestCase(
         name='currents_ac_circuit_rlc',
-        label='Electric currents AC: terminal driven by an external RLC circuit',
+        label='Electric currents AC / DC: terminal driven by an external RLC circuit',
         description=(f'electric_currents_ac on planar triangles: a {_RLC_SIZE[0] * 1e3:g} x {_RLC_SIZE[1] * 1e3:g} mm '
                      f'bar (sigma_dc {_RLC_SIGMA:g} S/m, eps_dc {_RLC_EPS:g}, thickness {_RLC_THICKNESS * 1e3:g} mm) '
                      'whose x_lo terminal (drive circuit) hangs in the netlist '
                      f"'{'; '.join(_RLC_NETLIST.splitlines()[1:])}' at {_RLC_FREQUENCY:g} Hz: the R1 current, the "
                      'terminal voltage and current against the closed form with the exact bar admittance (V linear: '
-                     f'tolerance {_EXACT:g}), plus the terminal + ground current balance.'),
-        specs=lambda: {'rlc': _rlc_spec()}, check=_check_rlc),
+                     f'tolerance {_EXACT:g}), plus the terminal + ground current balance. Run dc: the same model at 0 '
+                     'Hz (stationary DC conduction) with V1 DC 1: L1 shorted, C1 open, I = 1 V / (R1 + R_bar), the '
+                     'terminal voltage and the DC power V I = joule_loss. Netlist identities without a field (core '
+                     'circuit): a K-coupled transformer (harmonic) and E / F / G / H controlled sources (stationary) '
+                     'against hand solutions.'),
+        specs=lambda: {'rlc': _rlc_spec(), 'dc': _dc_spec()}, check=_check_rlc),
     SelfTestCase(
         name='currents_ac_fem3d_lossy_bar',
         label='Electric currents AC 3D: lossy dielectric bar',

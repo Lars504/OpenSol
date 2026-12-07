@@ -38,11 +38,13 @@ _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_
 
 # ---- settings ----
 _FREQUENCY_PARAM = Param(
-    'frequency', 'float', 1e3, label='Frequency', unit='Hz', min=0.0, min_exclusive=True, follows_parameters=True,
+    'frequency', 'float', 1e3, label='Frequency', unit='Hz', min=0.0, follows_parameters=True,
     help='omega = 2 pi f of the admittivity sigma_dc + j omega eps0 eps_dc. One frequency per build: sweep it with a '
          'parameter (a reused sweep build follows a parameters-only value and keeps the factor plan). Quasi-static: '
          'no induction (curl E = 0), sizes << c / f; the conduction / displacement crossover is f = sigma / (2 pi '
-         'eps0 eps).',
+         'eps0 eps). 0 Hz: stationary DC conduction (sigma_dc only; every window element needs sigma_dc > 0, a run '
+         "error otherwise); the values are DC values, not peak phasors (q_joule = sigma E^2, power = V I), and an "
+         "external circuit uses its sources' DC values (inductors short, capacitors open).",
     tip='Frequency of the alternating voltages and currents.\n\nAt low frequency conductors carry the current; at high '
         'frequency the permittivity (displacement current) takes over in poor conductors.')
 _THICKNESS_PARAM = Param(
