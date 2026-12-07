@@ -9,6 +9,8 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
 # outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
 # solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).
+# Beam envelope (set_beam_envelope, fem_envelope3d): only envelope_safe monitors run under an envelope, and the error
+# indicator refuses it.
 import math
 
 import numpy as np
@@ -146,6 +148,11 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_monitors.append(monitor)
         return monitor
 
+    def set_beam_envelope(self, envelope):
+        """Solve every driven frequency as a beam envelope (fem_envelope3d.BeamEnvelope3D, FEMPhysics3D.set_envelope)
+        from the build on."""
+        self.fem.set_envelope(envelope)
+
     def add_dipole(self, x, y, z, axis, current_moment, phase=0.0, label='dipole'):
         """Driven point dipole of moment I l [A m] along axis 'x' / 'y' / 'z' at (x, y, z) [m], phase [deg]
         (fem_driven3d.PointDipole3D: the em_fdtd_3d dipole_source amplitude and sign)."""
@@ -182,6 +189,12 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         factor); shows column 0 and records the frequency's S matrix / source powers (driven_records)."""
         self.selected_resonance = None
         self.driven_shown = False
+        if self.fem.envelope is not None:
+            unsafe = [monitor.label for monitor in self.driven_monitors if not monitor.envelope_safe]
+            if unsafe:
+                raise ValueError(f'driven monitors {unsafe} read the field itself (voltages, far fields), which the '
+                                 'beam envelope does not give (fem_envelope3d header); remove them or the '
+                                 'beam_envelope')
         solve = self.fem.solve_driven(omega)
         self.driven_shown = True
         self.host_factor_bytes = solve.info['factor_host_bytes']
@@ -243,6 +256,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             host_bytes += f" (reduced basis, relative residual {info['reduced_residual']:.2g}: no factorisation)"
         if info.get('iterations'):   # nedelec_krylov: GMRES iterations per column (host bytes: the coarse factor)
             host_bytes += f", GMRES iterations per column {list(info['iterations'])}"
+        if info.get('wave_vector') is not None:
+            host_bytes += f", beam envelope k = ({', '.join(f'{value:.6g}' for value in info['wave_vector'])}) rad/m"
         return (f"{info['unknowns']:,} Nedelec unknowns (degree {self.fem.element_order}, "
                 f"{self.domain.n_elements:,} tetrahedra), {info['columns']} right-hand side(s), linear solver "
                 f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "
@@ -255,6 +270,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         frequency; volume currents and point dipoles in the sources column's residual), or the shown resonance;
         ValueError before either."""
         fem = self.fem
+        if fem.envelope is not None:
+            raise ValueError('the mesh error indicator reads the full field; a beam-envelope solve (beam_envelope) '
+                             'has the envelope only (no adaptive refinement with it)')
         if self.selected_resonance is not None and fem.coefficients is not None:
             fields, material_omega = [(fem.coefficients, fem.field_omega, None, None)], fem.omega
         elif self.driven_shown and fem.driven is not None:

@@ -306,6 +306,26 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
   gpu model dipole in a PML box and over a PEC mirror, heavy).
 
+## Beam envelope on tetrahedra (fem_envelope3d, fem.envelope3d, definition_fem_envelope3d)
+- Formulation: `fem.envelope3d` header (weak form, blocks j (G - G^T) + C added to the window and PML curl blocks in
+  the same element order) and `fem_envelope3d` header (term / source / monitor rules). One envelope per physics
+  (`FEMPhysics3D.set_envelope`); k per frequency from a direction or a wave port's mode (the port is prepared before
+  the assembly: `solve_driven_3d` now prepares every term first). `driven_system` is keyed by (omega, k).
+- The operator is Hermitian-like, not complex symmetric: `FEMSystem3D.symmetric` False, general LU (memory estimate
+  `symmetric` False too). Ports keep their (U, D) unchanged: the e^{-j k.x0} phase of their face is applied to loads
+  and amplitudes only (`term_support_phase`), so any term whose support sees a varying k.x is refused at the solve:
+  ports must lie across k.
+- Coefficients of a driven solve are the envelope; anything reading `solve.solutions` directly gets A, not E: only
+  monitors with `envelope_safe` (phase-free outputs: surface-impedance losses) run under it, lumped ports / far
+  fields are refused (validate and `solve_harmonic`), the error indicator raises (adaptive refinement refused).
+  `fields_located` / the renderer apply the phase (`_field_wave_vector` of the shown field, kept in `shown_state`).
+- Unidirectional only: a reflected wave in A oscillates at 2k (needs the full wavelength mesh). The bidirectional
+  two-envelope form is not built: separate forward / backward unknowns couple only through boundaries in a linear
+  medium (the domain equations decouple), and a Galerkin sum space has a nearly linearly dependent basis on coarse
+  elements; both need oscillatory element integrals the assembly does not have.
+- Self-tests `selftests_fem_envelope3d` (long guide on one cell per guide wavelength, k -> 0 vs full field, port vs
+  direction k, refusals).
+
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
 - DGTD would be a second solver (not a mesh-kind branch), L-XL (~6-10 kLOC; ~1 KB per tet at p = 3 vs Yee 26 B per

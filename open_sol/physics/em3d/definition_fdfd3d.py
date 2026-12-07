@@ -55,6 +55,7 @@ from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_P
                          _validate_z_faces, write_dispersive_regions_3d)
 from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
+from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
@@ -819,6 +820,12 @@ def _nedelec_fallback_refusal(mesh, order, role='eigen'):
 
 
 _VOLUME_SOURCE_TYPES = ('dipole_source', 'volume_current')   # share the one 'sources' column (fem_driven3d)
+ENVELOPE_ASSEMBLY_SHARE = 1.0   # beam envelope: its element blocks cost about the curl-curl blocks again (uncalibrated)
+
+
+def _enabled_count(context, feature_type) -> int:
+    """Enabled features of a type in the estimated physics."""
+    return sum(1 for feature in context.physics_spec.features if feature.enabled and feature.type == feature_type)
 
 
 def _driven_columns(context) -> int:
@@ -846,7 +853,8 @@ def _driven_memory_estimate(settings_values, mesh, context):
     columns = _driven_columns(context)
     vector_bytes = COMPLEX128_BYTES * unknowns
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
-    symmetric = not _boundary_config(settings_values).has_bloch_phase   # LDL^T of the complex symmetric operator
+    # LDL^T of the complex symmetric operator; a beam envelope's is Hermitian-like (general LU, fem.envelope3d)
+    symmetric = not (_boundary_config(settings_values).has_bloch_phase or _enabled_count(context, BEAM_ENVELOPE))
     on_device = linear_solver_cudss(context.solvers)
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
@@ -1112,7 +1120,8 @@ def _time_estimate(settings_values, mesh, context):
 def _driven_time_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
     role with one solve per right-hand side (_driven_columns), at the Yee-equivalent unknowns with the curl-curl factor
-    scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds)."""
+    scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds). A beam envelope
+    adds its element blocks to the assembly (ENVELOPE_ASSEMBLY_SHARE)."""
     unknowns = float(nedelec_unknowns(mesh, settings_values) * YEE_EQUIVALENT_UNKNOWNS[element_order(settings_values)])
     nnz = _ROW_ENTRIES * unknowns
     points = float(context.count('harmonic_points', 1) or 1)
@@ -1120,8 +1129,10 @@ def _driven_time_estimate(settings_values, mesh, context):
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
+    envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
     assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points, 'exact',
-                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor), te.PythonCalls(200)),
+                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
+                            te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
     cudss = linear_solver_cudss(context.solvers)
     # nedelec_krylov runs its GMRES (and an 'auto' coarse cuDSS factor) on the run backend: no host-only pricing
@@ -1164,7 +1175,9 @@ _DESCRIPTION = (
     'per wavelength shared by every right-hand side: one column for all volume sources (dipole_source, '
     'volume_current; FDTD amplitude meaning and sign) and one per port excitation (boundary-term features: incident '
     'power 1 W each; s_parameters lists the power-wave S matrix). The shown field (outputs as for a resonance, H at '
-    'the real omega) is the sources column, else the first excitation; the last wavelength stays live.')
+    'the real omega) is the sources column, else the first excitation; the last wavelength stays live. beam_envelope '
+    'solves the slowly varying envelope A of E = A exp(-j k . x) instead (coarse meshes along long guides and '
+    'beams).')
 
 EM_FDFD_3D = PhysicsType(
     name=TYPE_NAME,
@@ -1177,7 +1190,7 @@ EM_FDFD_3D = PhysicsType(
              'and mode shape, for example of photonic-crystal and nanobeam cavities or the bands of periodic '
              'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
     settings=_settings(),
-    features=_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES,
+    features=_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,

@@ -117,6 +117,8 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     complex surface_impedance [ohm] (sheets: the sheet impedance, ohm per square). Passive (n_excitations 0); as a
     driven monitor it records the loss 1/2 Re(1 / Z_s) e^H T e [W] of every solved column (`losses`)."""
 
+    envelope_safe = True   # e^H T e: the beam-envelope phase cancels pointwise (fem_driven_terms3d header)
+
     def __init__(self, label, outer_faces=(), member=None, sheet=None, conductivity=None, surface_impedance=None,
                  mu_r=1.0, roughness='none', rms_roughness=0.0):
         targets = int(bool(outer_faces)) + int(member is not None) + int(sheet is not None)
@@ -226,6 +228,10 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     def result(self, omega) -> dict:
         """surface_impedance (complex Z_s [ohm]) at omega."""
         return {'surface_impedance': complex(self.impedance(omega))}
+
+    def harmonic_twin(self):
+        """self: its only frequency state is the prepared omega (fem_driven_terms3d "Generated harmonics")."""
+        return self
 
     # ---- DrivenMonitor3D ----
     def record(self, fem, solve) -> None:
@@ -368,6 +374,10 @@ class LumpedPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     def result(self, omega) -> dict:
         """impedance: the reference Z0 [ohm] (complex, (1,)); length L and width W [m] of the gap."""
         return {'impedance': np.array([self.reference]), 'length': self.length, 'width': self.width}
+
+    def harmonic_twin(self):
+        """self: its only frequency state is the prepared omega (fem_driven_terms3d "Generated harmonics")."""
+        return self
 
     # ---- DrivenMonitor3D ----
     def record(self, fem, solve) -> None:

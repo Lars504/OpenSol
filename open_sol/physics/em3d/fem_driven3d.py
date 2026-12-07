@@ -14,6 +14,9 @@ calls it)."""
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
 # factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms).
+# Beam envelope (fem_envelope3d header): with a wave vector k the unknowns are the envelope A of E = A e^{-j k.x}; the
+# curl blocks gain the envelope terms (fem.envelope3d), loads of terms are scaled by e^{+j k.x0} of their face and
+# their wave_amplitudes read e e^{-j k.x0}, volume sources load by envelope_moments; info['wave_vector'] keeps k.
 # Low-rank terms (fem_driven_terms3d header): B = U D U^T enters as a border, [[S, U_f], [U_r, -D^-1]] [x; y] = [f; 0]
 # with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch), so y = D U_r x and S x + U_f D U_r x = f; one factor of
 # the bordered matrix (symmetric without a Bloch phase), its border rows equilibrated by |diag D^-1|^-1/2. Chosen over
@@ -34,6 +37,7 @@ from ...fem.curved3d import p2_geometry, p2_reference
 from ...fem.elements3d import nedelec_basis_3d, piola_vectors_3d, tetrahedron_geometry
 from ...fem.quadrature3d import tetrahedron_rule
 from .fem_driven_terms3d import DrivenBoundaryTerm3D, ScatteringResult3D, reference_impedances
+from .fem_envelope3d import term_support_phase
 
 SOURCES_COLUMN = 'sources'   # label of the summed volume-source column
 CURRENT_CHUNK_ELEMENTS = 65_536   # elements per vectorised quadrature chunk of VolumeCurrent3D (bounds (m, q, n, 3))
@@ -51,6 +55,12 @@ class DrivenSource3D(ABC):
     @abstractmethod
     def current_moments(self, fem) -> np.ndarray:
         """(fem.dofs.n_dofs,) complex128 g = int W . J_F dV of this source on fem's Nedelec map."""
+
+    def envelope_moments(self, fem, wave_vector) -> np.ndarray:
+        """(n_dofs,) complex128 load moments of the beam-envelope solve (fem_envelope3d header): int W e^{+j k . x} .
+        J_F dV for the wave vector (3,) [rad/m]; ValueError for a source kind without an envelope form."""
+        raise ValueError(f"driven source '{self.label}' ({type(self).__name__}) cannot drive a beam-envelope solve "
+                         '(its envelope load is not built): use a wave port or a point dipole, or no beam_envelope')
 
     def moments(self, fem) -> np.ndarray:
         """current_moments cached per dof map (read-only)."""
@@ -110,6 +120,11 @@ class PointDipole3D(DrivenSource3D):
         moments = np.zeros(fem.dofs.n_dofs, dtype=np.complex128)
         moments[fem.dofs.element_dofs[element]] = self.phasor * (vectors @ self.direction)
         return moments
+
+    def envelope_moments(self, fem, wave_vector) -> np.ndarray:
+        """moments x e^{+j k . x0}: exact for the point source."""
+        phase = np.exp(1j * float(self.position @ np.asarray(wave_vector, dtype=np.float64).reshape(3)))
+        return self.moments(fem) * phase
 
 
 class VolumeCurrent3D(DrivenSource3D):
@@ -333,6 +348,13 @@ def _term_load(term, omega, excitation, n_dofs):
     return load
 
 
+def _phased(solution, term_phases, index):
+    """The column a term reads: the envelope coefficients times e^{-j k . x0} of its face (beam envelope), else as
+    solved."""
+    phase = term_phases.get(index)
+    return solution if phase is None else solution * phase
+
+
 def _amplitudes(term, omega, solution, excitation):
     values = np.asarray(term.wave_amplitudes(omega, solution, excitation), dtype=np.complex128).reshape(-1)
     if values.shape != (int(term.n_excitations),) or not np.all(np.isfinite(values)):
@@ -341,32 +363,51 @@ def _amplitudes(term, omega, solution, excitation):
     return values
 
 
-def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
+FROM_FEM = object()   # wave_vector default of solve_driven_3d: fem.envelope_wave_vector(omega)
+
+
+def solve_driven_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
+                    wave_vector=FROM_FEM) -> DrivenSolve3D:
     """Driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D with its boundary_terms and sources:
-    assemble (fem.driven_system), prepare / restrict every term, one factor by factorize(operator, symmetric,
-    row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it; ValueError
-    when nothing drives the system. reduced: a solvers.reduced_basis.ResidualReducedBasis of a reduced sweep, tried
-    first on the free-dof operator and loads (try_reduced_block: every column within its tolerance, then no factor),
-    else the exact solutions join it (add_block)."""
+    prepare every term, assemble (fem.driven_system), restrict every term, one factor by factorize(operator,
+    symmetric, row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it;
+    ValueError when nothing drives the system. reduced: a solvers.reduced_basis.ResidualReducedBasis of a reduced
+    sweep, tried first on the free-dof operator and loads (try_reduced_block: every column within its tolerance, then
+    no factor), else the exact solutions join it (add_block). terms / sources (None: the fem's) and excite=False (no
+    excitation columns: the sources column alone) serve the generated-harmonic solves (fem_nonlinear3d); wave_vector:
+    the beam-envelope k (3,) [rad/m] or None (full field), default the fem's envelope at omega (fem_envelope3d
+    header: term loads / amplitudes phased by e^{-j k . x0} of their face, sources by their envelope_moments)."""
     started = time.perf_counter()
     omega = float(omega)
     if not (math.isfinite(omega) and omega > 0.0):
         raise ValueError(f'driven solve: omega must be finite and > 0 [rad/s], got {omega!r}')
     n_dofs = fem.dofs.n_dofs
-    terms = list(fem.boundary_terms)
-    sources = list(fem.sources)
-    if not sources and not any(int(term.n_excitations) > 0 for term in terms):
+    terms = list(fem.boundary_terms if terms is None else terms)
+    sources = list(fem.sources if sources is None else sources)
+    if not sources and not (excite and any(int(term.n_excitations) > 0 for term in terms)):
         raise ValueError('driven solve: nothing drives the system (no volume source and no port excitation)')
-    system = fem.driven_system(omega)
-    free, prolongation = system.free, system.prolongation
-    k0_squared = (omega / C0) ** 2
-    for term in terms:
+    for term in terms:   # before the assembly: a port-derived envelope wave vector reads the prepared mode
         if not isinstance(term, DrivenBoundaryTerm3D):
             raise TypeError(f'driven solve: boundary terms must be DrivenBoundaryTerm3D, got {type(term).__name__}')
         term.prepare(fem, omega)
+    if wave_vector is FROM_FEM:
+        wave_vector = fem.envelope_wave_vector(omega)
+    if wave_vector is not None:
+        wave_vector = np.asarray(wave_vector, dtype=np.float64).reshape(3)
+    system = fem.driven_system(omega, wave_vector)
+    free, prolongation = system.free, system.prolongation
+    k0_squared = (omega / C0) ** 2
     restricted, symmetric, borders = [], system.symmetric, []
-    for term in terms:
+    term_phases = {}   # term index -> e^{-j k . x0} of its face (beam envelope; 1 without)
+    dof_points = None if wave_vector is None else fem.dofs.dof_points()
+    for index, term in enumerate(terms):
         factors = _term_low_rank(term, omega, n_dofs)
+        if wave_vector is not None and (factors is not None or int(term.n_excitations) > 0):
+            rows = [np.zeros(0, dtype=np.int64)] if factors is None else [factors[0].tocoo().row.astype(np.int64)]
+            rows += [np.flatnonzero(_term_load(term, omega, excitation, n_dofs))
+                     for excitation in range(int(term.n_excitations))]
+            term_phases[index] = term_support_phase(dof_points, wave_vector, np.unique(np.concatenate(rows)),
+                                                    term.label)
         if factors is not None:   # matrix() is not called for a low-rank term
             borders.append(_restricted_border(factors, free, prolongation))
             symmetric = symmetric and bool(term.symmetric)
@@ -393,14 +434,14 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
     if sources:
         total = np.zeros(n_dofs, dtype=np.complex128)
         for source in sources:
-            moments = source.moments(fem)
+            moments = source.moments(fem) if wave_vector is None else source.envelope_moments(fem, wave_vector)
             source_moments[source.label] = moments
             total += moments
         labels.append(SOURCES_COLUMN)
         loads.append(1j * omega * MU0 * total)
         owners.append(None)
     excitation_labels = []
-    for index, term in enumerate(terms):
+    for index, term in enumerate(terms if excite else ()):
         count = int(term.n_excitations)
         names = tuple(term.excitation_labels())
         if count < 0 or len(names) != count:
@@ -408,7 +449,8 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         for excitation in range(count):
             labels.append(names[excitation])
             excitation_labels.append(names[excitation])
-            loads.append(_term_load(term, omega, excitation, n_dofs))
+            load = _term_load(term, omega, excitation, n_dofs)
+            loads.append(load if index not in term_phases else load * np.conj(term_phases[index]))
             owners.append((index, excitation))
     assembled = time.perf_counter()
     rhs = restrict_vectors(np.stack(loads, axis=1), free, prolongation)
@@ -444,7 +486,7 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
                 count = int(term.n_excitations)
                 if count == 0:
                     continue
-                s[row:row + count, j] = _amplitudes(term, omega, solutions[:, column],
+                s[row:row + count, j] = _amplitudes(term, omega, _phased(solutions[:, column], term_phases, index),
                                                     driven_excitation if index == driven_term else None)
                 row += count
     term_results = {term.label: dict(term.result(omega)) for term in terms}
@@ -456,7 +498,8 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         field = solutions[:, 0]
         source_powers = {label: 0.5 * float(np.real(field @ np.conj(moments)))
                          for label, moments in source_moments.items()}
-        outgoing = {term.label: _amplitudes(term, omega, field, None) for term in terms if int(term.n_excitations)}
+        outgoing = {term.label: _amplitudes(term, omega, _phased(field, term_phases, index), None)
+                    for index, term in enumerate(terms) if int(term.n_excitations)}
     term_warnings = [f"{term.label}: {text}" for term in terms for text in term.take_warnings()]
     finished = time.perf_counter()
     info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
@@ -464,6 +507,7 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
             'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
             'solve_seconds': finished - factored, 'factor_host_bytes': None if factor is None else factor.host_bytes,
             'reduced': factor is None,
-            'reduced_residual': None if reduced is None else float(reduced.last_residual)}
+            'reduced_residual': None if reduced is None else float(reduced.last_residual),
+            'wave_vector': None if wave_vector is None else tuple(float(value) for value in wave_vector)}
     return DrivenSolve3D(omega=omega, labels=tuple(labels), solutions=solutions, scattering=scattering,
                          source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)

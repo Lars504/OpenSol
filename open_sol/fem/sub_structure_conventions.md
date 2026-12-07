@@ -286,7 +286,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
   `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
   `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces), the em3d far field and
-  `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates).
+  `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates),
+  `envelope3d.envelope_blocks_3d` (the beam-envelope curl terms: same split and element order as nedelec_blocks_3d,
+  so its blocks add to the curl blocks before the sparse sum).
   Everything else (Lagrange assembly and sampling, `rule_values_3d`, 3D error indicators, dissection counts) stays
   affine on a curved
   mesh: a new Nedelec-path consumer of element geometry must branch on
