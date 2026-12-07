@@ -468,6 +468,20 @@ def force_evaluation_flops(n_theta, n_phi, max_order) -> float:
     return 40.0 * waves + fft + projection + stress
 
 
+# numpy calls of one force evaluation on small arrays, counted from the code: per m of _projection 18 (row views, four
+# matvecs, scalings, stores) and of sphere_surface_fields 36 (tables / coefficient views, six radial products, twelve
+# matvecs, the 1j m terms, stores); outside the m loops ~120 (_spectrum_components' phases and products, the FFTs and
+# their column picks, _projection's scales, the einsum, both cartesian conversions, sphere_normals and the traction sums)
+FORCE_CALLS_PER_M = 18 + 36
+FORCE_FIXED_CALLS = 120
+
+
+def force_evaluation_numpy_calls(max_order) -> float:
+    """Small-array numpy calls of one force evaluation (beam_coefficients + stress_force; time estimate): its loops over
+    the 2 L + 1 azimuthal orders m dominate (L = 7: ~930 calls against ~1 Mflop of arithmetic)."""
+    return float(FORCE_CALLS_PER_M * (2 * int(max_order) + 1) + FORCE_FIXED_CALLS)
+
+
 # ---- the trap ----
 @dataclass(frozen=True, eq=False)
 class TrapRecord:

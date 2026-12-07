@@ -12,7 +12,7 @@ from ...core.constants import TENSOR_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate, host_counted_lu_bytes)
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, DIRECT_LINEAR_ROLE,
-                                         GEOMETRY_SETTING, eigen_role)
+                                         GEOMETRY_SETTING, eigen_role, numpy_calls)
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAIN_STUDY, DEFAULT_WAVELENGTH,
@@ -30,7 +30,8 @@ from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
 from .selftests_levitated import LEVITATED_BEAD_DESCRIPTION, LEVITATED_BEAD_LABEL, levitated_silica_bead_spec
 from .optical_trap import (ACCOMMODATIONS, ATOMIC_MASS_UNIT, DETECTION_DIRECTIONS, DETECTION_SCHEMES,
-                           force_evaluation_flops, information_evaluation_flops, information_memory_items,
+                           force_evaluation_flops, force_evaluation_numpy_calls, information_evaluation_flops,
+                           information_memory_items,
                            trap_memory_items, trap_work_estimate)
 from .solve_methods_fdfd import (SPHERE_INFORMATION_ITEM, SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM,
                                  SPHERE_TERM_EIGEN_ITEM, SPHERE_TERM_SOLVE_ITEM, SPHERE_TRAP_ITEM,
@@ -290,8 +291,8 @@ _LEVITATED_DESCRIPTION = (
     'trap_frequency [Hz], stiffness, zero_point_motion, recoil_heating [quanta/s], gas_damping [Hz] (Gamma_gas / (2 '
     'pi), Gamma_gas the energy damping rate), gas_heating and total_heating [quanta/s], '
     'detection_efficiency, measurement_rate, imprecision_noise [m^2/Hz] and backaction_noise [N^2/Hz] (one-sided), '
-    'feedback_occupation, optimal_feedback_damping [Hz] (Gamma_fb / (2 pi), the rotating-wave optimum, valid for '
-    'Gamma_fb << Omega: a note and a run warning where it exceeds the trap frequency), conditional_occupation, then '
+    'feedback_occupation, optimal_feedback_damping [Hz] (Gamma_fb / (2 pi), the closed-loop optimum of cold '
+    'damping; a note where it exceeds the trap frequency: overdamped), conditional_occupation, then '
     'wavelength, '
     'thermal_occupation, equilibrium_occupation (no feedback), minimum_occupation, information_forward / '
     '_backward (phase-sensitive shares of each side), forward_interference, scattered_power [W]; extras '
@@ -845,8 +846,9 @@ def _time_estimate(settings_values, mesh, context):
     if evaluations > 0.0:
         max_order = _trap_order(settings_values)
         flops =sum(work[2] * force_evaluation_flops(work[0], work[1], max_order) for work in works) / evaluations
+        calls = numpy_calls(force_evaluation_numpy_calls(max_order))   # the m loops: bound by numpy call latency
         items.append(te.TimeItem(SPHERE_TRAP_ITEM, 'evaluation', solves * evaluations, 'guess',
-                                 (te.DenseFlops(flops, host=True), te.PythonCalls(36 * max_order + 50)),
+                                 (te.DenseFlops(flops, host=True), calls),
                                  counter=physics_counter(context, 'trap_force_evaluations')))
     patterns = _levitated_works(settings_values, context)   # every wavelength of the study already
     if patterns:

@@ -230,7 +230,7 @@ def levitated_feedback():
     gas = epstein_damping(BEAD_RADIUS, BEAD_DENSITY, GAS_PRESSURE, GAS_TEMPERATURE)
     axis = LevitatedAxis(mass, gas, GAS_TEMPERATURE, recoil[2], efficiency[2], frequency=TRAP_FREQUENCIES[2])
     results = axis.results()
-    optimum = results['optimal_feedback_damping']
+    optimum = results['optimal_feedback_damping_rwa']   # the rotating-wave scan and references below centre on it
     # the loop's derivative filter (bandwidth omega_f = 30 Omega_z) passes broadband imprecision noise: the closed loop
     # leaves the rotating-wave forms by ~Gamma_fb omega_f / Omega_z^2 (open_sol.quantum.feedback), far sooner than
     # Gamma_fb / Omega_z; the curves part at the top of the scan below
@@ -433,8 +433,9 @@ def run_quantum_lumped_modes():
     print(f"equilibrium occupation {results['equilibrium_occupation']:.4g} (n_th + Gamma_rec / Gamma_gas)")
     print(f"conditional occupation {results['conditional_occupation']:.4g} "
           f"(rotating wave {results['conditional_occupation_rwa']:.4g})")
-    print(f"optimal feedback damping {results['optimal_feedback_damping']:.4g} 1/s: occupation "
-          f"{results['feedback_occupation']:.4g} (rotating wave {results['feedback_occupation_rwa']:.4g})")
+    print(f"optimal feedback damping {results['optimal_feedback_damping']:.4g} 1/s (rotating wave "
+          f"{results['optimal_feedback_damping_rwa']:.4g} 1/s): occupation {results['feedback_occupation']:.4g} "
+          f"(rotating wave {results['feedback_occupation_rwa']:.4g})")
     print(f"measurement limit (1 / sqrt(eta) - 1) / 2 = {results['minimum_occupation']:.4g}; loop deviation "
           f"Gamma_fb omega_f / Omega_z^2 = {levitated['loop_deviation']:.3g}")
     # n + 1/2 compared, as in the quantum self-tests (n itself is small near the measurement limit)

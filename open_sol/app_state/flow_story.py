@@ -9,7 +9,7 @@ what it creates, its time, estimated and, after a run, measured. A card names th
 
 Live run (running_boxes): the run status (app_state.run_status.RunStatus.flow_stage: the job, its phase and the
 study's progress stage name) is mapped to the boxes at work: the build boxes while building, the boxes of the study
-stage running (PROGRESS_STAGES: progress stage name -> model.solve_flow FlowStage title); an unknown progress stage
+stage running (PROGRESS_STAGES: progress stage name -> model.solve_flow FlowStage title(s)); an unknown progress stage
 raises ValueError (a new study stage needs its entry here; the solve_flow_teaching selftest checks every stage
 constant of the study modules). Qt-free; every model text escaped here."""
 import html
@@ -22,9 +22,11 @@ from . import flow_diagrams
 from .flow_view import totals_html
 from .math_markup import tex_to_mathml
 
-# progress stage name (model.study* _*_STAGE constants, Progress.stages) -> the FlowStage title it runs
-# (model.solve_flow._study_steps); BUILD: the build boxes; STUDY: every box of the study
+# progress stage name (model.study* *_STAGE constants, Progress.stages) -> the FlowStage title it runs
+# (model.solve_flow._study_steps), or a tuple of titles for a stage several studies share (the first this flow makes
+# wins); BUILD: the build boxes; STUDY: every box of the study
 BUILD, STUDY = '<build>', '<study>'
+_OPTOMECHANICAL_MODES = ('Mechanical and optical solves', 'Optical and mechanical modes')   # optomechanics / quantum noise
 PROGRESS_STAGES = {
     'Building': BUILD,
     'Background solve': 'Background stage',
@@ -32,12 +34,14 @@ PROGRESS_STAGES = {
     'Wavelength solves': 'Wavelength loop',
     'Mode solve': 'Mode solve',
     'Resonance solve': 'Eigen solve',
+    'Nonlinear mode coefficients': 'Nonlinear mode coefficients',
     'Frequency solves': 'Frequency loop',
     'Optical drives': 'Optical drives',
     'Channel solves': 'Harmonic balance',
     'Feedback rounds': 'Harmonic balance',
-    'Optical solve': 'Mechanical and optical solves',
-    'Mechanical modes': 'Mechanical and optical solves',
+    'Optical solve': _OPTOMECHANICAL_MODES,
+    'Mechanical modes': _OPTOMECHANICAL_MODES,
+    'Quantum noise': 'Quantum noise',
     'Noise spectra': 'Thermal noise',
     'Parameter estimation': STUDY,
     'Stationary solve': 'Stationary solve',
@@ -74,30 +78,32 @@ e = html.escape
 def running_boxes(flow, phase, stage) -> tuple:
     """(box keys at work, status text) of the run status (RunStatus.flow_stage): phase 'build' / 'study' / '' (no
     job), stage the study's progress stage name ('' : none named). ValueError for a stage PROGRESS_STAGES lacks."""
-    target = stage_target(stage) if stage else ''
-    if phase == 'build' or target == BUILD:
+    targets = stage_targets(stage) if stage else ()
+    if phase == 'build' or BUILD in targets:
         keys = tuple(step.key for step in flow.steps if step.kind in _BUILD_KINDS)
         return keys, 'Running now: building the model (mesh, materials, set-up)'
     if phase != 'study':
         return (), ''
     study_keys = tuple(step.key for step in flow.steps if step.kind in _STUDY_KINDS)
-    if target and target != STUDY:
+    for target in targets:   # the first title this flow makes with boxes; none: the study's boxes
         stage_boxes = next((tuple(flow_stage.boxes) for flow_stage in flow.stages if flow_stage.title == target), None)
-        if stage_boxes:   # a stage without boxes of its own (no physics of it here): the study's boxes
+        if stage_boxes:
             return stage_boxes, f'Running now: {target}'
     with_boxes = [flow_stage for flow_stage in flow.stages if flow_stage.boxes]
-    if len(with_boxes) == 1 and not target:
+    if len(with_boxes) == 1 and not targets:
         return tuple(with_boxes[0].boxes), f'Running now: {with_boxes[0].title}'
     return study_keys, 'Running now: ' + (stage or 'the study')
 
 
-def stage_target(stage) -> str:
-    """The FlowStage title (or BUILD / STUDY) a progress stage name runs; ValueError for an unknown one."""
+def stage_targets(stage) -> tuple:
+    """The FlowStage titles (or (BUILD,) / (STUDY,)) a progress stage name may run, in preference order; ValueError
+    for an unknown one."""
     if stage in PROGRESS_STAGES:
-        return PROGRESS_STAGES[stage]
+        target = PROGRESS_STAGES[stage]
+        return target if isinstance(target, tuple) else (target,)
     for pattern, target in PROGRESS_STAGE_PATTERNS:
         if pattern.match(stage):
-            return target
+            return (target,)
     raise ValueError(f"solve flow: unknown run progress stage '{stage}' (add it to "
                      'app_state.flow_story.PROGRESS_STAGES with the solve flow stage it runs)')
 

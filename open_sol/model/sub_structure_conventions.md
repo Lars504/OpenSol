@@ -486,6 +486,10 @@ templates, describe. Current state, no changelog.
   a source's `readout` is filled from them by the readout stage (not put in `run.readouts`, needs no drive), the
   source result by its own stage. The source reuses `_drive_optical_mode` (idler: its number and the idler_* value
   names), never a copy. Staged records are cleared (result, notes) at run start: no stale result survives.
+  A bathed mode is just the one nearest the solid's target_frequency: under a standing (mirror-plane) whispering-
+  gallery wave a wine-glass mode has g0 = 0 by symmetry, and every cooling / readout / feedback number of it is empty
+  (the drive warns: `_uncoupled_mode_notes`). Disk models and self-tests aim target_frequency at the breathing mode and
+  check `g0_share` = 1.
 - Quantum seam units / frames: the unit table in the `quantum_seam` header (records rad/s, `open_sol.quantum` Hz,
   one conversion each way). Detuning Delta = omega_L - omega_c (negative = red = cooling) everywhere; drive input
   covariances are in the input-carrier frame, readout angles from the port's output carrier. `readout_spectra` works

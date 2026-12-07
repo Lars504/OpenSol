@@ -29,7 +29,7 @@ _EXAMPLES = _PACKAGE.parent / 'examples'
 _MAX_ERRORS = 40          # errors listed per sub-check (the count is complete)
 _VIEWBOX = re.compile(r'viewBox="0 0 ([0-9.]+) ([0-9.]+)"')
 _FONT_SIZE = re.compile(r'font-size="([0-9.]+)"')
-_STAGE_CONSTANT = re.compile(r"^_\w*STAGE\s*=\s*'([^']+)'", re.M)
+_STAGE_CONSTANT = re.compile(r"^\w*STAGE\s*=\s*'([^']+)'", re.M)   # _MODE_STAGE and public QUANTUM_STAGE alike
 _STAGE_LITERAL = re.compile(r"_StageProgress\(emit, \[\s*'([^']+)'\s*\]\)|stages=\('([^']+)',\)")
 _TENSOR_CONTEXT = {'dimension': 2, 'mesh_kind': 'tensor', 'nx': 100, 'ny': 40, 'dx': 1e-8, 'dy': 1e-8,
                    'x_widths': (2e-8,) * 4 + (1e-8,) * 12, 'padding_x': 4, 'cells': 4000, 'dt': 2e-17,
@@ -191,7 +191,7 @@ def _representatives() -> list:
 
 
 def _flow_errors(errors, name, flow, stage_names):
-    from ..app_state.flow_story import BUILD, STUDY, running_boxes, stage_target, story
+    from ..app_state.flow_story import BUILD, STUDY, running_boxes, stage_targets, story
     from ..app_state.flow_view import step_html
     for step in flow.steps:
         where = f'{name} · {step.key}'
@@ -228,11 +228,15 @@ def _flow_errors(errors, name, flow, stage_names):
         errors.at(f'{name} · reading path (flow_story.story)', error)
     titles = {flow_stage.title for flow_stage in flow.stages if flow_stage.boxes}
     for stage in ['Building', *stage_names]:
-        target = stage_target(stage)
-        if target not in (BUILD, STUDY) and target not in titles:
+        try:   # an unknown stage: counted here (and by _stage_checks), not an error of the whole selftest
+            targets = set(stage_targets(stage))
+        except ValueError as error:
+            errors.at(f'{name} · running stage {stage!r}', error)
+            continue
+        if not targets & {BUILD, STUDY} and not targets & titles:
             continue   # a stage this flow does not run
         try:
-            running, text = running_boxes(flow, 'build' if target == BUILD else 'study', stage)
+            running, text = running_boxes(flow, 'build' if BUILD in targets else 'study', stage)
             if not running or not set(running) <= keys or not text:
                 raise ValueError(f'running boxes {running} / text {text!r}')
         except Exception as error:   # noqa: BLE001
@@ -271,18 +275,18 @@ def progress_stage_names() -> list:
 
 
 def _stage_checks(add, stage_names):
-    from ..app_state.flow_story import BUILD, STUDY, stage_target
+    from ..app_state.flow_story import BUILD, STUDY, stage_targets
     flow_source = (_PACKAGE / 'model' / 'solve_flow.py').read_text(encoding='utf-8')
     errors = _Errors()
     for stage in ['Building', *stage_names, 'Mesh level 2']:
         try:
-            target = stage_target(stage)
-            if target not in (BUILD, STUDY) and f"'{target}'" not in flow_source:
-                raise ValueError(f"maps to '{target}', a stage title model.solve_flow does not make")
+            for target in stage_targets(stage):
+                if target not in (BUILD, STUDY) and f"'{target}'" not in flow_source:
+                    raise ValueError(f"maps to '{target}', a stage title model.solve_flow does not make")
         except ValueError as error:
             errors.at(f'progress stage {stage!r}', error)
     try:
-        stage_target('No such stage')
+        stage_targets('No such stage')
         errors.at('progress stage', 'an unknown stage is accepted')
     except ValueError:
         pass

@@ -10,7 +10,10 @@ detection efficiencies)."""
 # 0 with efficiency eta = the detected fraction of the position information, so the measurement rate is eta Gamma_rec
 # and the current y = 2 sqrt(2 eta Gamma_rec) X + unit white noise. Equilibrium (exact for this model): n = n_th +
 # Gamma_rec / Gamma_gas. Conditional and cold-damping occupations: feedback.py (closed forms there, Gamma_ba =
-# Gamma_rec, Gamma_m = Gamma_gas).
+# Gamma_rec, Gamma_m = Gamma_gas). The optimal cold damping is the closed loop's minimum (log scan, then a bounded
+# search), as model.quantum_seam.feedback finds it: the rotating-wave optimum 4 sqrt(eta) Gamma_rec (Gamma_gas = 0)
+# passes Omega once the measurement rate eta Gamma_rec nears Omega / 4 (a backward-detected z axis), where it and the
+# occupation at it are meaningless; it stays as optimal_feedback_damping_rwa.
 # Epstein (free molecular flow, Kn >> 1; Epstein, Phys. Rev. 23, 710 (1924)): drag F = -delta (4 pi / 3) R^2 rho_g c v,
 # c = sqrt(8 k_B T / (pi m_g)) the mean molecular speed, rho_g = p m_g / (k_B T), delta = 1 + pi / 8 (diffuse reflection,
 # full accommodation) or 1 (specular): Gamma_gas = delta p sqrt(8 m_g / (pi k_B T)) / (rho R) for a sphere of density
@@ -32,10 +35,13 @@ import numpy as np
 from ..core.constants import C0, HBAR, K_B
 from .feedback import (DEFAULT_FILTER_FACTOR, cold_damping, cold_damping_occupation_rwa, conditional_occupation_rwa,
                        conditional_state, minimum_occupation, optimal_feedback_damping_rwa)
-from .gaussian import GaussianSystem, efficiency_value, nonnegative, positive
+from .gaussian import GaussianSystem, UnstableSystemError, efficiency_value, nonnegative, positive
 from .measures import occupation, thermal_occupation
 
 AIR_MOLECULAR_MASS = 4.81e-26   # kg, mean molecular mass of dry air (28.97 u)
+_OPTIMUM_SCAN_POINTS = 21       # log-spaced closed-loop dampings of the optimum scan (then a bounded search)
+_OPTIMUM_DECADES_BELOW = 2.0    # the scan starts this far below min(rotating-wave optimum, Omega)
+_OPTIMUM_ABOVE_OMEGA = 3.0      # and ends at this x max(rotating-wave optimum, Omega): overdamped beyond
 REFLECTIONS = {'diffuse': 1.0 + math.pi / 8.0, 'specular': 1.0}
 DIRECTIONS = ('backward', 'forward')
 AXES = ('x', 'y', 'z')          # x along the polarisation, z along propagation
@@ -172,16 +178,43 @@ class LevitatedAxis:
         return cold_damping_occupation_rwa(self.gas_damping, self.n_thermal, self.recoil_heating, feedback_damping,
                                            self.efficiency)
 
-    def optimal_feedback_damping(self):
-        """Gamma_fb [1/s] minimising the rotating-wave cold-damping occupation."""
+    def optimal_feedback_damping_rwa(self):
+        """Gamma_fb [1/s] minimising the rotating-wave cold-damping occupation (valid for Gamma_fb << Omega)."""
         return optimal_feedback_damping_rwa(self.gas_damping, self.n_thermal, self.recoil_heating, self.efficiency)
+
+    def optimal_feedback_damping(self, filter_bandwidth=None):
+        """Gamma_fb [1/s] minimising the closed-loop cold-damping occupation (header: valid at any Gamma_fb / Omega);
+        ValueError when the loop is unstable over the whole scan."""
+        from scipy.optimize import minimize_scalar
+        reference = self.optimal_feedback_damping_rwa()
+        low = min(reference, self.omega) * 10.0 ** -_OPTIMUM_DECADES_BELOW
+        high = max(reference, self.omega) * _OPTIMUM_ABOVE_OMEGA
+
+        def occupation_at(log_damping):
+            try:
+                return self.cold_damping(math.exp(log_damping), filter_bandwidth)['occupation']
+            except UnstableSystemError:   # the loop's filter lag destabilises it at this gain
+                return math.inf
+
+        grid = np.linspace(math.log(low), math.log(high), _OPTIMUM_SCAN_POINTS)
+        values = np.array([occupation_at(value) for value in grid])
+        if not np.any(np.isfinite(values)):
+            raise ValueError(f'cold damping of the levitated axis ({self.omega / (2.0 * math.pi):.4g} Hz) is unstable '
+                             f'at every feedback damping from {low:.3g} to {high:.3g} 1/s')
+        best = int(np.argmin(values))
+        bounds = (float(grid[max(best - 1, 0)]), float(grid[min(best + 1, grid.size - 1)]))
+        search = minimize_scalar(occupation_at, bounds=bounds, method='bounded', options={'xatol': 1e-4})
+        if math.isfinite(float(search.fun)) and float(search.fun) < values[best]:
+            return math.exp(float(search.x))
+        return math.exp(float(grid[best]))
 
     def results(self, filter_bandwidth=None):
         """{'frequency' [Hz], 'thermal_occupation', 'equilibrium_occupation' (closed form, exact for this model; inf
-        without gas damping), 'conditional_occupation' and its '_rwa', 'optimal_feedback_damping' [1/s],
-        'feedback_occupation' at it and its '_rwa', 'minimum_occupation' (1 / sqrt(eta) - 1) / 2, 'measurement_rate'
-        eta Gamma_rec [1/s]}."""
-        optimum = self.optimal_feedback_damping()
+        without gas damping), 'conditional_occupation' and its '_rwa', 'optimal_feedback_damping' [1/s] (closed loop)
+        and 'feedback_occupation' at it, their rotating-wave forms 'optimal_feedback_damping_rwa' and
+        'feedback_occupation_rwa', 'minimum_occupation' (1 / sqrt(eta) - 1) / 2, 'measurement_rate' eta Gamma_rec
+        [1/s]}."""
+        optimum, reference = self.optimal_feedback_damping(filter_bandwidth), self.optimal_feedback_damping_rwa()
         return {
             'frequency': self.omega / (2.0 * math.pi),
             'thermal_occupation': self.n_thermal,
@@ -191,7 +224,8 @@ class LevitatedAxis:
             'conditional_occupation_rwa': self.conditional_occupation_rwa(),
             'optimal_feedback_damping': optimum,
             'feedback_occupation': self.cold_damping(optimum, filter_bandwidth)['occupation'],
-            'feedback_occupation_rwa': self.cold_damping_occupation_rwa(optimum),
+            'optimal_feedback_damping_rwa': reference,
+            'feedback_occupation_rwa': self.cold_damping_occupation_rwa(reference),
             'minimum_occupation': minimum_occupation(self.efficiency),
             'measurement_rate': self.efficiency * self.recoil_heating,
         }

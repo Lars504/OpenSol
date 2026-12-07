@@ -3,7 +3,6 @@ across on a 1D line): SpherePhysics solves the radial equation of every listed m
 on the host and keeps float32 sphere-RMS radial profiles (the same along theta; the state() ones on the run backend,
 the rendered-only ones host numpy) for the renderer; its sources, probes and result functions."""
 import math
-import warnings
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -899,8 +898,8 @@ def sphere_levitated_bead_result(bead) -> dict:
     model.quantum_seam.levitated (imported here, so classical runs never load open_sol.quantum). Extras: per row
     occupation_scan (the cold-damping occupation at each feedback_damping), feedback_damping [Hz]; per wavelength
     focus_depth, height, bead_radius, mass, scattered_rate; focus_index, detection_na, detector_efficiency,
-    gas_pressure, gas_temperature (numbers only); notes (and a RuntimeWarning each) for the rows whose rotating-wave
-    optimal damping exceeds the trap frequency."""
+    gas_pressure, gas_temperature (numbers only); notes for the rows whose closed-loop optimal damping exceeds the trap
+    frequency (overdamped; the table's notes only: a result read is no run event)."""
     from ....model.definition_quantum import LEVITATED_COLUMNS, LEVITATED_UNITS, hz_to_rad, rad_to_hz
     from ....model.quantum_seam import levitated
     _, records = bead.recorded()
@@ -914,11 +913,10 @@ def sphere_levitated_bead_result(bead) -> dict:
                             {'detector_efficiency': bead.detector_efficiency}, dampings)
         trap_frequency, gas_damping = rad_to_hz(record.omega), float(rad_to_hz(record.gas_damping))
         optimal_damping = rad_to_hz(quantum['optimal_damping'])
-        # the optimum is the rotating-wave closed form (Gamma_fb << Omega): beyond the trap frequency it is invalid
+        # the closed-loop optimum of cold damping (exact, any Gamma_fb): above the trap frequency it is overdamped
         notes += [f'{wavelength_label(record.wavelength)}, axis {"xyz"[axis]}: optimal_feedback_damping '
                   f'{float(optimal_damping[axis]):.4g} Hz exceeds the trap frequency {float(trap_frequency[axis]):.4g} '
-                  'Hz: the rotating-wave optimum (and the feedback_occupation at it) is invalid there; use the '
-                  'occupation_scan of feedback_damping values below the trap frequency'
+                  'Hz: the closed-loop optimum lies in the overdamped regime (feedback faster than one oscillation)'
                   for axis in range(3) if optimal_damping[axis] > trap_frequency[axis]]
         for axis in range(3):
             rows.append([axis + 1, float(trap_frequency[axis]), float(record.stiffness[axis]),
@@ -934,8 +932,6 @@ def sphere_levitated_bead_result(bead) -> dict:
                          float(record.information_forward[axis]), float(record.information_backward[axis]),
                          float(record.forward_interference[axis]), record.scattered_power])
             scans.append([float(value) for value in quantum['occupation_scan'][axis]])
-    for note in notes:
-        warnings.warn(f"levitated_bead '{bead.name}': {note}", RuntimeWarning, stacklevel=2)
     return {'kind': 'table', 'columns': list(LEVITATED_COLUMNS) + [name for name, _ in LEVITATED_EXTRA_COLUMNS],
             'units': list(LEVITATED_UNITS) + [unit for _, unit in LEVITATED_EXTRA_COLUMNS], 'rows': rows,
             'occupation_scan': scans, 'feedback_damping': list(bead.feedback_dampings),

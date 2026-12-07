@@ -30,6 +30,7 @@ from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_S
 STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
 _COUPLING_FEATURE = 'optomechanical_coupling'
+_UNCOUPLED_G0_SHARE = 1e-3   # |g0| of a driven bathed mode / the table's largest |g0| below which the drive warns
 
 
 @dataclass
@@ -170,7 +171,31 @@ def _drive_mechanical_modes(run, record) -> tuple:
                          f"'{couplings[row['physics']]}' (n_mechanical_modes): left out of the drive")
             continue
         modes.append(MechanicalModeData(**row))
-    return modes, notes
+    return modes, notes + _uncoupled_mode_notes(run, couplings, modes)
+
+
+def _uncoupled_mode_notes(run, couplings, modes) -> list:
+    """A note per coupled bathed mode whose |g0| is below _UNCOUPLED_G0_SHARE x the largest |g0| of its coupling table
+    (often exactly 0 by symmetry: a wine-glass mode under a standing whispering-gallery wave), naming the best mode."""
+    notes = []
+    for name, coupling_name in couplings.items():
+        coupling = next(item for item in run.solver(name).optomechanical_couplings if item.name == coupling_name)
+        columns = list(coupling.table['columns'])
+        number_column, g0_column = columns.index('mechanical_mode'), columns.index('g0')
+        table = [(int(row[number_column]), abs(float(row[g0_column]))) for row in coupling.table['rows']
+                 if math.isfinite(float(row[g0_column]))]
+        if not table:
+            continue
+        best_mode, best_g0 = max(table, key=lambda item: item[1])
+        for mode in modes:
+            g0_hz = abs(_hz(mode.g0))
+            if mode.physics == name and g0_hz < _UNCOUPLED_G0_SHARE * best_g0:
+                notes.append(f"{_mode_label(mode)} hardly couples to the driven resonance: |g0| / 2 pi = {g0_hz:.3g} "
+                             f"Hz against {best_g0:.3g} Hz of mode {best_mode} in '{coupling_name}', so its cooling, "
+                             'readout and feedback numbers carry almost no optomechanics. Bath mode '
+                             f"{best_mode} instead (mechanical_bath first_mode) or move the solid's target_frequency "
+                             'to it')
+    return notes
 
 
 def _drive_detunings(record, optical, mechanical) -> np.ndarray:

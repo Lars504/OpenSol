@@ -504,7 +504,7 @@ def check_quantum_feedback(add):
     # levitated axis without gas: cold damping at the rotating-wave optimum and the conditional state both reach
     # (1 / sqrt(eta) - 1) / 2 = 0.5 at eta = 0.25
     axis = LevitatedAxis(1e-18, 0.0, 0.0, 30.0, 0.25, frequency=1e5)
-    optimum = axis.optimal_feedback_damping()
+    optimum = axis.optimal_feedback_damping_rwa()
     _close(add, 'rwa_cold_damping_optimum_is_measurement_limit', axis.cold_damping_occupation_rwa(optimum),
            minimum_occupation(0.25), _ROUND_OFF)
     _close(add, 'rwa_conditional_is_measurement_limit', axis.conditional_occupation_rwa(), minimum_occupation(0.25),

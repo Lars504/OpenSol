@@ -451,6 +451,19 @@ def private_static_steps(what, *, factor=(), solve=()) -> tuple:
                                                       'potential of every node.')
 
 
+def newton_factorizations(solves, load_steps, iterations, tangent_update) -> float:
+    """Tangent factorisations of `solves` nonlinear static solves of load_steps increments (`iterations` in all): one
+    per iteration (every_iteration), or when_slow (tangent_update.TangentPolicy) the first iteration of each solve
+    (_nonlinear_state resets the held factor) plus a refresh per load step (a guess: the step's stiffening slows the
+    held factor's rate past SLOW_RESIDUAL_RATIO about once), at most the iterations."""
+    from .tangent_update import TANGENT_UPDATES
+    if tangent_update not in TANGENT_UPDATES:
+        raise ValueError(f"tangent_update must be one of {', '.join(TANGENT_UPDATES)}, got {tangent_update!r}")
+    if tangent_update == 'every_iteration':
+        return float(iterations)
+    return min(float(iterations), float(solves) * (1.0 + int(load_steps or 1)))
+
+
 def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tangent_work=(), factor=(), solve=(),
                  keys=('newton', 'factorise', 'solve'), tangent_update='every_iteration') -> tuple:
     """(newton, factorise, solve) of a geometrically nonlinear static solve: the load ramp with a tangent assembly per

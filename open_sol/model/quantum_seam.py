@@ -794,8 +794,10 @@ def levitated(axes, gas, detection, dampings) -> dict:
     [m^2/Hz] and 'backaction_noise' [N^2/Hz] (one-sided white spectra: hbar / (4 eta m Omega Gamma_rec) and 4 hbar m
     Omega Gamma_rec, product hbar^2 / eta), 'equilibrium_occupation' (no feedback: n_th + Gamma_rec / Gamma_gas, inf
     without gas), 'conditional_occupation' (state conditioned on the record, Riccati), 'optimal_damping' [rad/s] (the
-    rotating-wave optimum of cold damping) and 'feedback_occupation' there (closed loop through the derivative filter,
-    Lyapunov), 'minimum_occupation' (1 / sqrt(eta) - 1) / 2; 'occupation_scan' (3, n_g) the cold-damping occupation at
+    closed-loop optimum of cold damping, also beyond the rotating wave) and 'feedback_occupation' there (closed loop
+    through the derivative filter, Lyapunov), 'optimal_damping_rotating_wave' [rad/s] (the rotating-wave closed form,
+    meaningless once it nears the trap frequency), 'minimum_occupation' (1 / sqrt(eta) - 1) / 2;
+    'occupation_scan' (3, n_g) the cold-damping occupation at
     each given damping. ValueError for an axis with no detected information (efficiency 0) or invalid numbers."""
     frequency = _axis_values(axes, 'trap_frequency')
     recoil = _axis_values(axes, 'recoil_heating')
@@ -830,6 +832,7 @@ def levitated(axes, gas, detection, dampings) -> dict:
             'equilibrium_occupation': per_axis('equilibrium_occupation'),
             'conditional_occupation': per_axis('conditional_occupation'),
             'optimal_damping': per_axis('optimal_feedback_damping'),
+            'optimal_damping_rotating_wave': per_axis('optimal_feedback_damping_rwa'),
             'feedback_occupation': per_axis('feedback_occupation'),
             'minimum_occupation': per_axis('minimum_occupation'),
             'occupation_scan': np.array(scans, dtype=np.float64).reshape(3, dampings.size)}

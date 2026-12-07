@@ -142,7 +142,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
 - `flow_story` (the browser's reading path) and `flow_view` (chart, details, Qt) read the same `SolveFlow`; wording
   of a step lives in the estimator / solve_steps / solve_flow, never in flow_story or flow.js. `running_boxes` maps
   `RunStatus.flow_stage` to boxes through `PROGRESS_STAGES` and raises for an unknown progress stage: a new study
-  stage name needs its entry (the `solve_flow_teaching` selftest reads every stage constant of model/study*.py).
+  stage name needs its entry (the `solve_flow_teaching` selftest reads every `*_STAGE = '...'` constant, public or
+  `_`-prefixed, of model/study*.py). A stage several studies share (optomechanics' 'Optical solve' reused by quantum
+  noise) maps to a tuple of FlowStage titles; the first the flow makes with boxes wins.
   `RunStatus.phase` is 'build' from a job's start and on a 'Building' progress stage (each sweep value's build),
   'study' from study_started and on any other named stage; the browser keeps marks client side from
   `story['running']` (`running_view`).

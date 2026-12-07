@@ -845,8 +845,11 @@ type's vocabulary and refusals are in its help texts and validation.
   far field is referred to the lab origin (the -i k k^ F term of d beta). Classical columns never touch
   open_sol.quantum; the quantum ones come from `model.quantum_seam.levitated`, imported inside the result function.
   definition_quantum.LEVITATED_COLUMNS lead the table, `LEVITATED_EXTRA_COLUMNS` follow (never reorder: GUI and
-  sweeps read names). Cost: counter bead_information_patterns, time item SPHERE_INFORMATION_ITEM (constants
-  uncalibrated).
+  sweeps read names). A result function never warns (it runs on every read): a row note (an optimal feedback
+  damping above the trap frequency: overdamped closed-loop optimum) stays in the table's notes. Cost: counter
+  bead_information_patterns, time item SPHERE_INFORMATION_ITEM (constants uncalibrated). The trap's force evaluation
+  is bound by the small-array numpy calls of its m loops (`optical_trap.force_evaluation_numpy_calls`, priced
+  through `definition_helpers.numpy_calls`), not by its flops.
 - Self-tests: selftests_sphere, selftests_optical_trap, selftests_levitated (registered with em_fdfd_sphere's, the
   BOR force cross-check included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
   whispering-gallery FSR, dipole normalisation), em/optical_tweezers_* (the trap through a coverslip).

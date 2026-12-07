@@ -53,9 +53,9 @@ _MODEL_OUTER = 0.1e-6
 _MODEL_ORDERS = 6                    # a_6 ~ x^12: far below the 1 nm discretisation error
 _MODEL_TRAP = {'numerical_aperture': 0.9, 'fill_factor': 1.0, 'immersion_index': 1.0, 'power': 0.2,
                'focus_depths': [2e-6], 'lateral_range': 0.3e-6}
-# 1e-3 Pa: gas heating Gamma_gas n_th ~ 1e6 quanta/s (paraxial estimate; still above the recoil), and the rotating-wave
-# optimal feedback damping stays below the trap frequencies (at 1 Pa it would exceed Omega_z several times: overdamped,
-# outside the closed forms the optimum comes from)
+# 1e-3 Pa: gas heating Gamma_gas n_th ~ 1e6 quanta/s (paraxial estimate; still above the recoil). The optimal feedback
+# damping is the closed-loop cold-damping optimum (quantum.LevitatedAxis); its rotating-wave closed form would exceed
+# Omega_z here (2.9e5 against 1.04e5 Hz)
 _MODEL_BEAD = {'bead_density': _DENSITY, 'gas_pressure': 1e-3, 'gas_temperature': 300.0, 'gas_molecular_mass': 28.97,
                'detection_direction': 'backward', 'detection_na': 0.9, 'feedback_damping': [1e3, 1e4]}
 # classical columns vs the same feature with exact Mie coefficients: the 1 nm radial discretisation (as the optical

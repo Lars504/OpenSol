@@ -35,6 +35,10 @@ live in each module's header comment.
 - `UnstableSystemError` (a ValueError) at or above a threshold and for an undamped mode in `steady_covariance` /
   spectra; the factories (`optomechanics`, `LightSource`) check stability when built. `conditional_covariance` needs
   only detectability (a free measured oscillator works). Lyapunov / Riccati residual > 1e-8: RuntimeError.
+- scipy's Schur Riccati cannot split Hamiltonian pairs whose damping is ~1e-8 of the largest rate (a high-Q mode
+  beside a broad cavity: "Reordering of (A, B) failed ... very ill-conditioned"). It is a numerical limit, not an
+  undetectable mode: a stable drift falls back to Newton-Kleinman (`gaussian` header). Only an unstable / undamped
+  drift whose Schur solve fails still raises (that is the unseen-free-mode case).
 - `method='eigen'` is refused when cond(U) > 1e6 (defective drift, exceptional points); 'auto' then solves per W.
   Resonant optomechanics (Delta = 0, g != 0) is exactly defective at -kappa / 2 (chain X_a -> x -> P_a): its cond(U)
   lands near the limit from round-off, so either path may run there (both ~1e-10).
@@ -50,6 +54,10 @@ live in each module's header comment.
 - `cold_damping` reads the transduction h at Omega_m (1 + 1e-6) (finite for an undamped open loop), uses it as a
   signed real and refuses a readout phase > 60 degrees; a phase phi leaves damping Gamma_fb (cos phi - e sin phi), e =
   Omega_m / omega_f (default omega_f = 30 Omega_m). The realised damping comes from the closed-loop eigenvalue.
+- An optimal feedback damping reported to users is the closed loop's minimum (`LevitatedAxis.optimal_feedback_damping`,
+  `model.quantum_seam.feedback`), never the rotating-wave closed form alone: with a strong measurement (eta Gamma_rec
+  ~ Omega / 4, a backward-detected levitated z axis) that form passes Omega and means nothing; it stays a `_rwa`
+  reference.
 - The filter state is scaled to O(1) variance (b_f = sqrt(omega_f)); keep that when adding filters (Lyapunov
   accuracy). The detector loss enters as input '<channel>_detector'.
 

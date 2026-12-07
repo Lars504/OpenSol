@@ -33,7 +33,12 @@ vectorised transfer functions and spectra, homodyne-conditioned covariances and 
 # Homodyne of channel k at angle theta (u = (cos, sin)), efficiency eta: dy = C_m r dt + dW, C_m = sqrt(2 eta) u^T K_k,
 # noise variance R = 2 eta u^T V_in,k u + (1 - eta), cross covariance with the process noise N = sqrt(2 eta) B_k V_in,k u.
 # Conditional covariance: A V + V A^T + D - (V C^T + N) R^-1 (V C^T + N)^T = 0 (scipy solve_continuous_are(A^T, C^T, D,
-# R, s=N), the stabilising solution).
+# R, s=N), the stabilising solution: A - L C stable, L = (V C^T + N) R^-1). The Schur method must reorder the
+# Hamiltonian pencil's pairs -g +- i W / +g +- i W apart; LAPACK refuses that swap when g / |H| ~ 1e-8 (a Q ~ 1e7 mode
+# beside a 50 GHz cavity: g ~ 1e3, |H| ~ 1e11 rad/s). A stable drift then takes Newton-Kleinman: gain L_0 = 0 (A
+# stable), V_k the error covariance of gain L_k, (A - L_k C) V_k + V_k (A - L_k C)^T + D - N L_k^T - L_k N^T + L_k R
+# L_k^T = 0 (Bartels-Stewart, no reordering), L_{k+1} = (V_k C^T + N) R^-1: every A - L_k C stable, V_k falls
+# monotonically to the stabilising solution (quadratically near it).
 # Feedback (state augmentation): y = C_m r + sqrt(2 eta) u^T r_in,k + sqrt(2 (1 - eta)) u^T r_det (r_det a vacuum input
 # of the detector loss); filter dz/dt = A_f z + b_f y; force a (c_f^T z + d_f y) added to dr/dt (a = actuator column):
 # A' = [[A + d_f a C_m, a c_f^T], [b_f C_m, A_f]], every input column extended by its share of y.
@@ -47,6 +52,8 @@ from .measures import symplectic_eigenvalues, symplectic_form
 EIGEN_CONDITION_LIMIT = 1e6   # cond(U) above which the eigen path would lose > ~1e-10: batched solve instead
 MARGINAL_FRACTION = 1e-14     # max Re eig(A) >= -this x max |eig(A)| counts as undamped (raised)
 RESIDUAL_LIMIT = 1e-8         # relative residual of the Lyapunov / Riccati solutions above which they raise
+NEWTON_TOLERANCE = 1e-13      # relative Riccati residual at which the Newton-Kleinman fallback stops
+NEWTON_MAX_STEPS = 100        # Newton-Kleinman steps before it raises (V_k ~halves per step far from the solution)
 TRANSFER_METHODS = ('auto', 'eigen', 'solve')
 CHANNEL_KINDS = ('port', 'absorption', 'radiation')
 _J2 = np.array([[0.0, 1.0], [-1.0, 0.0]])
@@ -475,7 +482,7 @@ class LinearModel:
     def conditional_covariance(self, measurements):
         """Covariance of the state conditioned on continuous homodyne records [(channel, angle, efficiency), ...]
         (one per channel): the stabilising solution of the filter Riccati equation with the cross term (no stability
-        of A needed, only detectability)."""
+        of A needed, only detectability); Schur method, Newton-Kleinman when that fails on a stable drift."""
         from scipy.linalg import solve_continuous_are
         if isinstance(measurements, tuple) and measurements and isinstance(measurements[0], str):
             measurements = [measurements]
@@ -493,17 +500,59 @@ class LinearModel:
         try:
             covariance = solve_continuous_are(self.drift.T, rows.T, diffusion, noise, s=cross)
         except (np.linalg.LinAlgError, ValueError) as error:
-            raise RuntimeError(f'conditional covariance: no stabilising Riccati solution ({error}); every undamped '
-                               'or growing mode must be seen by the measurement') from None
-        covariance = 0.5 * (covariance + covariance.T)
+            failure = f'Schur method: {error}'
+        else:
+            covariance = 0.5 * (covariance + covariance.T)
+            residual, gain = self._riccati_residual(covariance, rows, noise, cross, diffusion)
+            if residual <= RESIDUAL_LIMIT and self._filter_stable(gain @ np.linalg.inv(noise), rows):
+                return covariance
+            failure = f'Schur method: relative residual {residual:.3g} or not stabilising'
+        covariance = self._kleinman_covariance(rows, noise, cross, diffusion, failure)
+        residual, _ = self._riccati_residual(covariance, rows, noise, cross, diffusion)
+        if residual > RESIDUAL_LIMIT:
+            raise RuntimeError(f'Riccati solve inaccurate: relative residual {residual:.3g} ({failure})')
+        return covariance
+
+    def _riccati_residual(self, covariance, rows, noise, cross, diffusion) -> tuple:
+        """(relative residual of the filter Riccati equation at covariance, gain V C^T + N (N, m))."""
         gain = covariance @ rows.T + cross
         residual = (self.drift @ covariance + covariance @ self.drift.T + diffusion
                     - gain @ np.linalg.solve(noise, gain.T))
         scale = (2.0 * np.linalg.norm(self.drift) * np.linalg.norm(covariance) + np.linalg.norm(diffusion)
                  + np.linalg.norm(gain) ** 2 / np.min(np.diag(noise)))
-        if np.linalg.norm(residual) > RESIDUAL_LIMIT * scale:
-            raise RuntimeError(f'Riccati solve inaccurate: relative residual {np.linalg.norm(residual) / scale:.3g}')
-        return covariance
+        return (float(np.linalg.norm(residual) / scale) if scale > 0.0 else 0.0), gain
+
+    def _filter_stable(self, filter_gain, rows) -> bool:
+        """True when the filter drift A - L C is stable (every Re eig < -MARGINAL_FRACTION x the largest |eig|)."""
+        values = np.linalg.eigvals(self.drift - filter_gain @ rows)
+        return bool(float(np.max(values.real)) < -MARGINAL_FRACTION * float(np.max(np.abs(values))))
+
+    def _kleinman_covariance(self, rows, noise, cross, diffusion, failure):
+        """Stabilising Riccati solution by Newton-Kleinman from the zero gain (header; needs a stable drift, else
+        RuntimeError naming the Schur failure)."""
+        from scipy.linalg import solve_continuous_lyapunov
+        if not self._filter_stable(np.zeros((self.dimension, rows.shape[0])), rows):
+            raise RuntimeError(f'conditional covariance: no stabilising Riccati solution ({failure}); every undamped '
+                               'or growing mode must be seen by the measurement')
+        inverse_noise = np.linalg.inv(noise)
+        filter_gain = np.zeros((self.dimension, rows.shape[0]))
+        previous, residual = math.inf, math.inf
+        for _ in range(NEWTON_MAX_STEPS):
+            forcing = (diffusion - cross @ filter_gain.T - filter_gain @ cross.T
+                       + filter_gain @ noise @ filter_gain.T)
+            covariance = solve_continuous_lyapunov(self.drift - filter_gain @ rows, -0.5 * (forcing + forcing.T))
+            covariance = 0.5 * (covariance + covariance.T)
+            residual, gain = self._riccati_residual(covariance, rows, noise, cross, diffusion)
+            # converged, or stalled at round-off (quadratic steps shrink the residual far more than 2x)
+            if residual <= NEWTON_TOLERANCE or (residual <= RESIDUAL_LIMIT and residual > 0.5 * previous):
+                return covariance
+            previous = residual
+            filter_gain = gain @ inverse_noise
+            if not self._filter_stable(filter_gain, rows):
+                raise RuntimeError(f'conditional covariance: a Newton-Kleinman gain left the filter unstable '
+                                   f'(relative residual {residual:.3g}; {failure}): no stabilising Riccati solution')
+        raise RuntimeError(f'conditional covariance: Newton-Kleinman did not converge in {NEWTON_MAX_STEPS} steps '
+                           f'(relative residual {residual:.3g}; {failure})')
 
     def with_feedback(self, measurement, actuator, filter_drift=(), filter_input=(), filter_output=(),
                       filter_feedthrough=0.0, detector_name=None):

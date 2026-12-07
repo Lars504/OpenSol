@@ -133,6 +133,10 @@ first bring the background physics (those without the study's hook) to a station
   engine's scale or refuses half_storage, never with cupy's own float16 kernels: core sub file "Half storage"); a
   'double' stepper (em_fdtd_ez / _hz) steps float64 fields (code adding to them takes the engine's `dtype`: em sub
   file "Stepper precision"). Renderers and results always return float32 physical values.
+- Material values (MaterialGrid) and nonuniform mesh widths are float32 even where the solve runs in float64: a
+  sigma_e, an eps or a geometry edge on a graded mesh (e.g. a bead radius = 50 x float32(1 nm)) is off by up to ~6e-8
+  relative, so a reference built from the spec's float64 inputs is not round-off exact; an exact (1e-9) check uses
+  float32-representable inputs or the model's own reported values.
 - numpy 2 reprs scalars as 'np.float64(0.25)': text for other programs (gmsh .geo, scripts, CSV headers) takes
   `float(value)` / `.tolist()` first, never `{value!r}` of a numpy scalar.
 - Coordinates only from `Domain.cell_widths / cell_edges / cell_centers` (float64, cached read-only: copy before

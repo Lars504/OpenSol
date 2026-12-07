@@ -136,10 +136,13 @@ def _integrand_spec(study_type):
 
 
 # ---- cavity drive, quantum readout, feedback cooling ----
-# Hz, kappa / (2 pi) = kappa_ex / (2 pi): a lossless one-port cavity in the bad-cavity regime (2 Omega / kappa ~ 0.07
-# at Omega / 2 pi ~ 1.7 GHz). Cold damping needs the motion in the readout within 60 deg of phase; at zero detuning
+# Hz, kappa / (2 pi) = kappa_ex / (2 pi): a lossless one-port cavity in the bad-cavity regime (2 Omega / kappa ~ 0.08
+# at Omega / 2 pi ~ 1.9 GHz). Cold damping needs the motion in the readout within 60 deg of phase; at zero detuning
 # that phase is atan(2 Omega / kappa) (resolved sidebands, kappa / 2 pi = 2e8 Hz: ~86 deg, refused)
 _DRIVE_LINEWIDTH = 5e10
+# Hz, the solid's target_frequency: the radial breathing mode (1.94 GHz on the 46 nm grid). The template's 1.6 GHz
+# lands nearest a 1.34 GHz wine-glass mode whose g0 vanishes by symmetry (standing whispering-gallery intensity)
+_BREATHING_TARGET = 1.9e9
 _DRIVE_POWER = 1e-5           # W: ~1e3 photons, weak coupling (g << kappa)
 _G0_FLOOR = 1e-3              # |g0| of mode 1 / the largest |g0| of the table: mode 1 must carry the coupling
 _BATH_QUALITY = 1e7
@@ -172,12 +175,15 @@ _DRIVE_FEATURES = {'em': (FeatureSpec('drive', 'cavity_drive',
 
 def _drive_spec():
     """The parity disk under quantum_noise with a lossless one-port drive (main detuning 0, scan the red sideband),
-    two readouts, a 1 K bath of mode 1 and feedback cooling; analysis frequencies around the 1.6 GHz mode."""
+    two readouts, a 1 K bath of mode 1 (the breathing mode: _BREATHING_TARGET) and feedback cooling; analysis
+    frequencies around it."""
     spec = _parity_specs()[QUANTUM_NOISE_STUDY]
     spec.study.settings.update(frequency_start=1e8, frequency_stop=1e10, n_frequencies=201)
     for physics in spec.physics:
         physics.features = list(physics.features) + [copy.deepcopy(feature)
                                                      for feature in _DRIVE_FEATURES.get(physics.name, ())]
+        if physics.name == 'solid':
+            physics.settings = {**(physics.settings or {}), 'target_frequency': _BREATHING_TARGET}
     return spec
 
 
@@ -219,8 +225,8 @@ def _check_drive(results_by_name):
     heating = g_squared * kappa / (0.25 * kappa ** 2 + (delta - big_omega) ** 2)
     occupation = np.asarray(drive['series']['occupation:solid:1'], dtype=np.float64)
     damping = np.asarray(drive['series']['optical_damping:solid:1'], dtype=np.float64)
-    # mode 1 is the solve's nearest to the 1.6 GHz target: a wine-glass mode there has g0 ~ 0 (no overlap with the
-    # standing whispering-gallery intensity) and every check below would be meaningless; say so instead
+    # mode 1 is the solve's nearest to _BREATHING_TARGET: should a wine-glass mode land there (g0 ~ 0, no overlap with
+    # the standing whispering-gallery intensity) every check below would be meaningless; say so instead
     table_g0 = [abs(float(value)) for value in _column(results.result('solid', 'g0'), 'g0')]
     checks.add('mode_1_coupled', abs(g0) > _G0_FLOOR * max(table_g0), value=[abs(g0), table_g0])
     # bad cavity at 1 K: the backaction heating (A_+ ~ A_-) can leave the red-sideband occupation above n_th, but it
@@ -532,7 +538,8 @@ QUANTUM_NOISE_SELFTEST_CASES = (
         label='Quantum noise: cavity drive, readout and feedback cooling of the disk',
         description=f'CPU: the parity disk under quantum_noise with a lossless one-port cavity_drive (linewidth = '
                     f'external_linewidth = {_DRIVE_LINEWIDTH:g} Hz, {_DRIVE_POWER:g} W, main detuning 0, scan -1 '
-                    f'mechanical frequency), a {_BATH_TEMPERATURE:g} K bath of vibration mode 1 (Q '
+                    f'mechanical frequency), the solid aimed at {_BREATHING_TARGET:g} Hz (mode 1 = the radial '
+                    f'breathing mode), a {_BATH_TEMPERATURE:g} K bath of vibration mode 1 (Q '
                     f'{_BATH_QUALITY:g}), a phase readout (eta 1) and an optimal-quadrature readout (eta '
                     f'{_SQUEEZE_EFFICIENCY:g}) feeding feedback_cooling of mode 1, analysis 1e8-1e10 Hz. Checks: '
                     'photon number on resonance vs 4 kappa_ex P / (hbar omega kappa^2) (relative '

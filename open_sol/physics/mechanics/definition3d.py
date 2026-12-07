@@ -54,7 +54,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM, block_modes_method, cg_steps,
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
-                                 lowest_modes_method, modal_method, newton_steps, prestress_steps, response_method,
+                                 lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
+                                 response_method,
                                  static_method, with_method)
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
@@ -1427,13 +1428,16 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
 
 
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
-    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host tangent + internal-force
-    assemblies and 'linear' tangent factorisations with one back substitution each (count 'guess'; with tangent_update
-    when_slow the full-Newton count is an upper bound of the factorisations: more, force-only iterations instead); the
-    gpu backend with a cuDSS 'linear' back end assembles on the device."""
+    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force assemblies
+    (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure), one back
+    substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
+    'guess'); the gpu backend with a cuDSS 'linear' back end assembles on the device."""
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
-    iterations = float(solves) * int(settings_values.get('load_steps') or 1) * _NEWTON_ITERATIONS_PER_STEP
+    load_steps = int(settings_values.get('load_steps') or 1)
+    iterations = float(solves) * load_steps * _NEWTON_ITERATIONS_PER_STEP
+    factorizations = newton_factorizations(solves, load_steps, iterations,
+                                           settings_values.get('tangent_update', 'when_slow'))
     count_kind = 'guess' if kind == 'exact' else kind
     coo_entries = float(int(mesh.n_elements) * (3 * local) ** 2)
     points, elements = _TANGENT_RULE_POINTS[order], float(mesh.n_elements)
@@ -1459,7 +1463,7 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
         label = TANGENT_ITEM
     assembly = te.TimeItem(label, 'iteration', iterations, count_kind, ops, per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
-        'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=iterations,
+        'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=factorizations,
         factorizations_kind=count_kind, per_step=per_step, factorizations_per_step=per_step, device_values=True,
         **scales)))
 

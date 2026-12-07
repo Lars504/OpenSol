@@ -116,7 +116,9 @@ def _check_cavity(results_by_name):
 # cell inside the window's interior rows, which see the outgoing wave one cell later: sum of the escapes = exp(-kappa h
 # / c) ~ 1 - 1e-3, half each. Lossy run: eps -> eps (1 - j rho) in every material (uniform loss tangent, the CPML cells
 # too), so r is unchanged and the identity's mass term is exactly kappa_absorption = rho (Re(omega)^2 - Im(omega)^2) /
-# Re(omega) of the solved omega; the remainder is radiation, the lossless rate to O(rho).
+# Re(omega) of the solved omega; the remainder is radiation, the lossless rate to O(rho). The MaterialGrid holds sigma_e
+# in float32 (rounding ~3e-8 per material, measured 2.4e-8 of kappa_absorption at rho omega_t eps0): _slab_conductivity
+# keeps 18 significant bits, so float32 holds sigma and 12.25 sigma exactly and rho is uniform to float64.
 _SLAB_CELL = 20e-9                            # m
 _SLAB_INDEX = 3.5
 _SLAB_CELLS = 332                             # d = 6.64 um: order 30 at 1549.3 nm (target offset 4e-4)
@@ -132,7 +134,7 @@ _SLAB_TOLERANCES = {
     'escape sum': 5e-3,                       # |escape_efficiency - 1|: one cell of leaky-wave growth ~1e-3 and the
                                               # port projection of the complex-k wave at the target-omega mode
     'escape split': 5e-3,                     # |escape:<port> - 0.5| (symmetric slab)
-    'loss tangent absorption': 1e-9,          # kappa_absorption vs rho Re(omega^2) / Re(omega): round-off
+    'loss tangent absorption': 1e-9,          # kappa_absorption vs rho Re(omega^2) / Re(omega): round-off (header)
     # lossy linewidth_radiation vs the lossless discrete twin: the uniform loss tangent keeps the eigenvector, so
     # kappa_out changes only by Re(omega) (O(rho / Q)); plus the CPML reflection
     'lossy radiation': 5e-3,
@@ -143,6 +145,17 @@ def _slab_size():
     return (2 * _AIR_CELLS + _SLAB_CELLS) * _SLAB_CELL, _SLAB_HEIGHT_CELLS * _SLAB_CELL
 
 
+def _slab_conductivity():
+    """Air sigma_e [S/m] ~ rho omega_t eps0 with 18 significant bits: float32 holds it and 12.25 x it exactly."""
+    mantissa, exponent = math.frexp(_SLAB_RHO * _TARGET_OMEGA * EPS0)
+    return math.ldexp(round(mantissa * 2 ** 18), exponent - 18)
+
+
+def _slab_loss_tangent():
+    """rho of the lossy run as the FDFD assembles it: sigma_e / (omega_t eps0) in float64."""
+    return _slab_conductivity() / (_TARGET_OMEGA * EPS0)
+
+
 def _slab_spec(lossy):
     size_x, size_y = _slab_size()
     x0 = _AIR_CELLS * _SLAB_CELL
@@ -151,7 +164,7 @@ def _slab_spec(lossy):
     eps_slab = _SLAB_INDEX ** 2
     features = [FeatureSpec(_BUDGET, 'loss_budget')]
     if lossy:
-        sigma = _SLAB_RHO * _TARGET_OMEGA * EPS0   # sigma_e / (omega_t eps0 eps_r) = rho in both materials
+        sigma = _slab_conductivity()   # sigma_e / (omega_t eps0 eps_r) = _slab_loss_tangent() in both materials
         materials = [MaterialSpec('air', properties={'eps_r': 1.0, 'sigma_e': sigma}, selection=['all']),
                      MaterialSpec('slab', properties={'eps_r': eps_slab, 'sigma_e': eps_slab * sigma},
                                   selection=['slab'])]
@@ -233,7 +246,7 @@ def _check_slab(results_by_name):
                     add(f'{run}: escape split', abs(float(row[f'escape:{port}']) - 0.5))
             else:
                 # Hz: kappa_abs / (2 pi) = rho (f - linewidth^2 / (4 f)) (Re omega = 2 pi f, Im omega = pi linewidth)
-                expected = _SLAB_RHO * (frequency - linewidth ** 2 / (4.0 * frequency))
+                expected = _slab_loss_tangent() * (frequency - linewidth ** 2 / (4.0 * frequency))
                 add(f'{run}: loss tangent absorption', abs(float(row['linewidth_absorption']) / expected - 1.0))
                 add(f'{run}: lossy radiation', abs(float(row['linewidth_radiation']) / reference - 1.0))
         details[run] = {column: float_list(row[column] for row in rows[:_N_RESONANCES])
@@ -812,7 +825,8 @@ QUANTUM_EM_SELFTEST_CASES = (
                     '1e-6, |escape_efficiency - 1| <= 5e-3 and |escape:<port> - 0.5| <= 5e-3 (the ports see the '
                     'outgoing leaky wave one cell after the window boundary: exp(-kappa h / c) ~ 1 - 1e-3, plus the '
                     "port projection of the complex-k wave on the target-omega mode). Run 'lossy': eps_r (1 - j "
-                    f'rho), rho = {_SLAB_RHO:g}, in every material (CPML cells too: r is unchanged), no ports: '
+                    f'rho), rho ~ {_SLAB_RHO:g}, in every material (CPML cells too: r is unchanged; sigma_e kept to '
+                    '18 significant bits so the float32 material arrays hold it exactly), no ports: '
                     'linewidth_absorption = rho (f - linewidth^2 / (4 f)) to 1e-9 (the exact mass term of a uniform '
                     'loss tangent for the solved omega) and linewidth_radiation vs the lossless discrete closed form '
                     'within 5e-3 (the eigenvector is the lossless one: O(rho / Q) plus the CPML); budget_residual <= '
