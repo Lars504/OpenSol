@@ -45,6 +45,23 @@ and docstrings; settings: their help texts.
   step limit, expected march steps, lattice dt), and named by `LATTICE_STEP_ITEM`: a change to the march or the
   transient step changes the plan, never a copy in either place.
 
+## fluid_flow_3d (`definition3d.py`, `solver3d.py`, kernels in `lattice3d.py`)
+- A separate type (the 3D face vocabulary: wall velocity (u_x, u_y, u_z), periodic z), registered from
+  `definition.register` (definition3d imports definition: the shared material Params `FLUID_MATERIAL_PROPERTIES`, never
+  a copy). Kernel layout and face rules: the `lattice3d` comments; the numpy twin `_step_host` mirrors the kernel
+  arithmetic (a face-rule change edits both). Edge links crossing two faces take the face of lowest `FACE_RANK`
+  (wall, velocity, pressure, slip; two slip faces: bounce-back), unlike the 2D corner rule.
+- Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
+  the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
+  store modes); publishing is a separate `to_physical_3d` launch.
+- Not built (stated in the type description): AA / in-place streaming, half_storage populations, Bouzidi walls, step
+  graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
+  instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D.
+- Wall velocities are not functions of t (one value of t per face would need three follow_time components).
+- Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
+  (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
+  `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).
+
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,
   whose axial-mode gain is ~20 in parallel_plate_uniform_flux_nusselt) and the time_dependent alternative: the

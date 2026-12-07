@@ -1,0 +1,614 @@
+"""Model-layer definitions of the 'fluid_flow_3d' physics type (D3Q19 lattice Boltzmann on a Domain3D): settings,
+features, validation, estimates and the selftest loader; registered by definition.register."""
+import math
+
+from ...core.constants import FACES_3D, TENSOR_MESH
+from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine
+from ...core.monitors import probe_result
+from ...core.solve_method import MethodStep, SolveMethod
+from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
+from ...model.definition_helpers import (evaluates_to, face_conflicts, plain_number, point_cells,
+                                         reports_model_checks, uses_time, validate_points_inside)
+from ...model.geometry import expand_entities
+from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             SolverRole, feature_path)
+from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
+from .lattice3d import N_DIRECTIONS_3D
+from .renderer import FluidRenderer3D
+from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
+from .solver3d import PROBE_QUANTITIES_3D, FluidPhysics3D
+
+FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
+STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
+_BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inlet_velocity', 'pressure', 'periodic'})
+_FACE_FEATURE_KINDS = {'wall': 'wall', 'slip_wall': 'slip', 'inlet_velocity': 'inlet', 'pressure': 'pressure',
+                       'periodic': 'periodic'}
+# window float32 temporaries of one lattice refresh (the float64 kinematic viscosity in place, its density divisor and
+# the where() temporaries: 6) or of one equilibrium store (u^2, c.u, the direction, expression temporaries: 6)
+_REFRESH_TEMPORARY_FLOATS = 6
+_AXES = 'xyz'
+
+# ---- settings ----
+_SETTINGS = (
+    Param('time_mode', 'choice', 'stationary', label='Time dependence', choices=('stationary', 'transient'),
+          choice_labels=(('stationary', 'Steady state'), ('transient', 'Transient')),
+          tip='How the flow is computed.\n\n'
+              '- Steady state: the flow reached after a long time.\n'
+              '- Transient: the flow evolves in time from rest.\n\n'
+              "Only a 'Time dependent' study runs transient flow; every other study solves the steady state.",
+          help='stationary: each solve marches the lattice to a steady state (re-solved only when a material, force '
+               'or face changed); transient: lattice steps of dt_lbm per runner step, only in a time_dependent study '
+               '(other studies solve the steady state).'),
+    Param('relaxation_time', 'float', 1.0, label='Lattice relaxation time', unit='1', min=0.5, min_exclusive=True,
+          max=5.0,
+          tip='Numerical setting that fixes the time step of the flow solver from the viscosity and the cell size.\n\n'
+              'Larger values take larger steps and reach a steady state sooner but allow less flow speed; 1 suits '
+              'most models.',
+          help='TRT tau+ of the most viscous fluid: dt_lbm = (tau - 1/2) dx^2 / (3 nu_max), nu = viscosity / rho; '
+               'other fluids get tau = 1/2 + 3 nu dt_lbm / dx^2. The lattice Mach number sqrt(3) u dt_lbm / dx must '
+               'stay small (validation warns above 0.2 for numeric inlet velocities; the run warns above 0.2, fails '
+               'above 0.7). Steady results do not depend on tau.'),
+    Param('tolerance', 'float', 1e-6, label='Steady-state tolerance', unit='1', min=0.0, min_exclusive=True,
+          tip='How close to the final steady flow each steady solve gets, relative to the peak speed.\n\n'
+              'Keep 1e-6: the single-precision solver cannot get much closer.',
+          help='A steady march stops when the remaining velocity change, extrapolated from the geometric decay between '
+               'checks, is <= tolerance * peak lattice speed on two checks in a row, or when the change stops '
+               'decreasing below 1e-5 of the peak (the float32 noise floor), as laminar_flow.'),
+    Param('max_steps', 'int', 0, label='Lattice step limit', min=0,
+          tip='Largest number of solver steps per steady solve; 0 picks a limit from the grid size.',
+          help='Per steady march; 0 = auto: 30 decay times L^2 / (pi^2 nu_lat) of the slowest diffusive mode (L the '
+               'longest window axis in cells, doubled on an axis with exactly one slip / pressure face, halved on a '
+               'periodic axis). A march hitting the limit keeps its result and logs a warning.'),
+)
+
+
+# ---- feature callbacks (worker thread) ----
+def _outer_faces(selection):
+    return [face for face in selection.outer_faces if face in FACES_3D]
+
+
+def _apply_wall(ctx, solver, feature_spec, values, selection):
+    velocity = tuple(ctx.eval_field(values[f'velocity_{axis}']) for axis in _AXES)
+    for face in _outer_faces(selection):
+        solver.set_wall(face, velocity)
+    return None
+
+
+def _apply_slip(ctx, solver, feature_spec, values, selection):
+    for face in _outer_faces(selection):
+        solver.set_slip(face)
+    return None
+
+
+def _face_value(ctx, solver, feature_spec, faces, value, param_name, set_face):
+    """set_face(face, value) on every face; a value of t: set_face at t = 0, then solver.set_face_value before every
+    step (follow_time)."""
+    if not uses_time(value):
+        evaluated = ctx.eval_field(value)
+        for face in faces:
+            set_face(face, evaluated)
+        return
+    for face in faces:
+        set_face(face, 0.0)
+
+    def set_faces(number):
+        for face in faces:
+            solver.set_face_value(face, number)
+
+    ctx.follow_time(value, set_faces, solver, f"feature '{feature_spec.name}' {param_name}")
+
+
+def _apply_inlet(ctx, solver, feature_spec, values, selection):
+    _face_value(ctx, solver, feature_spec, _outer_faces(selection), values['velocity'], 'velocity',
+                solver.set_velocity_inlet)
+    return None
+
+
+def _apply_pressure(ctx, solver, feature_spec, values, selection):
+    _face_value(ctx, solver, feature_spec, _outer_faces(selection), values['pressure'], 'pressure',
+                solver.set_pressure)
+    return None
+
+
+def _apply_periodic(ctx, solver, feature_spec, values, selection):
+    faces = set(_outer_faces(selection))
+    for axis in _AXES:
+        if {f'{axis}_lo', f'{axis}_hi'} <= faces:
+            solver.set_periodic(axis)
+    return None
+
+
+def _apply_body_force(ctx, solver, feature_spec, values, selection):
+    """f_x / f_y / f_z on the selected cells; a component of t changes before every step by the difference."""
+    mask = ctx.domain_mask(selection.entities)
+    constant = {}
+    for axis in _AXES:
+        value = values[f'f_{axis}']
+        if not uses_time(value):
+            constant[axis] = ctx.eval_field(value, mask=mask)
+            continue
+        constant[axis] = 0.0
+        applied = [0.0]
+
+        def set_force(number, axis=axis, applied=applied):
+            if number != applied[0]:
+                change = number - applied[0]
+                solver.add_body_force(mask, *(change if name == axis else 0.0 for name in _AXES))
+                applied[0] = number
+
+        ctx.follow_time(value, set_force, solver, f"feature '{feature_spec.name}' f_{axis}")
+    solver.add_body_force(mask, constant['x'], constant['y'], constant['z'])
+    return None
+
+
+def _apply_initial_velocity(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask)
+                                    for name in ('u_x', 'u_y', 'u_z', 'pressure')))
+    return None
+
+
+def _apply_flow_probe(ctx, solver, feature_spec, values, selection):
+    cells = point_cells(ctx, feature_spec, selection)
+    if len(cells) != 1:
+        raise ValueError(f"flow probe '{feature_spec.name}' needs exactly one point object, got {len(cells)}")
+    return solver.add_probe(*cells[0], values['component'])
+
+
+def _flow_probe_result(session, solver, probe, feature_spec, options):
+    return probe_result(probe, unit=PROBE_QUANTITIES_3D[probe.field_component])
+
+
+# ---- validation (CPU only) ----
+def _validate_periodic(vctx, physics_spec, feature_spec, values):
+    try:
+        faces = {name for name in expand_entities(vctx.spec, feature_spec.selection) if name in FACES_3D}
+    except (ValueError, KeyError, TypeError):
+        return []
+    if faces in tuple({f'{axis}_lo', f'{axis}_hi'} for axis in _AXES):
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f"a periodic pair selects both faces of one axis (['x_lo', 'x_hi'], ['y_lo', 'y_hi'] or ['z_lo', "
+                  f"'z_hi']), got {sorted(faces)}")]
+
+
+def _validate_wall(vctx, physics_spec, feature_spec, values):
+    """A plain non-zero velocity component normal to a selected face is an error (a wall moves along itself)."""
+    try:
+        faces = [name for name in expand_entities(vctx.spec, feature_spec.selection) if name in FACES_3D]
+    except (ValueError, KeyError, TypeError):
+        return []
+    issues = []
+    for face in faces:
+        normal = plain_number(values[f'velocity_{face[0]}'], vctx.parameters)
+        if normal is not None and normal != 0.0:
+            issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                                f'velocity_{face[0]} = {normal:g} m/s is normal to the selected face {face}: a wall '
+                                'moves along itself only (use inlet_velocity for flow through a face)'))
+    return issues
+
+
+def _time_mode(vctx, settings_values):
+    if vctx.study_type == TIME_DEPENDENT_STUDY and (settings_values or {}).get('time_mode') == 'transient':
+        return 'transient'
+    return 'stationary'
+
+
+def _window_widths(mesh):
+    """float window cell widths over the three axes of a 3D MeshEstimate."""
+    sides = mesh.npml_sides
+    widths = list(mesh.dx_cells[sides['x_lo']:mesh.nx - sides['x_hi']])
+    widths += list(mesh.dy_cells[sides['y_lo']:mesh.ny - sides['y_hi']])
+    if mesh.dz_cells is not None:
+        widths += list(mesh.dz_cells[sides.get('z_lo', 0):mesh.nz - sides.get('z_hi', 0)])
+    return widths
+
+
+def _mesh_issues(vctx, path):
+    mesh = vctx.mesh
+    if mesh is None or getattr(mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:
+        return []
+    widths = _window_widths(mesh)
+    if mesh.uniform and max(widths) <= min(widths) * (1.0 + 1e-6):
+        return []
+    return [Issue('error', path, f'fluid_flow_3d needs a uniform mesh with cubic cells (the lattice-Boltzmann grid); '
+                                 f'the window cells span {min(widths):.4g} .. {max(widths):.4g} m: set the mesh mode '
+                                 'to uniform')]
+
+
+def kinematic_viscosities(vctx, fluids):
+    """[nu = viscosity / rho] [m^2/s] of the fluids whose viscosity and density are plain numbers."""
+    kinematic = []
+    for _, properties in fluids:
+        viscosity = plain_number(properties.get('viscosity'), vctx.parameters)
+        density = plain_number(properties.get('rho'), vctx.parameters)
+        if viscosity is not None and density:
+            kinematic.append(viscosity / density)
+    return kinematic
+
+
+def _window_dx(mesh):
+    return float(mesh.dx_cells[mesh.npml_sides['x_lo']])
+
+
+def _mach_issues(vctx, physics_spec, settings_values, kinematic, path):
+    """Warning when a numeric inlet velocity reaches a lattice Mach number above MACH_WARNING."""
+    if vctx.mesh is None or not settings_values or not kinematic:
+        return []
+    dx = _window_dx(vctx.mesh)
+    dt_lbm = (settings_values['relaxation_time'] - 0.5) * dx * dx / (3.0 * max(kinematic))
+    inlet_type = FLUID_FLOW_3D.feature_type('inlet_velocity')
+    issues = []
+    for feature in physics_spec.features:
+        if not feature.enabled or feature.type != 'inlet_velocity':
+            continue
+        values = vctx.values(inlet_type.params, feature.params)
+        velocity = None if values is None else plain_number(values['velocity'], vctx.parameters)
+        if velocity is None:
+            continue
+        mach = math.sqrt(3.0) * abs(velocity) * dt_lbm / dx
+        if mach > MACH_WARNING:
+            issues.append(Issue('warning', feature_path(physics_spec, feature),
+                                f'inlet speed {abs(velocity):.4g} m/s is lattice Mach {mach:.3g} > {MACH_WARNING:g} '
+                                f'(dt_lbm {dt_lbm:.4g} s, dx {dx:.4g} m): compressibility errors grow as Ma^2; lower '
+                                'relaxation_time or refine the mesh'))
+    return issues
+
+
+def validate_flow_3d(vctx, physics_spec, settings_values):
+    """Fluid materials (viscosity with rho), uniform cubic mesh, time mode, faces, inflow balance, lattice Mach."""
+    path = ('physics', physics_spec.name)
+    issues = []
+    if (settings_values or {}).get('time_mode') == 'transient' and vctx.study_type != TIME_DEPENDENT_STUDY:
+        issues.append(Issue('info', path, "time_mode 'transient' is ignored outside a time-dependent study: the flow is "
+                                          'solved as a steady state'))
+    if _time_mode(vctx, settings_values) == 'transient' and getattr(vctx.mesh, 'dt', None):
+        issues.append(Issue('error', path, 'transient 3D flow cannot step on the time step of a wave physics in the '
+                                           "same time-dependent study: use time_mode 'stationary'"))
+    issues.extend(_mesh_issues(vctx, path))
+    issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    fluids = fluid_materials(vctx)
+    if reports_model_checks(vctx, physics_spec, FLUID_3D_TYPE_NAME):
+        if not fluids:
+            issues.append(Issue('error', path, 'no selected material has a viscosity > 0, so there is no fluid: set '
+                                               "viscosity and rho on the flow region's material"))
+        for name, properties in fluids:
+            if not evaluates_to(properties.get('rho'), vctx.parameters, lambda value: value > 0.0):
+                issues.append(Issue('error', ('material', name),
+                                    f"material '{name}' has a viscosity but no density rho > 0: every fluid needs rho"))
+    enabled = {feature.type for feature in physics_spec.features if feature.enabled}
+    if 'inlet_velocity' in enabled and 'pressure' not in enabled:
+        issues.append(Issue('warning', path, 'velocity inlets without any pressure face: the inflow must balance the '
+                                             'outflow exactly, else mass accumulates (add a pressure outlet)'))
+    issues.extend(_mach_issues(vctx, physics_spec, settings_values, kinematic_viscosities(vctx, fluids), path))
+    return issues
+
+
+# ---- physics factory callbacks ----
+def _create_flow(ctx, physics_spec, values):
+    return FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
+                          tolerance=values['tolerance'], max_steps=values['max_steps'])
+
+
+def _steps_in_time(settings_values):
+    return settings_values['time_mode'] == 'transient'
+
+
+# ---- estimates ----
+def face_kinds_3d(spec, physics_spec):
+    """{outer face: 'wall' | 'slip' | 'inlet' | 'pressure' | 'periodic'} of the enabled face features (later ones
+    win); a face without one is a no-slip wall."""
+    kinds = {face: 'wall' for face in FACES_3D}
+    for feature in physics_spec.features:
+        if not feature.enabled or feature.type not in _FACE_FEATURE_KINDS:
+            continue
+        try:
+            faces = [name for name in expand_entities(spec, feature.selection) if name in FACES_3D]
+        except (ValueError, KeyError, TypeError):
+            continue
+        kinds.update((face, _FACE_FEATURE_KINDS[feature.type]) for face in faces)
+    return kinds
+
+
+def slowest_shear_rate_3d(window_shape, face_kinds) -> float:
+    """Decay rate / lattice viscosity [1 / cells^2] of the slowest shear mode the faces allow: the flow-rate mode along
+    an axis whose faces leave its flux free (periodic / both pressure), diffusing across the held axes (k = pi / L
+    between no-slip / inlet faces, pi / 2L with one), or a circulation (pi / L, pi / 2L, periodic 2 pi / L per axis)."""
+    lengths = dict(zip(_AXES, window_shape))
+
+    def faces(axis):
+        return face_kinds[f'{axis}_lo'], face_kinds[f'{axis}_hi']
+    rates = []
+    for along in _AXES:
+        if set(faces(along)) not in ({'periodic'}, {'pressure'}):
+            continue
+        rate = 0.0
+        for across in _AXES:
+            held = 0 if across == along else sum(kind in ('wall', 'inlet') for kind in faces(across))
+            if held:
+                rate += (math.pi / (lengths[across] * (2.0 if held == 1 else 1.0))) ** 2
+        if rate > 0.0:
+            rates.append(rate)
+    circulation = 0.0
+    for axis in _AXES:
+        if set(faces(axis)) == {'periodic'}:
+            circulation += (2.0 * math.pi / lengths[axis]) ** 2
+            continue
+        closed = sum(kind != 'pressure' for kind in faces(axis))
+        if closed:
+            circulation += (math.pi / (lengths[axis] * (1.0 if closed == 2 else 2.0))) ** 2
+    if circulation > 0.0:
+        rates.append(circulation)
+    return min(rates) if rates else (math.pi / min(window_shape)) ** 2
+
+
+def march_plan_3d(settings_values, mesh, context, kinematic=None):
+    """Lattice sizes of an estimate context: window_shape, dt_lattice [s], the steady march's check intervals, step
+    limit and expected steps; None without a fluid with numeric viscosity and density. kinematic: the kinematic
+    viscosities that set dt and the slowest decay (default: the fluid materials')."""
+    if kinematic is None:
+        kinematic = kinematic_viscosities(context, fluid_materials(context))
+    if mesh.kind != TENSOR_MESH or not kinematic or mesh.dz_cells is None:
+        return None
+    dx = _window_dx(mesh)
+    offset = settings_values['relaxation_time'] - 0.5
+    window_shape = tuple(max(count, 1) for count in mesh.window_axis_cells)
+    kinds = face_kinds_3d(context.spec, context.physics_spec)
+    periodic_axes = tuple(kinds[f'{axis}_lo'] == 'periodic' for axis in _AXES)
+    shear_free = tuple(sum(kinds[f'{axis}_{side}'] in ('slip', 'pressure') for side in ('lo', 'hi')) for axis in _AXES)
+    first_interval, largest_interval, max_steps = steady_march_steps(
+        window_shape, shear_free, periodic_axes, settings_values['relaxation_time'], min(kinematic) / max(kinematic),
+        settings_values['max_steps'])
+    mean_lattice_viscosity = offset / 3.0 * (sum(kinematic) / len(kinematic)) / max(kinematic)
+    decay_steps = 1.0 / (mean_lattice_viscosity * slowest_shear_rate_3d(window_shape, kinds))
+    decay_times = max(math.log(1.0 / min(float(settings_values['tolerance']), 0.5)), 1.0)
+    return {'window_shape': window_shape, 'dt_lattice': offset * dx * dx / (3.0 * max(kinematic)),
+            'first_interval': first_interval, 'largest_interval': largest_interval, 'max_steps': max_steps,
+            'march_steps': march_steps_estimate(decay_steps, decay_times, first_interval, largest_interval,
+                                                max_steps)}
+
+
+_LATTICE = 'lattice 3D'
+LATTICE_3D_STEP_ITEM = explicit_step_label(_LATTICE)
+
+
+def time_estimate_3d(settings_values, mesh, context, plan=None, launches_per_step=1):
+    """Lattice steps: transient = one per runner step of dt_lbm (+ the publish and probe launches); steady = a march
+    per solve (march_plan_3d). Counted by the physics' lattice_steps; the cpu twins are numpy (no numba)."""
+    plan = march_plan_3d(settings_values, mesh, context) if plan is None else plan
+    if plan is None:
+        return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density on a 3D tensor mesh',))
+    counter = ('solvers', context.name, 'counters', 'lattice_steps')
+    if context.time_dependent and settings_values['time_mode'] == 'transient':
+        return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=launches_per_step + 2,
+                                      numba=False, counter=counter)
+    solves, _, _ = context.static_solves()
+    return explicit_step_estimate(context, _LATTICE, None, launches=launches_per_step, numba=False,
+                                  counter=counter).with_steps(
+        solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'], measured_by_ticks=False)
+
+
+def flow_method_3d(settings_values, context, plan, extra_text='') -> SolveMethod:
+    """SolveMethod of FluidPhysics3D.step: a steady march or transient lattice steps."""
+    wx, wy, wz = plan['window_shape']
+    lattice = (f'Every lattice step moves the {N_DIRECTIONS_3D} populations of each of the {wx * wy * wz:,} cells to '
+               f'its neighbours and relaxes them towards the local flow.{extra_text}')
+    shown = MethodStep('fields', 'Write the fields back to the mesh',
+                       'The lattice velocity and density become the velocity and pressure in SI units.')
+    if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
+        steps = (MethodStep('step', 'Advance the flow in lattice steps (lattice Boltzmann)',
+                            f"Each study time step is split into lattice steps of {plan['dt_lattice']:.3g} s. "
+                            f'{lattice}', terms=('lattice_boltzmann',), work=(LATTICE_3D_STEP_ITEM,)),
+                 shown)
+    else:
+        steps = (MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)',
+                            f"{lattice} About {plan['march_steps']:,} steps are expected, at most "
+                            f"{plan['max_steps']:,}.", terms=('lattice_boltzmann',), work=(LATTICE_3D_STEP_ITEM,)),
+                 MethodStep('check', 'Check whether the flow still changes',
+                            f"Every {plan['first_interval']:,} steps (later up to {plan['largest_interval']:,}) the "
+                            'velocity is compared with the last check.'),
+                 shown)
+    return SolveMethod(steps, set_up=f'The flow lives on the {wx} x {wy} x {wz} uniform cubic cells of the window, '
+                                     f'{N_DIRECTIONS_3D} populations per cell; no matrix is built.')
+
+
+def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(), method_text=''):
+    """MemoryEstimate of FluidPhysics3D: full-grid SI fields (8 x float32) plus the window lattice (2 x 19 populations,
+    2 x 3 velocities, deviation, mass density, fluid mask), the steady march's saved velocity, per-cell relaxation rates
+    (several / unknown kinematic viscosities), lattice and applied forces (a body force or coupling), refresh
+    temporaries in build and run; extra_items: (label, bytes per window cell) of a model's own arrays."""
+    window_cells = math.prod(mesh.window_axis_cells) if mesh.dz_cells is not None else int(mesh.n_cells)
+    stationary = not (context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient')
+    fluids = fluid_materials(context)
+    physics_spec = context.physics_spec
+    body_force = any(feature.enabled and feature.type == 'body_force' for feature in physics_spec.features)
+    coupled = any(coupling.enabled and coupling.target == physics_spec.name for coupling in context.spec.couplings)
+    per_cell_rates = len(kinematic) < len(fluids) or len(set(kinematic)) > 1
+    refresh_bytes = _REFRESH_TEMPORARY_FLOATS * FLOAT32_BYTES * window_cells
+    initial = any(feature.enabled and feature.type == 'initial_velocity' for feature in physics_spec.features)
+    fields = MemoryEstimate.from_items((('fields u, u_abs, pressure, coupled body forces (8 x float32)',
+                                         8 * FLOAT32_BYTES * int(mesh.n_cells)),))
+    plan = march_plan_3d(settings_values, mesh, context, kinematic or None)
+    lattice = MemoryEstimate.from_items(
+        ((f'populations (2 x {N_DIRECTIONS_3D} x float32)', 2 * N_DIRECTIONS_3D * FLOAT32_BYTES * window_cells),
+         ('lattice velocity (2 x 3 x float32), deviation, mass density (2 x float32), fluid mask',
+          (8 * FLOAT32_BYTES + BOOL_BYTES) * window_cells),
+         ('saved velocity of the steady march (3 x float32)', 3 * FLOAT32_BYTES * window_cells if stationary else 0),
+         ('per-cell relaxation rates (2 x float32)', 2 * FLOAT32_BYTES * window_cells if per_cell_rates else 0),
+         ('applied body force (3 x float32)', 3 * FLOAT32_BYTES * window_cells if body_force else 0),
+         ('per-cell lattice forces (3 x float32)',
+          3 * FLOAT32_BYTES * window_cells if body_force or coupled else 0),
+         *((label, int(bytes_per_cell * window_cells)) for label, bytes_per_cell in extra_items)),
+        build_extra=refresh_bytes + (4 * FLOAT32_BYTES * window_cells if initial else 0),
+        transient_items=(('fluid lattice refresh',
+                          f'lattice refresh temporaries ({_REFRESH_TEMPORARY_FLOATS} x float32)', refresh_bytes),),
+        methods=() if plan is None else (flow_method_3d(settings_values, context, plan, method_text),))
+    return combine((fields, lattice))
+
+
+def _memory_estimate(settings_values, mesh, context):
+    return lattice_memory_3d(settings_values, mesh, context,
+                             kinematic_viscosities(context, fluid_materials(context)))
+
+
+def _time_estimate(settings_values, mesh, context):
+    return time_estimate_3d(settings_values, mesh, context)
+
+
+# ---- type ----
+_TIME_VALUE_TEXT = ' Stationary flow re-marches to a steady state after each change in t.'
+_FACE_ONLY = dict(allow_interior=False, requires_uniform_mesh=True)
+
+
+def _wall_velocity_param(axis):
+    return Param(f'velocity_{axis}', 'float', 0.0, label=f'Wall velocity {axis}', unit='m/s', field_dependent=True,
+                 help=f'{axis} component of the velocity of the wall along itself (0 on a face normal to {axis}: a '
+                      'non-zero normal component is an error); x, y, z at the face cells. Not a function of t.',
+                 tip=f'Speed of the wall along {axis} as it slides along itself; 0 for a fixed wall.')
+
+
+def _force_param(axis, help_text, tip):
+    return Param(f'f_{axis}', 'float', 0.0, label=f'Body force {axis}', unit='N/m^3', field_dependent=True,
+                 time_dependent=True, help=help_text + _TIME_VALUE_TEXT, tip=tip)
+
+
+def _initial_param(name, label, unit, help_text, tip):
+    return Param(name, 'float', 0.0, label=label, unit=unit, field_dependent=True, help=help_text, tip=tip)
+
+
+WALL_FEATURE_3D = FeatureType(
+    'wall', 'Wall', 'boundary_condition', 'boundary', **_FACE_ONLY,
+    params=tuple(_wall_velocity_param(axis) for axis in _AXES),
+    summary='No-slip wall on the selected domain faces, fixed or sliding along itself. Faces without a flow condition '
+            'are fixed walls.',
+    description='No-slip halfway bounce-back (the wall sits on the face), moving along itself at (velocity_x, '
+                'velocity_y, velocity_z). A later boundary feature on the same face wins (validation warning).',
+    apply=_apply_wall, validate=_validate_wall)
+SLIP_FEATURE_3D = FeatureType(
+    'slip_wall', 'Slip wall (symmetry)', 'boundary_condition', 'boundary', **_FACE_ONLY,
+    summary='Wall without friction on the selected domain faces: no flow through it, free flow along it.',
+    description='Free slip (specular reflection of the populations): zero normal velocity and shear stress. Not a '
+                'model mirror plane (results do not unfold).',
+    apply=_apply_slip)
+INLET_FEATURE_3D = FeatureType(
+    'inlet_velocity', 'Velocity inlet', 'boundary_condition', 'boundary', **_FACE_ONLY,
+    params=(Param('velocity', 'float', 1e-3, label='Inflow velocity', unit='m/s', field_dependent=True,
+                  time_dependent=True,
+                  help='Normal velocity into the domain (< 0 outflow) per face cell; x, y, z at the face cells (a '
+                       'duct profile is an expression of them).' + _TIME_VALUE_TEXT,
+                  tip='Speed of the flow entering through the face.'),),
+    summary='Flow entering through the selected domain faces at a given speed.',
+    description='Moving-wall bounce-back with the face-normal velocity (solid cells along the face stay solid). '
+                'Combine with a pressure face elsewhere.',
+    apply=_apply_inlet)
+PRESSURE_FEATURE_3D = FeatureType(
+    'pressure', 'Pressure', 'boundary_condition', 'boundary', **_FACE_ONLY,
+    params=(Param('pressure', 'float', 0.0, label='Pressure', unit='Pa', field_dependent=True, time_dependent=True,
+                  help='Gauge pressure (0 at an open outlet); x, y, z at the face cells.' + _TIME_VALUE_TEXT,
+                  tip='Pressure on the face, relative to the surroundings; 0 for an open outlet.'),),
+    summary='Inlet or outlet at a given pressure on the selected domain faces.',
+    description='Anti-bounce-back with the boundary-cell velocity and the TRT shear correction at the link midpoint: '
+                'an open inlet or outlet. A model without a pressure face keeps a zero mean pressure.',
+    apply=_apply_pressure)
+PERIODIC_FEATURE_3D = FeatureType(
+    'periodic', 'Periodic pair', 'boundary_condition', 'boundary', min_entities=2, max_entities=2, **_FACE_ONLY,
+    summary='Connects two opposite domain faces: flow leaving one re-enters through the other.',
+    description="Both faces of one axis (['x_lo', 'x_hi'], ['y_lo', 'y_hi'] or ['z_lo', 'z_hi']); the lattice wraps "
+                'around. Drive such a channel with a body_force.',
+    apply=_apply_periodic, validate=_validate_periodic)
+BODY_FORCE_FEATURE_3D = FeatureType(
+    'body_force', 'Body force', 'domain_condition', 'domain',
+    params=(_force_param('x', 'Guo forcing; a periodic channel pressure gradient dp/dx is f_x = -dp/dx.',
+                         'Force per volume along x pushing the fluid, for example a pressure gradient.'),
+            _force_param('y', 'Force density along y.', 'Force per volume along y.'),
+            _force_param('z', 'E.g. gravity -rho g = -9.79e3 for water along -z.',
+                         'Force per volume along z, for example gravity.')),
+    summary='Pushes the fluid in the selected domains with a force per volume, such as gravity or a pressure '
+            'gradient.',
+    description='Force density on the selected cells (several add; solid cells ignore it), separate from the coupled '
+                'slots body_force_x / _y / _z.',
+    apply=_apply_body_force)
+INITIAL_FEATURE_3D = FeatureType(
+    'initial_velocity', 'Initial values', 'domain_condition', 'domain',
+    params=(_initial_param('u_x', 'Initial velocity x', 'm/s', 'At the cell centres.', 'Flow velocity along x at the '
+                                                                                         'start.'),
+            _initial_param('u_y', 'Initial velocity y', 'm/s', 'At the cell centres.', 'Flow velocity along y at the '
+                                                                                         'start.'),
+            _initial_param('u_z', 'Initial velocity z', 'm/s', 'At the cell centres.', 'Flow velocity along z at the '
+                                                                                         'start.'),
+            _initial_param('pressure', 'Initial pressure', 'Pa', 'Gauge pressure.',
+                           'Pressure at the start, relative to the surroundings.')),
+    summary='Starting flow (velocity and pressure) of the selected domains for transient flow.',
+    description='The populations of the selected fluid cells start at the equilibrium of (u_x, u_y, u_z, pressure) '
+                'instead of rest (a later feature wins its cells); stationary flow starts its first march from it.',
+    apply=_apply_initial_velocity)
+PROBE_FEATURE_3D = FeatureType(
+    'flow_probe', 'Flow probe', 'probe', 'point', object_kinds=('point',), max_entities=1, result_kind='timeseries',
+    params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(PROBE_QUANTITIES_3D),
+                  choice_labels=(('u_abs', 'Flow speed'), ('u_x', 'Velocity x'), ('u_y', 'Velocity y'),
+                                 ('u_z', 'Velocity z'), ('pressure', 'Pressure')),
+                  help='u_abs = |u|, u_x, u_y, u_z [m/s] or pressure [Pa].',
+                  tip='Which flow quantity is recorded.'),),
+    summary='Records the flow speed, a velocity component or the pressure at a point.',
+    description='The cell containing the point: stationary flow once per steady solve; transient flow after every '
+                'runner step.',
+    apply=_apply_flow_probe, result=_flow_probe_result, validate=validate_points_inside)
+FEATURES_3D = (WALL_FEATURE_3D, SLIP_FEATURE_3D, INLET_FEATURE_3D, PRESSURE_FEATURE_3D, PERIODIC_FEATURE_3D,
+               BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, PROBE_FEATURE_3D)
+SLOT_DOCS_3D = {f'body_force_{axis}': ('N/m^3', f'Coupled force density along {axis}, added to the body_force '
+                                                'features; replaced by each transfer.') for axis in _AXES}
+
+_FIELD_INFOS = tuple(FluidRenderer3D.field_infos.values())
+_STATE_FIELDS = tuple(FluidRenderer3D.field_infos[name] for name in ('u_x', 'u_y', 'u_z', 'u_abs', 'pressure'))
+
+FLUID_FLOW_3D = PhysicsType(
+    name=FLUID_3D_TYPE_NAME,
+    label='Fluid Flow (3D, lattice Boltzmann)',
+    default_instance_name='fluid',
+    family='',
+    group='fluid',
+    dimensions=(3,),
+    summary='Slow, smooth 3D flow of liquids and gases through ducts and around obstacles, driven by inlets, '
+            'pressures or forces. Materials without viscosity are solid walls.',
+    description='3D incompressible flow: D3Q19 lattice Boltzmann (TRT collision with the magic parameter 3/16, He-Luo '
+                'incompressible equilibrium, Guo forcing) on the window, which needs a uniform mesh of cubic cells. '
+                'Solid cells (no viscosity) are no-slip halfway bounce-back walls; unreferenced outer faces are fixed '
+                'no-slip walls. Faces: wall (moving along itself), slip_wall, inlet_velocity (uniform or an '
+                'expression of x, y, z), pressure (anti-bounce-back with the TRT shear term at the link midpoint), '
+                'periodic pairs on x, y or z; a link leaving through an edge between two faces takes the wall, then '
+                'the velocity, then the pressure face, then slip (two slip faces: bounce-back). Valid at lattice Mach '
+                '< 0.2. Storage: two population buffers (2 x 19 float32) and two velocity buffers per cell (~190 '
+                'bytes per cell with the macros: 1e7 cells ~2 GB); no in-place (AA) streaming, no half-precision '
+                'populations, no interpolated (Bouzidi) walls, no CUDA step graphs, no numba twin (the cpu backend '
+                'runs the far slower numpy twin; small models only). The ring of a PML (another physics) keeps 0 '
+                'flow fields. pressure is gauge pressure. No heat convection coupling yet.',
+    settings=_SETTINGS,
+    features=FEATURES_3D,
+    material_properties=FLUID_MATERIAL_PROPERTIES,
+    material_schema=dict(FLUID_SCHEMA),
+    state_fields=_STATE_FIELDS,
+    output_fields=_FIELD_INFOS,
+    source_slots=SLOT_DOCS_3D,
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    default_study={'type': STATIONARY_STUDY},
+    create=_create_flow,
+    steps_in_time=_steps_in_time,
+    validate=validate_flow_3d,
+    memory_estimate=_memory_estimate,
+    time_estimate=_time_estimate,
+    solver_roles={'stepper': STEPPER_ROLE_3D},
+    backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu)
+    indicator_fields=('u_x', 'u_y', 'u_z'),
+)
+
+
+def _selftest_cases():
+    """The fluid_flow_3d SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests3d import SELFTEST_CASES_3D
+    return SELFTEST_CASES_3D
+
+
+def register(registry):
+    """fluid_flow_3d and its selftest loader (called by definition.register)."""
+    registry.register_physics(FLUID_FLOW_3D)
+    registry.register_selftests(_selftest_cases)

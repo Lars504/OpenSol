@@ -1,5 +1,5 @@
 """FluidRenderer: window-shaped velocity, pressure, vorticity, body-force and viscosity fields of the laminar_flow
-FluidPhysics (lattice Boltzmann)."""
+FluidPhysics (lattice Boltzmann); FluidRenderer3D: the (wx, wy, wz) fields of the fluid_flow_3d FluidPhysics3D."""
 from ...core.renderer import FieldInfo, PhysicsRenderer
 
 
@@ -31,6 +31,41 @@ class FluidRenderer(PhysicsRenderer):
         physics = self.physics
         if component == 'vorticity':
             return physics.vorticity_window()
+        if component == 'viscosity':
+            return physics.domain.materials.viscosity[physics.window]
+        return getattr(physics.fields, component)[physics.window]
+
+    def time_label(self):
+        return f'lattice step {self.physics.total_steps}'
+
+
+class FluidRenderer3D(PhysicsRenderer):
+    """Window-shaped (wx, wy, wz) float32 fields of a FluidPhysics3D (fluid_flow_3d; Session cuts the plane): velocity
+    and its magnitude, pressure, coupled body forces, the dynamic viscosity of the materials; parities of the even
+    (free-slip) mirror."""
+
+    name = 'fluid'
+    field_infos = {
+        'u_abs': FieldInfo('u_abs', 'Flow speed |u|', unit='m/s', cmap='viridis', primary=True),
+        'u_x': FieldInfo('u_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),
+        'u_y': FieldInfo('u_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_y'),
+        'u_z': FieldInfo('u_z', 'Velocity z', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_z'),
+        'pressure': FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+        'body_force_x': FieldInfo('body_force_x', 'Coupled body force x', unit='N/m^3', signed=True, cmap='RdBu_r',
+                                  parity='polar_x'),
+        'body_force_y': FieldInfo('body_force_y', 'Coupled body force y', unit='N/m^3', signed=True, cmap='RdBu_r',
+                                  parity='polar_y'),
+        'body_force_z': FieldInfo('body_force_z', 'Coupled body force z', unit='N/m^3', signed=True, cmap='RdBu_r',
+                                  parity='polar_z'),
+        'viscosity': FieldInfo('viscosity', 'Dynamic viscosity', unit='Pa s', cmap='cividis'),
+    }
+
+    def __init__(self, physics):
+        self.physics = physics
+
+    def device_field(self, component: str):
+        self.field_info(component)
+        physics = self.physics
         if component == 'viscosity':
             return physics.domain.materials.viscosity[physics.window]
         return getattr(physics.fields, component)[physics.window]
