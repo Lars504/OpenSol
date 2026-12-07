@@ -377,6 +377,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pattern). `initial_stress_force[_3d]` has the sign of the thermal load; nonlinear reactions come from the internal
   force, not K u - f.
 
+## Total-Lagrangian kernels (`finite_strain.py`; mechanics nonlinear_solid)
+- Reduced F = (F_xx, F_xy, F_yx, F_yy, F_zz) rows (module header): the material models (mechanics constitutive.py)
+  take and return that order, P (n_points, 5) and A (n_points, 5, 5); a new kinematic term edits `_operator` and
+  `deformation` together. Points are numbered group by group (`_element_groups` order), so material history arrays
+  are tied to one assembler: rebuild both together.
+- Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
+  `add_blocks` indexes them after the element groups. G is rebuilt per call, never cached.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

@@ -463,6 +463,29 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, definition_nonlinear_solid.py)
+- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes, no 3D):
+  one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
+  properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
+  total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
+- Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
+  Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
+  a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
+  FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
+- Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
+  time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
+- Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);
+  creep is inactive there. time_dependent: dt_limit = time_step; history and creep advance with t; dynamics adds
+  M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
+- The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
+  solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
+- Contact (`RigidPlaneContact`): frictionless, rigid plane only (no deformable-deformable pairs), edges bound to the
+  solid map on the assembler's pattern as extra groups; augmented-Lagrangian multipliers are restored when an
+  increment fails. A body held only by contact fails the rigid-motion check at assembly (validation asks for a
+  support): hold the tangential direction (roller) and drive the normal one by displacement or contact motion.
+- Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
+  with `residual=`), never K u - f.
+
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).
 - It reads `modal_mass` of the same solve (stored energy omega^2 Re(u^H M u), never K: complex PML / loss pencils) and

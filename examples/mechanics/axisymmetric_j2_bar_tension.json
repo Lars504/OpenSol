@@ -1,0 +1,63 @@
+{
+  "title": "Elastic-plastic bar in tension (nonlinear solid, J2 plasticity, analytic)",
+  "description": "A round steel bar pulled past yield with the nonlinear solid's J2 plasticity (mixed isotropic and kinematic hardening): end force, stress and plastic strain against the bilinear uniaxial stress-strain curve, swept over the applied strain.\n\n### Model\n- An axisymmetric (r, z) slice of a bar of radius R = 1 mm and length L = 2 mm; u_r = 0 is held on the axis `x_lo` automatically.\n- Steel: E = 200 GPa, nu = 0.3; physics settings: material model `j2_plasticity`, yield stress 250 MPa, isotropic hardening 1.5 GPa and kinematic hardening 0.5 GPa (von Mises plasticity: yield when the shear-type stress invariant reaches the yield stress; the hardening moduli raise or shift the yield surface as plastic strain grows).\n- Roller `bottom` on `y_lo` (u_z = 0), displacement `top` on `y_hi` pulls the end by u_z = `eps_app` L; the outer surface `x_hi` is free.\n- Stationary study in 4 load steps (the load is ramped and each step solved by Newton's method), linear (P1) triangles of R / 4; sweep of `eps_app` over 0.05 % - 0.8 %.\n\n### Analytic\nThe bar is in uniform uniaxial stress, exact in linear triangles:\n- elastic up to the yield strain eps_y = sigma_y / E = 0.125 %: sigma = E eps\n- beyond it sigma = sigma_y + E_t (eps - eps_y), tangent modulus E_t = E H / (E + H), H the sum of the two hardening moduli (they act alike under monotonic loading)\n- end force F = sigma pi R^2 (whole ring, N), equivalent plastic strain eps_p = eps - sigma / E\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `F_y_top` | force of the pulling support (column F_y) | ~1e-6 (Newton tolerance) |\n| `F_y_bottom` | force of the bottom roller, -F | ~1e-6 |\n| `stress_yy_mean` | axial stress sigma_zz | ~1e-6 |\n| `eps_p_mean` | equivalent plastic strain (0 below yield) | ~1e-6 above yield |\n\n### Sweep tab\n`F_y_top` vs `eps_app` with the dashed bilinear curve `force_vs_strain`: the kink at the yield strain.\n\n### Notes\nThe J2 return is exact for straight loading paths, so the result does not depend on `load_steps`. Switch the study to Time dependent with a `u_y` that rises and falls in t (e.g. `eps_app*L_bar*min(t, 2 - t)`, time step 0.1 s, end time 3 s) to see the unloading branch and the reverse yield moved by the kinematic hardening.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_bar", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "nu_bar", "expression": 0.3, "description": "Poisson ratio"},
+    {"name": "R_bar", "expression": "1*mm", "description": "bar radius (domain width along r) [m]"},
+    {"name": "L_bar", "expression": "2*mm", "description": "bar length along z [m]"},
+    {"name": "sigma_y", "expression": 2.5e8, "description": "initial yield stress [Pa] (physics setting yield_stress)"},
+    {"name": "H_iso", "expression": 1.5e9, "description": "isotropic hardening modulus [Pa]"},
+    {"name": "H_kin", "expression": 0.5e9, "description": "kinematic hardening modulus [Pa]"},
+    {"name": "eps_app", "expression": 0.004, "description": "applied axial strain [1]; swept"},
+    {"name": "h_mesh", "expression": "R_bar/4", "description": "uniform triangle size [m]"},
+    {"name": "E_t", "expression": "E_bar*(H_iso + H_kin)/(E_bar + H_iso + H_kin)", "description": "elastic-plastic tangent modulus [Pa]; derived: E H / (E + H)"},
+    {"name": "sigma_ref", "expression": "min(E_bar*eps_app, sigma_y + E_t*(eps_app - sigma_y/E_bar))", "description": "axial stress of the bilinear curve [Pa]"},
+    {"name": "F_ref", "expression": "sigma_ref*pi*R_bar**2", "description": "end force of the whole bar [N]"},
+    {"name": "eps_p_ref", "expression": "eps_app - sigma_ref/E_bar", "description": "equivalent plastic strain [1]"}
+  ],
+  "domain": {"size_x": "R_bar", "size_y": "L_bar"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"youngs_modulus": "E_bar", "poisson_ratio": "nu_bar"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "bar",
+      "type": "nonlinear_solid",
+      "settings": {"geometry": "axisymmetric", "discretization": "linear", "material_model": "j2_plasticity",
+                   "yield_stress": "sigma_y", "isotropic_hardening": "H_iso", "kinematic_hardening": "H_kin",
+                   "load_steps": 4},
+      "features": [
+        {"name": "bottom", "type": "roller", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "top", "type": "displacement", "selection": ["y_hi"], "params": {"u_x": null, "u_y": "eps_app*L_bar"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["bar.u_abs", "bar.u_x", "bar.u_y", "bar.stress_yy", "bar.von_mises",
+                              "bar.equivalent_plastic_strain"],
+            "sweep": {"parameter": "eps_app", "values": [0.0005, 0.001, 0.002, 0.004, 0.008]}},
+  "derived_values": [
+    {"name": "F_y_top", "expression": "F_y", "operation": "last", "source": "bar.top",
+     "reference": "F_ref", "tolerance": 1e-5},
+    {"name": "F_y_bottom", "expression": "F_y", "operation": "last", "source": "bar.bottom",
+     "reference": "-F_ref", "tolerance": 1e-5},
+    {"name": "stress_yy_mean", "expression": "bar_stress_yy", "selection": [], "operation": "mean",
+     "reference": "sigma_ref", "tolerance": 1e-5},
+    {"name": "eps_p_mean", "expression": "bar_equivalent_plastic_strain", "selection": [], "operation": "mean",
+     "reference": "eps_p_ref", "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "force_vs_strain", "target": "sweep", "expression": "F_ref", "tolerance": 1e-5, "series": "F_y_top"}
+  ]
+}
