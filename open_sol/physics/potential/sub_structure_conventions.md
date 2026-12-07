@@ -72,8 +72,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   insulator would leave its potential undetermined: `_admittivity` raises), the values are DC values, so the squared
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
   the circuit solves its DC values (`solve_stationary`).
-- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes, no
-  couplings (no Joule-heat slot to heat yet).
+- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its one
+  coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
+  each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

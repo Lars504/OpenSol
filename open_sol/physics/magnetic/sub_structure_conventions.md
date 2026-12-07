@@ -213,6 +213,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   current to the external_circuit feature (core.circuit Schur complement: `circuit_ports` / `circuit_solve`; the
   held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
+- Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic
+  (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles only; hysteresis, moving band)
 - Own step loop (not `quasi_static_step`): backward Euler over [t, t + dt], fields and probes belong to t + dt; dt None
@@ -232,7 +234,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   system is real: real parts are kept.
 - Eddy currents have no electric potential (a conductor may carry net current, joined at infinity); windings carry
   no eddy current. `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
-  the loss only over closed cycles).
+  the loss only over closed cycles). `q_eddy` is the exact P1 element mean of sigma (dA/dt)^2 (its integral x
+  thickness is eddy_loss).
+- Heat port `take_loss_power(out)` (coupling magnetic_transient_heat_loss, transform `loss_couplings.py`): the
+  accumulated q_eddy dt plus the hysteretic step work per element since the last call, divided by that window's
+  time, then the window restarts (one reader; saved by solution_state, cleared by reset_records). False for an empty
+  window: the coupling hands None and heat keeps its last source.
 - Moving band (`moving_band.py`, feature moving_band, one per physics): the annulus elements leave the FEM (`active`
   = window minus band; every element array of the solver is over `active`, not the window) and an analytic Fourier
   annulus couples the circle dofs: a dense block whose rotor-stator part turns with exp(-i n theta); the rotor is never

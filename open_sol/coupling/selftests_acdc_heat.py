@@ -1,0 +1,143 @@
+"""Self-tests of the AC/DC loss -> heat couplings (coupling/definitions_acdc.py): a resistor strip of
+electric_currents_ac at 0 Hz and at 50 Hz heating a steady heat physics on the same P2 triangles
+(currents_ac_heat_joule: centre rise q L^2 / (8 k), the AC rise half the DC one), and a Jiles-Atherton sample in a
+uniform sine field heating a steady heat physics through magnetic_transient_heat_loss with a one-period window (the
+centre rise of the last period's loop area x frequency). Specs built fresh; registered by definitions_acdc."""
+from ..core.constants import TRIANGLE_MESH
+from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ..model.selftest_helpers import SubChecks, float32_value, last_value
+from ..model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                          PhysicsSpec, SolverDefaultsSpec, StudySpec)
+
+CURRENTS_AC_JOULE = 'currents_ac_heat_joule'     # = definitions_acdc.CURRENTS_AC_JOULE_NAME (not imported)
+TRANSIENT_LOSS = 'magnetic_transient_heat_loss'  # = definitions_acdc.TRANSIENT_LOSS_NAME (not imported)
+_CURRENTS_AC_TYPE = 'electric_currents_ac'
+_TRANSIENT_TYPE = 'magnetic_fields_transient'
+_HEAT_TYPE = 'heat'
+_T0 = 293.15
+_RISE_TOLERANCE = 1e-5   # P2 heat holds the parabola exactly; float32 material and probe values
+
+# ---- currents_ac_heat_joule_strip: strip L x W, V (peak / DC) on x_lo, ground on x_hi; heat T0 on both x faces ----
+_STRIP_SIZE = (2.1e-3, 0.6e-3)     # m
+_STRIP_ELEMENT = 0.1e-3            # m
+_STRIP_SIGMA, _STRIP_K = 1e6, 100.0   # S/m, W/(m K)
+_STRIP_VOLTAGE = 0.1               # V: DC rise sigma V^2 / (8 k) = 12.5 K
+_STRIP_FREQUENCIES = {'dc': 0.0, 'ac': 50.0}   # Hz; at 50 Hz omega eps0 << sigma (no displacement loss either way)
+
+
+def _strip_spec(frequency):
+    length, width = _STRIP_SIZE
+    return ModelSpec(
+        title=f'Self-test: AC currents Joule heating, {frequency:g} Hz',
+        domain=DomainSpec(size_x=length, size_y=width),
+        geometry=[GeometrySpec('centre', 'point', {'x': 0.5 * length, 'y': 0.5 * width})],
+        materials=[MaterialSpec('resistor', properties={'sigma_dc': _STRIP_SIGMA, 'eps_dc': 1.0, 'k': _STRIP_K},
+                                selection=['all'])],
+        physics=[PhysicsSpec('currents', _CURRENTS_AC_TYPE,
+                             settings={'frequency': frequency, 'discretization': 'quadratic'},
+                             features=[FeatureSpec('drive', 'terminal', ['x_lo'],
+                                                   {'drive': 'voltage', 'voltage': _STRIP_VOLTAGE}),
+                                       FeatureSpec('ground', 'ground', ['x_hi'])]),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, features=[
+                     FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0}),
+                     FeatureSpec('probe', 'temperature_probe', ['centre'])])],
+        couplings=[CouplingSpec('joule', CURRENTS_AC_JOULE, 'currents', 'heat')],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_STRIP_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _check_strip(results_by_name):
+    """Centre rise against q L^2 / (8 k): q = sigma (V / L)^2 at 0 Hz, half that (period average of the peak
+    phasor) at 50 Hz; the AC / DC ratio 1/2."""
+    checks = SubChecks()
+    length = _STRIP_SIZE[0]
+    sigma, conductivity = float(float32_value(_STRIP_SIGMA)), float(float32_value(_STRIP_K))
+    rises = {}
+    for run, frequency in _STRIP_FREQUENCIES.items():
+        density = sigma * (_STRIP_VOLTAGE / length) ** 2 * (1.0 if frequency == 0.0 else 0.5)
+        rises[run] = last_value(results_by_name[run], 'heat', 'probe') - _T0
+        checks.add_relative(f'{run}_rise', rises[run], density * length ** 2 / (8.0 * conductivity), _RISE_TOLERANCE)
+    checks.add_relative('ac_dc_ratio', rises['ac'] / rises['dc'], 0.5, _RISE_TOLERANCE)
+    return checks.result(rises=rises)
+
+
+# ---- magnetic_transient_heat_loss_ja: uniform sine H_x on a Jiles-Atherton sample, steady heat stride = 1 period ----
+_JA_SIZE = (4e-3, 4e-3)            # m: H_x applied on y_lo / y_hi, perfect magnetic conductor on x_lo / x_hi
+_JA_ELEMENT = 1e-3                 # m
+_JA_FIELD, _JA_FREQUENCY = 5000.0, 50.0          # A/m amplitude, Hz
+_JA_STEPS, _JA_PERIODS = 100, 2                  # steps per period (= the heat every: one window per period), periods
+_JA_PROPERTIES = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 400.0, 'ja_c': 0.2, 'ja_alpha': 1.6e-3}
+_JA_K = 0.01                       # W/(m K): the centre rise loss x L^2 / (8 k) is some tens of K
+
+
+def _ja_heat_spec():
+    period = 1.0 / _JA_FREQUENCY
+    size_x, size_y = _JA_SIZE
+    magnetic_features = [
+        FeatureSpec('drive', 'magnetic_field', ['y_lo', 'y_hi'],
+                    {'H_x': _JA_FIELD, 'waveform': 'sine', 'frequency': _JA_FREQUENCY}),
+        FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+        FeatureSpec('loop', 'bh_loop', ['loop_point'], {'axis': 'x'})]
+    return ModelSpec(
+        title='Self-test: Jiles-Atherton hysteresis loss heating',
+        domain=DomainSpec(size_x=size_x, size_y=size_y),
+        geometry=[GeometrySpec('loop_point', 'point', {'x': 0.5 * size_x + 0.3e-3, 'y': 0.5 * size_y + 0.2e-3}),
+                  GeometrySpec('centre', 'point', {'x': 0.5 * size_x, 'y': 0.5 * size_y})],
+        materials=[MaterialSpec('steel', properties={**_JA_PROPERTIES, 'k': _JA_K}, selection=['all'])],
+        physics=[PhysicsSpec('magnetic', _TRANSIENT_TYPE, features=magnetic_features,
+                             settings={'time_step': period / _JA_STEPS, 'thickness': 0.01,
+                                       'nonlinear_tolerance': 1e-11, 'nonlinear_max_iterations': 200}),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=_JA_STEPS, features=[
+                     FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0}),
+                     FeatureSpec('probe', 'temperature_probe', ['centre'])])],
+        couplings=[CouplingSpec('loss', TRANSIENT_LOSS, 'magnetic', 'heat')],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_JA_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _JA_PERIODS * period}))
+
+
+def _check_ja_heat(results_by_name):
+    """The uniform field makes every element trace the recorded loop: the last window (the last period) transfers q =
+    (last-period loop area) x frequency everywhere, so the centre rise is q L^2 / (8 k); the loop has exactly
+    _JA_STEPS x _JA_PERIODS points (else the windows would not be whole periods)."""
+    checks = SubChecks()
+    results = results_by_name['run']
+    loop = results.result('magnetic', 'loop')
+    H, B = [float(v) for v in loop['x']], [float(v) for v in loop['series']['B_x']]
+    checks.add('whole_periods', len(H) == _JA_STEPS * _JA_PERIODS, len(H))
+    last = len(H) - _JA_STEPS - 1
+    area = sum(0.5 * (H[k] + H[k - 1]) * (B[k] - B[k - 1]) for k in range(last + 1, len(H)))
+    checks.add('loss_positive', area > 0.0, area)
+    density = area * _JA_FREQUENCY
+    rise = last_value(results, 'heat', 'probe') - _T0
+    expected = density * _JA_SIZE[0] ** 2 / (8.0 * float(float32_value(_JA_K)))
+    checks.add_relative('centre_rise', rise, expected, _RISE_TOLERANCE)
+    return checks.result(loss_density_W_m3=density, rise=rise)
+
+
+CURRENTS_AC_HEAT_CASES = (
+    SelfTestCase(
+        name='currents_ac_heat_joule_strip', label='AC currents + heat: Joule-heated strip at 0 Hz and 50 Hz',
+        description=(f'A resistor strip {_STRIP_SIZE[0] * 1e3:g} x {_STRIP_SIZE[1] * 1e3:g} mm (sigma_dc '
+                     f'{_STRIP_SIGMA:g} S/m, k {_STRIP_K:g} W/(m K)) on uniform P2 triangles: electric_currents_ac '
+                     f'with a {_STRIP_VOLTAGE:g} V terminal on x_lo and the ground on x_hi, steady heat on the same '
+                     'mesh held at T0 on both x faces, currents_ac_heat_joule. Run dc (0 Hz): centre rise sigma (V / '
+                     'L)^2 L^2 / (8 k); run ac (50 Hz, peak V): half of it (period average). P2 holds both the linear '
+                     f'potential and the parabola; tolerance {_RISE_TOLERANCE:g} (float32 probe and materials).'),
+        specs=lambda: {run: _strip_spec(frequency) for run, frequency in _STRIP_FREQUENCIES.items()},
+        check=_check_strip),
+)
+
+TRANSIENT_HEAT_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_heat_loss_ja', label='Transient magnetics + heat: hysteresis loss heating',
+        description=(f'A {_JA_SIZE[0] * 1e3:g} mm square Jiles-Atherton sample {_JA_PROPERTIES} in a uniform '
+                     f'{_JA_FIELD:g} A/m, {_JA_FREQUENCY:g} Hz sine field (H_x on y_lo / y_hi, perfect magnetic '
+                     f'conductor on x_lo / x_hi), {_JA_STEPS} steps per period over {_JA_PERIODS} periods; steady '
+                     f'heat (k {_JA_K:g} W/(m K), T0 on both x faces) with every {_JA_STEPS}, so each '
+                     'magnetic_transient_heat_loss window is one period. The final heat solve uses the last period: '
+                     'q = loop area x frequency in every element, centre rise q L^2 / (8 k) from the recorded loop; '
+                     f'tolerance {_RISE_TOLERANCE:g} (float32 probe; the solver sums the same trapezoids).'),
+        specs=lambda: {'run': _ja_heat_spec()}, check=_check_ja_heat),
+)

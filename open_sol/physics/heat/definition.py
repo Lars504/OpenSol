@@ -1644,7 +1644,7 @@ HEAT_PHYSICS = PhysicsType(
     output_fields=tuple(HeatRenderer.field_infos.values()),
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
-                                                'fluid_heat_convection).')},
+                                                'fluid_heat_convection, the magnetic and AC loss couplings).')},
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # linear: the CG solves; shifted: (j omega C + q^2 k_zz A + K) u = w of the noise spectra (sparse_direct =

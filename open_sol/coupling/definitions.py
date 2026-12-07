@@ -47,7 +47,8 @@ def solid_supplies_deformation(spec, em_name):
 # ---- shared help texts (coupling/definitions_*.py import them) ----
 HEAT_SOURCE_SUM_TEXT = (
     'Additive heat source (volumetric_power): every em_heat_joule / currents_heat_joule / fluid_heat_convection / '
-    'magnetic_heat_induction coupling into one heat physics sums, all with the same every (validation error '
+    'magnetic_heat_induction / currents_ac_heat_joule / magnetic_3d_heat_induction / magnetic_transient_heat_loss '
+    'coupling into one heat physics sums, all with the same every (validation error '
     'otherwise); no field_transfer into volumetric_power beside them.')
 INDEX_SUM_TEXT = (
     'An E13 index contributor: the slot gets eps = (n0 + the sum of dn of every index coupling into it)^2, n0 the '

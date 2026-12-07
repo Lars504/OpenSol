@@ -172,6 +172,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
         self._element_values = {name: np.zeros(mesh.n_elements) for name in TRANSIENT_FIELD_NAMES}
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in TRANSIENT_FIELD_NAMES}
+        self._loss_energy = np.zeros(mesh.n_elements)   # J/m^3 per element since the last take_loss_power
+        self._loss_time = 0.0
 
     def _set_active(self, active) -> None:
         """The FEM elements (window minus a moving band) and their integrals; the last-step B / H reset (before the
@@ -219,6 +221,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self.time = 0.0
         self.n_steps = 0
         self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
         self._last_H[...] = 0.0
         self._last_B[...] = 0.0
         self._element_values = {name: np.zeros(self.window.size) for name in TRANSIENT_FIELD_NAMES}
@@ -258,6 +262,19 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
 
     def inject_source(self, name: str, array) -> None:
         raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+
+    def take_loss_power(self, out) -> bool:
+        """Heat-coupling port (magnetic_transient_heat_loss): write the mean loss density [W/m^3] per element since
+        the last call into out ((n_elements,) on the backend), then restart the window; False (out untouched) when no
+        step ran since. Loss = sigma (dA/dt)^2 of every active element plus the step work int H . dB of the hysteretic
+        elements: over whole periods of a periodic drive the hysteresis loss, over other windows it also holds that
+        window's change of stored energy (either sign). Each call restarts the window: one reader per physics."""
+        if not self._loss_time > 0.0:
+            return False
+        out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
+        return True
 
     def renderer(self):
         def label():
@@ -410,7 +427,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                  'ja_state': None if self._ja is None else self._ja.state,
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
                            for coil in self.coils],
-                 'band': None if self.band is None else self.band.torque}
+                 'band': None if self.band is None else self.band.torque,
+                 'loss_window': (self._loss_energy.copy(), self._loss_time)}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -420,6 +438,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self.time, self.n_steps = state['time'], state['n_steps']
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._energies = dict(state['energies'])
+        loss_energy, self._loss_time = state['loss_window']
+        self._loss_energy = loss_energy.copy()
         self._last_H, self._last_B = state['last_H'].copy(), state['last_B'].copy()
         if (state['ja_state'] is None) != (self._ja is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
@@ -682,12 +702,18 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             fields[name] = np.zeros(count)
             fields[name][elements] = value
         fields['J_z'] = density
-        q_eddy = np.zeros(count)
-        q_eddy[elements] = self._sigma_eddy * (rate[self._local_dofs] ** 2 @ np.full(3, 1.0 / 3.0))
+        local_rate = rate[self._local_dofs]
+        q_eddy = np.zeros(count)   # exact P1 element mean: int (sum r_i phi_i)^2 = area (sum r_i^2 + (sum r_i)^2) / 12
+        q_eddy[elements] = self._sigma_eddy * (np.einsum('wi,wi->w', local_rate, local_rate)
+                                               + local_rate.sum(axis=1) ** 2) / 12.0
         fields['q_eddy'] = q_eddy
         w_hyst = np.zeros(count)
         w_hyst[elements] = previous_w + work / self._area
         fields['w_hyst'] = w_hyst
+        self._loss_energy[elements] += dt * q_eddy[elements]
+        hysteretic = elements[positions]
+        self._loss_energy[hysteretic] += work[positions] / self._area[positions]
+        self._loss_time += dt
         if self.band is not None:
             theta = self.band.angle(time)
             self.band.record(time, theta, self.band.torque_of(values, theta, self.thickness))
