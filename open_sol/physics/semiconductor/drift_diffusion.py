@@ -13,8 +13,9 @@ from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .carrier_models import (DOPING_MOBILITY_MODELS, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
-                             saturation_factor)
+from .carrier_models import (CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN, CarrierModels,
+                             CarrierStatistics, band_parameters, doping_mobility, impact_coefficients, ionization_rate,
+                             saturation_factor, tunneling_field_factor)
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -52,6 +53,16 @@ _COUPLED_LAYOUT = (
     # recombination of both continuity rows; the potential diagonal (explicit zero) keeps every row's diagonal
     (_SITE, 1, _SITE, 1), (_SITE, 1, _SITE, 2), (_SITE, 2, _SITE, 1), (_SITE, 2, _SITE, 2), (_SITE, 0, _SITE, 0),
 )
+# impact ionisation (newton_layout appends it when a face has the feature): -P / 2 on the rows n_lo, n_hi, p_lo, p_hi of
+# every face, P a function of u, n and p of both sites (adds the neighbour-p / -n columns to the carrier rows)
+_IMPACT_COLUMNS = ((_LO, 0), (_HI, 0), (_LO, 1), (_HI, 1), (_LO, 2), (_HI, 2))
+_IMPACT_BLOCKS = tuple((side, row, column_side, column) for side, row in ((_LO, 1), (_HI, 1), (_LO, 2), (_HI, 2))
+                       for column_side, column in _IMPACT_COLUMNS)
+# band-to-band tunnelling: + Q_lo on rows n_lo, p_lo (of u_lo, u_hi, n_lo, p_lo), + Q_hi on n_hi, p_hi (of u_hi, u_lo,
+# n_hi, p_hi)
+_TUNNELING_BLOCKS = tuple((side, row, column_side, column)
+                          for side, other in ((_LO, _HI), (_HI, _LO)) for row in (1, 2)
+                          for column_side, column in ((side, 0), (other, 0), (side, 1), (side, 2)))
 
 
 class ContinuationFailed(Exception):
@@ -132,6 +143,12 @@ class DriftDiffusionCore:
         self.models = CarrierModels()   # statistics / ionisation / band model (set_carrier_models)
         self.doping_mobility = []   # (mask, model, electron, hole coefficients) per doping_dependent_mobility feature
         self._saturation = None     # per-carrier face data of field_dependent_mobility (_prepare_saturation)
+        # field-driven generation features (mask, parameters) and their face data (_prepare_field_generation): impact
+        # ionisation (mask, model, (a_n, b_n, a_p, b_p) or None per entry) and band-to-band tunnelling (mask, A, B, P)
+        self.impact_features = []
+        self.tunneling_features = []
+        self._impact = None
+        self._tunneling = None
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -175,7 +192,10 @@ class DriftDiffusionCore:
         self.face_offset_n = _face_offset(self.statistics.offset_n, semiconductor, lo, hi)
         self.face_offset_p = _face_offset(self.statistics.offset_p, semiconductor, lo, hi)
         self._prepare_saturation()
-        self.newton_layout = _COUPLED_LAYOUT   # block layout of the coupled Newton values (_coupled_system)
+        self._prepare_field_generation()
+        # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
+        self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
+                              + (_TUNNELING_BLOCKS if self._tunneling is not None else ()))
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -488,6 +508,11 @@ class DriftDiffusionCore:
         residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * self._charge(n, p, terms)
         residual[:, 1] = _face_sum(lo, hi, flux_n, self.n_cells) + source
         residual[:, 2] = _face_sum(lo, hi, flux_p, self.n_cells) + source
+        # field-driven generation (impact ionisation, band-to-band tunnelling): same source on both continuity rows
+        impact = None if self._impact is None else self._impact_terms(u, flux_n, flux_p)
+        tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
+        if impact is not None or tunneling is not None:
+            residual[:, 1:] += self._site_source(impact, tunneling)[:, None]
         if not jacobian:
             return residual, None
 
@@ -519,7 +544,43 @@ class DriftDiffusionCore:
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
             volume_dr_dn, volume_dr_dp, volume_dr_dn, volume_dr_dp, 0.0,
         )
+        if impact is not None:
+            blocks += self._impact_blocks(impact, flux_n, flux_p, (dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi))
+        if tunneling is not None:
+            blocks += self._tunneling_blocks(tunneling)
         return residual, self._layout_values(self.newton_layout, blocks)
+
+    def _impact_blocks(self, impact, flux_n, flux_p, flux_derivatives):
+        """_IMPACT_BLOCKS values (per face, 0 off the impact faces): -dP/dx / 2 for the four carrier rows of a face, x
+        in _IMPACT_COLUMNS order; P = length (alpha_n |S_n| + alpha_p |S_p|) with dS / dx the SG blocks."""
+        faces, _, (alpha_n, alpha_p, field_slope) = impact
+        length = self._impact[1]
+        dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi = (values[faces] for values in flux_derivatives)
+        weight_n = length * alpha_n * np.sign(flux_n[faces])   # d P / d S_n
+        weight_p = length * alpha_p * np.sign(flux_p[faces])
+        du_hi = field_slope + weight_n * dn_duhi + weight_p * dp_duhi   # both parts are functions of du alone
+        columns = (-du_hi, du_hi, weight_n * dn_dnlo, weight_n * dn_dnhi, weight_p * dp_dplo, weight_p * dp_dphi)
+        values = []
+        for column in columns:
+            full = np.zeros(self.face_lo.size)
+            full[faces] = -0.5 * column
+            values.append(full)
+        return tuple(values) * 4   # rows n_lo, n_hi, p_lo, p_hi share them
+
+    def _tunneling_blocks(self, tunneling):
+        """_TUNNELING_BLOCKS values (per face, 0 off the tunnelling faces): dQ_lo / d(u_lo, u_hi, n_lo, p_lo) on rows
+        n_lo, p_lo, dQ_hi / d(u_hi, u_lo, n_hi, p_hi) on rows n_hi, p_hi."""
+        faces, _, _, (slope_lo, slope_hi, dn_lo, dp_lo, dn_hi, dp_hi) = tunneling
+        size = self.face_lo.size
+
+        def full(values):
+            array = np.zeros(size)
+            array[faces] = values
+            return array
+
+        lo_side = (full(-slope_lo), full(slope_lo), full(dn_lo), full(dp_lo))
+        hi_side = (full(slope_hi), full(-slope_hi), full(dn_hi), full(dp_hi))
+        return lo_side * 2 + hi_side * 2
 
     def _face_coefficients(self, u):
         """(c_n, c_p, dc_n / du_hi, dc_p / du_hi) per face: the SG coefficients carrier_n / _p, times the Caughey-Thomas
@@ -601,6 +662,163 @@ class DriftDiffusionCore:
         if not (np.all(values[:2] > 0.0) and np.all(values[2:] >= 1.0) and np.all(np.isfinite(values))):
             raise ValueError(f'{self.label()}: field_dependent_mobility needs v_sat > 0 and beta >= 1, got {values}')
         self.saturation_inputs[:, np.asarray(mask, dtype=bool)] = values[:, None]
+
+    def set_impact_ionization(self, mask, model, coefficients=None):
+        """An impact_ionization feature on the flat window mask (a later feature takes shared cells):
+        carrier_models.IMPACT_MODELS model, coefficients (a_n, b_n, a_p, b_p) [1/m, V/m] for chynoweth /
+        van_overstraeten_de_man (None, or a None entry: the silicon value; okuto_crowell takes none)."""
+        if model not in IMPACT_MODELS:
+            raise ValueError(f'{self.label()}: impact ionisation model must be one of {IMPACT_MODELS}, got {model!r}')
+        if coefficients is not None:
+            if len(coefficients) != 4 or not all(value is None or (math.isfinite(float(value)) and float(value) > 0.0)
+                                                 for value in coefficients):
+                raise ValueError(f'{self.label()}: impact ionisation coefficients (a_n, b_n, a_p, b_p) must be finite '
+                                 f'and > 0 (or None), got {coefficients!r}')
+            coefficients = tuple(None if value is None else float(value) for value in coefficients)
+            if model not in (CHYNOWETH, VAN_OVERSTRAETEN) and any(value is not None for value in coefficients):
+                raise ValueError(f'{self.label()}: impact ionisation model {model!r} takes no coefficients (silicon)')
+        self.impact_features.append((np.asarray(mask, dtype=bool).copy(), model, coefficients))
+
+    def set_band_to_band_tunneling(self, mask, prefactor, field, power):
+        """A band_to_band_tunneling feature (Hurkx: R = A D (E / 1 V/m)^P exp(-B / E)) on the flat window mask (a later
+        feature takes shared cells): A = prefactor [1/(m^3 s)] >= 0, B = field [V/m] > 0, P = power >= 0."""
+        values = (float(prefactor), float(field), float(power))
+        if not (all(math.isfinite(value) for value in values) and values[0] >= 0.0 and values[1] > 0.0
+                and values[2] >= 0.0):
+            raise ValueError(f'{self.label()}: band_to_band_tunneling needs A >= 0, B > 0 and P >= 0, got {values}')
+        self.tunneling_features.append((np.asarray(mask, dtype=bool).copy(), *values))
+
+    supports_field_generation = False   # the edge-volume weighting of the field-driven terms holds on tensor meshes
+
+    def _prepare_field_generation(self):
+        """Face data of the impact_ionization / band_to_band_tunneling features (None without): faces between two free
+        semiconductor sites (contacts excluded, so no generation falls into a held site and the contact currents stay
+        exact face sums) that both carry the feature, with the means of their sites' parameters, the face field length
+        (E = V_T |du| / length) and the edge volume length x face area (each site takes half). ValueError on a mesh
+        without supports_field_generation, or for one face between two impact models."""
+        self._impact = self._tunneling = None
+        if not (self.impact_features or self.tunneling_features):
+            return
+        if not self.supports_field_generation:
+            raise ValueError(f'{self.label()}: impact_ionization and band_to_band_tunneling run on tensor meshes only')
+        free = self.semiconductor & ~self.contact_cells
+        lo, hi = self.face_lo, self.face_hi
+        length = self.face_field_length
+        if self.impact_features:
+            temperature = self.vt * ELEMENTARY_CHARGE / K_B
+            site = np.zeros((6, self.n_cells))   # a_n, b_n, a_p, b_p, field exponent k, exponent m
+            selected = np.zeros(self.n_cells, dtype=bool)
+            for mask, model, coefficients in self.impact_features:
+                given = (None,) * 4 if coefficients is None else coefficients
+                a_n, b_n, k, m = impact_coefficients(model, temperature, 'electron', given[0], given[1])
+                a_p, b_p, _, _ = impact_coefficients(model, temperature, 'hole', given[2], given[3])
+                site[:, mask] = np.array([a_n, b_n, a_p, b_p, k, m])[:, None]
+                selected |= mask
+            faces = np.flatnonzero(free[lo] & free[hi] & selected[lo] & selected[hi] & (length > 0.0))
+            if faces.size:
+                face_lo, face_hi = lo[faces], hi[faces]
+                if np.any(site[4:, face_lo] != site[4:, face_hi]):
+                    raise ValueError(f'{self.label()}: impact_ionization features of different models share a face; '
+                                     'separate them by a cell or use one model')
+                mean = 0.5 * (site[:4, face_lo] + site[:4, face_hi])
+                self._impact = (faces, length[faces], *mean, site[4, face_lo], site[5, face_lo])
+        if self.tunneling_features:
+            site = np.zeros((3, self.n_cells))   # A, B, P
+            selected = np.zeros(self.n_cells, dtype=bool)
+            for mask, prefactor, field, power in self.tunneling_features:
+                site[:, mask] = np.array([prefactor, field, power])[:, None]
+                selected |= mask
+            faces = np.flatnonzero(free[lo] & free[hi] & selected[lo] & selected[hi] & (length > 0.0))
+            if faces.size:
+                face_lo, face_hi = lo[faces], hi[faces]
+                mean = 0.5 * (site[:, face_lo] + site[:, face_hi])
+                self._tunneling = (faces, length[faces], length[faces] * self.face_length[faces], *mean)
+
+    def _impact_terms(self, u, flux_n, flux_p):
+        """(faces, P, field factor) of impact ionisation: P = length (alpha_n(E) |S_n| + alpha_p(E) |S_p|) scaled pairs
+        per s on each impact face (S the scaled SG face terms, E = V_T |du| / length: the edge-based rate alpha |J| /
+        q times the edge volume), and (alpha_n, alpha_p, dP/d|du| at fixed S) for the Jacobian."""
+        faces, length, a_n, b_n, a_p, b_p, k, m = self._impact
+        delta = u[self.face_hi[faces]] - u[self.face_lo[faces]]
+        field = self.vt * np.abs(delta) / length
+        alpha_n, dalpha_n = ionization_rate(field, a_n, b_n, k, m)
+        alpha_p, dalpha_p = ionization_rate(field, a_p, b_p, k, m)
+        s_n, s_p = np.abs(flux_n[faces]), np.abs(flux_p[faces])
+        pairs = length * (alpha_n * s_n + alpha_p * s_p)
+        field_slope = self.vt * (dalpha_n * s_n + dalpha_p * s_p) * np.sign(delta)   # d P / d du_hi at fixed S
+        return faces, pairs, (alpha_n, alpha_p, field_slope)
+
+    def _tunneling_terms(self, u, n, p, terms):
+        """(faces, Q_lo, Q_hi, derivative parts) of band-to-band tunnelling (Hurkx): Q = (volume / 2) A D h(E) / C_s
+        on the n and p rows of each site of a tunnelling face, D = (n p - n_i^2 gamma) / ((n + n_i)(p + n_i)) of that
+        site (< 0: generation), h = E^P exp(-B / E), E = V_T |du| / length."""
+        faces, length, volume, prefactor, field_b, power = self._tunneling
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        delta = u[hi] - u[lo]
+        field = self.vt * np.abs(delta) / length
+        factor, dfactor = tunneling_field_factor(field, field_b, power)
+        weight = 0.5 * volume * prefactor
+        scale = self.scale
+        electrons, holes, n_i = n * scale, p * scale, self.n_intrinsic
+        degeneracy = None if terms is None else terms.degeneracy_product()
+        equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy
+        excess = electrons * holes - equilibrium
+        denominator = np.where(self.semiconductor, (electrons + n_i) * (holes + n_i), 1.0)
+        ratio = excess / denominator
+        dexcess_dn, dexcess_dp = holes, electrons
+        if degeneracy is not None:
+            dexcess_dn = holes - equilibrium * terms.lam_n / scale
+            dexcess_dp = electrons - equilibrium * terms.lam_p / scale
+        dratio_dn = (dexcess_dn - ratio * (holes + n_i)) / denominator   # d D / d physical n (= d / d scaled n of D / C_s
+        dratio_dp = (dexcess_dp - ratio * (electrons + n_i)) / denominator   # times C_s)
+        q_lo = weight * factor * ratio[lo] / scale
+        q_hi = weight * factor * ratio[hi] / scale
+        slope = weight * dfactor * self.vt * np.sign(delta) / length / scale   # d (weight h) / d du_hi, / C_s
+        parts = (slope * ratio[lo], slope * ratio[hi], weight * factor * dratio_dn[lo], weight * factor * dratio_dp[lo],
+                 weight * factor * dratio_dn[hi], weight * factor * dratio_dp[hi])
+        return faces, q_lo, q_hi, parts
+
+    def field_generation(self):
+        """Per-site net rate [1/(m^3 s)] of the last state from band-to-band tunnelling minus impact ionisation
+        (recombination positive), per control volume; zeros without the features."""
+        state = self._require_state()
+        source = self._field_source(state[:, 0], state[:, 1], state[:, 2],
+                                    self._carrier_terms(state[:, 1], state[:, 2]))
+        area = np.where(self.cell_area > 0.0, self.cell_area, 1.0)
+        return np.zeros(self.n_cells) if source is None else source * self.scale / area
+
+    def _field_source(self, u, n, p, terms, fluxes=None):
+        """Scaled per-site source (+ = recombination; area-integrated, as `area (R - G)` of the continuity rows) of the
+        field-driven terms, or None without them; fluxes: the scaled SG face terms (S_n, S_p) when known."""
+        if self._impact is None and self._tunneling is None:
+            return None
+        impact = None
+        if self._impact is not None:
+            impact = self._impact_terms(u, *(self._scaled_fluxes(u, n, p, terms) if fluxes is None else fluxes))
+        tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
+        return self._site_source(impact, tunneling)
+
+    def _site_source(self, impact, tunneling):
+        """Scaled per-site source of _impact_terms / _tunneling_terms results (either None): -P / 2 to both sites of an
+        impact face, Q_lo / Q_hi to the sites of a tunnelling face."""
+        source = np.zeros(self.n_cells)
+        lo, hi = self.face_lo, self.face_hi
+        if impact is not None:
+            faces, pairs, _ = impact
+            half = 0.5 * pairs
+            source -= np.bincount(lo[faces], half, self.n_cells) + np.bincount(hi[faces], half, self.n_cells)
+        if tunneling is not None:
+            faces, q_lo, q_hi, _ = tunneling
+            source += np.bincount(lo[faces], q_lo, self.n_cells) + np.bincount(hi[faces], q_hi, self.n_cells)
+        return source
+
+    def _scaled_fluxes(self, u, n, p, terms):
+        """Scaled SG face terms (S_n, S_p) of a scaled state (the continuity rows' face fluxes)."""
+        d_n, d_p = self._sg_arguments(u, terms)
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
+        lo, hi = self.face_lo, self.face_hi
+        c_n, c_p, _, _ = self._face_coefficients(u)
+        return c_n * (n[lo] * bn_minus - n[hi] * bn_plus), c_p * (p[lo] * bp_plus - p[hi] * bp_minus)
 
     def _carrier_terms(self, n, p):
         """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
@@ -847,6 +1065,10 @@ class DriftDiffusionSystem(DriftDiffusionCore):
     """Drift-diffusion on the window cells of a tensor mesh (flat index i * wy + j; interior x faces then y faces): face
     geometry, held cells (ohmic contacts, gates), doping and set_inputs; the Newton core in DriftDiffusionCore."""
 
+    # x faces and y faces each tile the window once with their edge volumes (face distance x face area), so the
+    # edge-based field-driven terms are exact for fields / currents along a grid axis
+    supports_field_generation = True
+
     def __init__(self, dx_window, dy_window, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1,
                  axisymmetric=False, linear_solver=None):
         super().__init__(label, tolerance, max_newton_iterations, max_bias_step, linear_solver)
@@ -1000,9 +1222,12 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2],
                                                   terms=self._carrier_terms(state[:, 1], state[:, 2]))
         free = self.semiconductor & ~self.contact_cells
+        recombination = recombination * self.scale
+        if self._impact is not None or self._tunneling is not None:   # + tunnelling - impact ionisation (net)
+            recombination = recombination + self.field_generation()
         outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
-                        'recombination': np.where(free, recombination * self.scale, 0.0)})
+                        'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}
         outputs['E_x'], outputs['E_y'] = self._face_average(field)
         outputs['Jn_x'], outputs['Jn_y'] = self._face_average(current_n)

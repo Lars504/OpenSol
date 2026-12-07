@@ -386,13 +386,17 @@ def impact_coefficients(model, temperature, carrier, a=None, b=None):
 
 
 def ionization_rate(field, a, b, k, m):
-    """(alpha, d alpha / dE) [1/m, 1/V] of alpha = a E^k exp(-(b / E)^m) at |E| = field >= 0 (0 at E = 0)."""
+    """(alpha, d alpha / dE) [1/m, 1/V] of alpha = a E^k exp(-(b / E)^m) at |E| = field >= 0 (0, derivative 0, where
+    E = 0 or (b / E)^m exceeds the exp clip: below float64 there, never inf * 0)."""
     field = np.asarray(field, dtype=np.float64)
     positive = field > 0.0
     safe = np.where(positive, field, 1.0)
-    ratio = b / safe
-    alpha = np.where(positive, a * safe ** k * np.exp(-np.minimum(ratio ** m, _EXP_LIMIT)), 0.0)
-    return alpha, np.where(positive, alpha * (k / safe + m * ratio ** m / safe), 0.0)
+    with np.errstate(over='ignore'):
+        exponent = (b / safe) ** m
+    live = positive & (exponent < _EXP_LIMIT)
+    exponent = np.where(live, exponent, 0.0)
+    alpha = np.where(live, a * safe ** k * np.exp(-exponent), 0.0)
+    return alpha, np.where(live, alpha * (k + m * exponent) / safe, 0.0)
 
 
 # ---- band-to-band tunnelling ----
@@ -402,9 +406,13 @@ HURKX_SILICON = (4e15, 1.9e9, 2.5)   # (A [1/(m^3 s)], B [V/m], P)
 
 
 def tunneling_field_factor(field, b, power):
-    """(h, dh / dE) of h = E^P exp(-B / E) at |E| = field >= 0 (0 at E = 0)."""
+    """(h, dh / dE) of h = E^P exp(-B / E) at |E| = field >= 0 (0, derivative 0, where E = 0 or B / E exceeds the exp
+    clip)."""
     field = np.asarray(field, dtype=np.float64)
     positive = field > 0.0
     safe = np.where(positive, field, 1.0)
-    value = np.where(positive, safe ** power * np.exp(-np.minimum(b / safe, _EXP_LIMIT)), 0.0)
-    return value, np.where(positive, value * (power / safe + b / (safe * safe)), 0.0)
+    exponent = b / safe
+    live = positive & (exponent < _EXP_LIMIT)
+    exponent = np.where(live, exponent, 0.0)
+    value = np.where(live, safe ** power * np.exp(-exponent), 0.0)
+    return value, np.where(live, value * (power + exponent) / safe, 0.0)

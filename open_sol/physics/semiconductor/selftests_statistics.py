@@ -9,9 +9,9 @@ import numpy as np
 from ...core.constants import K_B, ELEMENTARY_CHARGE
 from ...model.schema import SelfTestCase
 from ...solvers.sparse_direct import SparseDirectSolver
-from .carrier_models import (BAND_EDGES, BOLTZMANN, FERMI_DIRAC, INTRINSIC_DENSITY, CarrierModels, CarrierStatistics,
-                             band_parameters)
-from .drift_diffusion import _COUPLED_LAYOUT, _POISSON_LAYOUT, COMPONENTS, DriftDiffusionSystem
+from .carrier_models import (BAND_EDGES, BOLTZMANN, CHYNOWETH, FERMI_DIRAC, INTRINSIC_DENSITY, CarrierModels,
+                             CarrierStatistics, band_parameters)
+from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS, DriftDiffusionSystem
 from .fermi_dirac import fermi_half, fermi_minus_half, inverse_fermi_half
 
 _VT = K_B * 300.0 / ELEMENTARY_CHARGE
@@ -116,9 +116,11 @@ def _check_neutrality(results_by_name):
     return _scaled(errors, tolerances)
 
 
-def _test_system(models, mobility=False):
+def _test_system(models, mobility=False, field_generation=False):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
-    material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve)."""
+    material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
+    impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
+    SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them)."""
     cells = 8
     system = DriftDiffusionSystem(np.full(cells, 2e-9), np.full(1, 1e-6), label=_label,
                                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
@@ -126,6 +128,9 @@ def _test_system(models, mobility=False):
     if mobility:   # Arora doping mobility (no Jacobian term) and Caughey-Thomas saturation on every face
         system.set_doping_mobility(np.ones(cells, dtype=bool), "arora")
         system.set_field_mobility(np.ones(cells, dtype=bool), 1.07e5, 8.37e4, 1.109, 1.213)
+    if field_generation:
+        system.set_impact_ionization(np.ones(cells, dtype=bool), CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
+        system.set_band_to_band_tunneling(np.ones(cells, dtype=bool), 1e15, 1e7, 2.5)
     left = np.arange(cells) < cells // 2
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
     system.set_auger(np.ones(cells, dtype=bool), 2.8e-43, 9.9e-44)
@@ -188,6 +193,9 @@ _JACOBIAN_CASES = (
     ('boltzmann_intrinsic_density', CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY), {}),
     ('fermi_dirac_field_mobility', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'mobility': True}),
     ('boltzmann_field_mobility', CarrierModels(), {'mobility': True}),
+    ('fermi_dirac_impact_tunneling', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+     {'mobility': True, 'field_generation': True}),
+    ('boltzmann_impact_tunneling', CarrierModels(), {'field_generation': True}),
 )
 
 
@@ -201,7 +209,7 @@ def _check_jacobian(results_by_name):
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
         _, values = system._coupled_system(state, generation)
-        analytic = _dense(system, values, _COUPLED_LAYOUT, COMPONENTS, pinned)
+        analytic = _dense(system, values, system.newton_layout, COMPONENTS, pinned)
 
         def coupled(flat):
             return system._coupled_system(flat.reshape(-1, COMPONENTS), generation, jacobian=False)[0].ravel()
@@ -250,7 +258,8 @@ STATISTICS_SELFTEST_CASES = (
                      'N_c 2.86e25 | 1.5e25, n+ 3e25 | p 2e24, an ohmic contact, Auger, generation) in a state far from '
                      'equilibrium (degenerate electrons): Fermi-Dirac statistics with incomplete ionisation and band '
                      'edges, and Boltzmann homojunction statistics, each also with Arora doping and Caughey-Thomas '
-                     'field-dependent mobility on every face. Error: max over free rows of the row max |J - J_fd| '
+                     'field-dependent mobility on every face, and both with impact ionisation (Chynoweth) and Hurkx '
+                     'band-to-band tunnelling on every free face. Error: max over free rows of the row max |J - J_fd| '
                      '/ row max |J_fd|, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
 )

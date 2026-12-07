@@ -251,6 +251,20 @@ class DriftDiffusionPhysics(PhysicsSolver):
                                        float(beta_p))
         self._dirty = True
 
+    def set_impact_ionization(self, mask, model, coefficients=None) -> None:
+        """Edge-based impact ionisation G = (alpha_n |J_n| + alpha_p |J_p|) / q (carrier_models.IMPACT_MODELS model;
+        coefficients (a_n, b_n, a_p, b_p), None = silicon) on the faces between free cells under mask; tensor meshes."""
+        self.system.set_impact_ionization(self._host_window_mask(mask, 'impact_ionization').ravel(), model,
+                                          coefficients)
+        self._dirty = True
+
+    def set_band_to_band_tunneling(self, mask, prefactor, field, power) -> None:
+        """Hurkx band-to-band tunnelling R = A D (E / 1 V/m)^P exp(-B / E) on the faces between free cells under mask;
+        tensor meshes."""
+        self.system.set_band_to_band_tunneling(self._host_window_mask(mask, 'band_to_band_tunneling').ravel(),
+                                               prefactor, field, power)
+        self._dirty = True
+
     def add_generation(self, mask, rate) -> None:
         """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array) to generation_ext under mask."""
         mask_window = self._device_window_mask(mask)

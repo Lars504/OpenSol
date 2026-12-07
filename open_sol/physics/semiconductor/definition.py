@@ -29,6 +29,7 @@ from ...solvers.sparse_direct import expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
+from .definition_field_generation import IMPACT_FEATURE
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .drift_diffusion import COMPONENTS
@@ -438,6 +439,19 @@ _COO_ARRAYS = 3
 # CSR entries per window cell of that Jacobian once duplicates are summed (the cuDSS device copies): Poisson row 5 V
 # + n + p, each continuity row 5 of its carrier + 5 V + the other carrier (recombination)
 _CSR_ENTRIES_PER_CELL = 29
+# field-driven generation features extend newton_layout: impact ionisation 24 face blocks (+48 COO per cell; the
+# neighbour n / p columns of both continuity rows: +8 CSR entries), band-to-band tunnelling 16 face blocks (+32 COO, no
+# new CSR entry); the host LU heuristic scales with the CSR entries (uncalibrated)
+_IMPACT_COO_PER_CELL, _IMPACT_CSR_PER_CELL = 48, 8
+_TUNNELING_COO_PER_CELL = 32
+
+
+def _coupled_entries(physics_spec) -> tuple:
+    """(COO, CSR) entries per window cell of the coupled Newton Jacobian with the enabled features' layout blocks."""
+    types = {feature.type for feature in physics_spec.features if feature.enabled}
+    impact, tunneling = 'impact_ionization' in types, 'band_to_band_tunneling' in types
+    return (_COO_ENTRIES_PER_CELL + impact * _IMPACT_COO_PER_CELL + tunneling * _TUNNELING_COO_PER_CELL,
+            _CSR_ENTRIES_PER_CELL + impact * _IMPACT_CSR_PER_CELL)
 
 
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
@@ -646,7 +660,8 @@ def _memory_estimate(settings_values, mesh, context):
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     unknowns = COMPONENTS * window_cells
-    entries = _COO_ENTRIES_PER_CELL * window_cells
+    coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec)
+    entries = coo_per_cell * window_cells
     items = [(f'fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * int(mesh.n_cells))]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
@@ -655,11 +670,12 @@ def _memory_estimate(settings_values, mesh, context):
     # the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell
     return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (window_cells, 'cells'), True,
                             {'unknowns': unknowns, 'coo_entries': entries,
-                             'csr_entries': _CSR_ENTRIES_PER_CELL * window_cells,
+                             'csr_entries': csr_per_cell * window_cells,
                              'poisson_unknowns': window_cells, 'poisson_entries': 5 * window_cells,
                              'superlu_label': 'SuperLU L + U factors (heuristic)',
-                             'superlu_bytes': 3 * _REAL_LU_SCALE * host_lu_bytes(unknowns),
-                             'factor_entries': _CSR_ENTRIES_PER_CELL * window_cells})
+                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns) * csr_per_cell
+                                               / _CSR_ENTRIES_PER_CELL),
+                             'factor_entries': csr_per_cell * window_cells})
 
 
 # run-time estimate guesses (calibrate from the summary physics counters newton_iterations / continuation_steps /
@@ -747,7 +763,7 @@ def _newton_part(context, label, cells, components, iterations, chord_steps, lim
     real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
     extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
     coupled = components == COMPONENTS
-    coo_entries = (_COO_ENTRIES_PER_CELL if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
+    coo_entries = (_coupled_entries(context.physics_spec)[0] if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
     assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
@@ -833,7 +849,8 @@ def _time_estimate(settings_values, mesh, context):
                                (ramp + re_solves) * newton_limit, False, newton_counter, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
-    parts.append(small_signal_time(context, COMPONENTS * cells, _CSR_ENTRIES_PER_CELL * cells))   # frequency_response
+    parts.append(small_signal_time(context, COMPONENTS * cells,   # frequency_response
+                                   _coupled_entries(context.physics_spec)[1] * cells))
     return te.combine(parts)
 
 
@@ -876,7 +893,8 @@ _DESCRIPTION = (
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
     'LIMITS: heterojunctions only as graded bands (no '
     'thermionic-emission or tunnelling interface condition), mobility models: doping (Arora / Masetti / Caughey-Thomas) '
-    'and high-field saturation along faces only (no surface-roughness / Lombardi term), no impurity-band transition, '
+    'and high-field saturation along faces only (no surface-roughness / Lombardi term), impact ionisation edge-based on '
+    'tensor meshes only, no impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
     'input changed). Needs about 1-3 cells per Debye '
     'length sqrt(eps V_T / (q N)) near junctions (13 nm at 1e23 1/m^3). Triangle meshes: box method on the P1 nodes '
@@ -1093,6 +1111,7 @@ def _features():
                     description='Adds the rate to generation_ext on the selected cells (features and the coupled slot '
                                 'add); acts on free semiconductor cells only.',
                     apply=_apply_generation, grids=_BOTH_GRIDS),
+        IMPACT_FEATURE,
         ADMITTANCE_FEATURE,
     )
 
@@ -1138,10 +1157,11 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
-            + SMALL_SIGNAL_SELFTEST_CASES)
+            + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES)
 
 
 def register(registry):
