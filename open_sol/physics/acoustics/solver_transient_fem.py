@@ -171,6 +171,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self.point_sources = []          # (point (2,), Signal of the volume flow rate Q(t))
         self.initial_pressures = []      # (element mask, number or f(points (n, 2)) -> (n,))
         self.probes = []                 # (FieldProbe, point, element)
+        self.structure_coupling = None   # structure_coupling_transient.TransientStructureCoupling (steps both)
         self._built = False
         self._dirty = True
         self.time = 0.0
@@ -207,6 +208,10 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
             parts.append(f'implicit Newmark (average acceleration), dt {self.time_step:.4g} s')
         if self._damping is not None:
             parts.append('impedance damping')
+        if self.structure_coupling is not None:   # the solid's step hook set before any physics steps
+            self.structure_coupling.bind()
+            parts.append(f"structure-coupled with '{self.structure_coupling.solid_name}' (one monolithic Newmark "
+                         'system)')
         self.finalize_notes = ['; '.join(parts)]
 
     def materials_changed(self, names) -> None:
@@ -217,6 +222,15 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Advance from t by dt (finite) in equal sub-steps of at most dt_limit(); probes record every sub-step."""
         if dt is None or not (math.isfinite(dt) and dt > 0.0):
             raise ValueError(f'{self._label()} steps in time only (a time_dependent study): got dt = {dt!r}')
+        if self.structure_coupling is not None:   # both physics in one monolithic system (sub-steps and probes there)
+            if self._dirty and self.structure_coupling._state is not None:
+                raise ValueError(f'{self._label()}: a material changed during a structure-coupled run: not supported '
+                                 '(the coupled operators are built once)')
+            self.structure_coupling.advance_to((self.time if t is None else float(t)) + dt)
+            self.n_steps += 1
+            self._state_revision += 1
+            self._velocity_cache = None
+            return
         if self._dirty:
             self._rebuild_keeping_state()
         t = self.time if t is None else float(t)
@@ -271,8 +285,11 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Steps (study calls), sub-steps (scheme steps), operator assemblies (the build and rebuilds after material
         changes), rebuilds and assembly_seconds (the operator build wall time; factorisations and solves are the
         'linear' role's record)."""
-        return {'steps': self.n_steps, 'substeps': self.n_substeps, 'assemblies': self.n_assemblies,
-                'rebuilds': self.n_rebuilds, 'assembly_seconds': self.assembly_seconds}
+        counters = {'steps': self.n_steps, 'substeps': self.n_substeps, 'assemblies': self.n_assemblies,
+                    'rebuilds': self.n_rebuilds, 'assembly_seconds': self.assembly_seconds}
+        if self.structure_coupling is not None:   # monolithic steps / factorisations / seconds (host, this physics)
+            counters.update(self.structure_coupling.counters())
+        return counters
 
     # --- definition API -----------------------------------------------------
     def add_boundary(self, target, kind, signal=None, quantity='velocity', impedance=None) -> None:
@@ -289,6 +306,25 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Make the masked elements a rigid obstacle (left out: no pressure inside, a sound-hard outline)."""
         self.obstacle |= self._element_mask(mask, 'obstacle')
         self._dirty = True
+
+    def add_structure_coupling(self, coupling) -> None:
+        """A TransientStructureCoupling: its selected solid domains leave the fluid (rigid obstacles of the fluid
+        alone), both physics step in one monolithic Newmark system (bound at finalize); one per physics, newmark only."""
+        if self.structure_coupling is not None:
+            raise ValueError(f'{self._label()}: one structure_coupling per physics')
+        if self.scheme != 'newmark':
+            raise ValueError(f'{self._label()}: a structure coupling needs the newmark scheme (the coupled mass is not '
+                             'lumped)')
+        coupling.acoustics = self
+        self.structure_coupling = coupling
+        self.add_obstacle(coupling.members)
+
+    @property
+    def fluid_elements(self) -> np.ndarray:
+        """Bool per element: an active fluid element of the build."""
+        if not self._built:
+            self._build()
+        return self._active
 
     def add_point_source(self, point, signal) -> None:
         """Volume source of flow rate Q(t) = signal [m^3/s; planar m^2/s per metre; axisymmetric the whole ring] at a
@@ -758,6 +794,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         if self._dirty or not self._built:
             self._build()
         self._initialize(0.0)
+        if self.structure_coupling is not None:   # the coupled state restarts too (rebuilt at the next step)
+            self.structure_coupling.reset()
 
     def solution_state(self, materials=False) -> dict:
         """Host copies of the stepping state (p, v, a, previous p, pressure integral, time, energy tallies) and the

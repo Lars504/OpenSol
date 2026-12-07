@@ -14,9 +14,12 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          element_term_ops, geometry_param, is_axisymmetric, numpy_calls, plain_number,
                                          reports_model_checks, resolved_back_end, selected_material_data,
                                          validate_points_inside)
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
+from .definition_coupling import FEATURE as COUPLING_FEATURE
+from .definition_coupling import SOLID_PHYSICS_PARAMS as _COUPLING_SOLID_PARAMS
+from .definition_coupling import coupled, coupled_size, validate_coupling
 from .signals import SIGNAL_KINDS, Signal
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
 from .solver_transient_fem import FIELD_INFOS, MOTION_QUANTITIES, SCHEMES, STATE_NAMES
@@ -142,6 +145,15 @@ _MOTION_PARAMS = (
           tip='Whether the signal is the speed or the acceleration of the wall into the fluid.'),
 ) + _signal_params('inward normal velocity (acceleration)', 'm/s', 1e-3)
 _POINT_SOURCE_PARAMS = _signal_params('volume flow rate Q(t)', 'm^3/s', 1e-6, space_units=(('planar', 'm^2/s'),))
+_COUPLING_PARAMS = _COUPLING_SOLID_PARAMS + (
+    Param('solid_drive', 'bool', False, label='Drive the solid',
+          help="On: the solid physics' loads and prescribed displacements are amplitudes x the signal below (unit "
+               'amplitude 1 keeps them as given at the signal peak); off: the solid has none (an error otherwise) and '
+               'only the fluid features drive the system.',
+          tip='Whether the loads set on the solid push it over time, following the signal below.'),
+) + _signal_params('scale of the solid loads and prescribed displacements', '1', 1.0)
+_COUPLING_FACTOR_ITEM = 'structure coupling: monolithic Newmark factor (real SuperLU FEM heuristic, bounded)'
+_COUPLING_COPIES_ITEM = 'structure coupling: monolithic M, C, K and Newmark matrix copies (CSR, bounded)'
 _INITIAL_PARAMS = (
     Param('pressure', 'float', 0.0, label='Initial pressure', unit='Pa', field_dependent=True,
           help='p at t = 0 on the dofs of the selected domains (an expression of x, y: its nodal interpolant); later '
@@ -197,6 +209,42 @@ def _apply_initial_pressure(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_structure_coupling(ctx, solver, feature_spec, values, selection):
+    from .structure_coupling_transient import TransientStructureCoupling   # lazy: loads the mechanics solver
+    coupling = TransientStructureCoupling(feature_spec.name, values['solid_physics'],
+                                          to_host(ctx.domain_mask(selection.entities)), ctx.sim.physics,
+                                          signal=_signal(values) if values['solid_drive'] else None)
+    solver.add_structure_coupling(coupling)
+    return coupling
+
+
+def _validate_structure_coupling(vctx, physics_spec, feature_spec, values):
+    """validate_coupling for the time_dependent study, and the Newmark scheme."""
+    issues = validate_coupling(vctx, physics_spec, feature_spec, values, TIME_DEPENDENT_STUDY)
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    settings = vctx.values(physics_type.settings, physics_spec.settings)
+    if settings and settings['scheme'] != 'newmark':
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            'structure_coupling steps the monolithic fluid-solid system with Newmark: set scheme '
+                            'newmark'))
+    return issues
+
+
+def _coupling_memory_estimate(values, n_selected_cells, mesh, context):
+    """Bounded (the whole mesh as fluid and solid, quadratic): the real unsymmetric SuperLU factor of the monolithic
+    Newmark matrix (host heuristic x the FEM fill; booked as the host bound on every back end) and the CSR copies of M,
+    C, K, their free rows and the Newmark matrix (uncalibrated)."""
+    if mesh is None or mesh.kind != TRIANGLE_MESH:
+        return MemoryEstimate()
+    unknowns, entries = coupled_size(mesh, 2)
+    return MemoryEstimate.from_items(host_items=(
+        (solver_item('linear', _COUPLING_FACTOR_ITEM), int(FEM_FILL_FACTOR * host_real_lu_bytes(int(unknowns),
+                                                                                                 dimensions=2))),
+        (_COUPLING_COPIES_ITEM, int(_HOST_CSR_COPIES * _CSR_ENTRY_BYTES * entries)),
+        ('structure coupling: Newmark state x, v, a and step vectors (float64)',
+         int(_HOST_VECTORS_PER_DOF * FLOAT64_BYTES * unknowns))))
+
+
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     return solver.add_pressure_probe(ctx.point(_single_point(feature_spec, selection)))
 
@@ -241,7 +289,7 @@ def _source_band(vctx, physics_spec):
                                                                   for param in feature_type.params):
             continue
         values = vctx.values(feature_type.params, feature.params)
-        if not values:   # reported by the param checks
+        if not values or values.get('solid_drive') is False:   # reported by the param checks / an undriven coupling
             continue
         try:
             value = _signal_band(values)
@@ -375,11 +423,16 @@ def _time_estimate(settings_values, mesh, context):
     missing = ()
     if settings_values['scheme'] == 'newmark':
         dt = float(settings_values['time_step'])
-        step = te.TimeItem('Newmark right-hand side, update and energy tallies', 'step', 1.0, 'exact',
-                           (te.HostStream(2.0 * _CSR_ENTRY_BYTES * entries + _NEWMARK_STEP_BYTES_PER_DOF * dofs),
+        unknowns, nnz = float(dofs), float(entries)
+        label = 'Newmark right-hand side, update and energy tallies'
+        if coupled(context):   # the monolithic fluid-solid system (bounded: the whole mesh as both)
+            unknowns, nnz = coupled_size(mesh, order)
+            label = 'coupled fluid-solid Newmark right-hand side and update (bounded)'
+        step = te.TimeItem(label, 'step', 1.0, 'exact',
+                           (te.HostStream(2.0 * _CSR_ENTRY_BYTES * nnz + _NEWMARK_STEP_BYTES_PER_DOF * unknowns),
                             numpy_calls(_STEP_NUMPY_CALLS)), per_step=True, counter=substeps)
         cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
-        linear = context.solver_work('linear', unknowns=float(dofs), nnz=float(entries), value_bytes=FLOAT64_BYTES,
+        linear = context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=FLOAT64_BYTES,
                                      dimensions=2, solves=1.0, per_step=True, factorizations=2.0,
                                      factorizations_kind='bounded', factorizations_per_step=False,
                                      factor_scale=FEM_FILL_FACTOR, solve_scale=FEM_FILL_FACTOR,
@@ -460,6 +513,23 @@ _FEATURES = (
                 summary='Records the sound pressure at a point over time.',
                 description='p [Pa] at the point (the element interpolant; 0 in a rigid obstacle) at t = 0 and after '
                             'every sub-step.'),
+    FeatureType(COUPLING_FEATURE, 'Structure coupling', 'domain_condition', 'domain', params=_COUPLING_PARAMS,
+                apply=_apply_structure_coupling, validate=_validate_structure_coupling,
+                memory_estimate=_coupling_memory_estimate, memory_estimate_context=True, grids=_GRIDS,
+                summary='Lets the sound and a vibrating solid act on each other over time: the selected solid domains '
+                        'of a solid mechanics physics feel the sound pressure, and their motion makes sound.',
+                description='Two-way acoustic-structure interaction in time (structure_coupling_transient module '
+                            'header): the selected domains (elements of the named solid_mechanics physics on the same '
+                            'triangle mesh) leave the fluid; on the shared edges the solid takes the traction -p n and '
+                            "the fluid the normal acceleration u'' . n. One monolithic average-acceleration Newmark "
+                            "system of [u; p] (M = [[M_s, 0], [-S^T, M_f]], K = [[K_s, w S], [0, K_f]]), one real "
+                            "unsymmetric factorisation per step size by this physics' linear role: unconditionally "
+                            'stable (no staggering, no added-mass limit). The solid records, shows and reports '
+                            'reactions at the coupled time; its loads / prescribed displacements are amplitudes x the '
+                            'signal (solid_drive). Newmark scheme, planar plane-strain or axisymmetric m = 0 solids in '
+                            'the displacement formulation, no mechanical loss factor, viscoelastic terms or PML; one '
+                            'coupling per physics and per solid; the acoustic energy balance is skipped (selftest '
+                            'pressure_acoustics_transient_structure_coupling: a pulse reflected by an elastic layer).'),
 )
 
 PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
@@ -503,8 +573,9 @@ PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The pressure_acoustics_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_coupling_transient import COUPLING_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
-    return TRANSIENT_SELFTEST_CASES
+    return TRANSIENT_SELFTEST_CASES + COUPLING_TRANSIENT_SELFTEST_CASES
 
 
 def register(registry):

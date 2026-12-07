@@ -145,6 +145,22 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   fluid's, the feature books its host factor and copies; the solid still books its own factorisations (not made when
   coupled).
 
+## pressure_acoustics_transient structure_coupling (`structure_coupling_transient.py`, `definition_transient.py`)
+- The time-domain twin of the feature above: same name, same params (`definition_coupling.SOLID_PHYSICS_PARAMS`) and
+  checks (`validate_coupling` with the study type), plus solid_drive / signal. One monolithic Newmark system of [u; p]
+  (unsymmetric: M has the -S^T block); equations and the stability argument: structure_coupling_transient header.
+  `TransientStructureCoupling` subclasses `StructureCoupling` for the interface matrix and the obstacle bookkeeping;
+  the hook attribute name is the class attribute `hook` (`harmonic_coupling` / `transient_coupling`).
+- Binding happens in the acoustics' finalize (before any step). Stepping is time-based (`advance_to(t)`): whichever
+  physics the study steps first advances the coupled state to t in sub-steps of the acoustics' dt_limit, the other's
+  step only publishes (the solid at its step: `show_dynamic_state`, residual M_s a + K_s u + w S p - f for the
+  reactions; the flush step(t, inf) publishes without advancing).
+- The solid's loads and prescribed displacements are amplitudes x the feature's signal; without solid_drive they must be
+  zero (raise). Refused (raise at build): mechanical loss factor, viscoelastic terms, complex operators (PML), the mixed
+  u-p formulation, column maps. The acoustic_energy_balance is skipped (`_balance_broken`), the scheme must be newmark.
+- reset_records resets the coupling (rebuilt at the next step from the acoustics' initial condition; the solid starts
+  at rest). A GUI snapshot restore does not restore the coupled solid state.
+
 ## pressure_acoustics_bem (`bem2d.py`, `solver_bem.py`, `definition_bem.py`)
 - A separate physics type (2D planar exterior Helmholtz only), not a pressure_acoustics feature: kernels, jump terms,
   Burton-Miller alpha = -j / k (exp(+j omega t) conjugate of i / k) and the self-term subtraction are in the bem2d
@@ -194,9 +210,10 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pressure_acoustics_transient: tetrahedra, a time-domain PML (only rho c impedance absorbs), symmetry /
   antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
   fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
-- structure_coupling: transient (time-domain) acoustic-structure interaction, tetrahedra / solid_mechanics_3d, several
-  solids or couplings per physics, m >= 1, the mixed u-p solid, reduced sweeps of the monolithic pencil, a coupled
-  power-balance conservation record, a calibrated estimate (the solid's own factor items are still booked).
+- structure_coupling: tetrahedra / solid_mechanics_3d, several solids or couplings per physics, m >= 1, the mixed u-p
+  solid, reduced sweeps of the monolithic pencil, a coupled power- / energy-balance conservation record, a calibrated
+  estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh
+  or loss), a solid initial state, a staggered (partitioned) variant, restoring the coupled state from a snapshot.
 - pressure_acoustics_bem: 3D / axisymmetric kernels, higher-order panels, a fast multipole or H-matrix (dense only),
   interior or half-space problems (a ground plane by image kernels), coupling to pressure_acoustics FEM or to a solid,
   reduced sweeps, a far-field / directivity output.

@@ -118,6 +118,9 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     # structure_coupling.StructureCoupling, bound by the acoustics): solid_solution(omega, load, operators) -> (x, A x
     # + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response; None = solved alone
     harmonic_coupling = None
+    # its time-domain twin (acoustics structure_coupling_transient): step(t, dt) calls solid_step(t, dt), which steps
+    # this solid with its fluid and publishes through show_dynamic_state; None = the quasi-static step
+    transient_coupling = None
 
     def __init__(self, domain, linear_solver=None, eigen_solver=None, target_frequency: float = 0.0,
                  geometry: str = 'planar', out_of_plane: str = PLANE_STRAIN, thickness=None,
@@ -386,9 +389,21 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                        else 'eigenfrequency and frequency_response studies')
             raise ValueError(f'{self._label()}: {only} is solved by the {studies} only (no stationary or '
                              'time-dependent solve)')
+        if self.transient_coupling is not None:
+            self.transient_coupling.solid_step(t, dt)
+            return
         system = self.system
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
+
+    def show_dynamic_state(self, displacement, load, residual, t) -> None:
+        """Publish a displacement (system unknowns, (n, c)) stepped outside (transient_coupling) with its load and
+        residual M a + K u - f (the reactions): outputs, probes at t."""
+        self.system.accept_solution(displacement, load, residual=residual)
+        self._shows_mode = self._shows_harmonic = False
+        self.selected_resonance = None
+        self._write_outputs()
+        self._record_probes(t, True)
 
     def _static_solve(self):
         """The static solve of every load, prescribed displacement, initial stress and input (assembling first when

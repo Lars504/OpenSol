@@ -27,9 +27,10 @@ _PARAMS = (
     Param('solid_physics', 'ref', '', label='Solid physics', ref_kind='physics',
           help='The solid_mechanics physics (triangles, the same mesh) whose solid domains this feature selects: the '
                'fluid pressure loads the solid and the solid normal acceleration drives the fluid on their shared '
-               'edges, in one complex system per frequency.',
+               'edges, in one monolithic system (complex per frequency; in time: one Newmark system).',
           tip='The structure physics that vibrates with the sound.'),
 )
+SOLID_PHYSICS_PARAMS = _PARAMS   # shared with the transient structure_coupling (definition_transient)
 
 
 def coupled_size(mesh, order) -> tuple:
@@ -71,18 +72,24 @@ def _settings(vctx, physics):
 
 
 def _validate(vctx, physics_spec, feature_spec, values):
+    """The frequency_response coupling: validate_coupling with a direct frequency sweep."""
+    return validate_coupling(vctx, physics_spec, feature_spec, values, FREQUENCY_RESPONSE_STUDY)
+
+
+def validate_coupling(vctx, physics_spec, feature_spec, values, study_type):
     """One coupling per physics and per solid; the named physics a planar plane-strain or axisymmetric m = 0
-    solid_mechanics in the displacement formulation with the fluid's geometry; a direct frequency sweep."""
+    solid_mechanics in the displacement formulation with the fluid's geometry; the study `study_type` (a warning
+    otherwise: the domains stay rigid obstacles); frequency_response: a direct sweep."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     own = [feature for feature in physics_spec.features if feature.enabled and feature.type == FEATURE]
     if len(own) > 1 and own[-1] is feature_spec:
         issues.append(Issue('error', path, f'{len(own)} structure_coupling features: one per physics (several solid '
                                            'domains: select them all in one, in one solid physics)'))
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-        issues.append(Issue('warning', path, f'structure_coupling acts in the frequency_response study only (this one '
+    if vctx.study_type != study_type:
+        issues.append(Issue('warning', path, f'structure_coupling acts in the {study_type} study only (this one '
                                              f'is {vctx.study_type}): the selected domains stay rigid obstacles'))
-    else:
+    elif study_type == FREQUENCY_RESPONSE_STUDY:
         settings = vctx.spec.study.settings if isinstance(vctx.spec.study.settings, dict) else {}
         method = settings.get('sweep_method', 'direct')
         if method != 'direct':

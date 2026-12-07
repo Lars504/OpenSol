@@ -61,9 +61,23 @@ class StructureCoupling:
         return f"{owner}structure_coupling '{self.name}'"
 
     # --- binding ------------------------------------------------------------
+    hook = 'harmonic_coupling'   # the solid's class attribute this coupling sets (transient: transient_coupling)
+
     def bind(self) -> None:
-        """Resolve and check the solid, set its harmonic_coupling hook to this coupling (a stale coupling of the same
+        """Resolve and check the solid, set its `hook` attribute to this coupling (a stale coupling of the same
         acoustics is replaced; another acoustics' coupling refuses), drop the cached solve and the factor."""
+        solid = self._checked_solid()
+        current = getattr(solid, self.hook)
+        if current is not None and current is not self and getattr(current, 'acoustics', None) is not self.acoustics:
+            raise ValueError(f"{self._label()}: the solid '{self.solid_name}' is already coupled by "
+                             f"{current._label()}: one structure_coupling per solid")
+        setattr(solid, self.hook, self)
+        self.solid = solid
+        self._cached = None
+        self.release()
+
+    def _checked_solid(self):
+        """The solid physics, checked against the acoustics (module header refusals)."""
         solid = self._physics.get(self.solid_name)
         if solid is None:
             raise ValueError(f"{self._label()}: no physics named '{self.solid_name}' in the model")
@@ -85,14 +99,7 @@ class StructureCoupling:
         if solid.physics_drives:
             raise ValueError(f"{self._label()}: the solid '{self.solid_name}' has physics drives (brillouin_scattering): "
                              'not with a structure coupling')
-        current = solid.harmonic_coupling
-        if current is not None and current is not self and getattr(current, 'acoustics', None) is not acoustics:
-            raise ValueError(f"{self._label()}: the solid '{self.solid_name}' is already coupled by "
-                             f"{current._label()}: one structure_coupling per solid")
-        solid.harmonic_coupling = self
-        self.solid = solid
-        self._cached = None
-        self.release()
+        return solid
 
     def release(self) -> None:
         """Drop the monolithic factor (cuDSS / MUMPS / PARDISO memory outside the pools released)."""
