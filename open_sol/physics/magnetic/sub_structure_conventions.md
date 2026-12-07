@@ -200,7 +200,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   external field: A0 = B x (r - centre) / 2 lies in Nedelec degree 1, prolongated exactly to degree 2).
 - Affine elements only: a curved (P2 geometry) mesh raises in prepare (the coil load and post-processing use the
   affine map). Mirror planes: validation error and a create-time raise (no unfolding of the totals).
-- Coils are stranded only (no solid conductors with an electric potential / terminals); a frequency change rebuilds
+- Coils are stranded only (no solid conductors with an electric potential / terminals); drive circuit hands the
+  current to the external_circuit feature (core.circuit Schur complement: `circuit_ports` / `circuit_solve`; the
+  held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
 
 ## Self-tests

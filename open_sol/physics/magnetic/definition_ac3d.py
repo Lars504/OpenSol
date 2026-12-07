@@ -11,10 +11,11 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          coupling_target, element_order, face_conflicts, linear_solver_cudss,
                                          material_follows_state, optional_material_param, reports_model_checks,
                                          selected_material_data, validate_points_inside)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import _MATERIAL_PROPERTIES as _MAGNETOSTATIC_3D_PROPERTIES
 from .definition_ac import (_FREQUENCY_PARAM, _MATERIAL_PROPERTIES as _AC_PROPERTIES, _cudss_items, _harmonic_method,
@@ -88,6 +89,15 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current'], values['phase'], values['fill_factor'], values['drive'])
+
+
+def _validate_coil(vctx, physics_spec, feature_spec, values):
+    """A circuit-driven coil needs an external_circuit feature in this physics (its netlist names the coil)."""
+    if values.get('drive') != 'circuit' or any(
+            feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features):
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  "drive 'circuit' needs an external_circuit feature in this physics whose netlist names this coil")]
 
 
 _COIL_UNITS = ('A', 'A', 'V', 'V', 'Ohm', 'H', 'W')
@@ -353,6 +363,7 @@ _FEATURES = (
                 summary='A winding of many thin turns carrying an alternating current; reports its current, '
                         'voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
+                validate=_validate_coil,
                 grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
@@ -363,6 +374,7 @@ _FEATURES = (
                 summary='Records the flux density or current density amplitude at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('coil',), _GRIDS),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())

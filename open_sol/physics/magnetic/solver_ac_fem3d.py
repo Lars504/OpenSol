@@ -374,6 +374,22 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         if 'materials' in state:
             write_host_copies(self._material_arrays(), state['materials'])
 
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(coil, column, voltage_scale, series, offset)] of the circuit-driven coils: the free rhs gains load[free]
+        x I; V = R_dc I + j omega load . A (the held dofs' part, e.g. an applied field, is the offset)."""
+        ports = []
+        for coil in self.coils:
+            if coil.drive == 'circuit':
+                held = complex(coil.load[host.fixed] @ host.fixed_values)
+                ports.append((coil, coil.load[host.free].astype(np.complex128), 1j * self.omega, coil.resistance,
+                              1j * self.omega * held))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the eliminated system for a free-dof rhs on the current factor."""
+        return self._factor.solve(self._host.matrix_free, rhs, self._operator_revision)
+
     # --- internals ----------------------------------------------------------------
     def _label(self) -> str:
         return f"{self.type_label} '{self.name}'"

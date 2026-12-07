@@ -18,6 +18,7 @@ from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UN
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
 from ..magnetic.definition_ac import _cudss_items, _host_factor_items
 from .definition import _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
@@ -183,7 +184,7 @@ def _validate_terminal(vctx, physics_spec, feature_spec, values):
     """A circuit-driven terminal needs an external_circuit feature of this physics naming it."""
     if values.get('drive') != 'circuit':
         return []
-    named = any(feature.enabled and feature.type == 'external_circuit' for feature in physics_spec.features)
+    named = any(feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features)
     if named:
         return []
     return [Issue('error', feature_path(physics_spec, feature_spec),
@@ -345,6 +346,7 @@ _FEATURES = (
                 summary='Records the potential, field or current density at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('terminal',), _GRIDS),
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(

@@ -142,7 +142,46 @@ def _check_coil(results_by_name):
     return checks.result(inductances=inductances)
 
 
+# ---- magnetic_ac_3d_coil_circuit ----
+_CIRCUIT_SERIES = 1e-2                              # Ohm in series with the coil
+_CIRCUIT_NETLIST = 'V1 a 0 AC 1\nR1 a b 10m\nX1 b 0 coil'
+_CIRCUIT_TOLERANCE = 1e-8                           # Schur complement vs the direct current-driven solve
+
+
+def _circuit_runs():
+    """The linear coil current-driven (its impedance) and driven by a 1 V source through 10 mOhm."""
+    driven = _coil_spec('linear')
+    driven.physics[0].features[0].params.update({'drive': 'circuit'})
+    driven.physics[0].features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _CIRCUIT_NETLIST}))
+    return {'reference': _coil_spec('linear'), 'circuit': driven}
+
+
+def _check_circuit(results_by_name):
+    """I = 1 V / (R1 + Z_coil), Z_coil = R + j omega L of the current-driven run on the same mesh."""
+    reference = results_by_name['reference'].result(_MAGNETIC, 'coil')
+    omega = 2.0 * math.pi * _COIL_FREQUENCY
+    impedance = complex(float(reference['resistance']), omega * float(reference['inductance']))
+    expected = 1.0 / (_CIRCUIT_SERIES + impedance)
+    coil = results_by_name['circuit'].result(_MAGNETIC, 'coil')
+    current = complex(float(coil['current_re']), float(coil['current_im']))
+    voltage = complex(float(coil['voltage_re']), float(coil['voltage_im']))
+    checks = SubChecks()
+    checks.add_error('coil_current', abs(current - expected) / abs(expected), _CIRCUIT_TOLERANCE,
+                     measured=[current.real, current.imag], expected=[expected.real, expected.imag])
+    checks.add_error('kvl', abs(voltage + _CIRCUIT_SERIES * current - 1.0), _CIRCUIT_TOLERANCE)
+    return checks.result(coil_impedance=[impedance.real, impedance.imag])
+
+
 AC_FEM_3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_ac_3d_coil_circuit',
+        label='Magnetic fields AC 3D: coil driven by an external circuit',
+        description=('The magnetic_ac_3d_coil_inductance coil (linear edge elements) with drive circuit in an '
+                     f"external_circuit netlist '{_CIRCUIT_NETLIST.replace(chr(10), '; ')}': its current against 1 V "
+                     '/ (R1 + Z_coil), Z_coil = R + j omega L of the same coil current-driven on the same mesh, and '
+                     f'KVL V_coil + R1 I = 1 V; tolerance {_CIRCUIT_TOLERANCE:g} (the Schur complement of the field '
+                     'factor is exact).'),
+        specs=_circuit_runs, check=_check_circuit),
     SelfTestCase(
         name='magnetic_ac_3d_slab_skin_effect',
         label='Magnetic fields AC 3D: skin effect in a conducting slab',

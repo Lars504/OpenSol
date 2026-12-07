@@ -173,7 +173,64 @@ def _check_coax(results_by_name):
     return checks.result(expected_admittance=[expected.real, expected.imag], admittance_phase_deg=phases)
 
 
+# ---- currents_ac_circuit_rlc ----
+_RLC_SIZE = (2e-3, 1e-3)              # m, planar bar between the terminal (x_lo) and the ground (x_hi)
+_RLC_SIGMA, _RLC_EPS = 1e-2, 4.0
+_RLC_FREQUENCY = 1e5                  # Hz
+_RLC_THICKNESS = 5e-3                 # m
+_RLC_PARTS = {'L1': 1e-2, 'R1': 1e4, 'C1': 1e-10}   # H, Ohm, F
+_RLC_NETLIST = ('* source, series L and R, C across the bar\nV1 in 0 AC 1\nL1 in m 10m\nR1 m t 10k\nC1 t 0 100p\n'
+                'X1 t 0 drive')
+
+
+def _rlc_spec():
+    return _spec('AC currents: bar driven through an RLC circuit (planar triangles)', _RLC_SIZE,
+                 [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
+                  FeatureSpec('ground', 'ground', ['x_hi']),
+                  FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RLC_NETLIST})],
+                 MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT),
+                 [MaterialSpec('bar', properties={'sigma_dc': _RLC_SIGMA, 'eps_dc': _RLC_EPS}, selection=['all'])],
+                 settings={'frequency': _RLC_FREQUENCY, 'discretization': 'linear', 'thickness': _RLC_THICKNESS})
+
+
+def _circuit_current(results, element):
+    for row in results.result(_PHYSICS, 'circuit')['rows']:
+        if row[0] == element:
+            return complex(float(row[4]), float(row[5]))
+    raise KeyError(f'circuit result has no element {element!r}')
+
+
+def _check_rlc(results_by_name):
+    """Bar admittance Y = (sigma + j omega eps0 eps) W t / L (exact); I_R1 = 1 V / (j omega L1 + R1 + 1 / (Y + j omega
+    C1)), the terminal voltage I_R1 / (Y + j omega C1) and its current Y V_t."""
+    results = results_by_name['rlc']
+    omega = 2.0 * math.pi * _RLC_FREQUENCY
+    bar = _admittivity(_RLC_SIGMA, _RLC_EPS, _RLC_FREQUENCY) * _RLC_SIZE[1] * _RLC_THICKNESS / _RLC_SIZE[0]
+    shunt = bar + 1j * omega * _RLC_PARTS['C1']
+    series = 1.0 / (1j * omega * _RLC_PARTS['L1'] + _RLC_PARTS['R1'] + 1.0 / shunt)
+    voltage_expected = series / shunt
+    voltage, current, _ = _terminal(results, 'drive')
+    checks = SubChecks()
+    for name, value, expected in (('R1_current', _circuit_current(results, 'R1'), series),
+                                  ('terminal_voltage', voltage, voltage_expected),
+                                  ('terminal_current', current, bar * voltage_expected)):
+        checks.add_error(name, abs(value - expected) / abs(expected), _EXACT, measured=[value.real, value.imag],
+                         expected=[expected.real, expected.imag])
+    checks.add_error('current_balance', abs(current + _ground_current(results, 'ground')) / abs(current), _EXACT)
+    return checks.result()
+
+
 CURRENTS_AC_SELFTEST_CASES = (
+    SelfTestCase(
+        name='currents_ac_circuit_rlc',
+        label='Electric currents AC: terminal driven by an external RLC circuit',
+        description=(f'electric_currents_ac on planar triangles: a {_RLC_SIZE[0] * 1e3:g} x {_RLC_SIZE[1] * 1e3:g} mm '
+                     f'bar (sigma_dc {_RLC_SIGMA:g} S/m, eps_dc {_RLC_EPS:g}, thickness {_RLC_THICKNESS * 1e3:g} mm) '
+                     'whose x_lo terminal (drive circuit) hangs in the netlist '
+                     f"'{'; '.join(_RLC_NETLIST.splitlines()[1:])}' at {_RLC_FREQUENCY:g} Hz: the R1 current, the "
+                     'terminal voltage and current against the closed form with the exact bar admittance (V linear: '
+                     f'tolerance {_EXACT:g}), plus the terminal + ground current balance.'),
+        specs=lambda: {'rlc': _rlc_spec()}, check=_check_rlc),
     SelfTestCase(
         name='currents_ac_fem3d_lossy_bar',
         label='Electric currents AC 3D: lossy dielectric bar',
