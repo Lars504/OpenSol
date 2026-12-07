@@ -141,6 +141,23 @@ def _coil_result(session, solver, coil, feature_spec, options):
             'rows': [[coil.name, *row]], 'time': solver.time, **dict(zip(COIL_RESULT_COLUMNS, row))}
 
 
+def _apply_solid_conductor(ctx, solver, feature_spec, values, selection):
+    return solver.add_solid_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['drive'],
+                                      values['current'], values['voltage'], values['waveform'], values['frequency'],
+                                      values['phase'])
+
+
+CONDUCTOR_RESULT_COLUMNS = ('current', 'voltage', 'resistance')
+_CONDUCTOR_UNITS = ('A', 'V', 'Ohm')
+
+
+def _conductor_result(session, solver, conductor, feature_spec, options):
+    """One table row [feature, current, voltage, resistance = thickness / int sigma dA] at the latest step."""
+    row = (conductor.current, conductor.voltage, solver.thickness / conductor.conductance)
+    return {'kind': 'table', 'columns': ['feature', *CONDUCTOR_RESULT_COLUMNS], 'units': ['', *_CONDUCTOR_UNITS],
+            'rows': [[conductor.name, *row]], 'time': solver.time, **dict(zip(CONDUCTOR_RESULT_COLUMNS, row))}
+
+
 def _point_of(ctx, feature_spec, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"'{feature_spec.name}' needs exactly one point object, got {len(selection.objects)}")
@@ -284,6 +301,12 @@ def _memory_estimate(settings_values, mesh, context):
                    ('A, loads and Newton vectors (host)', 10 * FLOAT64_BYTES * dofs + 2 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64)', (_N_FIELDS + 10) * FLOAT64_BYTES * elements),
                    ('loss window of the heat port (host float64)', FLOAT64_BYTES * elements))
+    conductors = sum(1 for feature in context.physics_spec.features
+                     if feature.enabled and feature.type == 'solid_conductor')
+    if conductors:   # a coupling vector each, the bordered copy of the free block
+        built_items += (('solid-conductor coupling vectors and the bordered matrix (host)',
+                         conductors * FLOAT64_BYTES * dofs + COMPLEX128_CSR_ENTRY_BYTES * (entries + 2 * conductors
+                                                                                           * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent field nu B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
     if hysteretic:
@@ -328,12 +351,14 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """hysteresis_energy, eddy_energy, eddy_loss, then <coil>_current / _voltage / _flux_linkage per enabled coil and
-    <band>_torque / _angle of an enabled moving band."""
+    """hysteresis_energy, eddy_energy, eddy_loss, then <coil>_current / _voltage / _flux_linkage per enabled coil,
+    <conductor>_current / _voltage per enabled solid_conductor and <band>_torque / _angle of an enabled moving band."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
+        elif feature.enabled and feature.type == 'solid_conductor':
+            names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
         elif feature.enabled and feature.type == 'moving_band':
             names.extend((f'{feature.name}_torque', f'{feature.name}_angle'))
     return tuple(names)
@@ -361,6 +386,15 @@ _COIL_DESCRIPTION = (
     'flux_linkage, resistance] at the latest step (also scalars <feature>_current / _voltage / _flux_linkage): flux '
     'linkage = thickness turns / S int A_z dA, voltage = R_dc I + d(flux linkage)/dt (backward difference), R_dc = '
     'turns^2 thickness / (fill_factor S sigma_dc) (0 where sigma_dc is unset).')
+_CONDUCTOR_DESCRIPTION = (
+    'Solid conductor on the selected domains (sigma_dc > 0 in every element; not on a coil, another conductor or the '
+    'moving band): J_z = sigma_dc (-dA/dt + u) with its own electric potential gradient u, uniform over the '
+    'conductor. Drive current: u is an unknown (one bordered row) holding the net current int J_z dA at the waveform '
+    '(amplitude 0: an isolated conductor whose eddy currents sum to zero, unlike plain sigma_dc material, whose '
+    'conductors are joined at infinity); drive voltage: u = V(t) / thickness. Result \'table\': [feature, current, '
+    'voltage, resistance] at the latest step (also scalars <feature>_current / _voltage); voltage = u thickness, '
+    'resistance = thickness / int sigma_dc dA (DC). Its ohmic loss is part of q_eddy, eddy_loss and eddy_energy. Not '
+    'in an external circuit.')
 _PROBE_DESCRIPTION = ('B, H, J_z (element values) or A_z (interpolated) at the point after every step.')
 _BH_LOOP_DESCRIPTION = (
     "B-H loop of the element at the point (component 'x' or 'y'): result 'xy' with x = H [A/m] and series B [T], one "
@@ -369,7 +403,8 @@ _BH_LOOP_DESCRIPTION = (
 _SCALARS_HELP = (
     'hysteresis_energy [J]: cumulative int H . dB dV over the hysteretic elements (stored plus dissipated; over closed '
     'cycles the hysteresis loss); eddy_energy [J]: cumulative eddy-current loss int int sigma (dA/dt)^2 dV dt; '
-    'eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, _flux_linkage; a moving band\'s '
+    'eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
+    '<conductor>_current, _voltage; a moving band\'s '
     '<band>_torque [N m] on the rotor about +z and <band>_angle [deg].')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection): the window elements whose centroids lie between inner_radius and '
@@ -391,7 +426,9 @@ _PHYSICS_DESCRIPTION = (
     'B_r) / (mu0 mu_dc) (not beside ja_ms). P1 Lagrange elements on the window (B constant per element), '
     'backward Euler with time_step, a Newton loop per step on the tangent dH/dB (one symmetric factor per iteration; '
     'a linear model factorises once). Eddy currents J = -sigma_dc dA/dt (conductors joined at infinity: no electric '
-    'scalar potential, so a conductor carries a net current). Stranded coils with current waveforms or an external '
+    'scalar potential, so a conductor carries a net current), except in solid_conductor features: J = sigma_dc '
+    '(-dA/dt + u) with u per conductor from its net current (0: isolated) or voltage. Stranded coils with current '
+    'waveforms or an external '
     'circuit (R / L / C / V / I netlist, backward Euler, committed per accepted step). Rotating machines: one moving '
     'band (an analytic air-gap annulus) turns the rotor at a prescribed speed and gives the torque. Outer faces '
     'default to magnetic insulation. Planar only (no axisymmetric geometry); mirror planes are refused.')
@@ -438,6 +475,25 @@ _FEATURES = (
                               tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=validate_circuit_drive,
+                grids=_GRIDS),
+    FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
+                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage'),
+                              choice_labels=(('current', 'Net current'), ('voltage', 'Voltage')),
+                              help="'current': the net current through the conductor follows the waveform (amplitude "
+                                   "0: an isolated conductor, eddy currents only); 'voltage': the waveform across the "
+                                   'thickness.',
+                              tip='Whether the net current or the voltage of the conductor is given.'),
+                        Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),), help='Net current along +z.',
+                              tip='Net current through the conductor; 0 for an isolated piece of metal.'),
+                        Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V',
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Across the out-of-plane thickness, + drives current along +z.',
+                              tip='Voltage applied along the conductor (out of the plane).'),
+                        *_waveform_params()),
+                summary='A massive conductor with eddy currents and a net current or voltage of its own; reports '
+                        'its current, voltage and resistance at every step.',
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
                 grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity',

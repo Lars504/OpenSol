@@ -5,7 +5,9 @@ tangent dH/dB (one host factor per iteration through the 'linear' sparse_direct 
 keeps its factor while dt holds). Stranded coils (current waveform or an external circuit: core.circuit transient
 ports, committed when the step converges), applied tangential H(t) on outer faces, insulation (A = 0, the default)
 or perfect magnetic conductor (natural) faces. Eddy currents J = -sigma dA/dt (conductors joined at infinity: no
-electric potential). Outputs per element (P1: B constant per element): B, H, J_z, the eddy loss density and the
+electric potential), except in solid conductors (SolidConductor: J = sigma (-dA/dt + u), u uniform per conductor,
+from a voltage drive or a bordered row holding its net current). Permanent magnets: H = nu (B - B_r). Outputs per
+element (P1: B constant per element): B, H, J_z, the eddy loss density and the
 cumulative int H . dB (hysteresis plus stored energy; over a closed cycle the hysteresis loss); A_z nodal.
 Rotating machines: one moving band (moving_band.MovingBand), an air annulus left out of the FEM and coupled
 analytically between the rotor (meshed in its own frame, turning at the prescribed speed) and the stator; torque from
@@ -91,6 +93,28 @@ class FieldBoundary:
 
 
 @dataclass(eq=False)
+class SolidConductor:
+    """Solid (massive) conductor with its own electric potential: J_z = sigma (-dA/dt + u) on its elements, u = V /
+    thickness uniform over it; drive 'current' (net current I(t), u an unknown: one bordered row) or 'voltage' (V(t)
+    across the thickness, u known). coupling = int sigma phi_i over it (n_dofs), conductance G = int sigma dA."""
+    name: str
+    mask: np.ndarray
+    drive: str
+    amplitude: float
+    waveform: str
+    frequency: float
+    phase: float
+    coupling: np.ndarray = None
+    conductance: float = math.nan
+    current: float = 0.0
+    voltage: float = 0.0
+    gradient: float = 0.0   # u [V/m] of the latest step
+
+    def prescribed(self, time) -> float:
+        return waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+
+
+@dataclass(eq=False)
 class BHRecorder:
     """B-H loop at one window element and component: (H, B) per accepted step."""
     element: int
@@ -158,6 +182,9 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._outer_edges = lagrange_dofs(mesh, 1, elements=self.window).boundary_edges()
         self._natural = np.zeros(mesh.n_edges, dtype=bool)   # PMC / applied-field edges (else insulation)
         self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
+        self.conductors = []
+        self._bordered = []          # the current-driven conductors (one border row each, in this order)
+        self._element_gradient = np.zeros(0)   # (w,) u of each FEM element's solid conductor (0 elsewhere)
         self.values = np.zeros(self.dofs.n_dofs)
         self.time = 0.0
         self.n_steps = 0
@@ -232,6 +259,9 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         for coil in self.coils:
             coil.current = coil.voltage = coil.flux_linkage = 0.0
             coil.circuit_current = 0j
+        for conductor in self.conductors:
+            conductor.current = conductor.voltage = conductor.gradient = 0.0
+        self._element_gradient[...] = 0.0
         if self._ja is not None:
             self._ja.reset()
         if self.band is not None:
@@ -292,14 +322,18 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """hysteresis_energy [J] (cumulative int H . dB over the hysteretic elements, x thickness), eddy_energy [J]
-        (cumulative), eddy_loss [W] (last step), per coil <coil>_current / _voltage / _flux_linkage, a moving band's
-        <band>_torque [N m] and <band>_angle [deg]; {} before a step."""
+        (cumulative), eddy_loss [W] (last step), per coil <coil>_current / _voltage / _flux_linkage, per solid
+        conductor <conductor>_current / _voltage, a moving band's <band>_torque [N m] and <band>_angle [deg]; {} before
+        a step."""
         if self.n_steps == 0:
             return {}
         values = dict(self._energies)
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.voltage,
                            f'{coil.name}_flux_linkage': coil.flux_linkage})
+        for conductor in self.conductors:
+            values.update({f'{conductor.name}_current': conductor.current,
+                           f'{conductor.name}_voltage': conductor.voltage})
         if self.band is not None:
             values.update({f'{self.band.name}_torque': self.band.torque,
                            f'{self.band.name}_angle': self.band.angles[-1]})
@@ -370,6 +404,25 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._linear_dirty = True
         return coil
 
+    def add_solid_conductor(self, name, mask, drive='current', current=0.0, voltage=0.0, waveform='constant',
+                            frequency=50.0, phase=0.0) -> SolidConductor:
+        """Solid conductor on the masked window elements with its own potential gradient u: drive 'current' holds
+        its net current at the waveform x current (0: an isolated conductor, eddy currents only), 'voltage' applies
+        the waveform x voltage across the thickness. Every element needs sigma_dc > 0 (checked at the build)."""
+        if drive not in ('current', 'voltage'):
+            raise ValueError(f"solid conductor '{name}': drive must be 'current' or 'voltage', got {drive!r}")
+        if any(conductor.name == name for conductor in self.conductors):
+            raise ValueError(f"{self._label()}: two solid conductors named '{name}'")
+        waveform_value(waveform, 1.0, frequency, phase, 0.0)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            raise ValueError(f"solid conductor '{name}' selects no window element")
+        conductor = SolidConductor(name, elements, drive, float(current if drive == 'current' else voltage),
+                                   waveform, float(frequency), float(phase))
+        self.conductors.append(conductor)
+        self._linear_dirty = True
+        return conductor
+
     def add_probe_at(self, point, component='B_abs') -> FieldProbe:
         """Record a TRANSIENT_PROBE_COMPONENTS value at (x, y) [m] after every step."""
         if component not in TRANSIENT_PROBE_COMPONENTS:
@@ -429,7 +482,10 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
                            for coil in self.coils],
                  'band': None if self.band is None else self.band.torque,
-                 'loss_window': (self._loss_energy.copy(), self._loss_time)}
+                 'loss_window': (self._loss_energy.copy(), self._loss_time),
+                 'conductors': [(conductor.current, conductor.voltage, conductor.gradient)
+                                for conductor in self.conductors],
+                 'element_gradient': self._element_gradient.copy()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -448,6 +504,9 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             self._ja.accept(state['ja_state'])
         for coil, values in zip(self.coils, state['coils']):
             coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
+        for conductor, values in zip(self.conductors, state['conductors']):
+            conductor.current, conductor.voltage, conductor.gradient = values
+        self._element_gradient = state['element_gradient'].copy()
         if self.band is not None:
             self.band.torque = state['band']
         for name in TRANSIENT_FIELD_NAMES:
@@ -461,8 +520,9 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         thickness (load . A - load . A_start) / dt."""
         dt, start = self._step_context
         scale = self.thickness / dt
-        return [(coil, coil.load[self._free], scale, coil.resistance, -scale * float(coil.load @ start))
-                for coil in self.coils if coil.drive == 'circuit']
+        border = np.zeros(len(self._bordered))   # the conductor rows: no coil term
+        return [(coil, np.concatenate((coil.load[self._free], border)), scale, coil.resistance,
+                 -scale * float(coil.load @ start)) for coil in self.coils if coil.drive == 'circuit']
 
     def circuit_solve(self, rhs) -> np.ndarray:
         return self._factor.solve(self._matrix_free, rhs, self._operator_revision)
@@ -534,6 +594,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         coefficient = np.zeros(self.window.size)
         coefficient[self.elements] = self._sigma_eddy
         self._mass = assemble_mass(self.dofs, coefficient, elements=self.active).tocsr()
+        self._bind_conductors(winding)
         held = np.ones(self.dofs.n_dofs, dtype=bool)
         held[self._local_dofs.ravel()] = False
         insulation = self._outer_edges[~self._natural[self._outer_edges]]
@@ -556,6 +617,29 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                                                   self._area[positions] * self.thickness, sigma[positions])
         self._operator_key = None
         self._linear_dirty = False
+
+    def _bind_conductors(self, winding) -> None:
+        """Coupling vectors int sigma phi and conductances of the solid conductors (sigma constant per element, so
+        sigma_e int phi); each must lie on FEM elements with sigma_dc > 0, off the windings, the band and the other
+        conductors. The current-driven ones get the border rows."""
+        claimed = winding.copy()
+        self._element_gradient = np.zeros(self.elements.size)
+        for conductor in self.conductors:
+            label = f"solid conductor '{conductor.name}'"
+            if (conductor.mask & claimed).any():
+                raise ValueError(f'{self._label()}: {label} overlaps a coil or another solid conductor')
+            if (conductor.mask & self._band_elements).any():
+                raise ValueError(f'{self._label()}: {label} lies in the moving band annulus')
+            claimed |= conductor.mask
+            positions = conductor.mask[self.elements]
+            sigma = self._sigma_eddy[positions]
+            if not (sigma > 0.0).all():
+                raise ValueError(f'{self._label()}: {label} has {int((sigma <= 0.0).sum())} elements without '
+                                 'sigma_dc > 0 (its conductance would vanish there)')
+            conductor.coupling = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                                               sigma[:, None] * self._basis[positions])
+            conductor.conductance = float(np.sum(sigma * self._area[positions]))
+        self._bordered = [conductor for conductor in self.conductors if conductor.drive == 'current']
 
     def _bind_band(self, winding, names) -> None:
         """Check the band (air: mu_dc 1, no sigma_dc, no hysteresis, coil, loop or A_z probe in it; its two circles
@@ -634,18 +718,54 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         operator = operator.tocsr()
         self._operator_full = operator
         self._matrix_free = operator[self._free][:, self._free].tocsr()
+        if self._bordered:
+            self._matrix_free = self._with_border(self._matrix_free, dt)
         self._operator_revision += 1
         if self.circuit is not None:
             self.circuit.operator_changed()
 
+    def _with_border(self, matrix, dt):
+        """The free block bordered by one row / column per current-driven conductor (unknown w = u dt, symmetric):
+        column -coupling / dt, diagonal G / dt; the row reads -coupling . A / dt + G w / dt = I - coupling . A0 / dt."""
+        import scipy.sparse   # lazy, as circuit.bordered_system
+        columns = scipy.sparse.csr_matrix(np.stack([-conductor.coupling[self._free] / dt
+                                                    for conductor in self._bordered], axis=1))
+        diagonal = scipy.sparse.diags([conductor.conductance / dt for conductor in self._bordered])
+        return scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
+
     def _prescribed_load(self, time) -> np.ndarray:
+        """Coil, applied-field and voltage-driven conductor loads (coupling x V(t) / thickness) at `time`."""
         load = np.zeros(self.dofs.n_dofs)
         for coil in self.coils:
             if coil.drive == 'current':
                 load += coil.prescribed(time) * coil.load
         for boundary in self.boundaries:
             load += boundary.factor(time) * boundary.load
+        for conductor in self.conductors:
+            if conductor.drive == 'voltage':
+                load += conductor.prescribed(time) / self.thickness * conductor.coupling
         return load
+
+    def _border_rhs(self, time, start, dt) -> np.ndarray:
+        """Border rows of the current-driven conductors: I(t) - coupling . A_start / dt."""
+        return np.array([conductor.prescribed(time) - float(conductor.coupling @ start) / dt
+                         for conductor in self._bordered])
+
+    def _set_conductors(self, values, start, time, dt, border) -> None:
+        """Gradient u, voltage u thickness and net current -coupling . (A - A_start) / dt + G u of every conductor
+        after the step (border: the w = u dt of the current-driven ones); the per-element gradient."""
+        bordered = {id(conductor): k for k, conductor in enumerate(self._bordered)}
+        self._element_gradient[...] = 0.0
+        for conductor in self.conductors:
+            if conductor.drive == 'current':
+                gradient = float(border[bordered[id(conductor)]]) / dt
+            else:
+                gradient = conductor.prescribed(time) / self.thickness
+            conductor.gradient = gradient
+            conductor.voltage = gradient * self.thickness
+            conductor.current = (-float(conductor.coupling @ (values - start)) / dt
+                                 + conductor.conductance * gradient)
+            self._element_gradient[conductor.mask[self.elements]] = gradient
 
     def _advance(self, time, dt):
         """Newton loop of one backward-Euler step; commit hysteresis and circuit states, publish."""
@@ -670,12 +790,15 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             if self.band is not None:
                 residual = residual + self._band_full @ values
             rhs = (self._operator_full @ values - residual)[self._free]
+            if self._bordered:   # the conductor terms cancel from the A rows of J z - R(z) (affine in w)
+                rhs = np.concatenate((rhs, self._border_rhs(time, start, dt)))
             if self.circuit is None:
                 solution = self._factor.solve(self._matrix_free, rhs, self._operator_revision)
             else:
                 solution = self.circuit.solve_transient(self, None, rhs, time, dt)
             updated = np.zeros(self.dofs.n_dofs)
             updated[self._free] = np.real(solution[:self._free.size])
+            border = np.real(solution[self._free.size:self._free.size + len(self._bordered)])
             change = float(np.linalg.norm(updated - values)) / max(float(np.linalg.norm(updated)),
                                                                    float(np.linalg.norm(start)), 1e-300)
             values = updated
@@ -691,13 +814,17 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             self._ja.accept(trial)
         if self.circuit is not None:
             self.circuit.commit()
+        self._set_conductors(values, start, time, dt, border)
         self._finish_step(values, start, B, H, time, dt)
 
     def _finish_step(self, values, start, B, H, time, dt):
         """Energies, coil values, element fields, B-H loops of an accepted step."""
         rate = (values - start) / dt
-        eddy = float(rate @ (self._mass @ rate))   # int sigma (dA/dt)^2 dA per metre
-        work = 0.5 * np.einsum('wc,wc->w', H + self._last_H, B - self._last_B) * self._area
+        eddy = float(rate @ (self._mass @ rate))   # int sigma (-dA/dt + u)^2 dA per metre
+        for conductor in self.conductors:
+            eddy += conductor.gradient * (conductor.conductance * conductor.gradient
+                                          - 2.0 * float(conductor.coupling @ rate))
+        work =0.5 * np.einsum('wc,wc->w', H + self._last_H, B - self._last_B) * self._area
         positions = self._hysteretic
         self._energies['hysteresis_energy'] += self.thickness * float(work[positions].sum())
         self._energies['eddy_energy'] += self.thickness * eddy * dt
@@ -713,7 +840,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         density = np.zeros(count)
         for coil in self.coils:
             density[coil.winding] += coil.direction * coil.turns * coil.current / coil.area
-        eddy_density = -self._sigma_eddy * (rate[self._local_dofs] @ np.full(3, 1.0 / 3.0))
+        gradient = self._element_gradient   # u of the solid conductors (0 elsewhere)
+        eddy_density = self._sigma_eddy * (gradient - rate[self._local_dofs] @ np.full(3, 1.0 / 3.0))
         density[elements] += eddy_density
         previous_w = fields['w_hyst'][elements]
         for name, value in (('B_x', B[:, 0]), ('B_y', B[:, 1]), ('B_abs', np.hypot(B[:, 0], B[:, 1])),
@@ -722,9 +850,12 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             fields[name][elements] = value
         fields['J_z'] = density
         local_rate = rate[self._local_dofs]
-        q_eddy = np.zeros(count)   # exact P1 element mean: int (sum r_i phi_i)^2 = area (sum r_i^2 + (sum r_i)^2) / 12
-        q_eddy[elements] = self._sigma_eddy * (np.einsum('wi,wi->w', local_rate, local_rate)
-                                               + local_rate.sum(axis=1) ** 2) / 12.0
+        # exact P1 element mean of sigma (u - sum r_i phi_i)^2: int (sum r_i phi_i)^2 = area (sum r_i^2 + (sum r_i)^2)
+        # / 12, int phi_i = area / 3
+        rate_sum = local_rate.sum(axis=1)
+        q_eddy = np.zeros(count)
+        q_eddy[elements] = self._sigma_eddy * ((np.einsum('wi,wi->w', local_rate, local_rate) + rate_sum ** 2) / 12.0
+                                               - 2.0 * gradient * rate_sum / 3.0 + gradient ** 2)
         fields['q_eddy'] = q_eddy
         w_hyst = np.zeros(count)
         w_hyst[elements] = previous_w + work / self._area

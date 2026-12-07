@@ -209,7 +209,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   external field: A0 = B x (r - centre) / 2 lies in Nedelec degree 1, prolongated exactly to degree 2).
 - Affine elements only: a curved (P2 geometry) mesh raises in prepare (the coil load and post-processing use the
   affine map). Mirror planes: validation error and a create-time raise (no unfolding of the totals).
-- Coils are stranded only (no solid conductors with an electric potential / terminals); drive circuit hands the
+- Coils are stranded only (no solid conductors with an electric potential / terminals: needs an A-V formulation
+  with terminal faces; the planar transient type has them); drive circuit hands the
   current to the external_circuit feature (core.circuit Schur complement: `circuit_ports` / `circuit_solve`; the
   held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
@@ -232,8 +233,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   R_dc, offset -thickness / dt load . A_start; the circuit's transient solve is pending until `circuit.commit()`
   after convergence (a Newton loop solves a step several times). The factor is complex (RecycledFactor) though the
   system is real: real parts are kept.
-- Eddy currents have no electric potential (a conductor may carry net current, joined at infinity); windings carry
-  no eddy current. `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
+- Eddy currents outside a solid_conductor have no electric potential (such a conductor may carry net current, joined
+  at infinity); windings carry no eddy current. Solid conductors (feature solid_conductor, `SolidConductor`): one
+  uniform potential gradient u per conductor, J = sigma (-dA/dt + u), voltage u thickness. Voltage drive puts
+  coupling V(t) / thickness on the load (coupling = int sigma phi); current drive borders the free block with one
+  row per conductor in the unknown w = u dt (`_with_border`, symmetric: column -coupling / dt, diagonal G / dt, G =
+  int sigma; row rhs I(t) - coupling . A_start / dt), so every solve, factor and Newton update sees the augmented
+  size and `circuit_ports` columns are zero-padded on the border. Each needs sigma_dc > 0 on every element and must
+  miss coils, other conductors and the band (build raise). q_eddy / eddy_loss use the exact P1 mean of
+  sigma (u - dA/dt)^2. Not circuit-drivable yet (a circuit port would add a voltage unknown to the border).
+  `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
   the loss only over closed cycles). `q_eddy` is the exact P1 element mean of sigma (dA/dt)^2 (its integral x
   thickness is eddy_loss).
 - Permanent magnets: remanence_x / _y (the magnetostatics Params, optional arrays) enter the constitutive law of the

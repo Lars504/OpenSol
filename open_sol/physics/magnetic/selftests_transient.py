@@ -4,7 +4,8 @@ current-driven run on the same mesh), and a sample in a uniform applied sine fie
 limit against B = mu0 (H + c Ms L(H / a)), the hysteretic loop against the inverse model integrated on its own, the
 hysteresis energy scalar against the loop area), and a turning rotor coil in a uniform field through a moving band
 (the interaction torque 2 d N I L B0 cos theta), permanent magnets (a magnet layer's field; a magnet rotor's dipole
-torque against the angle). Specs built fresh; registered by definition_transient."""
+torque against the angle), solid conductors (net current or voltage drive against R = thickness / (sigma W H)).
+Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
@@ -326,14 +327,68 @@ def _check_pm(results_by_name):
     return checks.result(torque_scale=scale)
 
 
+# ---- magnetic_transient_solid_conductor ----
+_SC_SIZE = (20e-3, 20e-3)              # m, air box, insulation faces
+_SC_BAR = (9e-3, 9.5e-3, 11e-3, 10.5e-3)   # m: x0, y0, x1, y1 of the copper bar (2 x 1 mm, on the 0.5 mm grid)
+_SC_SIGMA, _SC_THICKNESS = 5.8e7, 0.1  # S/m, m
+_SC_CURRENT, _SC_VOLTAGE = 10.0, 1e-3  # A, V (constant from t = 0+)
+_SC_STEP, _SC_STEPS = 1.0, 3           # s: tau = mu0 sigma a^2 ~ 1e-4 s, backward Euler decays as (tau / dt)^n
+_SC_TOLERANCE = 1e-6                   # float64 solves; the transient left after 3 steps ~ 1e-12
+_SC_ROW_TOLERANCE = 1e-9               # the bordered row holds the net current exactly
+
+
+def _sc_spec(drive):
+    x0, y0, x1, y1 = _SC_BAR
+    geometry = [GeometrySpec('bar', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})]
+    params = {'drive': drive, 'current': _SC_CURRENT, 'voltage': _SC_VOLTAGE, 'waveform': 'constant'}
+    return _spec(f'Transient magnetics: solid conductor, {drive} drive', _SC_SIZE,
+                 [FeatureSpec('bar', 'solid_conductor', ['bar'], params)], 0.5e-3,
+                 [MaterialSpec('copper', properties={'sigma_dc': _SC_SIGMA}, selection=['bar'])], geometry,
+                 {'time_step': _SC_STEP, 'thickness': _SC_THICKNESS}, _SC_STEPS * _SC_STEP)
+
+
+def _check_sc(results_by_name):
+    """R = thickness / (sigma W H); current drive: net current I at every step (bordered row) and, the eddy currents
+    decayed, voltage I R and eddy_loss I^2 R; voltage drive: current V / R and eddy_loss V^2 / R."""
+    x0, y0, x1, y1 = _SC_BAR
+    resistance = _SC_THICKNESS / (float(float32_value(_SC_SIGMA)) * (x1 - x0) * (y1 - y0))
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        result = results.result(_PHYSICS, 'bar')
+        current, voltage = float(result['current']), float(result['voltage'])
+        loss = float(results.summary()['derived'][f'{_PHYSICS}_eddy_loss'])
+        checks.add_relative(f'{run}_resistance', float(result['resistance']), resistance, _SC_TOLERANCE)
+        if run == 'current':
+            checks.add_relative('current_held', current, _SC_CURRENT, _SC_ROW_TOLERANCE)
+            checks.add_relative('current_voltage', voltage, _SC_CURRENT * resistance, _SC_TOLERANCE)
+            checks.add_relative('current_loss', loss, _SC_CURRENT ** 2 * resistance, _SC_TOLERANCE)
+        else:
+            checks.add_relative('voltage_held', voltage, _SC_VOLTAGE, _SC_ROW_TOLERANCE)
+            checks.add_relative('voltage_current', current, _SC_VOLTAGE / resistance, _SC_TOLERANCE)
+            checks.add_relative('voltage_loss', loss, _SC_VOLTAGE ** 2 / resistance, _SC_TOLERANCE)
+    return checks.result(resistance=resistance)
+
+
 TRANSIENT_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_solid_conductor',
+        label='Magnetic fields transient: solid conductor driven by a current or a voltage',
+        description=(f'magnetic_fields_transient: a 2 x 1 mm copper bar (solid_conductor, sigma_dc {_SC_SIGMA:g} S/m, '
+                     f'thickness {_SC_THICKNESS:g} m) in a 20 mm air box on 0.5 mm triangles, a step drive at t = 0+, '
+                     f'{_SC_STEPS} backward-Euler steps of {_SC_STEP:g} s (the eddy currents decay as (tau / dt)^n, '
+                     'tau ~ 1e-4 s). Run current (10 A): the net current held by the bordered row at the last step '
+                     f'({_SC_ROW_TOLERANCE:g}), voltage I R and eddy_loss I^2 R with R = thickness / (sigma W H) '
+                     f'({_SC_TOLERANCE:g}). Run voltage (1 mV): the current V / R and eddy_loss V^2 / R; both runs '
+                     'the resistance result against R.'),
+        specs=lambda: {'current': _sc_spec('current'), 'voltage': _sc_spec('voltage')}, check=_check_sc),
     SelfTestCase(
         name='magnetic_transient_permanent_magnet',
         label='Magnetic fields transient: permanent magnets (layer field, rotor torque)',
         description=(f'magnetic_fields_transient with remanence on uniform 1 mm triangles, no conductor (each step '
                      f'is static). Layer: a {_PM_SIZE[0] * 1e3:g} mm square, the lower half a magnet (mu_dc '
-                     f'{_PM_MU:g}, remanence_x {_PM_REMANENCE:g} T) under air, H_x = {_PM_FIELD:g} A/m applied on y_lo / y_hi '
-                     '(perfect magnetic conductor x faces): B_x = mu0 mu_dc H0 + B_r and H_x = H0 in the magnet, '
+                     f'{_PM_MU:g}, remanence_x {_PM_REMANENCE:g} T) under air, H_x = {_PM_FIELD:g} A/m applied on '
+                     'y_lo / y_hi (perfect magnetic conductor x faces): B_x = mu0 mu_dc H0 + B_r and H_x = H0 in the '
+                     'magnet, '
                      f'B_x = mu0 H0 in the air (P1 exact, float32 probes: {_PM_LAYER_TOLERANCE:g}). Rotor: the '
                      f'rotor-torque case with a magnet disc of r = {_PM_ROTOR_RADIUS * 1e3:g} mm (mu_dc 1, '
                      f'remanence_x {_PM_ROTOR_REMANENCE:g} T) instead of the coil: half the torque difference of the '
