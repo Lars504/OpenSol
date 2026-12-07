@@ -8,11 +8,6 @@ import numpy as np
 
 from ...core.constants import K_B, ELEMENTARY_CHARGE
 from ...model.schema import SelfTestCase
-from ...solvers.sparse_direct import SparseDirectSolver
-from .carrier_models import (BAND_EDGES, BOLTZMANN, CHYNOWETH, FERMI_DIRAC, INTRINSIC_DENSITY, CarrierModels,
-                             CarrierStatistics, band_parameters)
-from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS, DriftDiffusionSystem
-from .fermi_dirac import fermi_half, fermi_minus_half, inverse_fermi_half
 
 _VT = K_B * 300.0 / ELEMENTARY_CHARGE
 # exact values at eta = 0 of the normalised integrals: (1 - 2^-j) zeta(j + 1), j = 1/2 and -1/2
@@ -44,6 +39,7 @@ def _quadrature_half(eta):
 def _check_fermi_half(results_by_name):
     """Largest relative error of F_1/2 against quadrature on -12..80, of F(0) / F_-1/2(0) against the exact values,
     of F_-1/2 against a central difference of F_1/2, and of the inverse round trip in eta."""
+    from .fermi_dirac import fermi_half, fermi_minus_half, inverse_fermi_half
     eta = np.concatenate([np.linspace(-12.0, 80.0, 185), [-2.0, 36.0, 1e-9 - 2.0, 36.0 - 1e-9]])
     numeric = fermi_half(eta)
     reference = np.array([_quadrature_half(float(value)) for value in eta])
@@ -70,6 +66,7 @@ def _scaled(errors, tolerances, tolerance=1e-9):
 
 def _statistics(models, donors, acceptors, material=None):
     """CarrierStatistics of one site per entry of donors / acceptors [1/m^3] in silicon (or `material` values)."""
+    from .carrier_models import CarrierStatistics, band_parameters
     values = {name: np.full(len(donors), value) for name, value in (material or _SILICON).items()}
     semiconductor = np.ones(len(donors), dtype=bool)
     bands = band_parameters(values, semiconductor, models, _VT, _label)
@@ -84,6 +81,8 @@ def _check_neutrality(results_by_name):
     n-type (N_D 1e23 / 1e24, Boltzmann: n (1 + g e^(dE / kT) n / N_c) = N_D) and p-type (N_A 1e24, g 4), and the
     Boltzmann full-ionisation closed form n = N_D / 2 + sqrt(N_D^2 / 4 + n_i^2)."""
     from scipy.optimize import brentq
+
+    from .carrier_models import BOLTZMANN, FERMI_DIRAC, CarrierModels
     errors = {}
     # degenerate, full ionisation
     statistics, scale = _statistics(CarrierModels(FERMI_DIRAC), [1e26], [0.0])
@@ -121,6 +120,9 @@ def _test_system(models, mobility=False, field_generation=False):
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
     impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
     SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them)."""
+    from ...solvers.sparse_direct import SparseDirectSolver
+    from .carrier_models import CHYNOWETH
+    from .drift_diffusion import DriftDiffusionSystem
     cells = 8
     system = DriftDiffusionSystem(np.full(cells, 2e-9), np.full(1, 1e-6), label=_label,
                                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
@@ -152,6 +154,8 @@ def _test_system(models, mobility=False, field_generation=False):
 
 def _test_state(system):
     """A scaled state far from equilibrium: degenerate electrons on the left, potential and holes varying."""
+    from .drift_diffusion import COMPONENTS
+    from .fermi_dirac import fermi_half
     cells = system.n_cells
     position = np.linspace(0.0, 1.0, cells)
     state = np.empty((cells, COMPONENTS))
@@ -187,23 +191,26 @@ def _difference_error(analytic, residual, state, pinned_rows, relative_columns):
     return float(np.max(np.max(np.abs(analytic[free] - numeric[free]), axis=1) / np.where(scale > 0.0, scale, 1.0)))
 
 
-# (name, carrier models, _test_system options) of the Jacobian check
-_JACOBIAN_CASES = (
-    ('fermi_dirac_ionization_band_edges', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {}),
-    ('boltzmann_intrinsic_density', CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY), {}),
-    ('fermi_dirac_field_mobility', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'mobility': True}),
-    ('boltzmann_field_mobility', CarrierModels(), {'mobility': True}),
-    ('fermi_dirac_impact_tunneling', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-     {'mobility': True, 'field_generation': True}),
-    ('boltzmann_impact_tunneling', CarrierModels(), {'field_generation': True}),
-)
+def _jacobian_cases():
+    """(name, carrier models, _test_system options) of the Jacobian check."""
+    from .carrier_models import BAND_EDGES, BOLTZMANN, FERMI_DIRAC, INTRINSIC_DENSITY, CarrierModels
+    return (
+        ('fermi_dirac_ionization_band_edges', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {}),
+        ('boltzmann_intrinsic_density', CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY), {}),
+        ('fermi_dirac_field_mobility', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'mobility': True}),
+        ('boltzmann_field_mobility', CarrierModels(), {'mobility': True}),
+        ('fermi_dirac_impact_tunneling', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'mobility': True, 'field_generation': True}),
+        ('boltzmann_impact_tunneling', CarrierModels(), {'field_generation': True}),
+    )
 
 
 def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
-    8-cell heterojunction (_test_system) per _JACOBIAN_CASES entry."""
+    8-cell heterojunction (_test_system) per _jacobian_cases entry."""
+    from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
     errors = {}
-    for name, models, options in _JACOBIAN_CASES:
+    for name, models, options in _jacobian_cases():
         system = _test_system(models, **options)
         state = _test_state(system)
         generation = system.generation / system.scale

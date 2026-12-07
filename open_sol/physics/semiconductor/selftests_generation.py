@@ -8,9 +8,6 @@ import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, K_B
 from ...model.schema import SelfTestCase
-from ...solvers.sparse_direct import SparseDirectSolver
-from .carrier_models import OKUTO_CROWELL, VAN_OVERSTRAETEN
-from .drift_diffusion import COMPONENTS, DriftDiffusionSystem
 from .selftests_statistics import _scaled
 
 _HEIGHT = 1e-6
@@ -27,6 +24,8 @@ def _label():
 def _bar(temperature, configure):
     """A uniform n bar (_CELLS cells of _DX, contacts on the end cells) at `temperature` with configure(system, mask)
     applied, inputs set (no solve)."""
+    from ...solvers.sparse_direct import SparseDirectSolver
+    from .drift_diffusion import DriftDiffusionSystem
     system = DriftDiffusionSystem(np.full(_CELLS, _DX), np.full(1, _HEIGHT), label=_label,
                                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     everywhere = np.ones(_CELLS, dtype=bool)
@@ -46,6 +45,7 @@ def _bar(temperature, configure):
 
 def _set_state(system, field, electrons, holes):
     """Keep a uniform-field state: psi falling by `field` [V/m] along x, uniform electrons / holes [1/m^3]."""
+    from .drift_diffusion import COMPONENTS
     position = (np.arange(_CELLS) + 0.5) * _DX
     state = np.empty((_CELLS, COMPONENTS))
     state[:, 0] = -field * position / system.vt
@@ -57,6 +57,7 @@ def _set_state(system, field, electrons, holes):
 def _impact_case(model, temperature, field):
     """(measured, expected) pairs per second per m of depth over the bar: the summed field_generation and alpha_n(E)
     |J_n| / q + alpha_p(E) |J_p| / q times the free length (the faces between free cells) x height."""
+    from .carrier_models import VAN_OVERSTRAETEN
     system = _bar(temperature, lambda system, mask: system.set_impact_ionization(mask, model))
     holes = 1e20   # a hole current too (uniform, not equilibrium: only the impact rate is read)
     _set_state(system, field, _DONORS, holes)
@@ -79,6 +80,7 @@ def _impact_case(model, temperature, field):
 
 def _check_impact(results_by_name):
     """Edge-based impact ionisation of a uniform-field bar against alpha |J| / q over the free length."""
+    from .carrier_models import OKUTO_CROWELL, VAN_OVERSTRAETEN
     errors = {}
     for model, temperature, field in ((VAN_OVERSTRAETEN, 300.0, 3e7), (VAN_OVERSTRAETEN, 400.0, 4e7),
                                       (OKUTO_CROWELL, 350.0, 3e7)):
