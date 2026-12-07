@@ -1,0 +1,60 @@
+{
+  "title": "Simply supported beam under a uniform load (beam, Timoshenko, analytic)",
+  "description": "A simply supported steel beam under its own uniform load on a 1D model: midspan deflection, bending moment and support forces against the Timoshenko beam formulas, swept from slender to deep sections.\n\n### Model\n- A straight beam of length L = 2 m along x (1D model), rectangular section b x h (b = 50 mm), steel E = 200 GPa, nu = 0.3.\n- Beam theory Timoshenko (shear deformation included, shear correction factor 5/6); 41 cells, so a cell centre sits at midspan.\n- `left` pinned at `x_lo`, `right` roller at `x_hi`; `load` a uniform downward load q = 10 kN/m on all cells.\n- Stationary study, sweep of the section depth `h_beam` over 50 - 400 mm (L / h from 40 down to 5).\n\n### Analytic\n- Midspan deflection 5 q L^4 / (384 E I) + q L^2 / (8 kappa G A): bending plus shear, I = b h^3 / 12, A = b h, G = E / (2 (1 + nu)).\n- Midspan bending moment q L^2 / 8 and support forces q L / 2 (statically determinate: independent of the section).\n- The elements are exact for uniform loads, so the agreement is limited only by single-precision field storage.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `w_mid` | largest deflection (negative, downward) | ~1e-6 |\n| `M_mid` | largest bending moment | ~1e-6 |\n| `F_left`, `F_right` | support forces (column F_y) | ~1e-9 |\n\n### Sweep tab\n`w_mid` vs `h_beam` with the dashed Timoshenko curve `deflection_vs_depth`: the shear part grows from 0.16 % of the deflection at L / h = 40 to 9 % at L / h = 5 (shear / bending = 2.5 (h / L)^2). Switch the theory to Euler-Bernoulli to see the deep-beam deflection fall to the bending part alone.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_beam", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "nu_beam", "expression": 0.3, "description": "Poisson ratio (shear modulus G = E / (2 (1 + nu)))"},
+    {"name": "L_beam", "expression": 2.0, "description": "beam length between the supports [m]"},
+    {"name": "b_beam", "expression": "50*mm", "description": "section width [m]"},
+    {"name": "h_beam", "expression": "200*mm", "description": "section depth in the bending plane [m]; swept"},
+    {"name": "q_load", "expression": 1e4, "description": "downward load per length [N/m]"},
+    {"name": "A_beam", "expression": "b_beam*h_beam", "description": "section area [m^2]"},
+    {"name": "I_beam", "expression": "b_beam*h_beam**3/12", "description": "second moment of area [m^4]"},
+    {"name": "GA_shear", "expression": "5/6*A_beam*E_beam/(2*(1 + nu_beam))", "description": "shear stiffness kappa G A [N]"},
+    {"name": "w_bend", "expression": "5*q_load*L_beam**4/(384*E_beam*I_beam)", "description": "bending part of the midspan deflection [m]"},
+    {"name": "w_shear", "expression": "q_load*L_beam**2/(8*GA_shear)", "description": "shear part of the midspan deflection [m]"},
+    {"name": "w_ref", "expression": "w_bend + w_shear", "description": "midspan deflection magnitude [m]"}
+  ],
+  "domain": {"size_x": "L_beam", "size_y": null},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null,
+     "properties": {"youngs_modulus": "E_beam", "poisson_ratio": "nu_beam", "rho": 7850},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "beam",
+      "type": "beam",
+      "settings": {"theory": "timoshenko", "area": "A_beam", "second_moment": "I_beam", "shear_correction": 0.8333333333333334},
+      "features": [
+        {"name": "left", "type": "pinned", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "right", "type": "roller", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "load", "type": "distributed_load", "selection": ["all"],
+         "params": {"q_x": 0.0, "q_y": "-q_load", "time_factor": 1.0}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "L_beam/41", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["beam.u_y", "beam.rotation", "beam.bending_moment", "beam.shear_force"],
+            "sweep": {"parameter": "h_beam", "values": [0.05, 0.1, 0.2, 0.4]}},
+  "derived_values": [
+    {"name": "w_mid", "expression": "beam_u_y", "selection": ["all"], "operation": "min",
+     "reference": "-w_ref", "tolerance": 1e-5},
+    {"name": "M_mid", "expression": "beam_bending_moment", "selection": ["all"], "operation": "max",
+     "reference": "q_load*L_beam**2/8", "tolerance": 1e-5},
+    {"name": "F_left", "expression": "F_y", "operation": "last", "source": "beam.left",
+     "reference": "q_load*L_beam/2", "tolerance": 1e-6},
+    {"name": "F_right", "expression": "F_y", "operation": "last", "source": "beam.right",
+     "reference": "q_load*L_beam/2", "tolerance": 1e-6}
+  ],
+  "analytic_curves": [
+    {"name": "deflection_vs_depth", "target": "sweep", "expression": "-w_ref", "tolerance": 1e-5, "series": "w_mid"}
+  ]
+}

@@ -1,5 +1,5 @@
 """The 'linear_buckling' StudyType: background physics to a stationary fixed point, then per solver with
-solve_buckling (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) the static state of every load
+solve_buckling (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra, beam on 1D models) the static state of every load
 and the smallest positive critical load factors of (K + lambda K_sigma) phi = 0, one labelled snapshot per buckling
 mode number (mode 1 stays shown)."""
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
@@ -10,7 +10,7 @@ from .study import (_background_fixed_point_params, _background_stage, _log_eige
 
 STUDY_NAME = LINEAR_BUCKLING_STUDY
 _BUCKLING_STAGE = 'Buckling solve'
-_SOLVED_TYPES_TEXT = 'solid_mechanics (triangles) or solid_mechanics_3d (tetrahedra)'
+_SOLVED_TYPES_TEXT = 'solid_mechanics (triangles), solid_mechanics_3d (tetrahedra) or beam (1D models)'
 
 
 def _run_buckling(session, values, emit, control, service):
@@ -89,7 +89,7 @@ _DESCRIPTION = (
     '= <lambda>", the shape scaled to a peak |u| of 1 m (strain and stress of that shape, arbitrary scale); the '
     'buckling_table feature lists the load factors. Refused: geometric nonlinearity (the pencil is about the '
     'undeformed state), free bodies, elastic PML, Bloch cells, azimuthal orders, generalized plane strain, '
-    'piezoelectric solids and tensor meshes. Imperfection sensitivity and post-buckling need a load-stepped '
+    'piezoelectric solids and solids on tensor meshes (the beam runs on 1D models). Imperfection sensitivity and post-buckling need a load-stepped '
     'geometrically nonlinear stationary study.')
 
 

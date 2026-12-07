@@ -486,6 +486,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
 
+## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
+- Straight in-plane beam on the cells of a 1D model (tensor domain, size_y null): dofs (u_x, u_y, theta) per node,
+  node-major, so every operator is banded and solved by `fem.line_fem` (band_solve / line_eigenpairs, equilibrated);
+  no solver roles. Element formulas, internal-force signs (M = E I dtheta/dx, V = dM/dx, N tension > 0) and the
+  in-cell bubbles: module header. A new load type gives its exact consistent element vector AND its bubble, or the
+  centre / probe outputs stop being exact.
+- Timoshenko = the interdependent interpolation element (exact statics, no locking); its mass and geometric stiffness
+  are the Hermite forms (+ rho I): its frequencies and buckling loads are exact only as h -> 0 up to O(phi (r/L)^2).
+- Supports are end holds at zero (fixed / pinned / roller); `_check_supports` and the definition's `_validate` apply
+  the same rigid-motion rule (u_x somewhere, u_y twice or u_y + theta once): change both together.
+- linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
+  `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
+- Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
+  `nonlinear_solid.time_parameters`. Not built: frames (several members, joints), 3D beams with torsion, interior
+  supports, prescribed displacements.
+
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).
 - It reads `modal_mass` of the same solve (stored energy omega^2 Re(u^H M u), never K: complex PML / loss pencils) and
