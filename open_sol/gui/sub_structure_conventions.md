@@ -200,3 +200,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   details HTML never put a table right after a list (Qt draws it over the list's text): text or a heading between. A Compute's results_spec is
   `with_gui_run_features` of the model, which results_current also accepts: a new GUI-only run change of the spec
   joins that comparison, or every result of such a run reads as out of date.
+- App form (`app_form.AppWindow`, `python -m open_sol.gui --app MODEL`, `app._app_form`): its own process and
+  WorkerBridge, no ModelDocument (the model is read once; edits belong in the editor). A run is `bridge.run` of
+  `model.app.app_run_spec`, then on `study_finished` one `bridge.call` of `model.app_outputs.collect_app_outputs`
+  writing PNGs into a fresh folder per run (the GUI thread only loads them as QPixmaps); the GUI thread itself calls
+  only `model.app` (light). The form ignores bridge signals while it is not running a job of its own.

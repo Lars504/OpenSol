@@ -280,6 +280,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self._element_dofs = None                    # P0 map of the input / material fields (fem_field)
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                         # [(mesh edges, t_x, t_y)] of the features
+        self._coupled_traction = None                # (mesh edges, t_x, t_y per mesh edge) of set_coupled_traction
         self._stiffness = None                       # host ElementStiffness of the last assembly (every element)
         self._drop_host_inputs()
         self._coefficients = None                    # host operator coefficients of that assembly (fem.elasticity)
@@ -761,6 +762,23 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         elements = self._element_mask(mask, 'body force')
         for component, value in enumerate((f_x, f_y)):
             self._body_force[:, component] += np.where(elements, self._element_values(value, 'body force'), 0.0)
+        self._loads_dirty = True
+        if self.prestressed:   # as add_edge_traction
+            self._prestress = None
+
+    def set_coupled_traction(self, edges, t_x, t_y) -> None:
+        """Replace the coupled boundary traction [Pa per reference length] (a coupling hook, e.g. the Maxwell stress of
+        pde_solid_electrostatic_force): float64 t_x / t_y per mesh edge (n_edges,) applied on mesh `edges`; edges None
+        clears it. Added to the feature tractions in every static load; edges off the solid add nothing."""
+        if edges is None:
+            self._coupled_traction = None
+        else:
+            n_edges = len(self.domain.mesh.edges)
+            t_x, t_y = (np.asarray(value, dtype=np.float64).reshape(-1) for value in (t_x, t_y))
+            if t_x.size != n_edges or t_y.size != n_edges:
+                raise ValueError(f'{self._label()}: a coupled traction needs one value per mesh edge ({n_edges}), '
+                                 f'got {t_x.size} / {t_y.size}')
+            self._coupled_traction = (np.asarray(edges, dtype=np.int64), t_x, t_y)
         self._loads_dirty = True
         if self.prestressed:   # as add_edge_traction
             self._prestress = None
@@ -1588,7 +1606,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if self.azimuthal_order:
             coupled = (np.any(_host(self.fields.body_force_x)[self._solid] != 0.0)
                        or np.any(_host(self.fields.body_force_y)[self._solid] != 0.0))
-            if any(t_x or t_y for _, t_x, t_y in self._tractions) or self._body_force[self._solid].any() or coupled:
+            if (any(t_x or t_y for _, t_x, t_y in self._tractions) or self._body_force[self._solid].any() or coupled
+                    or self._coupled_traction is not None):
                 raise ValueError(f'{self._label()}: azimuthal order {self.azimuthal_order}: cos(m phi) tractions and '
                                  'body forces are not modelled; drive the frequency response by prescribed '
                                  'displacements')
@@ -1596,6 +1615,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         load = np.zeros(COMPONENTS * dofs.n_dofs)
         for edges, t_x, t_y in self._tractions:
             load += assemble_edge_traction(dofs, edges, t_x, t_y, axisymmetric=axisymmetric)
+        if self._coupled_traction is not None:
+            load += assemble_edge_traction(dofs, *self._coupled_traction, axisymmetric=axisymmetric)
         coupled = np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
         # window members only: an elastic PML ring takes no load (a coupled slot reaches its elements by the clamped-
         # centroid rule; without a ring every member is a window element)

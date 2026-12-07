@@ -387,6 +387,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
   `add_blocks` indexes them after the element groups. G is rebuilt per call, never cached.
 
+## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
+- `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching
+  `FixedPatternCsr(block=N)`; flux / source arrays are per quadrature point (m, q, N[, d]), the caller evaluates the
+  coefficients. One pattern group per chunk of CHUNK_ELEMENTS: assemble chunk by chunk, never the whole mesh at once.
+- `DeformedMesh` is an immutable view (points and midside points moved; P2 geometry stays straight on tetrahedra):
+  the geometry cache is keyed by the view object, so make a new view per displacement. `BoundaryTrace` sorts and
+  de-duplicates its entities: index anything per entity by `trace.entities`, not the caller's order.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

@@ -29,6 +29,7 @@ from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND,
                        Z_PARAM_NAMES,
                        z_param_set)
 from .estimates import estimate_model, internal_error_text
+from .app import app_issues
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
                       backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
@@ -177,6 +178,7 @@ class _Validator:
         self.check_derived_values()
         self.check_analytic_curves()
         self.check_derived_curves()
+        self._delegate_issues(('app',), 'the app check', app_issues, self.spec, self.registry, self.vctx.parameters)
         return self.issues
 
     # ---- issue collection ----

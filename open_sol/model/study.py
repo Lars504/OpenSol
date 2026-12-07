@@ -2160,6 +2160,7 @@ def _selftest_cases():
     from .selftests_3d_core import CORE_3D_SELFTEST_CASES
     from .selftests_adaptation import ADAPTATION_SELFTEST_CASES   # S7.7 refinement levels
     from .selftests_analytic import ANALYTIC_SELFTEST_CASES
+    from .selftests_app import APP_SELFTEST_CASES   # ModelSpec.app (app builder)
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
@@ -2182,7 +2183,7 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
-            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES)
+            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *APP_SELFTEST_CASES)
 
 
 def register(registry):

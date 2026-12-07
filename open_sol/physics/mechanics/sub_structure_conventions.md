@@ -563,6 +563,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `material_params.py`: Params used verbatim by elastic_waves (edit the help there). `strain_optic_index_shift` is
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.
+- Triangles: `SolidMechanicsFEMPhysics.set_coupled_traction(edges, t_x, t_y)` (per mesh edge, replaced by each call)
+  is a coupling hook outside the slots (pde_solid_electrostatic_force, coupling/definitions_ale.py); it joins the
+  dead loads in `_external_load` and is refused with an azimuthal order like the feature tractions.
 
 ## Memory estimates (definition.py, definition3d.py, definition_estimates.py; model sub file "Memory estimate parts")
 - Every FEM solid estimator books its factors through the shared helpers of `definition_estimates.py`, never items of

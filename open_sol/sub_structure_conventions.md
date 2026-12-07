@@ -31,6 +31,7 @@ state, no changelog.
   loaded run. `curve_error` is computed in `_run_summary` while the session is live (line curves read the field);
   a failing curve is a NaN record with a 'note', never a run failure.
 - Every figure of a run comes from ONE `Results._figure_jobs` (run figures=True and CLI `show <run dir> --figures`):
-  a new figure kind goes there.
+  a new figure kind goes there. App images are the exception: `model.app_outputs` draws them from the live session
+  (shared with the GUI app form, which has no Results); `api.run_app` collects them before closing its Results.
 - A new argument in `api/` / `__main__.py` is added to `model/describe.py` by hand (`api_reference_current` only
   compares the .md with describe's text), then `describe --update-reference`.

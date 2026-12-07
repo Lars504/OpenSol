@@ -95,6 +95,24 @@ def _install_exception_hooks(relay):
     return restore
 
 
+def _app_form(app, relay, model_path) -> int:
+    """--app: the gui.app_form window of model_path with its own WorkerBridge (this process runs nothing else)."""
+    from .app_form import run_app_window
+    bridge = WorkerBridge()
+    try:
+        try:
+            window = run_app_window(model_path, bridge)
+        except (OSError, ValueError, KeyError) as exc:
+            QtWidgets.QMessageBox.critical(None, 'Open failed',
+                                           f'Could not open the app of {model_path}: {error_message(exc)}')
+            return 1
+        relay.report = lambda text: QtWidgets.QMessageBox.warning(window, 'Uncaught exception', text)
+        window.show()
+        return app.exec()
+    finally:
+        bridge.shutdown()
+
+
 def main(argv=None) -> int:
     """Run the GUI; argv excludes the program name (default sys.argv[1:]). Returns the Qt exit code."""
     sys.setswitchinterval(5e-4)          # the GUI thread gets the GIL back quickly from the worker thread
@@ -108,7 +126,12 @@ def main(argv=None) -> int:
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
     parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)   # the original's source_folder
     parser.add_argument('--cascade', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--app', metavar='MODEL', default=None,
+                        help="open the app form of a model file with an 'app' section (inputs, Run, outputs) instead "
+                             'of the editor')
     arguments = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    if arguments.app is not None and (arguments.model or arguments.copy is not None):
+        parser.error('--app takes its model file itself; give no other model or --copy')
     if arguments.copy is not None:
         if arguments.model:
             parser.error('give a model file or --copy, not both')
@@ -128,6 +151,8 @@ def main(argv=None) -> int:
     relay = _ExceptionRelay()
     restore_hooks = _install_exception_hooks(relay)
     try:
+        if arguments.app is not None:
+            return _app_form(app, relay, arguments.app)
         document = ModelDocument(registry, make_template(DEFAULT_TEMPLATE))
         open_error = None
         copy_status = None

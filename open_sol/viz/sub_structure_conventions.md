@@ -87,3 +87,9 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   only ((r, theta) components keep their sign under the rotation, no reflection sign does that). viewer_data refuses x mirrors off the axis on a revolution page (no part of the body). While revolved
   the camera orbits in another frame (`setOrbitFrame`: UP / E1 / E2 are `let`): code reading UP assumes nothing about
   z being up; the bodies skip the axis image (whole revolutions) but take the other mirror images.
+
+## App page (app_page)
+- `app_page.py` is a third, deliberately simple page: no WebGL, no page_common.js, its template inline in the module
+  (so no package-data entry). It writes its data at `/*__APP_DATA__*/` with every '<' escaped like render_page and
+  sets every model text (titles, labels, errors) through `textContent`, never innerHTML. Runs are precomputed:
+  `runs` follow the grid order of `model.app.app_grid` (the last input varies fastest), which `runIndex` assumes.
