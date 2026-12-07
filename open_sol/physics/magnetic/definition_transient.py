@@ -19,7 +19,7 @@ from ..circuit_feature import external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
-from .materials import MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA
+from .materials import MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
 MAGNETIC_TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = selftests_transient.TRANSIENT_TYPE_NAME
@@ -85,8 +85,10 @@ _MATERIAL_PROPERTIES = (
     _ja_param('ja_alpha', 'Jiles-Atherton coupling', '1', 1.0,
               _JA_HELP + 'alpha in [0, 1): inter-domain coupling of the effective field He = H + alpha M.',
               'Inter-domain coupling; small, typically 1e-4 to 1e-3.'),
+    # permanent magnets (the magnetostatics Param objects): H = nu (B - B_r) in linear elements, a load only
+    *(param for param in MAGNETOSTATICS_MATERIAL_PROPERTIES if param.name in REMANENCE_ARRAYS),
 )
-_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
+_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
 
 
 # ---- feature callbacks ----
@@ -207,7 +209,7 @@ def _sets_ja(properties) -> bool:
 
 def _validate_transient(vctx, physics_spec, settings_values):
     """Mirror planes (error), face conflicts, scipy, a cusolver_qr node (error), the host direct size limits; once per
-    model the Jiles-Atherton completeness of each material that sets ja_ms (error)."""
+    model the Jiles-Atherton completeness of each material that sets ja_ms and a remanence beside it (errors)."""
     path = ('physics', physics_spec.name)
     issues = []
     if mirror_faces(vctx.spec, physics_spec.name):
@@ -221,6 +223,9 @@ def _validate_transient(vctx, physics_spec, settings_values):
                 if missing:
                     issues.append(Issue('error', ('materials', name), f"sets ja_ms but not {', '.join(missing)} "
                                                                       '(> 0): the Jiles-Atherton model is incomplete'))
+                if any(properties.get(key) not in (None, 0, 0.0) for key in REMANENCE_ARRAYS):
+                    issues.append(Issue('error', ('materials', name), 'sets both ja_ms and a remanence: a hysteretic '
+                                                                      'permanent magnet is not modelled (remove one)'))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -277,7 +282,10 @@ def _memory_estimate(settings_values, mesh, context):
                    ('element integrals and dof maps (host)', (3 + 6 + 2) * FLOAT64_BYTES * elements
                     + 3 * INT64_BYTES * elements),
                    ('A, loads and Newton vectors (host)', 10 * FLOAT64_BYTES * dofs + 2 * COMPLEX128_BYTES * dofs),
-                   ('element results and materials (host float64)', (_N_FIELDS + 10) * FLOAT64_BYTES * elements))
+                   ('element results and materials (host float64)', (_N_FIELDS + 10) * FLOAT64_BYTES * elements),
+                   ('loss window of the heat port (host float64)', FLOAT64_BYTES * elements))
+    if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
+        built_items += (('remanent field nu B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
     if hysteretic:
         built_items += (('Jiles-Atherton state and evaluation (host float64)',
                          _JA_ARRAYS * 2 * FLOAT64_BYTES * elements),)
@@ -379,16 +387,17 @@ _PHYSICS_DESCRIPTION = (
     'Planar 2D time-domain magnetics by the out-of-plane vector potential: curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z). H(B) is linear (mu_dc per axis) or, where a material sets ja_ms > 0, the inverse Jiles-Atherton '
     'hysteresis model (ja_ms, ja_a, ja_k, ja_c, ja_alpha; applied per in-plane component: exact for fields along one '
-    'axis, an approximation for rotating fields). P1 Lagrange elements on the window (B constant per element), '
+    'axis, an approximation for rotating fields). Permanent magnets: remanence_x / _y in linear elements, H = (B - '
+    'B_r) / (mu0 mu_dc) (not beside ja_ms). P1 Lagrange elements on the window (B constant per element), '
     'backward Euler with time_step, a Newton loop per step on the tangent dH/dB (one symmetric factor per iteration; '
     'a linear model factorises once). Eddy currents J = -sigma_dc dA/dt (conductors joined at infinity: no electric '
     'scalar potential, so a conductor carries a net current). Stranded coils with current waveforms or an external '
     'circuit (R / L / C / V / I netlist, backward Euler, committed per accepted step). Rotating machines: one moving '
     'band (an analytic air-gap annulus) turns the rotor at a prescribed speed and gives the torque. Outer faces '
     'default to magnetic insulation. Planar only (no axisymmetric geometry); mirror planes are refused.')
-_PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D with eddy currents, magnetic hysteresis (Jiles-Atherton) and '
-                    'rotating machines: B-H loops, hysteresis and eddy losses, torque, coils driven by waveforms or '
-                    'circuits.')
+_PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D with eddy currents, magnetic hysteresis (Jiles-Atherton), '
+                    'permanent magnets and rotating machines: B-H loops, hysteresis and eddy losses, torque, coils '
+                    'driven by waveforms or circuits.')
 
 
 # ---- type ----

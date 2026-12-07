@@ -61,10 +61,11 @@ MAGNETIC_AC_3D_PROPERTY_ARRAYS = {
 # Jiles-Atherton parameters of hysteresis.py (optional arrays, allocated only when a material sets one; an element is
 # hysteretic where ja_ms > 0, its mu_dc then unused).
 MAGNETIC_TRANSIENT_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
-OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {name: (0.0, (name,)) for name in JA_PARAMETERS}
+# + the permanent-magnet remanence of linear elements (H = nu (B - B_r), optional like the Jiles-Atherton set)
+OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {name: (0.0, (name,)) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS)}
 MAGNETIC_TRANSIENT_PROPERTY_ARRAYS = {
     'mu_dc': ('mu_dc_xx', 'mu_dc_yy'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
-    **{name: (name,) for name in JA_PARAMETERS},
+    **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS)},
 }
 TRANSIENT_OPERATOR_ARRAYS = frozenset(MAGNETIC_TRANSIENT_SCHEMA)

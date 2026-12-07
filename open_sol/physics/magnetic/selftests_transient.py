@@ -3,12 +3,13 @@ switched onto a DC source through a resistor by an external circuit (the backwar
 current-driven run on the same mesh), and a sample in a uniform applied sine field (Jiles-Atherton: the reversible
 limit against B = mu0 (H + c Ms L(H / a)), the hysteretic loop against the inverse model integrated on its own, the
 hysteresis energy scalar against the loop area), and a turning rotor coil in a uniform field through a moving band
-(the interaction torque 2 d N I L B0 cos theta). Specs built fresh; registered by definition_transient."""
+(the interaction torque 2 d N I L B0 cos theta), permanent magnets (a magnet layer's field; a magnet rotor's dipole
+torque against the angle). Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value
+from ...model.selftest_helpers import SubChecks, float32_value, last_value
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 
@@ -261,7 +262,85 @@ def _check_rotor(results_by_name):
     return checks.result(torque_scale=scale)
 
 
+# ---- magnetic_transient_permanent_magnet ----
+_PM_SIZE = (4e-3, 4e-3)                # m: layer run, magnet y < 2 mm, air above
+_PM_MU, _PM_REMANENCE = 1.05, 1.2      # 1, T (along x)
+_PM_FIELD = 1e4                        # A/m, applied H_x (constant from t = 0+)
+_PM_LAYER_TOLERANCE = 1e-6             # P1 holds the piecewise-uniform field exactly; float32 probes
+_PM_ROTOR_RADIUS = 10e-3               # m, rotor magnet disc (mu_dc 1) inside the band of the rotor-torque case
+_PM_ROTOR_REMANENCE = 1.0              # T, along the rotor's x
+
+
+def _pm_layer_spec():
+    """A magnet layer (remanence_x, mu_dc 1.05) under an air layer in an applied uniform H_x; one step (no sigma)."""
+    geometry = [GeometrySpec('magnet', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _PM_SIZE[0], 'y1': 0.5 * _PM_SIZE[1]}),
+                GeometrySpec('in_magnet', 'point', {'x': 2.3e-3, 'y': 1.1e-3}),
+                GeometrySpec('in_air', 'point', {'x': 2.3e-3, 'y': 3.1e-3})]
+    features = [FeatureSpec('field', 'magnetic_field', ['y_lo', 'y_hi'], {'H_x': _PM_FIELD, 'waveform': 'constant'}),
+                FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                FeatureSpec('B_magnet', 'probe', ['in_magnet'], {'component': 'B_x'}),
+                FeatureSpec('H_magnet', 'probe', ['in_magnet'], {'component': 'H_x'}),
+                FeatureSpec('B_air', 'probe', ['in_air'], {'component': 'B_x'})]
+    material = MaterialSpec('magnet', properties={'mu_dc': _PM_MU, 'remanence_x': _PM_REMANENCE}, selection=['magnet'])
+    return _spec('Transient magnetics: permanent-magnet layer in a uniform field', _PM_SIZE, features, 1e-3,
+                 [material], geometry, {'time_step': 1e-3}, 1e-3)
+
+
+def _pm_rotor_spec(sign):
+    """The rotor-torque case with the coil replaced by a magnet disc (remanence_x, mu_dc 1) on the rotor."""
+    cx, cy = _ROT_CENTRE
+    geometry = [GeometrySpec('bore', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[1]}),
+                GeometrySpec('rotor', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[0]}),
+                GeometrySpec('magnet', 'circle', {'cx': cx, 'cy': cy, 'r': _PM_ROTOR_RADIUS})]
+    features = [FeatureSpec('field', 'magnetic_field', ['y_lo', 'y_hi'],
+                            {'H_x': sign * _ROT_FIELD, 'waveform': 'constant'}),
+                FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                FeatureSpec('band', 'moving_band', [],
+                            {'centre_x': cx, 'centre_y': cy, 'inner_radius': _ROT_RADII[0],
+                             'outer_radius': _ROT_RADII[1], 'speed': _ROT_SPEED, 'initial_angle': _ROT_ANGLE})]
+    material = MaterialSpec('magnet', properties={'remanence_x': _PM_ROTOR_REMANENCE}, selection=['magnet'])
+    return _spec('Transient magnetics: permanent-magnet rotor in a uniform field', _ROT_SIZE, features, 1e-3,
+                 [material], geometry, {'time_step': _ROT_STEP, 'thickness': _ROT_THICKNESS}, _ROT_DURATION)
+
+
+def _check_pm(results_by_name):
+    """Layer: B_x = mu0 mu_dc H0 + B_r in the magnet, H_x = H0 there, B_x = mu0 H0 in the air. Rotor: (T(+H0) -
+    T(-H0)) / 2 per step (the magnet's own and image torques cancel) against the dipole torque -B_r pi R^2 H0 L
+    sin(theta) of the turning magnet (moment B_r / mu0 pi R^2 L at theta) at the step's rotor angle."""
+    checks = SubChecks()
+    layer = results_by_name['layer']
+    mu, remanence = float(float32_value(_PM_MU)), float(float32_value(_PM_REMANENCE))
+    expected = {'B_magnet': MU0 * mu * _PM_FIELD + remanence, 'H_magnet': _PM_FIELD, 'B_air': MU0 * _PM_FIELD}
+    for name, value in expected.items():
+        checks.add_relative(f'layer_{name}', last_value(layer, _PHYSICS, name), value, _PM_LAYER_TOLERANCE)
+    plus, minus = (results_by_name[run].result(_PHYSICS, 'band') for run in ('plus', 'minus'))
+    scale = (float(float32_value(_PM_ROTOR_REMANENCE)) * math.pi * _PM_ROTOR_RADIUS ** 2 * _ROT_FIELD
+             * _ROT_THICKNESS)
+    torques, targets = [], []
+    for up, down, angle in zip(plus['series']['torque'], minus['series']['torque'], plus['series']['angle']):
+        torques.append(0.5 * (float(up) - float(down)))
+        targets.append(-scale * math.sin(math.radians(float(angle))))
+    error = max(abs(value - target) for value, target in zip(torques, targets)) / scale
+    checks.add_error('rotor_torque', error, _ROT_TOLERANCE, measured=torques[-1], expected=targets[-1],
+                     steps=len(torques))
+    return checks.result(torque_scale=scale)
+
+
 TRANSIENT_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_permanent_magnet',
+        label='Magnetic fields transient: permanent magnets (layer field, rotor torque)',
+        description=(f'magnetic_fields_transient with remanence on uniform 1 mm triangles, no conductor (each step '
+                     f'is static). Layer: a {_PM_SIZE[0] * 1e3:g} mm square, the lower half a magnet (mu_dc '
+                     f'{_PM_MU:g}, remanence_x {_PM_REMANENCE:g} T) under air, H_x = {_PM_FIELD:g} A/m applied on y_lo / y_hi '
+                     '(perfect magnetic conductor x faces): B_x = mu0 mu_dc H0 + B_r and H_x = H0 in the magnet, '
+                     f'B_x = mu0 H0 in the air (P1 exact, float32 probes: {_PM_LAYER_TOLERANCE:g}). Rotor: the '
+                     f'rotor-torque case with a magnet disc of r = {_PM_ROTOR_RADIUS * 1e3:g} mm (mu_dc 1, '
+                     f'remanence_x {_PM_ROTOR_REMANENCE:g} T) instead of the coil: half the torque difference of the '
+                     'two field signs per step against -B_r pi R^2 H0 L sin(theta) (the dipole torque m x B), '
+                     f'tolerance {_ROT_TOLERANCE:g} of its amplitude (P1 band traces, polygonal disc).'),
+        specs=lambda: {'layer': _pm_layer_spec(), 'plus': _pm_rotor_spec(1.0), 'minus': _pm_rotor_spec(-1.0)},
+        check=_check_pm),
     SelfTestCase(
         name='magnetic_transient_rotor_torque',
         label='Magnetic fields transient: torque on a turning rotor coil (moving band)',

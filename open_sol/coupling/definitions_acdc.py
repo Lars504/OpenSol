@@ -88,8 +88,8 @@ CURRENTS_AC_HEAT_JOULE = CouplingType(
     description='q_joule [W/m^3] of the last electric_currents_ac solve (per element: the period average sigma_dc '
                 '|E|^2 / 2 of the peak phasors; at frequency 0 the DC value sigma_dc E^2) becomes the heat source. '
                 + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D planar times the thickness setting, '
-                'axisymmetric over the rings) is joule_loss. Transfers right after each currents solve, which repeats only '
-                'when a material or drive changed (a sigma_dc expression of heat_T closes the electro-thermal loop). '
+                'axisymmetric over the rings) is joule_loss. Transfers right after each currents solve, which repeats '
+                'only when a material or drive changed (a sigma_dc expression of heat_T closes the electro-thermal loop). '
                 'Displacement-current (dielectric) loss is not part of q_joule.',
     create=_create_currents_ac_joule,
     validate=_geometry_issues,

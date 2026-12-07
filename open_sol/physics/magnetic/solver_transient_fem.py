@@ -29,7 +29,7 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .hysteresis import JA_PARAMETERS, JilesAtherton
-from .materials import MAGNETIC_TRANSIENT_SCHEMA, TRANSIENT_OPERATOR_ARRAYS
+from .materials import MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, TRANSIENT_OPERATOR_ARRAYS
 from .moving_band import MovingBand
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
@@ -168,6 +168,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._matrix_free = None
         self._ja = None
         self._hysteretic = np.zeros(0, dtype=np.int64)   # window positions of the hysteretic elements
+        self._remanent = None        # (w, 2) nu B_r of the FEM elements, None without a remanence
         self._step_context = None    # (dt, A at the step start) during a step (circuit ports)
         self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
         self._element_values = {name: np.zeros(mesh.n_elements) for name in TRANSIENT_FIELD_NAMES}
@@ -207,7 +208,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             self._ja = None   # rebuilt from the new arrays (demagnetised) at the next build
             self._hysteretic = np.zeros(0, dtype=np.int64)
             self._linear_dirty = True
-        if names & TRANSIENT_OPERATOR_ARRAYS:
+        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS)):
             self._linear_dirty = True
 
     def reset_records(self) -> None:
@@ -485,7 +486,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
 
     def _material_arrays(self) -> dict:
         names = ['mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx']
-        names += [name for name in JA_PARAMETERS if name in self.domain.materials.property_names()]
+        present = self.domain.materials.property_names()
+        names += [name for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS) if name in present]
         return {name: getattr(self.domain.materials, name) for name in names}
 
     def _host_material(self, name):
@@ -516,6 +518,17 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                               else np.full(hysteretic.size, math.nan) for name in JA_PARAMETERS]
                 self._ja = JilesAtherton(*parameters, label=f"{self._label()} Jiles-Atherton")
                 self._hysteretic = hysteretic
+        self._remanent = None
+        if any(name in names for name in REMANENCE_ARRAYS):
+            remanence = np.stack([self._host_material(name) if name in names else np.zeros(self.elements.size)
+                                  for name in REMANENCE_ARRAYS], axis=1)
+            if not np.isfinite(remanence).all():
+                raise ValueError(f'{self._label()}: remanence must be finite in every window element')
+            if (remanence[self._hysteretic] != 0.0).any():
+                raise ValueError(f'{self._label()}: an element has both ja_ms and a remanence (a hysteretic permanent '
+                                 'magnet is not modelled)')
+            if remanence.any():
+                self._remanent = self._nu * remanence
         if self.band is not None:
             self._bind_band(winding, names)
         coefficient = np.zeros(self.window.size)
@@ -558,8 +571,12 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                & (full('sigma_dc_xx') == 0.0))
         if 'ja_ms' in names:
             air &= full('ja_ms') <= 0.0
+        for name in REMANENCE_ARRAYS:
+            if name in names:
+                air &= full(name) == 0.0
         if not air.all():
-            raise ValueError(f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc, no Jiles-Atherton); '
+            raise ValueError(f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc, no Jiles-Atherton, no '
+                             'remanence); '
                              f'{int((~air).sum())} of its elements are not')
         if (winding & self._band_elements).any():
             raise ValueError(f'{label}: a coil lies in the band annulus')
@@ -594,6 +611,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         """(B, H, tangent dH/dB per component, trial hysteresis state or None) at nodal A."""
         B = self._flux(values)
         H = self._nu * B
+        if self._remanent is not None:   # permanent magnets: H = nu (B - B_r), the same tangent
+            H -= self._remanent
         tangent = self._nu.copy()
         trial = None
         if self._ja is not None:

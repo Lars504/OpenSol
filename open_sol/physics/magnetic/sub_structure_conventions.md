@@ -236,6 +236,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   no eddy current. `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
   the loss only over closed cycles). `q_eddy` is the exact P1 element mean of sigma (dA/dt)^2 (its integral x
   thickness is eddy_loss).
+- Permanent magnets: remanence_x / _y (the magnetostatics Params, optional arrays) enter the constitutive law of the
+  linear elements, H = nu (B - B_r) (`_remanent` = nu B_r), so the residual carries the load int nu B_r . curl phi
+  (the weak form of the face sources magnetostatics uses) and the tangent is unchanged. Not beside ja_ms (validation
+  error, build raise) and not in the moving band. A remanence change rebuilds like a material change. Torque against
+  angle: with no conductor and no hysteresis each step is static, so a turning band traces the static torque curve
+  in one run (or speed 0, one step and a parameter sweep of initial_angle).
 - Heat port `take_loss_power(out)` (coupling magnetic_transient_heat_loss, transform `loss_couplings.py`): the
   accumulated q_eddy dt plus the hysteretic step work per element since the last call, divided by that window's
   time, then the window restarts (one reader; saved by solution_state, cleared by reset_records). False for an empty
