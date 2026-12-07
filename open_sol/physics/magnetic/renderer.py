@@ -74,6 +74,26 @@ MAGNETIC_3D_FIELD_INFOS = {info.name: info for info in (
 )}
 
 
+# magnetic_fields_ac_3d: B = curl A is an axial vector, J a polar one (the type refuses mirror planes; the parities
+# only label the components).
+MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('B_abs', 'Magnetic flux density amplitude', unit='T', cmap='viridis', primary=True),
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'B_{axis}', f'Magnetic flux density {axis}', 'T', f'axial_{axis}')),
+    FieldInfo('J_abs', 'Current density amplitude (coils and eddy currents)', unit='A/m^2', cmap='inferno'),
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (coils and eddy currents)', 'A/m^2',
+                                f'polar_{axis}')),
+    FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
+    FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+    FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
+)}
+
+
 class MagneticRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a MagneticPhysics: A, B, H, w_mag, current densities and the permeabilities
     (MagneticACRenderer: the phasor fields)."""

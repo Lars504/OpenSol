@@ -7,7 +7,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 ## Layout and registration
 - `definition.py` registers magnetostatics, magnetic_fields_ac (reusing the magnetostatics mu_dc Params, face /
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
-  then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects).
+  then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
+  magnetic_fields_ac_3d (tetrahedra only).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
@@ -185,6 +186,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   post-processing and GMRES are left out.
 - Couplings across meshes: induction heat / Lorentz force read per-element `fields` on the same mesh; the transforms'
   `magnetic.fields` reads across meshes are not covered (mesh_transfer 'value' passes the source field only).
+
+## magnetic_fields_ac_3d (MagneticACFEMPhysics3D, tetrahedra only)
+- `definition_ac3d.py` (registered last by definition.py) reuses the magnetostatics_3d mu_dc Params and the 2D AC
+  mu_dc_loss Param; its own `sigma_dc` Params equal electric_currents' field by field (contract
+  magnetic_not_potential). Own role `MAGNETIC_AC_3D_LINEAR_ROLE` ('auto' = cudss on tetrahedra), the same
+  RecycledFactor as 2D; `_cudss_items`, `_host_factor_items` and `_harmonic_method` come from definition_ac.
+- Gauge: alpha M (alpha = gauge_regularization nu0 / L^2) on every window element, conductors included. Every load
+  must stay orthogonal to gradients (coil: int T . curl W, never int J . W of a projected J; faces: the natural n x H
+  load), else the regularised solve amplifies the gradient part by 1 / alpha. The energy scalar excludes the alpha
+  term, so W = L I^2 / 4 holds to ~alpha (self-test tolerance 1e-4).
+- Dofs no window element touches (a PML shell) are held at 0; insulation faces hold the face dofs (n x A0 with an
+  external field: A0 = B x (r - centre) / 2 lies in Nedelec degree 1, prolongated exactly to degree 2).
+- Affine elements only: a curved (P2 geometry) mesh raises in prepare (the coil load and post-processing use the
+  affine map). Mirror planes: validation error and a create-time raise (no unfolding of the totals).
+- Coils are stranded only (no solid conductors with an electric potential / terminals); a frequency change rebuilds
+  the whole operator (no kept curl matrix as on triangles).
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
