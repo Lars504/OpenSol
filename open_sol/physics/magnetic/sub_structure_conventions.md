@@ -8,7 +8,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `definition.py` registers magnetostatics, magnetic_fields_ac (reusing the magnetostatics mu_dc Params, face /
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
-  magnetic_fields_ac_3d (tetrahedra only).
+  magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
@@ -204,6 +204,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   current to the external_circuit feature (core.circuit Schur complement: `circuit_ports` / `circuit_solve`; the
   held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
+
+## magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles only)
+- Own step loop (not `quasi_static_step`): backward Euler over [t, t + dt], fields and probes belong to t + dt; dt None
+  / inf only samples the probes. dt_limit = time_step.
+- P1 A_z on the window: B is constant per element, so the hysteresis state (`hysteresis.JilesAtherton`) lives per
+  window element (window positions `_hysteretic`, where ja_ms > 0). The model is inverse (B in, H out) and
+  component-wise; `evaluate` never mutates, `accept(trial)` commits after the Newton loop converged. Its JA arrays are
+  optional material arrays (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`); a JA change after the first step raises.
+- Newton: operator = K(dH/dB, swapped per axis as the linear nu) + M_sigma / dt, one new revision per iteration
+  (RecycledFactor recycles the previous factor by GMRES first); a model without hysteretic elements keeps one
+  operator per dt and solves each step once. Non-convergence raises (no silent last iterate).
+- Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, voltage_scale thickness / dt, series
+  R_dc, offset -thickness / dt load . A_start; the circuit's transient solve is pending until `circuit.commit()`
+  after convergence (a Newton loop solves a step several times). The factor is complex (RecycledFactor) though the
+  system is real: real parts are kept.
+- Eddy currents have no electric potential (a conductor may carry net current, joined at infinity); windings carry
+  no eddy current. `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
+  the loss only over closed cycles).
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on

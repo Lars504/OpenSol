@@ -221,7 +221,7 @@ class CircuitState:
 class FieldCircuit:
     """An external circuit held by a field physics (its `circuit` attribute): the MNA of the netlist with the field
     devices (X elements) as V = Z I + V0 of the field's Schur complement. Harmonic (solve_harmonic, the physics' omega)
-    or backward-Euler transient (solve_transient: one accepted step per call)."""
+    or backward-Euler transient (solve_transient, then commit() once the step is accepted)."""
 
     def __init__(self, netlist_text, label='external_circuit'):
         self.label = label
@@ -231,7 +231,8 @@ class FieldCircuit:
         self.state = CircuitState()
         self.last = None            # {element name: (voltage, current)} of the last solve
         self.last_kind = ''         # 'harmonic' | 'transient'
-        self.history = []           # transient: (time, {element: current}) per step
+        self.history = []           # transient: (time, {element: current}) per committed step
+        self._pending = None        # transient: (state, history row) of the last solve until commit()
         self.n_solves = 0
 
     @property
@@ -256,6 +257,7 @@ class FieldCircuit:
         self.state = CircuitState()
         self.history = []
         self.last = None
+        self._pending = None
 
     # --- field coupling ---------------------------------------------------------
     def solve_harmonic(self, physics, host, rhs) -> np.ndarray:
@@ -265,8 +267,8 @@ class FieldCircuit:
             'harmonic', omega=omega, ports=ports, impedance=impedance, open_voltage=open_voltage))
 
     def solve_transient(self, physics, host, rhs, time, dt) -> np.ndarray:
-        """Field solution of one backward-Euler step to `time` (step dt) with the circuit closed; commits the circuit
-        state."""
+        """Field solution of one backward-Euler step to `time` (step dt) with the circuit closed, from the committed
+        state; the result is pending until commit() (a Newton loop may solve the step again)."""
         if not (math.isfinite(dt) and dt > 0.0):
             raise ValueError(f'{self.label}: a transient circuit step needs a finite dt > 0, got {dt}')
         return self._coupled_solve(physics, host, rhs, lambda impedance, open_voltage, ports: self._solve_mna(
@@ -406,10 +408,19 @@ class FieldCircuit:
         self.last = last
         self.last_kind = mode
         self.n_solves += 1
-        if transient:
-            self.state = CircuitState(time, {name: values[0].real for name, values in last.items()},
-                                      {name: values[1].real for name, values in last.items()})
-            self.history.append((time, {name: values[1].real for name, values in last.items()}))
+        if transient:   # pending until commit(): a Newton loop solves one step several times
+            self._pending = (CircuitState(time, {name: values[0].real for name, values in last.items()},
+                                          {name: values[1].real for name, values in last.items()}),
+                             (time, {name: values[1].real for name, values in last.items()}))
+
+    def commit(self) -> None:
+        """Accept the last transient solve as the step: its element voltages / currents become the state the next
+        step starts from (capacitor voltages, inductor currents) and a history row."""
+        if self._pending is None:
+            raise RuntimeError(f'{self.label}: commit() without a transient solve')
+        self.state, row = self._pending
+        self.history.append(row)
+        self._pending = None
 
     # --- results ------------------------------------------------------------------
     def result_table(self) -> dict:

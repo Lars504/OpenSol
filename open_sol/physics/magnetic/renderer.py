@@ -93,6 +93,23 @@ MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
 )}
 
+# magnetic_fields_transient (planar triangles): instantaneous values at the latest step; A_z nodal, the rest per element.
+MAGNETIC_TRANSIENT_FIELD_INFOS = {info.name: info for info in (
+    MAGNETIC_FIELD_INFOS['B_abs'],
+    FieldInfo('B_x', 'Magnetic flux density x', unit='T', signed=True, cmap='RdBu_r', parity='axial_x'),
+    FieldInfo('B_y', 'Magnetic flux density y', unit='T', signed=True, cmap='RdBu_r', parity='axial_y'),
+    FieldInfo('A_z', 'Magnetic vector potential z', unit='T m', signed=True, cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('H_x', 'Magnetic field x', unit='A/m', signed=True, cmap='RdBu_r', parity='axial_x'),
+    FieldInfo('H_y', 'Magnetic field y', unit='A/m', signed=True, cmap='RdBu_r', parity='axial_y'),
+    FieldInfo('J_z', 'Current density z (coils and eddy currents)', unit='A/m^2', signed=True, cmap='RdBu_r',
+              parity='polar_z'),
+    FieldInfo('q_eddy', 'Eddy-current loss density', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_hyst', 'Cumulative magnetic work int H . dB', unit='J/m^3', signed=True, cmap='magma'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('sigma_dc_xx', 'Static conductivity', unit='S/m', cmap='cividis'),
+)}
+
 
 class MagneticRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a MagneticPhysics: A, B, H, w_mag, current densities and the permeabilities
