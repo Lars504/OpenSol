@@ -391,6 +391,7 @@ FEM_MIXING_3D_CASES = (
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tpa,
+        heavy=True,
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_mixing_tangent',
