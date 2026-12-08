@@ -9,6 +9,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
+  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`) is registered last.
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
@@ -263,6 +264,34 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   mesh lines (draw circle objects of the band radii) and no element may straddle them (checked at build). Harmonics
   stay <= half the nodes of the coarser circle (aliasing). The torque is the exact -dE_band/dtheta of the discrete
   system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step.
+
+## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
+- `nedelec_common3d.NedelecMagnetics3D` holds the Nedelec helpers (space, faces, probes, material arrays, coil load,
+  held dofs, Lagrange post-processing). The AC 3D solver still has its own copies and has not been moved onto it.
+  Change both, or move AC 3D, when one of them changes.
+- Unknown: real A on Nedelec degree 1 / 2 (`discretization`). The gauge alpha_e = gauge nu0 / (mu_e L^2) is per
+  element, with the largest initial mu (bh_curve: 1 / (mu0 initial_reluctivity)). Time schemes: variable-step BDF2
+  (backward Euler on the first step) or backward_euler. The factor is real (`RecycledFactor(real=True)`;
+  harmonic_direct estimates with value_bytes 8).
+- Operator: one FixedPatternCsr over the window element dofs, with one group per `NONLINEAR_CHUNK` saturating
+  elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
+  A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
+  (`fem.assembly3d.nedelec_curl_tangent_blocks_3d`) every Newton iteration.
+- Constitutive seam: `constitutive_points(flux, curve_index, ...)` returns (H, dH/dB as 6 pair entries, energy
+  density) per quadrature point. Index -1 is the saturation_polarization law, k is bh curve k. A new law (hysteresis)
+  goes there, not into Newton.
+- Newton minimises W_nl + z C z / 2 - load z with an Armijo line search (system_fem constants). Port currents stay
+  frozen in the line search. Non-convergence raises.
+- Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
+  conductor). The terminal potential phi0 is solved once on G^T M_sigma G (a real Cholesky factor, released after).
+  Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`).
+- The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
+  A voltage-driven coil beside a circuit is refused for the same reason.
+- Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
+  q_eddy) like the planar type.
+- Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
+  better (the default 1e-6 shifts the energy at that level). The backward-Euler slab loss tolerance is 5e-2
+  (numerical damping, about 3.5 %).
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
