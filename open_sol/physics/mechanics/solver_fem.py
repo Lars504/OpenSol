@@ -51,6 +51,7 @@ from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIO
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D, DynamicSolid
 from .stiffness import (HOOP_NAMES, OPERATOR_NAMES, ElementStiffness, check_plane_stiffness, element_stiffness,
                         elastic_stress, harmonic_stiffness_pair, operator_coefficients, plane_stress_strain,
                         thermal_coefficients, unit_operator_coefficients)
@@ -91,7 +92,7 @@ def _restricted(stiffness, elements) -> ElementStiffness:
                             np.asarray(stiffness.solid)[elements][:, None], stiffness.anisotropic, stiffness.monoclinic)
 
 
-class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
+class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
     """2D static elasticity on a fem.domain.TriangleDomain (window elements; the PML layer ring is void unless pml_faces
     make it an elastic PML: eigenfrequency and frequency response, stretched at target_frequency): host float64 solve,
     state() arrays per element (centroid values), display fields by fem_field (P1 / P2 nodal: displacement exact, strain
@@ -103,7 +104,9 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     (frequency_response only, P2): Taylor-Hood u-p, x = [u; p] with a P1 pressure per parameter group
     (fem.mixed_elasticity, solver_common.mixed_harmonic_operators; the axis pressure held at 0 at m >= 1), outputs sigma
     = 2 G* dev eps - p I and the pressure fields from the pressure unknowns; the static K of the system (deviatoric
-    where K0 is unset, liquids 0) only carries the dof map and the rigid-mode check."""
+    where K0 is unset, liquids 0) only carries the dof map and the rigid-mode check. dynamics (structural_dynamics.
+    DynamicsSettings, a time_dependent study): Newmark / generalised-alpha steps with the consistent mass (planar plane
+    strain / plane stress or axisymmetric at order 0, displacement formulation, no prestress)."""
 
     _output_groups = _OUTPUT_GROUPS
 
@@ -130,7 +133,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                  free_body=None, azimuthal_order: int = 0, pml_faces=(), pml_reflection: float = DEFAULT_PML_REFLECTION,
                  geometric_nonlinearity: bool = False, load_steps: int = 1, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 25, tangent_update: str = 'when_slow', periodic=(False, False),
-                 bloch_k=(0.0, 0.0), formulation: str = DISPLACEMENT):
+                 bloch_k=(0.0, 0.0), formulation: str = DISPLACEMENT, dynamics=None):
         # unknowns: the displacement, or (mixed, frequency_response only) displacement and pressure
         if formulation not in FORMULATIONS:
             raise ValueError(f"formulation must be one of {', '.join(FORMULATIONS)}, got {formulation!r}")
@@ -245,6 +248,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self._unpublished_frequency = None   # [Hz] solved without showing its fields (field policy)
         self.fields = None
         self.system = None
+        self._init_dynamics(dynamics)   # structural_dynamics.DynamicsSettings or None (quasi-static)
         self.prepare(domain)
 
     def _label(self):
@@ -325,6 +329,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         for face in self.pml_faces:   # the ring's outer side is clamped
             edges = np.asarray(mesh.edge_tags.get(face, ()), dtype=np.int64)
             self.system.hold(self.system.global_ids_of_edges(edges), 0.0, 0.0, 0.0)
+        self._reset_dynamics()   # time followers, initial values, the integrator
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -373,6 +378,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
             self.system.operator_dirty = True
         if names:
             self._prestress = None
+        self._dynamics_materials_changed(names)
 
     def _eigen_only(self, azimuthal=True, harmonic=False) -> str:
         """Why the solid runs in the eigenfrequency study only ('' when not): an elastic PML (harmonic: the frequency
@@ -389,7 +395,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
         sample after a re-solve and at every dt = inf call. ValueError with an elastic PML or an azimuthal order (the
-        eigenfrequency / frequency_response studies only)."""
+        eigenfrequency / frequency_response studies only). dynamics: one Newmark / generalised-alpha step of dt
+        (structural_dynamics.DynamicSolid._dynamic_step); time followers of feature values at t (quasi-static)."""
         only = self._eigen_only()
         if only:
             studies = ('eigenfrequency study' if self._eigen_only(azimuthal=False, harmonic=True)
@@ -397,7 +404,10 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
             raise ValueError(f'{self._label()}: {only} is solved by the {studies} only (no stationary or '
                              'time-dependent solve)')
         if self.transient_coupling is not None:
+            self._check_transient_coupling()
             self.transient_coupling.solid_step(t, dt)
+            return
+        if self._dynamic_step(t, dt):
             return
         system = self.system
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
@@ -692,6 +702,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if self._newton is not None and self._newton.n_runs:   # load steps run, Newton iterations, tangent factors
             counters.update(self._newton.work_counters())
             counters.update(self._tangent_policy.counters())
+        counters.update(self._dynamic_counters())
         return self._add_drive_counters(counters)
 
     def solve_summary(self) -> str:
@@ -772,6 +783,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if self.prestressed:
             self._prestress = None
         self._loads_dirty = True
+        self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
     def add_body_force(self, mask, f_x, f_y) -> None:
         """Add a body force density (f_x, f_y) [N/m^3] (numbers or per-element arrays) on the elements under mask;
@@ -803,9 +815,10 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     def add_node_probe(self, node: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field or energy density at mesh node `node` (its nodal value) whenever step records
         probes."""
-        if component not in OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS:
-            raise ValueError(f"probe component {component!r} is not one of "
-                             f"{', '.join(OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS)}")
+        allowed = OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS + (DYNAMIC_FIELDS_2D if self.dynamic else ())
+        if component not in allowed:
+            raise ValueError(f"probe component {component!r} is not one of {', '.join(allowed)} (velocities and "
+                             'accelerations need dynamics)')
         if not 0 <= int(node) < self.domain.mesh.n_points:
             raise ValueError(f'solid probe node {node} is not a mesh node')
         probe = FieldProbe(int(node), 0, component)
@@ -1435,7 +1448,9 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
     def fem_field(self, component):
         """(Lagrange DofMap, host coefficients) of a field: outputs on the full-mesh P1 / P2 map (0 off the solid),
         inputs and E / nu per element (P0)."""
-        if component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS:
+        self._check_rate_field(component)
+        if (component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS
+                or component in DYNAMIC_FIELDS_2D):
             self._ensure_outputs((component,))
             values = self._nodal.get(component)   # Im u: 0 unless a complex one is shown (u_z_im: m >= 1 only)
             return self.system.full_dofs, (np.zeros(self.system.n_global) if values is None else values)
@@ -1448,6 +1463,9 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         """Backend float32 values of a per-element field on the window elements (renderer.device_field)."""
         xp = self.domain.xp
         self._ensure_outputs((component,))
+        if component in DYNAMIC_FIELDS_2D:
+            self._check_rate_field(component)
+            return xp.asarray(self._rate_centroids(component), dtype=DTYPE)[self._window_device]
         if component in _IMAG_FIELDS or component in _CENTROID_FIELDS:
             kept = self._imag_centroids if component in _IMAG_FIELDS else self._derived_centroids
             values = None if kept is None else kept.get(component)   # u_z_im: kept at m >= 1 only
@@ -1455,6 +1473,56 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
             return xp.asarray(values, dtype=DTYPE)[self._window_device]
         source = self.domain.materials if component in MATERIAL_STATE_ARRAYS else self.fields
         return getattr(source, component)[self._window_device]
+
+
+    def _rate_centroids(self, component) -> np.ndarray:
+        """Host (n_elements,) centroid values of a rate field (v_* / a_*) from its nodal values on the full map (0 off
+        the solid)."""
+        basis = lagrange_basis(self.order, CENTROID)[0][0]   # (n_local,) at the reference centroid
+        element_dofs = self.system.full_dofs.element_dofs   # every mesh element, numbered by the global ids
+        prefix, axis = component.split('_')
+        axes = ('x', 'y') if axis == 'abs' else (axis,)
+        parts = []
+        for name in axes:
+            nodal = self._nodal.get(f'{prefix}_{name}')
+            parts.append(np.zeros(element_dofs.shape[0]) if nodal is None else nodal[element_dofs] @ basis)
+        values = np.sqrt(sum(part ** 2 for part in parts)) if axis == 'abs' else parts[0]
+        return np.where(self._solid, values, 0.0)
+
+    # --- structural dynamics hooks (structural_dynamics.DynamicSolid) ---------------
+
+    def _refuse_dynamic_settings(self) -> list:
+        refused = []
+        if self.azimuthal_order:
+            refused.append(f'azimuthal order {self.azimuthal_order}')
+        if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
+            refused.append('out_of_plane generalized_plane_strain')
+        if self.pml_faces:
+            refused.append('an elastic PML')
+        if any(self.periodic):
+            refused.append('periodic axes')
+        return refused
+
+    def _dynamic_held_index(self) -> np.ndarray:
+        return np.flatnonzero(~self.system.free)
+
+    def _dynamic_nodal(self, vector) -> np.ndarray:
+        system = self.system
+        nodal = np.zeros((system.n_global, system.components))
+        nodal[np.searchsorted(system.full_dofs.global_ids, system.dofs.global_ids)] = np.reshape(
+            vector, (-1, system.components))
+        return nodal
+
+    def _initial_dofs(self, elements) -> tuple:
+        system = self.system
+        ids = system.global_ids_of_elements(elements)
+        return ids, system.full_dofs.dof_points()[ids]
+
+    def _initial_vector(self, values) -> np.ndarray:
+        return np.array(values[self.system.dofs.global_ids], dtype=np.float64).reshape(-1)
+
+    def _dynamic_depth(self) -> float:
+        return 1.0 if self.thickness is None else self.thickness
 
     # --- internals ----------------------------------------------------------------
 
@@ -1923,8 +1991,14 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
 
 class SolidFEMRenderer(SolidRenderer):
     """SolidRenderer of a SolidMechanicsFEMPhysics: fem_field (Session on triangle meshes) and per-window-element
-    device_field values. No om_integrand (the BOR coupling table has none), so default snapshots do not store it."""
+    device_field values. No om_integrand (the BOR coupling table has none), so default snapshots do not store it. A
+    dynamic solid also lists the velocity / acceleration fields."""
     absent_fields = ('om_integrand',)
+
+    def __init__(self, physics):
+        super().__init__(physics)
+        if physics.dynamic:
+            self.field_infos = {**self.field_infos, **DYNAMIC_FIELD_INFOS_2D}
 
     def device_field(self, component: str):
         self.field_info(component)

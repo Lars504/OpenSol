@@ -64,6 +64,7 @@ from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOpera
                             host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
                           thermal_stress_3d, unit_modulus_matrix_3d)
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D, DynamicSolid
 from .system_fem3d import ElasticFEMSystem3D
 from .tangent_update import TangentPolicy
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED, group_indices, member_mask, parameter_groups
@@ -98,14 +99,18 @@ class _ElementFields:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
 
 
-class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver):
+class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
     """3D static elasticity on a fem.domain3d.TetrahedronDomain (window elements; a PML shell is void unless pml_faces
     make it an elastic PML, eigenfrequency only): host float64
     assembly, state() arrays per element (centroid values), display fields by lagrange_field (P1 / P2 nodal:
     displacement and potential exact, strain / stress averaged at each dof over the solid elements around it, E / D over
-    the window elements); both computed per _OUTPUT_GROUPS group on first read after a solve or mode selection."""
+    the window elements); both computed per _OUTPUT_GROUPS group on first read after a solve or mode selection.
+    dynamics (structural_dynamics.DynamicsSettings, a time_dependent study): Newmark / generalised-alpha steps with the
+    consistent mass (no piezoelectric, PML, periodic axes, prestress or mixed formulation)."""
 
     _output_groups = _OUTPUT_GROUPS
+    _dynamic_fields = DYNAMIC_FIELDS_3D
+    _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic', '_shows_complex')
 
     name = 'solid'
     material_schema = {**MECHANICAL_SCHEMA, **DENSITY_SCHEMA}
@@ -119,7 +124,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                  pml_reflection: float = DEFAULT_PML_REFLECTION, stress_stiffening: bool = False, free_body=None,
                  geometric_nonlinearity: bool = False, load_steps: int = 1, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 25, tangent_update: str = 'when_slow',
-                 formulation: str = DISPLACEMENT):
+                 formulation: str = DISPLACEMENT, dynamics=None):
         if order not in (1, 2):
             raise ValueError(f'order must be 1 (linear) or 2 (quadratic), got {order!r}')
         # unknowns: the displacement, or (mixed, frequency_response only) displacement and pressure
@@ -196,6 +201,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._assembly_seconds = {}      # part -> wall s of the last _assemble
         self.fields = None
         self.system = None
+        self._init_dynamics(dynamics)   # structural_dynamics.DynamicsSettings or None (quasi-static)
         self.prepare(domain)
 
     def _label(self):
@@ -280,6 +286,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.squeeze_films = []                                  # squeeze_film.SqueezeFilmDamping, evaluated per mode
         self._nonlinear_start = NonlinearStart()                 # Newton start: sweep seed, last converged state
         self._tangent_assembler = None                           # TangentAssembler3D of the last assembly (lazy)
+        self._reset_dynamics()                                   # time followers, initial values, the integrator
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -356,10 +363,14 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                 self.system.operator_dirty = True
         if names & _PRESTRESS_INPUTS or (self.piezoelectric and ELECTROMECHANICAL_ARRAYS_3D & names):
             self._drop_prestress()   # the static state and K_sigma (optics or other arrays leave them)
+        self._dynamics_materials_changed(names)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
-        sample after a re-solve and at every dt = inf call."""
+        sample after a re-solve and at every dt = inf call. dynamics: one Newmark / generalised-alpha step of dt
+        (structural_dynamics.DynamicSolid._dynamic_step); time followers of feature values at t (quasi-static)."""
+        if self._dynamic_step(t, dt):
+            return
         system = self.system
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
@@ -625,6 +636,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self._newton is not None and self._newton.n_runs:   # load steps run, Newton iterations, tangent factors
             counters.update(self._newton.work_counters())
             counters.update(self._tangent_policy.counters())
+        counters.update(self._dynamic_counters())
         return counters
 
     def solve_summary(self) -> str:
@@ -643,7 +655,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         return summary
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, 'solid', SolidRenderer3D.field_infos, self._time_label)
+        infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
+                 else SolidRenderer3D.field_infos)
+        return LagrangeSampleRenderer(self, 'solid', infos, self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -710,6 +724,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self.prestressed:
             self._drop_prestress()
         self._loads_dirty = True
+        self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
     def add_body_force(self, mask, f_x, f_y, f_z) -> None:
         """Add a body force density [N/m^3] (numbers or per-element arrays) on the window elements under mask; void
@@ -724,8 +739,10 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def add_probe_at(self, point, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at (x, y, z) [m] (its nodal display field evaluated in the containing element)
         whenever step records probes."""
-        if component not in self.output_arrays:
-            raise ValueError(f"probe component {component!r} is not one of {', '.join(self.output_arrays)}")
+        allowed = self.output_arrays + (DYNAMIC_FIELDS_3D if self.dynamic else ())
+        if component not in allowed:
+            raise ValueError(f"probe component {component!r} is not one of {', '.join(allowed)} (velocities and "
+                             'accelerations need dynamics)')
         elements, reference = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
         if elements[0] < 0:
             raise ValueError(f'solid probe at {tuple(float(value) for value in point)} m lies outside the mesh')
@@ -1369,7 +1386,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host coefficients) of a renderer component: outputs on the full-mesh P1 / P2 map (0 off the
         solid), inputs and E / nu per element (P0)."""
-        if component in self.output_arrays or component in PRESSURE_FIELDS_3D:   # pressure: nodal, no state() array
+        self._check_rate_field(component)
+        if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
+                or component in DYNAMIC_FIELDS_3D):   # v_* / a_* of a dynamic run: nodal, set by _publish_dynamic
             self._ensure_outputs((component,))
             values = self._nodal.get(component)
             return self.system.full, (np.zeros(self.system.n_dofs) if values is None else values)
@@ -1383,6 +1402,33 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             source = self.fields if component in INPUT_ARRAYS_3D else self.domain.materials
             return self._element_map, _host(getattr(source, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
+
+    # --- structural dynamics hooks (structural_dynamics.DynamicSolid) ---------------
+
+    def _refuse_dynamic_settings(self) -> list:
+        refused = []
+        if self.piezoelectric:
+            refused.append('piezoelectric (the massless potential makes a saddle-point step not built here)')
+        if self.pml_faces:
+            refused.append('an elastic PML')
+        if any(self.periodic):
+            refused.append('periodic axes')
+        return refused
+
+    def _dynamic_held_index(self) -> np.ndarray:
+        system = self.system
+        return np.flatnonzero((system.held & system.active[:, None]).reshape(-1))
+
+    def _dynamic_nodal(self, vector) -> np.ndarray:
+        return np.where(self.system.active[:, None], np.reshape(vector, (-1, COMPONENTS)), 0.0)
+
+    def _initial_dofs(self, elements) -> tuple:
+        full = self.system.full
+        ids = full.element_dofs_of(elements)
+        return ids, full.dof_points()[ids]
+
+    def _initial_vector(self, values) -> np.ndarray:
+        return np.where(self.system.active[:, None], values, 0.0).reshape(-1)
 
     # --- internals ----------------------------------------------------------------
 
