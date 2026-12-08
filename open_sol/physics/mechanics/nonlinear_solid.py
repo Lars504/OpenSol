@@ -21,12 +21,14 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # ROUND_OFF_STEP x the largest node coordinate: the residual sits at its round-off floor (stiff contact: penalty x
 # coordinate x machine epsilon per node; a contact round starting at a converged state with one node just touching), so
 # no iteration can lower it; an update that small is round-off of the coordinates, not a loose criterion. Line
-# search: R is the gradient of a potential along the update (symmetric tangents: frozen friction bounds, multipliers
-# fixed within a solve), so a full update that does not lower |R_f| by LINE_SEARCH_DECREASE is bisected on the sign
-# of R(u + alpha du) . du (the minimum along the line), at most LINE_SEARCH_BISECTIONS times; the next Newton step
-# starts from the last point. Without it, a frozen-bound friction solve cycles between two states (a node slipping one
-# way gets no tangential stiffness, the full step carries it past the narrow stick band, eps_T x band = mu pbar, to
-# slip the other way). Reactions: the end-of-step residual at the held dofs (inertia and damping included).
+# search: R is the gradient of a potential (symmetric tangents: frozen friction bounds, multipliers fixed within a
+# solve), phi'(alpha) = R(u + alpha du) . du along an update du; when du descends (phi'(0) < 0) and the full update
+# overshoots the minimum (phi'(1) > LINE_SEARCH_CURVATURE |phi'(0)|), the step is bisected on the sign of phi' until
+# |phi'| <= LINE_SEARCH_CURVATURE |phi'(0)| (at most LINE_SEARCH_BISECTIONS times); the next Newton step starts there.
+# The potential then falls at every step, so Newton cannot cycle: without it a frozen-bound friction solve cycled
+# between two states forever (a node slipping one way gets no tangential stiffness, the full step carries it past the
+# narrow stick band, eps_T x band = mu pbar, to slip the other way; |R| alone falls on one of the two steps).
+# Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the dynamic mass / damping data with it, never mid-Newton); a stale search
@@ -56,8 +58,8 @@ TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
 _AXIS_TOLERANCE = 1e-9   # x_lo within this fraction of the window size of r = 0: the axis (u_r held)
 ROUND_OFF_STEP = 1e-14   # Newton update / largest node coordinate below which the residual is at round-off (header)
-LINE_SEARCH_BISECTIONS = 6    # bisections of a Newton update that does not lower the free residual (header)
-LINE_SEARCH_DECREASE = 1e-4   # relative decrease of |R_f| a full update must reach to be kept without a line search
+LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots the potential's minimum (header)
+LINE_SEARCH_CURVATURE = 0.5    # |phi'(alpha)| / |phi'(0)| at which a line-search point is kept (header)
 _MODEL_PARAMETERS = {
     'j2_plasticity': ('yield_stress', 'isotropic_hardening', 'kinematic_hardening'),
     'mooney_rivlin': ('c10', 'c01', 'bulk_modulus'),
@@ -622,7 +624,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         first_error = 0.0
         round_off_step = ROUND_OFF_STEP * float(np.abs(self.domain.mesh.points).max())
         last_step = math.inf
-        base, base_error, step = u, math.inf, None   # the last Newton update `step` from `base` (line search)
+        base, step, descent = u, None, 0.0   # the last Newton update `step` from `base`, phi'(0) (line search)
         bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
         iteration = 0   # Newton updates so far (line-search points do not count)
         while True:
@@ -667,10 +669,10 @@ class NonlinearSolidPhysics(PhysicsSolver):
             if iteration == self.max_iterations:
                 raise _NotConverged(f'residual {error:.3g} above the target {self.tolerance * scale:.3g} (tolerance x '
                                     f'force scale {scale:.3g}) after {iteration} iterations')
-            searching = step is not None and (alpha < 1.0 or error > (1.0 - LINE_SEARCH_DECREASE) * base_error)
-            if searching and bisections < LINE_SEARCH_BISECTIONS:
+            if descent < 0.0 and bisections < LINE_SEARCH_BISECTIONS:
                 slope = float(residual[free] @ step)
-                if alpha < 1.0 or slope > 0.0:   # (at alpha 1 a falling potential has no minimum inside)
+                kept = LINE_SEARCH_CURVATURE * -descent   # |phi'| at which a point is kept (alpha 1: any phi' below)
+                if slope > kept or (alpha < 1.0 and slope < -kept):
                     low, high = (alpha, high) if slope <= 0.0 else (low, alpha)
                     alpha = 0.5 * (low + high)
                     bisections += 1
@@ -678,7 +680,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
                     u = base.copy()
                     u[free] += alpha * step
                     continue
-            base, base_error = u, error
+            base = u
             bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
             data = None if dynamic is None else dynamic.base_data.copy()
             data = assembler.tangent_data(moduli, scale=weight, data=data)
@@ -689,6 +691,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 raise _NotConverged('non-finite Newton update')
             last_step = float(np.abs(update).max(initial=0.0))
             step = update
+            descent = float(residual[free] @ update)   # phi'(0) = -du^T K du: < 0 for a positive definite tangent
             iteration += 1
             u = u.copy()
             u[free] += update

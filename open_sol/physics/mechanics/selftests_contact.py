@@ -379,11 +379,11 @@ def _check_block(results_by_name):
 
 # ---- nonlinear_solid_contact_cattaneo_mindlin (heavy): a plane-strain half cylinder R = 10 mm (nu 0.49: the normal
 # and tangential problems nearly uncouple, Dundurs beta ~ 0.01) 0.05 mm above a rigid plane, pressed by 0.15 mm more
-# (min(t, 1)) and then shifted sideways 20 um (max(t - 1, 0)) at its flat top, mu 0.3, augmented, P2 refined to 75 um
+# (min(t, 1)) and then shifted sideways 40 um (max(t - 1, 0)) at its flat top, mu 0.3, augmented, P2 refined to 75 um
 # at the contact, steps of 0.1 s. Cattaneo-Mindlin: the centred stick zone c / a = sqrt(1 - Q / (mu P)), Q = |F_t|,
 # P = F_n: stick_length / contact_length within 8 % (lumped node lengths: about h / c); fails unless 0.2 < Q / (mu P)
 # < 0.8 (a partial-slip state).
-_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 20e-6, 'cell': 0.075e-3}
+_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 40e-6, 'cell': 0.075e-3}
 _MINDLIN_MATERIAL = (200e9, 0.49)
 _MINDLIN_TOLERANCE = 8e-2
 
@@ -493,7 +493,7 @@ CONTACT_CASES = (
         name='nonlinear_solid_contact_cattaneo_mindlin',
         label='Nonlinear solid contact: Cattaneo-Mindlin partial slip of a cylinder on a rigid plane',
         description=('A plane-strain half cylinder R = 10 mm (nu 0.49) pressed 0.15 mm onto a rigid plane and then '
-                     'shifted 20 um (mu 0.3, augmented, P2 75 um at the contact): stick zone c / a = sqrt(1 - Q / '
+                     'shifted 40 um (mu 0.3, augmented, P2 75 um at the contact): stick zone c / a = sqrt(1 - Q / '
                      f'(mu P)) within {_MINDLIN_TOLERANCE:g}, Q / (mu P) required in (0.2, 0.8). measured = error in '
                      'tolerance units, tolerance 1.'),
         specs=_mindlin_specs, check=_check_mindlin, heavy=True),
