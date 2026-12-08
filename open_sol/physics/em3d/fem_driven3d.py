@@ -1,7 +1,8 @@
 """Driven (frequency-domain) solve of the tetrahedral Nedelec EM path: volume current sources (point dipole,
-uniform current on elements), DrivenSolve3D (the column solutions, S matrix and source powers of one frequency) and
-solve_driven_3d (assembly with the boundary terms, one factorisation, every right-hand side; FEMPhysics3D.solve_driven
-calls it)."""
+uniform current on elements), DrivenSolve3D (the column solutions, S matrix and source powers of one frequency),
+DrivenChannel3D (one frequency prepared and factored: loads, operator, border, factor, outputs; the nonlinear mixing
+keeps one per channel) and solve_driven_3d (assembly with the boundary terms, one factorisation, every right-hand
+side; FEMPhysics3D.solve_driven calls it)."""
 # System (fem_driven_terms3d header): (K - k0^2 M + sum_b B_b) e = sum_b f_b + f_sources on the full Nedelec numbering,
 # restricted like the eigen path (fem3d header): rows / columns of the pinned dofs dropped, Bloch P^H S P and P^H f.
 # Sources keep the em_fdtd_3d / 2D FDFD amplitude meaning (physics/em harmonic.py header: an FDTD current J_F is minus
@@ -342,9 +343,10 @@ def _joined_border(borders) -> _Border:
     return _Border(columns, rows, scipy.linalg.block_diag(*[border[2] for border in borders]))
 
 
-def _check_direct_residual(factor, matrix, solutions, block, omega) -> None:
-    """RuntimeError when a direct factor's worst column residual ||A x - b|| / ||b|| exceeds DIRECT_RESIDUAL_RTOL (an
-    unstable pivot sequence returns garbage silently); an iterative KrylovSolve checks its own tolerance."""
+def _check_direct_residual(factor, matrix, solutions, block, omega, rtol=DIRECT_RESIDUAL_RTOL) -> None:
+    """RuntimeError when a direct factor's worst column residual ||A x - b|| / ||b|| exceeds rtol (an unstable pivot
+    sequence returns garbage silently; the nonlinear mixing passes its iteration tolerance when that is tighter); an
+    iterative KrylovSolve checks its own tolerance."""
     from ...solvers.nedelec_krylov import KrylovSolve
     if isinstance(factor, KrylovSolve):
         return
@@ -354,10 +356,10 @@ def _check_direct_residual(factor, matrix, solutions, block, omega) -> None:
         residual = float(np.linalg.norm(matrix @ solutions[:, column] - block[:, column]))
         residuals.append(residual / norm if norm > 0.0 else residual)
     worst = float(np.max(residuals))   # NaN propagates and fails the check below
-    if not worst <= DIRECT_RESIDUAL_RTOL:
+    if not worst <= rtol:
         raise RuntimeError(f'driven solve at omega {omega:.6g} rad/s: the direct factor left a relative residual '
-                           f'{worst:.3g} (> {DIRECT_RESIDUAL_RTOL:g}): an unstable pivot sequence; try another '
-                           'linear solver back end')
+                           f'{worst:.3g} (> {rtol:g}): an unstable pivot sequence or a factor less accurate than the '
+                           'nonlinear tolerance; try another linear solver back end')
 
 
 def _term_load(term, omega, excitation, n_dofs):
@@ -383,35 +385,153 @@ def _amplitudes(term, omega, solution, excitation):
     return values
 
 
-FROM_FEM = object()   # wave_vector default of solve_driven_3d: fem.envelope_wave_vector(omega)
+FROM_FEM = object()   # wave_vector default of prepare_driven_3d: fem.envelope_wave_vector(omega, terms)
 
 
-def solve_driven_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
-                    wave_vector=FROM_FEM) -> DrivenSolve3D:
-    """Driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D with its boundary_terms and sources:
-    prepare every term, assemble (fem.driven_system), restrict every term, one factor by factorize(operator,
-    symmetric, row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it;
-    ValueError when nothing drives the system. reduced: a solvers.reduced_basis.ResidualReducedBasis of a reduced
-    sweep, tried first on the free-dof operator and loads (try_reduced_block: every column within its tolerance, then
-    no factor), else the exact solutions join it (add_block). terms / sources (None: the fem's) and excite=False (no
-    excitation columns: the sources column alone) serve the generated-harmonic solves (fem_nonlinear3d); wave_vector:
-    the beam-envelope k (3,) [rad/m] or None (full field), default the fem's envelope at omega (fem_envelope3d
-    header: term loads / amplitudes phased by e^{-j k . x0} of their face, sources by their envelope_moments)."""
-    started = time.perf_counter()
+class DrivenChannel3D:
+    """One frequency of the driven solve prepared on the free numbering (module header): the terms (prepared at
+    omega), the sources, the beam-envelope wave vector (None: full field), free / prolongation, the operator (CSR, every
+    entry kept) with its row_scale and symmetric flag, the low-rank border (None), term_phases {term index: e^{-j k .
+    x0}}, the column labels / full-numbering loads / owners ((term index, excitation) per excitation column, None for
+    the sources column), source_moments {label: moments}, excitation_labels; factor / factored_matrix after factorize
+    (the caller owns the factor: fem3d keeps cuDSS / MUMPS / PARDISO ones). Loads and border are snapshots of prepare:
+    a term shared with another channel (harmonic_twin() is self) may be prepared at another omega since, so outputs
+    and amplitudes need it prepared at this omega again (fem_mixing3d)."""
+
+    def __init__(self, fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric, row_scale,
+                 border, term_phases, labels, loads, owners, source_moments, excitation_labels):
+        self.n_dofs = int(fem.dofs.n_dofs)
+        self.omega, self.terms, self.sources, self.wave_vector = omega, terms, sources, wave_vector
+        self.free, self.prolongation = free, prolongation
+        self.operator, self.symmetric, self.row_scale, self.border = operator, symmetric, row_scale, border
+        self.term_phases = term_phases
+        self.labels, self.loads, self.owners = tuple(labels), loads, owners
+        self.source_moments, self.excitation_labels = source_moments, tuple(excitation_labels)
+        self.factor = None
+        self.factored_matrix = None
+
+    @property
+    def unknowns(self) -> int:
+        return int(len(self.free))
+
+    def free_loads(self) -> np.ndarray:
+        """(n_free, n_columns) complex128 restricted loads ((n_free, 0) without columns)."""
+        if not self.loads:
+            return np.zeros((len(self.free), 0), dtype=np.complex128)
+        return restrict_vectors(np.stack(self.loads, axis=1), self.free, self.prolongation)
+
+    def restrict(self, vector) -> np.ndarray:
+        """(n_free,) complex128 P^H f / f[free] of a full-numbering vector (n_dofs,)."""
+        vector = np.asarray(vector, dtype=np.complex128)
+        if self.prolongation is not None:
+            return np.asarray(self.prolongation.conj().T @ vector, dtype=np.complex128)
+        return np.ascontiguousarray(vector[self.free])
+
+    def expand(self, free_block) -> np.ndarray:
+        """Full-numbering (n_dofs, k) of free solutions (n_free, k) (expand_vectors)."""
+        return expand_vectors(free_block, self.n_dofs, self.free, self.prolongation)
+
+    def expand_vector(self, free_vector) -> np.ndarray:
+        """Full-numbering (n_dofs,) complex128 of one free solution (n_free,)."""
+        if self.prolongation is not None:
+            return np.asarray(self.prolongation @ free_vector, dtype=np.complex128)
+        full = np.zeros(self.n_dofs, dtype=np.complex128)
+        full[self.free] = free_vector
+        return full
+
+    def product_operator(self):
+        """The free-dof operator S (+ U_f D U_r of the border) as products only (the reduced sweep)."""
+        return self.operator if self.border is None else self.border.operator(self.operator)
+
+    def factorize(self, factorize) -> None:
+        """factor = factorize(matrix, symmetric, row_scale) of the operator (bordered with the low-rank terms)."""
+        if self.border is None:
+            self.factored_matrix = self.operator
+            self.factor = factorize(self.operator, self.symmetric, self.row_scale)
+        else:
+            self.factored_matrix = self.border.bordered(self.operator)
+            self.factor = factorize(self.factored_matrix, self.symmetric,
+                                    np.concatenate([self.row_scale, self.border.row_scale]))
+
+    def solve_free(self, block, rtol=DIRECT_RESIDUAL_RTOL) -> np.ndarray:
+        """(n_free, k) solutions of free right-hand sides (n_free, k) on the factor (border rows padded with 0 and
+        dropped again), every column's residual checked against rtol (_check_direct_residual)."""
+        if self.factor is None:
+            raise RuntimeError(f'driven channel at omega {self.omega:.6g} rad/s: solve before factorize')
+        block = np.asarray(block, dtype=np.complex128)
+        if self.border is not None:
+            block = np.concatenate([block, np.zeros((self.border.rank, block.shape[1]), dtype=np.complex128)])
+        solutions = np.asarray(self.factor.solve_host_block(block), dtype=np.complex128)   # every column in one call
+        _check_direct_residual(self.factor, self.factored_matrix, solutions, block, self.omega, rtol)
+        return solutions[:len(self.free)]   # drop the border unknowns y = D U_r x
+
+    def amplitudes(self, index, solution, excitation) -> np.ndarray:
+        """(n_excitations,) outgoing b of term `index` for a full solution (n_dofs,) (its envelope face phase applied;
+        excitation: the term's excitation driven at a = 1 in it, else None)."""
+        return _amplitudes(self.terms[index], self.omega, _phased(solution, self.term_phases, index), excitation)
+
+    def outputs(self, solutions) -> DrivenSolve3D:
+        """DrivenSolve3D of the full solutions (n_dofs, n_columns): S over the excitation columns, term results, the
+        sources column's powers and outgoing waves; info: unknowns, columns, symmetric, border_rank, term_warnings,
+        wave_vector (the caller adds timings)."""
+        omega, terms, owners = self.omega, self.terms, self.owners
+        scattering = None
+        if self.excitation_labels:
+            excitation_columns = [column for column, owner in enumerate(owners) if owner is not None]
+            s = np.empty((len(excitation_columns), len(excitation_columns)), dtype=np.complex128)
+            for j, column in enumerate(excitation_columns):
+                driven_term, driven_excitation = owners[column]
+                row = 0
+                for index, term in enumerate(terms):
+                    count = int(term.n_excitations)
+                    if count == 0:
+                        continue
+                    s[row:row + count, j] = self.amplitudes(index, solutions[:, column],
+                                                            driven_excitation if index == driven_term else None)
+                    row += count
+        term_results = {term.label: dict(term.result(omega)) for term in terms}
+        if self.excitation_labels:
+            scattering = ScatteringResult3D(frequency=omega / (2.0 * math.pi), labels=self.excitation_labels, s=s,
+                                            impedances=reference_impedances(terms, term_results))
+        source_powers, outgoing = {}, None
+        if self.sources:
+            field = solutions[:, 0]
+            source_powers = {label: 0.5 * float(np.real(field @ np.conj(moments)))
+                             for label, moments in self.source_moments.items()}
+            outgoing = {term.label: self.amplitudes(index, field, None)
+                        for index, term in enumerate(terms) if int(term.n_excitations)}
+        term_warnings = [f"{term.label}: {text}" for term in terms for text in term.take_warnings()]
+        wave_vector = self.wave_vector
+        info = {'unknowns': self.unknowns, 'columns': len(self.labels), 'symmetric': bool(self.symmetric),
+                'border_rank': 0 if self.border is None else int(self.border.rank),
+                'term_warnings': tuple(term_warnings),
+                'wave_vector': None if wave_vector is None else tuple(float(value) for value in wave_vector)}
+        return DrivenSolve3D(omega=omega, labels=self.labels, solutions=solutions, scattering=scattering,
+                             source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)
+
+
+def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_vector=FROM_FEM,
+                      allow_undriven=False) -> DrivenChannel3D:
+    """DrivenChannel3D at omega [rad/s] (module header) of a fem3d.FEMPhysics3D: prepare every term (before the
+    assembly: a port-derived envelope wave vector reads the prepared mode), assemble (fem.driven_system), restrict
+    every term, the loads (the sources column, then every excitation of every term; excite=False: none). terms /
+    sources None: the fem's; wave_vector: the beam-envelope k (3,) [rad/m] or None (full field), default FROM_FEM =
+    fem.envelope_wave_vector(omega, terms). ValueError when nothing drives the system, unless allow_undriven (the
+    nonlinear mixing channels: fem_mixing3d adds its loads to the free right-hand side)."""
     omega = float(omega)
     if not (math.isfinite(omega) and omega > 0.0):
         raise ValueError(f'driven solve: omega must be finite and > 0 [rad/s], got {omega!r}')
     n_dofs = fem.dofs.n_dofs
     terms = list(fem.boundary_terms if terms is None else terms)
     sources = list(fem.sources if sources is None else sources)
-    if not sources and not (excite and any(int(term.n_excitations) > 0 for term in terms)):
+    if not allow_undriven and not sources and not (excite and any(int(term.n_excitations) > 0 for term in terms)):
         raise ValueError('driven solve: nothing drives the system (no volume source and no port excitation)')
     for term in terms:   # before the assembly: a port-derived envelope wave vector reads the prepared mode
         if not isinstance(term, DrivenBoundaryTerm3D):
             raise TypeError(f'driven solve: boundary terms must be DrivenBoundaryTerm3D, got {type(term).__name__}')
         term.prepare(fem, omega)
     if wave_vector is FROM_FEM:
-        wave_vector = fem.envelope_wave_vector(omega)
+        wave_vector = fem.envelope_wave_vector(omega, terms)
     if wave_vector is not None:
         wave_vector = np.asarray(wave_vector, dtype=np.float64).reshape(3)
     system = fem.driven_system(omega, wave_vector)
@@ -472,66 +592,50 @@ def solve_driven_3d(fem, omega, factorize, reduced=None, terms=None, sources=Non
             load = _term_load(term, omega, excitation, n_dofs)
             loads.append(load if index not in term_phases else load * np.conj(term_phases[index]))
             owners.append((index, excitation))
-    assembled = time.perf_counter()
-    rhs = restrict_vectors(np.stack(loads, axis=1), free, prolongation)
     if not operator.has_canonical_format:
         operator.sum_duplicates()
-    factor, free_solutions = None, None
+    return DrivenChannel3D(fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric,
+                           row_scale, border, term_phases, labels, loads, owners, source_moments, excitation_labels)
+
+
+def solve_driven_channel_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
+                            wave_vector=FROM_FEM) -> tuple:
+    """(DrivenSolve3D, DrivenChannel3D) of the driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D
+    with its boundary_terms and sources: prepare_driven_3d, one factor by factorize(operator, symmetric, row_scale) ->
+    a factor with solve_host_block (the caller owns and keeps it), every column solved on it (DrivenChannel3D.solve_free).
+    reduced: a solvers.reduced_basis.ResidualReducedBasis of a reduced sweep, tried first on the free-dof operator and
+    loads (try_reduced_block: every column within its tolerance, then no factor: the channel's factor stays None),
+    else the exact solutions join it (add_block). terms / sources (None: the fem's), excite=False (no excitation
+    columns: the sources column alone) and wave_vector as prepare_driven_3d (the generated-harmonic solves,
+    fem_nonlinear3d)."""
+    started = time.perf_counter()
+    channel = prepare_driven_3d(fem, omega, terms, sources, excite, wave_vector)
+    assembled = time.perf_counter()
+    rhs = channel.free_loads()
+    free_solutions = None
     if reduced is not None:
-        free_solutions = reduced.try_reduced_block(operator if border is None else border.operator(operator), rhs)
-    factored_matrix = None
+        free_solutions = reduced.try_reduced_block(channel.product_operator(), rhs)
     if free_solutions is None:
-        if border is None:
-            factored_matrix = operator
-            factor = factorize(operator, symmetric, row_scale)
-        else:
-            factored_matrix = border.bordered(operator)
-            factor = factorize(factored_matrix, symmetric, np.concatenate([row_scale, border.row_scale]))
+        channel.factorize(factorize)
     factored = time.perf_counter()
-    if factor is not None:
-        block = rhs if border is None else np.concatenate(
-            [rhs, np.zeros((border.rank, rhs.shape[1]), dtype=np.complex128)])
-        free_solutions = np.asarray(factor.solve_host_block(block), dtype=np.complex128)   # every column in one call
-        _check_direct_residual(factor, factored_matrix, free_solutions, block, omega)
-        free_solutions = free_solutions[:len(free)]   # drop the border unknowns y = D U_r x
+    if channel.factor is not None:
+        free_solutions = channel.solve_free(rhs)
         if reduced is not None:
             reduced.add_block(free_solutions)
-    solutions = expand_vectors(free_solutions, n_dofs, free, prolongation)
+    solutions = channel.expand(free_solutions)
     del free_solutions, rhs
-    # outputs: S over the excitation columns, the sources column's powers and outgoing waves
-    scattering = None
-    if excitation_labels:
-        excitation_columns = [column for column, owner in enumerate(owners) if owner is not None]
-        s = np.empty((len(excitation_columns), len(excitation_columns)), dtype=np.complex128)
-        for j, column in enumerate(excitation_columns):
-            driven_term, driven_excitation = owners[column]
-            row = 0
-            for index, term in enumerate(terms):
-                count = int(term.n_excitations)
-                if count == 0:
-                    continue
-                s[row:row + count, j] = _amplitudes(term, omega, _phased(solutions[:, column], term_phases, index),
-                                                    driven_excitation if index == driven_term else None)
-                row += count
-    term_results = {term.label: dict(term.result(omega)) for term in terms}
-    if excitation_labels:
-        scattering = ScatteringResult3D(frequency=omega / (2.0 * math.pi), labels=tuple(excitation_labels), s=s,
-                                        impedances=reference_impedances(terms, term_results))
-    source_powers, outgoing = {}, None
-    if sources:
-        field = solutions[:, 0]
-        source_powers = {label: 0.5 * float(np.real(field @ np.conj(moments)))
-                         for label, moments in source_moments.items()}
-        outgoing = {term.label: _amplitudes(term, omega, _phased(field, term_phases, index), None)
-                    for index, term in enumerate(terms) if int(term.n_excitations)}
-    term_warnings = [f"{term.label}: {text}" for term in terms for text in term.take_warnings()]
+    solve = channel.outputs(solutions)
     finished = time.perf_counter()
-    info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
-            'border_rank': 0 if border is None else int(border.rank), 'term_warnings': tuple(term_warnings),
-            'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
-            'solve_seconds': finished - factored, 'factor_host_bytes': None if factor is None else factor.host_bytes,
-            'reduced': factor is None,
-            'reduced_residual': None if reduced is None else float(reduced.last_residual),
-            'wave_vector': None if wave_vector is None else tuple(float(value) for value in wave_vector)}
-    return DrivenSolve3D(omega=omega, labels=tuple(labels), solutions=solutions, scattering=scattering,
-                         source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)
+    solve.info.update({
+        'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
+        'solve_seconds': finished - factored,
+        'factor_host_bytes': None if channel.factor is None else channel.factor.host_bytes,
+        'reduced': channel.factor is None,
+        'reduced_residual': None if reduced is None else float(reduced.last_residual)})
+    return solve, channel
+
+
+def solve_driven_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
+                    wave_vector=FROM_FEM) -> DrivenSolve3D:
+    """The DrivenSolve3D of solve_driven_channel_3d (the channel and its factor dropped)."""
+    return solve_driven_channel_3d(fem, omega, factorize, reduced, terms, sources, excite, wave_vector)[0]

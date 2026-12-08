@@ -57,7 +57,7 @@ from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
-from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES
+from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
@@ -882,7 +882,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns, entries,
             symmetric=symmetric, role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
-    if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factor)
+    if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factors)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
         # fem3d factorises with symmetric_known=symmetric: its refreshes take the fused route
@@ -972,7 +972,7 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
         linear = (context.solvers or {}).get('linear')
         back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'), backend,
                                      n_unknowns=unknowns)   # the runtime's 'auto' rule on the operator rows
-        # FEMPhysics3D._kept_factor keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
+        # FEMPhysics3D._kept_factors keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
         # place); a SuperLU factor lives through its solves only
         kept = back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
         factor = [label if kept else HeldObject(label, until='solve')
@@ -1132,18 +1132,22 @@ def _driven_time_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
     role with one solve per right-hand side (_driven_columns), at the Yee-equivalent unknowns with the curl-curl factor
     scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds). Every
-    harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d); a beam envelope
-    adds its element blocks to the assembly (ENVELOPE_ASSEMBLY_SHARE)."""
+    harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d), every
+    nonlinear_mixing one per further channel and its guessed channel solves (mixing_time_counts: the nlfd guesses,
+    kind 'guess'; its polarisation evaluations are not priced); a beam envelope adds its element blocks to the
+    assembly (ENVELOPE_ASSEMBLY_SHARE)."""
     unknowns = float(nedelec_unknowns(mesh, settings_values) * YEE_EQUIVALENT_UNKNOWNS[element_order(settings_values)])
     nnz = _ROW_ENTRIES * unknowns
     points = float(context.count('harmonic_points', 1) or 1)
     generations = float(_enabled_count(context, HARMONIC_GENERATION))
+    mixing_factorizations, mixing_solves, _ = mixing_time_counts(context)
     columns = float(_driven_columns(context))
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
-    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations), 'exact',
+    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
+                           'exact',
                            (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
                             te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
@@ -1152,15 +1156,18 @@ def _driven_time_estimate(settings_values, mesh, context):
     krylov = _linear_krylov(context.solvers, context.study.type) is not None
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
     reduced = context.study.values.get('sweep_method') == 'reduced'
+    mixing = mixing_factorizations > 0.0 or mixing_solves > 0.0
+    work = {'device_values': True} if cudss else {} if krylov else {'backend': 'cpu'}
     return te.combine((te.TimeEstimate((assembly,), not_estimated=(
                            ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
-                            'the reduced tries, O(unknowns x basis^2) each, are not priced',) if reduced else ())),
+                            'the reduced tries, O(unknowns x basis^2) each, are not priced',) if reduced else ())
+                       + (('nonlinear mixing: the polarisation evaluations (quadrature over the nonlinear media per '
+                           'channel solve) are not priced',) if mixing else ())),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
-                                           dimensions=3, solves=points * (columns + generations),
-                                           factorizations=points * (1.0 + generations),
-                                           factor_scale=factor_scale,
-                                           **({'device_values': True} if cudss else {} if krylov
-                                              else {'backend': 'cpu'}))))
+                                           dimensions=3, solves=points * (columns + generations + mixing_solves),
+                                           solves_kind='guess' if mixing else 'exact',
+                                           factorizations=points * (1.0 + generations + mixing_factorizations),
+                                           factor_scale=factor_scale, **work)))
 
 
 # ---- type ----
@@ -1192,7 +1199,8 @@ _DESCRIPTION = (
     'the real omega) is the sources column, else the first excitation; the last wavelength stays live. beam_envelope '
     'solves the slowly varying envelope A of E = A exp(-j k . x) instead (coarse meshes along long guides and '
     'beams); chi2_medium / chi3_medium with harmonic_generation add an undepleted second / third-harmonic solve per '
-    'wavelength.')
+    'wavelength, with nonlinear_mixing a coupled multi-channel solve (pump depletion, SFG / DFG, Kerr SPM / XPM, '
+    'two-photon absorption, power sweeps) on one factor per channel.')
 
 EM_FDFD_3D = PhysicsType(
     name=TYPE_NAME,
