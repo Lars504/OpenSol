@@ -83,12 +83,19 @@ and docstrings; settings: their help texts.
   -u_tau^2 U_par / |U_par| on wall-face cells). The lattice step gets wall faces as slip (`_update_face_values`
   rewrites the device kinds; `_ke_face_kind` keeps the walls for ke_update): the momentum balance of the wall function
   is exact (drag = rho u_tau^2 per area), so the first cell follows the log law by construction and the self-test
-  grades the next cells. Steady only (local pseudo time step); `_march_to_steady` runs a mixing-length stage (mode 0,
+  grades the next cells. Steady: local pseudo time step; `_march_to_steady` runs a mixing-length stage (mode 0,
   `_mixing_length_sq` also built for k_epsilon) then initializes k / eps from its equilibrium (mode 2) and marches the
   transport (mode 1); snapshots carry k / eps. `_check_tau_offset` only warns for k_epsilon (high-Re molecular tau+
-  below the limit: the kernel clamp counts the cells without enough nu_t). Not built: wall functions on interior
-  solids, moving walls, velocity inlets (no inlet k / eps), URANS, k-omega / SST, low-Re damping; the ke twin is not in
-  the parity self-test (the log-law case marches too long for the cpu twin).
+  below the limit: the kernel clamp counts the cells without enough nu_t). Transient (URANS, `_urans`): mode 3
+  (`KE_MODE_URANS`) from `set_initial_turbulence` (required: the step raises, validation errors; no mixing-length
+  stage, `_mixing_length_sq` is a placeholder and needs no wall). It advances 1 / `_ke_substeps` lattice steps per
+  launch, point-implicit (positive at any step), and atomicMax-es the largest coefficient sum into `_counters[3]`.
+  `_velocity_change` resets the sub-step count from it, so a growing eddy diffusivity is followed one check interval
+  late (one warning). k / eps are lattice values of `_ke_dt` and are rescaled in `_prepare_lattice` when the lattice
+  dt changes (k ~ dt^2, eps ~ dt^3); p[15] of `_ke_params` carries the sub-step (`_write_ke_params`: ke_params
+  zeroes it). Render-only `turbulent_kinetic_energy` / `turbulent_dissipation` (`turbulence_window`). Not built: wall
+  functions on interior solids, moving walls, velocity inlets (no inlet k / eps), k-omega / SST, low-Re damping; the
+  ke twin is not in the parity self-test (the log-law case marches too long for the cpu twin).
 - viscosity_model (non-Newtonian, `VISCOSITY_MODEL` macro, exclusive with a closure: `step_kernel_3d` raises on
   both): two fixed-point passes per step from `_omega_effective` (not a closed form: |S| depends on tau), constants in
   model_params[3:6] rebuilt per dt (`_viscosity_model_params`). The material viscosity is the power-law cap / Carreau

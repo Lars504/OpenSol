@@ -41,7 +41,7 @@ _PIPE_GRADIENT = 4.0 * VISCOSITY * _PIPE_PEAK / _PIPE_RADIUS ** 2   # N/m^3: u =
 _PIPE_ORDER = 1.5                   # observed order of the Bouzidi L2 error (linear Bouzidi + TRT 3/16: ~2)
 _PIPE_TOLERANCE = 1.5e-2            # fine Bouzidi L2 error / u_max (expected a few 1e-3 at R = 9.2 cells)
 _PIPE_GAIN = 0.5                    # the fine Bouzidi error must be below this x the fine staircase error
-_FORCE_BALANCE_TOLERANCE = 5e-3     # steady momentum exchange vs the body force on the fluid cells (exact at steady state)
+_FORCE_BALANCE_TOLERANCE = 5e-3     # steady momentum exchange vs the body force on the fluid cells (exact when steady)
 
 
 def _pipe_run(cell, conformal):
@@ -164,7 +164,8 @@ WALL_3D_CASES = (
     SelfTestCase(
         name='fluid3d_bouzidi_pipe', label='3D flow: Poiseuille pipe with interpolated walls (Bouzidi)',
         description=(f'fluid_flow_3d: a circular pipe (cylinder_z of radius R = {_PIPE_RADIUS * 1e6:g} um, solid '
-                     f'material around it) in a {_PIPE_SIDE * 1e6:g} um square box periodic along z, driven by the body '
+                     f'material around it) in a {_PIPE_SIDE * 1e6:g} um square box periodic along z, driven by the '
+                     'body '
                      f'force G = {_PIPE_GRADIENT:.4g} N/m^3 along z, stationary march, on cubic cells of '
                      f'{_PIPE_CELLS[0] * 1e6:g} and {_PIPE_CELLS[1] * 1e6:g} um (R = 4.6 and 9.2 cells), each with '
                      'solver_defaults.conformal_boundaries on (linear Bouzidi walls located on the drawn cylinder) and '
@@ -183,7 +184,8 @@ WALL_3D_CASES = (
                      f'G = {_SPHERE_GRADIENT:g} N/m^3 along x on the fluid (Re = 2 a U / nu ~ 1e-2), stationary '
                      'march, conformal_boundaries on (Bouzidi) and off (staircase, details). Exact: the simple cubic '
                      'array drag of Sangani & Acrivos (1982; Hasimoto 1959 at small c), K = F / (6 pi mu a U) = 1 / '
-                     '(1 - 1.7601 chi + c - 1.5593 chi^6 + 3.9799 chi^8 - 3.0734 chi^10), chi = c^(1/3), c = 4 pi a^3 / '
+                     '(1 - 1.7601 chi + c - 1.5593 chi^6 + 3.9799 chi^8 - 3.0734 chi^10), chi = c^(1/3), c = 4 pi '
+                     'a^3 / '
                      '(3 L^3); F = G L^3 (the mean pressure gradient balanced per sphere: a uniform force on the fluid '
                      'drives the same flow), U = the superficial velocity (mean u_x over the box, 0 in the sphere). '
                      f'Sub-checks: |K / K_ref - 1| <= {_SPHERE_TOLERANCE:g} with Bouzidi walls; the momentum-exchange '
