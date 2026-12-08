@@ -136,18 +136,33 @@ def _triangle_mesh(columns, rows, spacing, jitter=0.0):
     return build_triangle_mesh(points, np.array(triangles), window=(0.0, 0.0, columns * spacing, rows * spacing))
 
 
-def _triangle_test_system(models, mobility=False):
+def _tetrahedron_mesh(spacing, jitter):
+    """fem TetrahedronMesh: Kuhn split of a 3 x 2 x 1 plate of cubes of `spacing` (24 nodes, 36 tetrahedra), every
+    node shifted by up to jitter x spacing per axis (deterministic; the window stays the box, which holds every
+    centroid) so the elements are general tetrahedra."""
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    base = structured_box_mesh(np.arange(4) * spacing, np.arange(3) * spacing, np.arange(2) * spacing)
+    index = np.arange(base.n_points)
+    shift = jitter * spacing * np.stack([np.sin(1.7 * index), np.cos(2.3 * index), np.sin(0.9 * index + 0.4)], axis=1)
+    return build_tetrahedron_mesh(base.points + shift, base.tets, window=base.window)
+
+
+def _triangle_test_system(models, mobility=False, tetrahedra=False):
     """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
     elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
     (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
-    mobility: Caughey-Thomas saturation on every element too. Inputs set (no solve)."""
+    mobility: Caughey-Thomas saturation on every element too. tetrahedra: the same on the jittered 3 x 2 x 1 Kuhn plate
+    of 2 nm cubes (TetDriftDiffusionSystem). Inputs set (no solve)."""
     from .carrier_models import CHYNOWETH
     from .drift_diffusion_fem import FEMDriftDiffusionSystem
+    from .drift_diffusion_tet import TetDriftDiffusionSystem
     from ...solvers.sparse_direct import SparseDirectSolver
-    mesh = _triangle_mesh(3, 2, 2e-9, jitter=0.12)
+    if tetrahedra:
+        mesh, system_class = _tetrahedron_mesh(2e-9, 0.05), TetDriftDiffusionSystem
+    else:
+        mesh, system_class = _triangle_mesh(3, 2, 2e-9, jitter=0.12), FEMDriftDiffusionSystem
     elements = mesh.n_elements
-    system = FEMDriftDiffusionSystem(mesh, _label,
-                                     linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+    system = system_class(mesh, _label, linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     system.set_carrier_models(models)
     everywhere = np.ones(elements, dtype=bool)
     if mobility:
@@ -161,6 +176,7 @@ def _triangle_test_system(models, mobility=False):
     contact[0] = True
     system.add_contact('corner', contact, 0.0)
     materials = {'eps_dc_xx': np.full(elements, 11.7), 'eps_dc_yy': np.full(elements, 11.7),
+                 'eps_dc_zz': np.full(elements, 11.7),
                  'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
                  'lifetime_n': np.full(elements, 1e-8), 'lifetime_p': np.full(elements, 2e-8),
                  'radiative_recombination': np.full(elements, 1.1e-20)}
@@ -290,11 +306,17 @@ def _jacobian_cases():
         ('fermi_dirac_triangle_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'triangles': True, 'mobility': True}),
         ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
+        ('fermi_dirac_tetrahedra_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True}),
+        ('boltzmann_tetrahedra_field_generation', CarrierModels(),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True}),
         # transient step term c dS / dx (S with ionised dopants): c ~ the SG / SRH diagonal of the 2 nm cells
         ('fermi_dirac_ionization_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'time_term': 1e12}),
         ('boltzmann_transient', CarrierModels(), {'time_term': 1e12}),
         ('fermi_dirac_triangle_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'triangles': True, 'time_term': 1e12}),
+        ('fermi_dirac_tetrahedra_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'tetrahedra': True, 'time_term': 1e12}),
     )
 
 
@@ -380,9 +402,11 @@ STATISTICS_SELFTEST_CASES = (
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
                      'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
-                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the transient step term c S(x) + h '
-                     '(c 1e12 1/s; Fermi-Dirac with incomplete ionisation on cells and triangles, Boltzmann). Error: '
-                     'max over free rows of the row '
+                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the same on a 3 x 2 x 1 Kuhn '
+                     'cube plate with every node jittered by up to 0.05 h (24 nodes, TetDriftDiffusionSystem, '
+                     'Fermi-Dirac and Boltzmann, both with field-dependent mobility), and the transient step term '
+                     'c S(x) + h (c 1e12 1/s; Fermi-Dirac with incomplete ionisation on cells, triangles and '
+                     'tetrahedra, Boltzmann on cells). Error: max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
                      'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),

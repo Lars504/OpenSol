@@ -4,7 +4,7 @@ transient_current features, validation and the memory / run-time items; imported
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_BYTES
 from ...core.solve_method import MethodStep
 from ...model.definition_helpers import point_cells, uses_time, validate_points_inside
@@ -16,7 +16,10 @@ from .transient import TIME_SCHEMES, WAVEFORMS, Waveform
 QUASI_STATIC, TRANSIENT = TIME_STEPPING_MODES
 TRANSIENT_PROBE_FEATURE = 'transient_probe'
 TRANSIENT_CURRENT_FEATURE = 'transient_current'
-_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)
+# transient_current runs wherever the type does (the Newton core is shared: definition._ALL_GRIDS); transient_probe
+# needs a cell (tensor) or a point node (BuildContext.point_node: triangles only), so not on tetrahedra
+_ALL_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
+_PROBE_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)
 _TRANSIENT_ONLY = (('time_stepping', (TRANSIENT,)),)
 # host float64 arrays per site of a transient run beside the Newton ones: 3 history points x (state 3 + stored 2 +
 # rate 2), the stage history / guess / error temporaries (~12) and the per-site generation inputs (~4); uncalibrated
@@ -208,7 +211,7 @@ PROBE_FEATURE = FeatureType(
     summary='Records the potential or a carrier density at a point over time.',
     description="Result 'timeseries' of V, N or P at the point: time_stepping 'transient' after every accepted "
                 'internal step (and the start), quasi_static after every solve and at the stationary result (t = 0).',
-    apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS)
+    apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_PROBE_GRIDS)
 
 
 # ---- transient_current ----
@@ -261,7 +264,7 @@ CURRENT_FEATURE = FeatureType(
                 'A/m (A axisymmetric or 3D), x 2 per model mirror plane the terminal reaches. Extras: terminal, '
                 'I_last, charge (trapezoidal integral of I over the run, C/m), current_sum (max over the steps of '
                 '|sum of every terminal current| / max |current|: Kirchhoff, ~ the Newton tolerance).',
-    apply=_apply_current, result=_current_result, validate=_validate_current, grids=_BOTH_GRIDS)
+    apply=_apply_current, result=_current_result, validate=_validate_current, grids=_ALL_GRIDS)
 
 
 # ---- validation ----

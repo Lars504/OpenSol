@@ -18,12 +18,30 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   `DriftDiffusionPhysics._material_names`, and `band_parameters` raises for a required one that is missing or invalid;
   validation (`_carrier_model_issues`) requires every semiconductor material to set them. On triangles the band data
   are node means like n_i (a heterojunction node mixes both materials).
-- 3D (`drift_diffusion_3d.DriftDiffusionSystem3D`, tensor Domain3D, Cartesian only; tetrahedra refused): faces are the
+- 3D (`drift_diffusion_3d.DriftDiffusionSystem3D`, tensor Domain3D, Cartesian only; tetrahedra: next item): faces are the
   x, then y, then z blocks, each in C order of the window with one cell fewer along its axis (`face_axis`);
   `_face_average` and the per-face eps read that order, so a new tensor face family keeps it. face_length is the face
   area and cell_area the voxel volume, so every core term (and the edge-based generation) is unchanged. Feature values
   reach the physics as (nx, ny, nz) masks and scalars, full-grid arrays, (nx, ny, 1) layers or BoxValues: read them
   through `_device_window_values` / `_host_window_values`, never `value[self.window]`.
+- Tetrahedra (`drift_diffusion_tet.TetDriftDiffusionSystem`, `solver_tet`): the FEM system with class data
+  (`_corners`, `_local_edge_nodes`, `_axes`) and the `_window_corners` / `_build_geometry` / `_poisson_weights` hooks;
+  a change to the triangle system's element loops must stay corner-count generic (never a literal 3 for nodes; the
+  component axis stays 3). Weights are the circumcentric dual (`fem.voronoi3d`), not the P1 cotangent stiffness:
+  signed facet area / length x the element's eps or mobility, signed node shares as control volumes (generation,
+  recombination, charge, node means and the element-field weights all read them). Sign policy, no clipping: a node
+  with dual volume <= 0, or a semiconductor share <= 0 at a semiconductor element, is a ValueError in set_inputs;
+  negative summed edge coefficients count in `negative_faces` (one run warning). The builtin Kuhn split is exactly the
+  node-centred tensor FV scheme (diagonals 0, no negative piece; the pn self-test's twin relies on it); swept prisms
+  are fine on a per-material Delaunay footprint; gmsh meshes may be obtuse (refused nodes or the warning). Kuhn
+  diagonals stay faces with ~0 coefficient: `_ELEMENT_FIELD_BLOCKS` needs every node pair of an element to be a face.
+  Anisotropic eps: t . diag(eps) . t per edge, refused when an element with unequal components has a weighted
+  off-axis edge. Not on tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and
+  nonlocal_band_to_band_tunneling (tensor face / grid-line geometry; feature grids), transient_probe (no point node on
+  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`), the run-time estimate
+  (not_estimated); no GPU twin, host float64 only. The transient (time_term, carrier_storage, `site_generation`,
+  `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
+  transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
   and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
   outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before
@@ -154,4 +172,5 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   control) where they compare with closed forms; a perturbed start state is not a solved one, so its first record is
   excluded from the Kirchhoff check.
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
-  run.
+  run. Tetrahedra: gates only on the host system (selftests_tetrahedra MOS), no model run with gates, field generation
+  or surface mobility, and no gmsh / swept-prism mesh (the self-tests use Kuhn splits).

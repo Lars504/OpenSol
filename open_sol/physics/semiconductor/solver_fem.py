@@ -48,12 +48,18 @@ def fem_linear_size_issue(back_end, n_nodes):
 
 class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
     """2D stationary drift-diffusion on a fem.domain.TriangleDomain (box method on the P1 nodes), planar or
-    axisymmetric (r, z); the feature API, results and counters of DriftDiffusionPhysics."""
+    axisymmetric (r, z); the feature API, results and counters of DriftDiffusionPhysics. The mesh-specific parts are
+    class data and hooks (solver_tet.TetDriftDiffusionPhysics: tetrahedra)."""
+
+    _grid_kind = TRIANGLE_MESH
+    _field_infos = SEMICONDUCTOR_FIELD_INFOS
+    _system_class = FEMDriftDiffusionSystem
+    _negative_cause = 'non-Delaunay edges, typically an obtuse triangle at a material interface'
 
     def prepare(self, domain) -> None:
         """Register the material arrays, allocate the per-element fields and the nodal system (features come later)."""
-        if domain.grid_kind != TRIANGLE_MESH:
-            raise ValueError(f"drift_diffusion '{self.name}': FEMDriftDiffusionPhysics needs a triangle mesh")
+        if domain.grid_kind != self._grid_kind:
+            raise ValueError(f"drift_diffusion '{self.name}': {type(self).__name__} needs a '{self._grid_kind}' mesh")
         self._check_first_prepare()
         self.domain = domain
         self.xp = domain.xp
@@ -61,15 +67,14 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         domain.materials.add_properties(self.material_schema)
         self.window = slice(None)   # every per-element array is whole (the base class indexes with it)
         self.grid_shape = self.window_shape = (mesh.n_elements,)
-        self.fields = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in SEMICONDUCTOR_FIELD_INFOS}
+        self.fields = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in self._field_infos}
         tolerance, max_iterations, max_bias_step = self._newton_settings
-        self.system = FEMDriftDiffusionSystem(mesh, label=lambda: f"drift_diffusion '{self.name}'",
-                                              tolerance=tolerance, max_newton_iterations=max_iterations,
-                                              max_bias_step=max_bias_step, axisymmetric=self.axisymmetric,
-                                              linear_solver=self.linear_solver)
+        self.system = self._system_class(mesh, label=lambda: f"drift_diffusion '{self.name}'",
+                                         tolerance=tolerance, max_newton_iterations=max_iterations,
+                                         max_bias_step=max_bias_step, axisymmetric=self.axisymmetric,
+                                         linear_solver=self.linear_solver)
         self.system.iteration_physics = lambda: self.name
-        self.full = lagrange_dofs(mesh, 1, geometry_order=1)          # nodal fields (the P1 nodes)
-        self.element_map = lagrange_dofs(mesh, 0, geometry_order=1)   # per-element fields and slots
+        self.full, self.element_map = self._dof_maps(mesh)   # nodal (P1) fields; per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None
         # runtime_warnings (DriftDiffusionPhysics property: the system's list) gets one entry per new count of negative
@@ -79,7 +84,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def finalize(self) -> None:
         """Size rule of the nodal system on the resolved back end (ValueError for cusolver_qr or over the limit)."""
-        issue = fem_linear_size_issue(self.linear_solver.back_end, self.system.n_cells)
+        issue = self._linear_size_issue(self.linear_solver.back_end, self.system.n_cells)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         self._finalized = True
@@ -87,6 +92,27 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def renderer(self):
         return FEMFieldRenderer(self, 'semiconductor', SEMICONDUCTOR_FIELD_INFOS, lambda: f'solve {self.n_solves}')
+
+    @staticmethod
+    def _dof_maps(mesh) -> tuple:
+        """(P1 nodal DofMap, P0 per-element DofMap) of the mesh."""
+        return lagrange_dofs(mesh, 1, geometry_order=1), lagrange_dofs(mesh, 0, geometry_order=1)
+
+    @staticmethod
+    def _linear_size_issue(back_end, n_nodes):
+        return fem_linear_size_issue(back_end, n_nodes)
+
+    def _shell_locations(self) -> tuple:
+        """(ids, location) of the nodal dofs outside the window and of their clamped positions (empty: no PML)."""
+        return ring_dof_locations(self.full)
+
+    def _evaluate_nodal(self, values, location):
+        """Nodal field `values` at a _shell_locations location."""
+        return evaluate(self.full, values, location=location)
+
+    def _element_nodes(self):
+        """(n_elements, corners) mesh nodes per element."""
+        return self.domain.mesh.triangles
 
     def field_dofs(self, name):
         """fem DofMap of state field or source slot `name`: every one is per element (P0)."""
@@ -128,8 +154,8 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         except RuntimeError as error:   # a failed Newton names the likely cause the warning below would give
             if not system.negative_faces:
                 raise
-            raise RuntimeError(f'{error} ({system.negative_faces} mesh edge coefficient(s) are negative: non-Delaunay '
-                               'edges, typically an obtuse triangle at a material interface; refine the mesh)') from error
+            raise RuntimeError(f'{error} ({system.negative_faces} mesh edge coefficient(s) are negative: '
+                               f'{self._negative_cause}; refine the mesh)') from error
         self._write_outputs()
         self.n_solves += 1
         self._dirty = False
@@ -160,15 +186,15 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         system = self.system
         nodal, element = system.outputs()
         if self._ring is None:
-            self._ring = ring_dof_locations(self.full)
+            self._ring = self._shell_locations()
         ring_ids, ring_location = self._ring
         for name, values in nodal.items():
             if ring_ids.size:   # PML ring nodes: the window field at the clamped position (edge extension)
-                values[ring_ids] = evaluate(self.full, values, location=ring_location)
+                values[ring_ids] = self._evaluate_nodal(values, ring_location)
             self.nodal[name] = values
         # per-element state: centroid means of the nodal fields (carriers 0 in insulator elements, ring elements by
         # their extruded material)
-        triangles = self.domain.mesh.triangles
+        triangles = self._element_nodes()
         semiconductor = self._semiconductor_elements
         for name in NODAL_FIELDS:
             centroid = self.nodal[name][triangles].mean(axis=1)
@@ -181,8 +207,8 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
             self._reported_negative_faces = system.negative_faces
             if system.negative_faces:
                 self.runtime_warnings.append(
-                    f'{system.negative_faces} mesh edge coefficient(s) are negative (non-Delaunay edges, typically an '
-                    'obtuse triangle at a material interface): carrier densities may undershoot there; refine the mesh')
+                    f'{system.negative_faces} mesh edge coefficient(s) are negative ({self._negative_cause}): '
+                    'carrier densities may undershoot there; refine the mesh')
 
     def _touched_faces(self, member) -> set:
         """Mirror faces whose window line holds a `member` node (bool per site; MERGE_TOLERANCE x the longest window

@@ -1,7 +1,7 @@
 """Model-layer features of the field-driven generation terms of drift_diffusion: impact_ionization (avalanche
 generation) and band_to_band_tunneling (Hurkx or Kane), edge-based on tensor meshes and element-based on triangles, and
 trap_assisted_tunneling (Hurkx field enhancement of SRH, tensor meshes); imported by definition.py."""
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import FeatureType, Param
 from .carrier_models import (CHYNOWETH, HURKX_MODEL, HURKX_SILICON, HURKX_TUNNELING_MASS, IMPACT_MODELS, KANE_MODEL,
                              KANE_SILICON, OKUTO_CROWELL, TUNNELING_MODELS, VAN_OVERSTRAETEN, VAN_OVERSTRAETEN_SILICON,
@@ -56,14 +56,15 @@ IMPACT_FEATURE = FeatureType(
                 'distance and J the SG face current, over the edge volume (centre distance x face area), half to each '
                 'cell. The faces of each axis tile the window once, so the rate is exact for currents along a grid '
                 'axis and up to sqrt 2 (3D: sqrt 3) high for diagonal ones; outer cells and cells next to contacts get '
-                'half their edge volume. Triangle meshes, element-based: per semiconductor element of the selection '
+                'half their edge volume. Triangle (and tetrahedron) meshes, element-based: per semiconductor '
+                'element of the selection '
                 'alpha(|E_K|) |J_K| with E_K the exact P1 field and J_K the element current vector of its three SG '
                 'edge currents (exact for uniform fields and currents in any direction), lumped to its corner nodes '
                 'by their control-volume shares (nodes held by a contact take none). In Newton with the exact Jacobian '
                 '(it couples both carriers of the neighbouring cells / element nodes). The recombination field shows '
                 'the net rate (minus G_ii). Breakdown itself (M -> infinity) has no steady state: Newton then fails; '
                 'ramp the bias (max_bias_step) and stop below it.',
-    apply=_apply_impact, grids=(TENSOR_MESH, TRIANGLE_MESH))
+    apply=_apply_impact, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 
 def _apply_tunneling(ctx, solver, feature_spec, values, selection):
@@ -124,12 +125,13 @@ TUNNELING_FEATURE = FeatureType(
                 'face between two free semiconductor cells of the selection, E = |psi_hi - psi_lo| / the centre '
                 'distance, each cell takes half the edge volume with its own D; exact for fields along a grid axis, a '
                 'diagonal field counts its axis components separately (h(E_x) + h(E_y) < h(|E|): low). Triangle '
-                'meshes, element-based: per semiconductor element of the selection A h(|E_K|) with the exact P1 field, '
+                'meshes (and tetrahedra), element-based: per semiconductor element of the selection A h(|E_K|) '
+                'with the exact P1 field, '
                 'times each corner node D and its control-volume share (nodes held by a contact take none): exact for '
                 'a uniform field in any direction. In Newton with the exact Jacobian. Local model: no tunnelling path '
                 'integral (trap-assisted tunnelling: the trap_assisted_tunneling feature). The recombination field '
                 'shows the net rate.',
-    apply=_apply_tunneling, grids=(TENSOR_MESH, TRIANGLE_MESH))
+    apply=_apply_tunneling, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 
 def _apply_trap_tunneling(ctx, solver, feature_spec, values, selection):
