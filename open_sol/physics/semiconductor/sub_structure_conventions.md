@@ -82,6 +82,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   (`_schottky_offset`): the override, `_carrier_fluxes` and the Jacobian then treat them like any thermionic face; the
   lagged image-force / thermionic-field factors only rescale those coefficients (`_apply_schottky_factor`), and
   `contact_current_gross` adds the two thermionic flux directions of those faces.
+- The tunnelling kernels (tunneling.py) write h as 2 pi HBAR: `constants.HBAR` is the rounded CODATA value, 6e-10 off
+  PLANCK / 2 pi, so a rate mixing both misses its closed form (kane_limit, in HBAR) by that.
 - Non-local band-to-band tunnelling enters `_coupled_system` as lagged per-site sources (`_lagged_sources`, (n, 2)
   scaled area-integrated, subtracted from the n and p rows); paths are tensor-grid lines from `shape`, `dx/dy/dz` and
   `site_permittivity` (set in `set_inputs`), so nonlocal_tunneling.py does not run on triangles. Electrons landing in a
@@ -114,7 +116,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   rows of the contact sites, displacement = the SAME discrete time derivative (the stage's c and history weights)
   applied to the area x Poisson reaction of each terminal's held sites. Any other derivative (a finite difference of
   `gate_charge`) breaks Kirchhoff by the time error; the sum over terminals is zero to the Newton tolerance because
-  it equals D of the free charge from both sides. Contact cells hold equilibrium, so they store nothing.
+  it equals D of the free charge from both sides. Contact cells hold equilibrium, so they store nothing. The residual
+  (`TransientRecord.kirchhoff`, current_sum) divides by the largest current part of the run, never per step: near a
+  zero crossing, or where a terminal's conduction and displacement cancel (dielectric relaxation), a step's currents
+  are at the contact currents' round-off floor.
 - Waveforms (contact / gate voltage, generation time_factor) are evaluated by the physics at every stage, not by
   BuildContext.follow_time (implicit stages need values at any t); the generation waveforms keep their rates on the
   host and rewrite generation_ext only when a factor changed. `site_generation` of the system maps a window /
@@ -169,8 +174,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   no example does. Self-tests needing SuperLU pin a scipy_splu node (Automatic is cuDSS on the gpu). Solve cost grows
   with the y extent (flat index i * wy + j: band ~3 wy): keep self-test windows short in y.
 - Transient cases (`selftests_transient.py`) drive TransientIntegrator on host systems with `fixed_step` (no error
-  control) where they compare with closed forms; a perturbed start state is not a solved one, so its first record is
-  excluded from the Kirchhoff check.
+  control) where they compare with closed forms; a perturbed start state is not a solved one (free Poisson rows
+  unsatisfied), so its record and the first two steps (BDF1, BDF2: their derivatives reach it) are excluded from the
+  Kirchhoff check.
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
   run. Tetrahedra: gates only on the host system (selftests_tetrahedra MOS), no model run with gates, field generation
   or surface mobility, and no gmsh / swept-prism mesh (the self-tests use Kuhn splits).
