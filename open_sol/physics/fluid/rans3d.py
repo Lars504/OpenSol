@@ -1,4 +1,4 @@
-"""Standard k-epsilon RANS of FluidPhysics3D (fluid_flow_3d turbulence_model 'k_epsilon', steady march only) with
+"""Standard k-epsilon RANS of FluidPhysics3D (fluid_flow_3d turbulence_model 'k_epsilon', steady or transient) with
 equilibrium wall functions on the wall faces, lattice units (dx = dt = 1): one fused kernel per lattice step
 (core.kernels raw twin: RawKernel + numpy twin), coupled to the lattice step through the eddy viscosity nu_t (the step
 kernel's TURBULENCE 3: tau+ = 1/2 + 3 (nu + nu_t) per cell) and a wall-shear force.
@@ -17,7 +17,13 @@ Per fluid cell:
   div((nu + nu_t / sigma_e) grad eps) + (C1 P - C2 eps) eps / k, P = min(nu_t |S|^2, P_max eps), nu_t = C_mu k^2 /
   eps: upwind advection in the advective form, face diffusivities of the mean nu_t, the sinks implicit; a local
   pseudo time step min(1, CFL / sum of the coefficients) per cell (positive, steady state independent of it: steady
-  RANS only). Zero flux through wall / slip faces and solids, zero gradient through pressure faces; periodic wraps.
+  RANS only).
+- mode 3 (URANS, transient runs): the same transport in physical time: one update advances p[15] lattice time units
+  (1 / the solver's sub-steps per lattice step) with the same neighbour fluxes, point-implicit (the cell's own k / eps
+  and the sinks implicit, the neighbours explicit: positive at any step, time-accurate while p[15] x the coefficient sum
+  <= ~1); the largest coefficient sum of the launch goes to clamped[1] (float bits, atomicMax) for the solver's
+  sub-step count.
+Zero flux through wall / slip faces and solids, zero gradient through pressure faces; periodic wraps.
 nu_t is capped at nu_t_max (counted in the step's clamp counter)."""
 import math
 
@@ -40,7 +46,7 @@ NU_T_MAX = 2.0                 # lattice eddy viscosity cap (tau+ <= ~6.5)
 KE_CFL = 0.9                   # local pseudo time step: CFL / sum of the advection-diffusion coefficients
 WALL_FUNCTION_PASSES = 6       # fixed-point passes of the log law (contraction kappa / u+ ~ 0.03)
 N_KE_PARAMS = 16
-KE_MODE_MIXING, KE_MODE_TRANSPORT, KE_MODE_INITIALIZE = 0, 1, 2
+KE_MODE_MIXING, KE_MODE_TRANSPORT, KE_MODE_INITIALIZE, KE_MODE_URANS = 0, 1, 2, 3
 
 
 def log_law_crossover(kappa, b_constant=LOG_LAW_B):
@@ -53,7 +59,8 @@ def log_law_crossover(kappa, b_constant=LOG_LAW_B):
 
 def ke_params(nu_lattice, kappa):
     """float32 params of ke_update: [0] nu, [1] C_mu, [2] C1, [3] C2, [4] sigma_k, [5] sigma_eps, [6] kappa, [7] ln E,
-    [8] y1 (= 1/2), [9] k floor, [10] eps floor, [11] nu_t cap, [12] CFL, [13] production limit, [14] crossover y+."""
+    [8] y1 (= 1/2), [9] k floor, [10] eps floor, [11] nu_t cap, [12] CFL, [13] production limit, [14] crossover y+;
+    [15] the URANS sub-step (lattice time units, set by the solver; 0 here)."""
     params = np.zeros(N_KE_PARAMS, dtype=np.float32)
     params[:15] = (nu_lattice, C_MU, C_EPS1, C_EPS2, SIGMA_K, SIGMA_EPS, kappa, kappa * LOG_LAW_B, 0.5, K_FLOOR,
                    EPS_FLOOR, NU_T_MAX, KE_CFL, PRODUCTION_LIMIT, log_law_crossover(kappa))
@@ -118,6 +125,7 @@ void ke_update(const float* __restrict__ vel, const float* __restrict__ k_in, co
                const bool* __restrict__ fluid, const int* __restrict__ face_kind,
                const float* __restrict__ length_sq, const float* __restrict__ p, const int mode, const int wx,
                const int wy, const int wz, unsigned int* __restrict__ clamped)
+// clamped[0]: nu_t cap count; clamped[1] (mode 3): the largest coefficient sum (float bits)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -175,7 +183,7 @@ void ke_update(const float* __restrict__ vel, const float* __restrict__ k_in, co
         k_new = fmaxf(wall_utau * wall_utau / sqrtf(p[1]), p[9]);
         eps_new = fmaxf(wall_utau * wall_utau * wall_utau / (p[6] * p[8]), p[10]);
         nut = p[1] * k_new * k_new / eps_new;
-    } else if (mode == 1) {
+    } else if (mode == 1 || mode == 3) {
         const float kP = k_in[n], eP = eps_in[n];
         const float nutP = eddy_viscosity(kP, eP, p);
         float flux_k = 0.f, flux_e = 0.f, coefficients = 0.f;
@@ -203,7 +211,13 @@ void ke_update(const float* __restrict__ vel, const float* __restrict__ k_in, co
                 coefficients += fmaxf(dk, de) + inflow;
             }
         }
-        const float dtau = fminf(1.f, p[12] / fmaxf(coefficients, 1e-30f));
+        float dtau;
+        if (mode == 3) {
+            dtau = p[15];
+            atomicMax(clamped + 1, __float_as_uint(coefficients));
+        } else {
+            dtau = fminf(1.f, p[12] / fmaxf(coefficients, 1e-30f));
+        }
         const float production = fminf(nutP * strain_sq, p[13] * eP);
         const float rate = eP / kP;
         k_new = fmaxf((kP + dtau * (flux_k + production)) / (1.f + dtau * rate), p[9]);
@@ -327,7 +341,7 @@ def _ke_update_host(vel, k_in, eps_in, k_out, eps_out, nu_t, force_out, body, fo
         wall_k = np.maximum(wall_utau * wall_utau / sqrt_cmu, p[9])
         wall_e = np.maximum(wall_utau * wall_utau * wall_utau / (p[6] * p[8]), p[10])
         mode = int(mode)
-        if mode == KE_MODE_TRANSPORT:
+        if mode in (KE_MODE_TRANSPORT, KE_MODE_URANS):
             nut_p = np.minimum(p[1] * k_prev * k_prev / e_prev, p[11])
             flux_k = np.zeros(shape, dtype=np.float32)
             flux_e = np.zeros(shape, dtype=np.float32)
@@ -345,7 +359,14 @@ def _ke_update_host(vel, k_in, eps_in, k_out, eps_out, nu_t, force_out, body, fo
                     flux_k = np.where(valid, flux_k + (dk + inflow) * (k_n - k_prev), flux_k)
                     flux_e = np.where(valid, flux_e + (de + inflow) * (e_n - e_prev), flux_e)
                     coefficients = np.where(valid, coefficients + np.maximum(dk, de) + inflow, coefficients)
-            dtau = np.minimum(one, p[12] / np.maximum(coefficients, np.float32(1e-30)))
+            if mode == KE_MODE_URANS:
+                dtau = p[15]
+                interior = fluid & ~(wall_utau >= 0.0)
+                if interior.any():
+                    largest = clamped[1:2].view(np.float32)
+                    largest[0] = max(float(largest[0]), float(coefficients[interior].max()))
+            else:
+                dtau = np.minimum(one, p[12] / np.maximum(coefficients, np.float32(1e-30)))
             production = np.minimum(nut_p * strain_sq, p[13] * e_prev)
             rate = e_prev / k_prev
             k_new = np.maximum((k_prev + dtau * (flux_k + production)) / (one + dtau * rate), p[9])

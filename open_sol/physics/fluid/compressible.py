@@ -2,7 +2,10 @@
 Domain3D by a finite-volume method: MUSCL reconstruction of the primitive variables (minmod limiter, first order next
 to solids and where the reconstruction loses positivity), HLLC Riemann fluxes (one fused kernel twin per axis sweep),
 central viscous and conductive face fluxes (conductivity from a Prandtl number), SSP-RK2 (Heun) time stepping at an
-adaptive CFL step; float32 state on the Domain's array module (gpu and cpu backends).
+adaptive CFL step; float32 state on the Domain's array module (gpu and cpu backends). Gravity: a well-balanced source
+(local isothermal hydrostatic reconstruction of density and pressure, Kaeppeli & Mishra 2014: a discrete isothermal
+atmosphere at rest stays at rest to rounding) with hydrostatic ghosts at wall / slip faces. Isothermal (optionally
+moving) walls: the conductive flux takes the wall temperature, the Riemann flux the adiabatic mirror.
 
 Mach range: shock-capturing at any Mach number; below Mach ~0.3 the lattice-Boltzmann physics (laminar_flow,
 fluid_flow_3d) are the right tool (the acoustic CFL step and the HLLC dissipation, which grows as 1 / Mach relative to
@@ -22,7 +25,8 @@ from ...core.solver_base import PhysicsSolver
 # MaterialGrid arrays: cells with heat_capacity_ratio > 1 and gas_constant > 0 are gas, the rest solid walls (slip,
 # adiabatic; no-slip with a viscosity); 'viscosity' is shared with the lattice-Boltzmann physics (dynamic, Pa s)
 GAS_SCHEMA = {'heat_capacity_ratio': 0.0, 'gas_constant': 0.0, 'viscosity': 0.0}
-FACE_KINDS = ('wall', 'slip', 'inflow', 'outflow', 'pressure', 'periodic')
+FACE_KINDS = ('wall', 'slip', 'inflow', 'outflow', 'pressure', 'periodic', 'isothermal')
+_MIRROR_KINDS = ('wall', 'slip', 'isothermal')   # mirrored ghosts (hydrostatic along gravity)
 PROBE_QUANTITIES = {'density': 'kg/m^3', 'pressure': 'Pa', 'temperature': 'K', 'u_x': 'm/s', 'u_y': 'm/s',
                     'u_z': 'm/s', 'u_abs': 'm/s', 'mach': '1'}
 OUTPUT_FIELDS = ('density', 'u_x', 'u_y', 'u_z', 'u_abs', 'pressure', 'temperature', 'mach')
@@ -164,18 +168,26 @@ class CompressibleFlow(PhysicsSolver):
     material has heat_capacity_ratio > 1 and gas_constant > 0 are gas (one gas: uniform gamma, R and viscosity), the
     rest solid walls; outer faces default to walls. viscosity > 0 adds the Navier-Stokes stresses (Stokes hypothesis)
     and heat conduction k = mu c_p / prandtl; 0 = Euler. Transient only (time-dependent study): the runner step is the
-    CFL step of the initial state, each step sub-cycles at the current CFL step."""
+    CFL step of the initial state, each step sub-cycles at the current CFL step. gravity (g_x, g_y, g_z) [m/s^2]: the
+    body force rho g in momentum and its work in energy, well-balanced for hydrostatic (isothermal) equilibria;
+    periodic faces normal to a gravity component are refused, inflow / outflow / pressure faces normal to it hold no
+    hydrostatic ghost (not balanced there)."""
 
     name = 'gas'
     type_label = 'compressible flow'
 
-    def __init__(self, domain, cfl: float = DEFAULT_CFL, prandtl: float = 0.71):
+    def __init__(self, domain, cfl: float = DEFAULT_CFL, prandtl: float = 0.71, gravity_x: float = 0.0,
+                 gravity_y: float = 0.0, gravity_z: float = 0.0):
         if not 0.0 < cfl <= MAX_CFL:
             raise ValueError(f'cfl must lie in (0, {MAX_CFL:g}], got {cfl}')
         if not prandtl > 0.0:
             raise ValueError(f'prandtl must be > 0, got {prandtl}')
+        gravity = tuple(float(value) for value in (gravity_x, gravity_y, gravity_z))
+        if not all(math.isfinite(value) for value in gravity):
+            raise ValueError(f'gravity components must be finite, got {gravity}')
         self.cfl = float(cfl)
         self.prandtl = float(prandtl)
+        self.gravity = gravity
         self.material_schema = dict(GAS_SCHEMA)
         self.probes = []
         self.runtime_warnings = []
@@ -210,6 +222,9 @@ class CompressibleFlow(PhysicsSolver):
                              f'physical window (cell widths from {widths.min():.4g} to {widths.max():.4g} m): set the '
                              'mesh mode to uniform')
         self.dx = float(widths[0])
+        if self.ndim == 2 and self.gravity[2] != 0.0:
+            raise ValueError(f"{self.type_label} '{self.name}': a 2D model has no z axis (gravity_z = "
+                             f'{self.gravity[2]:g} must be 0)')
         self.faces_names = FACES_3D if self.ndim == 3 else FACES
         if not hasattr(self, 'faces'):
             self.faces = {face: ('wall', None) for face in self.faces_names}
@@ -281,6 +296,11 @@ class CompressibleFlow(PhysicsSolver):
     def solve_summary(self) -> str:
         n_gas = 0 if self._gas is None else int(self._gas.sum())
         model = 'Euler' if not self._viscosity else f'Navier-Stokes (mu {self._viscosity:.4g} Pa s)'
+        if any(self.gravity[:self.ndim]):
+            model += f', gravity {self.gravity[:self.ndim]} m/s^2 (well-balanced)'
+        isothermal = [face for face, (kind, _) in self.faces.items() if kind == 'isothermal']
+        if isothermal:
+            model += f", isothermal walls on {', '.join(isothermal)}"
         return (f'finite volume MUSCL-HLLC + SSP-RK2, {model}, {n_gas} gas cells, {self.total_steps} steps in '
                 f'{self.n_runner_steps} runner steps (at most {self.max_substeps} per runner step), cfl {self.cfl:g}')
 
@@ -302,6 +322,24 @@ class CompressibleFlow(PhysicsSolver):
     def set_wall(self, face: str) -> None:
         """No-slip adiabatic wall (slip when the gas has no viscosity)."""
         self._set_face(face, 'wall', None)
+
+    def set_isothermal_wall(self, face: str, temperature, velocity=(0.0, 0.0, 0.0)) -> None:
+        """No-slip wall at a fixed temperature [K] moving along itself at velocity (u_x, u_y, u_z) [m/s] (the normal
+        component 0; uniform values): the conductive flux through the face takes the wall temperature, the stress the
+        wall velocity; the Riemann (inviscid) flux sees the adiabatic mirror (no mass through the face). Needs a gas
+        viscosity (validated at the start)."""
+        temperature = float(temperature)
+        velocity = tuple(float(value) for value in velocity)
+        if not temperature > 0.0:
+            raise ValueError(f'isothermal wall on {face} needs a temperature > 0 K, got {temperature}')
+        if len(velocity) != 3 or not all(math.isfinite(value) for value in velocity):
+            raise ValueError(f'isothermal wall on {face} needs three finite velocity components, got {velocity}')
+        if face in self.faces_names and velocity['xyz'.index(face[0])] != 0.0:
+            raise ValueError(f'isothermal wall on {face} moves along itself only: the normal velocity must be 0, got '
+                             f"{velocity['xyz'.index(face[0])]}")
+        if self.ndim == 2 and velocity[2] != 0.0:
+            raise ValueError(f'isothermal wall on {face}: a 2D model has no u_z (got {velocity[2]})')
+        self._set_face(face, 'isothermal', (temperature,) + velocity)
 
     def set_slip(self, face: str) -> None:
         """Slip (symmetry) wall: mirrored normal velocity, adiabatic."""
@@ -426,6 +464,14 @@ class CompressibleFlow(PhysicsSolver):
             if (self.faces[lo][0] == 'periodic') != (self.faces[hi][0] == 'periodic'):
                 raise ValueError(f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} needs both {lo} and "
                                  f'{hi} periodic, got {self.faces[lo][0]} / {self.faces[hi][0]}')
+            if self.faces[lo][0] == 'periodic' and self.gravity[axis] != 0.0:
+                raise ValueError(f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} with gravity_"
+                                 f'{_AXIS_NAMES[axis]} = {self.gravity[axis]:g} m/s^2: the hydrostatic pressure is not '
+                                 'periodic (close those faces with walls)')
+        isothermal = [face for face, (kind, _) in self.faces.items() if kind == 'isothermal']
+        if isothermal and not self._viscosity:
+            raise ValueError(f"{self.type_label} '{self.name}': isothermal walls ({', '.join(isothermal)}) need a gas "
+                             'viscosity (heat conduction k = mu c_p / prandtl); without one the gas conducts no heat')
 
     def _axis_faces(self, axis):
         name = _AXIS_NAMES[axis]
@@ -487,7 +533,7 @@ class CompressibleFlow(PhysicsSolver):
                     ghost = (1 - layer) if side == 0 else count + 2 + layer
                     if kind == 'periodic':
                         source = (count + 1 - layer) if side == 0 else 2 + layer
-                    elif kind in ('wall', 'slip'):
+                    elif kind in _MIRROR_KINDS:
                         source = (2 + layer) if side == 0 else count + 1 - layer
                     else:
                         source = 2 if side == 0 else count + 1
@@ -500,7 +546,16 @@ class CompressibleFlow(PhysicsSolver):
                         padded[self._layer(axis, ghost, self.n_vars - 1)] = pressure
                         continue
                     padded[target] = padded[self._layer(axis, source)]
-                    if kind == 'wall':
+                    gravity = self.gravity[axis]
+                    if gravity and kind in _MIRROR_KINDS:
+                        # hydrostatic ghost: the mirrored density and pressure carried along the source cell's local
+                        # isothermal equilibrium over the ghost-source distance (-(1 + 2 layer) dx on lo, + on hi)
+                        distance = (1 + 2 * layer) * self.dx * (1.0 if side else -1.0)
+                        factor = self.xp.exp(padded[self._layer(axis, ghost, 0)] * DTYPE(gravity * distance)
+                                             / padded[self._layer(axis, ghost, self.n_vars - 1)])
+                        padded[self._layer(axis, ghost, 0)] *= factor
+                        padded[self._layer(axis, ghost, self.n_vars - 1)] *= factor
+                    if kind in ('wall', 'isothermal'):
                         flipped = range(self.ndim) if self._viscosity else (axis,)
                     elif kind == 'slip':
                         flipped = (axis,)
@@ -508,6 +563,11 @@ class CompressibleFlow(PhysicsSolver):
                         flipped = ()
                     for component in flipped:
                         padded[self._layer(axis, ghost, 1 + component)] *= DTYPE(-1.0)
+                    if kind == 'isothermal':
+                        # a moving no-slip wall: the ghost's tangential velocity 2 U_wall - u
+                        for component in range(self.ndim):
+                            if component != axis and values[1 + component]:
+                                padded[self._layer(axis, ghost, 1 + component)] += DTYPE(2.0 * values[1 + component])
                     if kind == 'pressure':
                         padded[self._layer(axis, ghost, self.n_vars - 1)] = values[0]
 
@@ -520,7 +580,26 @@ class CompressibleFlow(PhysicsSolver):
         out.fill(0.0)
         for axis in range(self.ndim):
             self._axis_update(padded, axis, out)
+        if any(self.gravity[:self.ndim]):
+            self._add_gravity(padded[(slice(None),) + interior], out)
         out *= self._gas
+
+    def _add_gravity(self, primitive, out):
+        """Well-balanced gravity source of the primitive window state: momentum S_a = (p0(x + dx/2) - p0(x - dx/2)) /
+        dx = 2 p sinh(b_a) / dx along each gravity axis (p0 the cell's local isothermal equilibrium, b_a = g_a dx rho /
+        (2 p) = g_a dx / (2 R T); -> rho g_a), energy u . S (the work of the same force)."""
+        xp = self.xp
+        rho, pressure = primitive[0], primitive[-1]
+        work = None
+        for axis in range(self.ndim):
+            gravity = self.gravity[axis]
+            if not gravity:
+                continue
+            source = DTYPE(2.0 / self.dx) * pressure * xp.sinh(DTYPE(0.5 * gravity * self.dx) * rho / pressure)
+            out[1 + axis] += source
+            term = primitive[1 + axis] * source
+            work = term if work is None else work + term
+        out[-1] += work
 
     def _axis_update(self, padded, axis, out):
         """Add -(F_{i+1/2} - F_{i-1/2}) / dx of the faces normal to axis to out."""
@@ -537,24 +616,45 @@ class CompressibleFlow(PhysicsSolver):
         plus = cells[:, 2:] - cells[:, 1:-1]
         slope = _minmod(minus, plus, xp)
         del minus, plus
-        slope *= (gas[1:-1] & gas[:-2] & gas[2:])                      # first order next to solids
         centre_l, centre_r = cells[:, 1:count + 2], cells[:, 2:count + 3]   # faces between padded k, k + 1
+        gravity = self.gravity[axis]
+        if gravity:
+            # well-balanced: density and pressure reconstructed as deviations from each cell's local isothermal
+            # equilibrium q0(x) = q exp(g (x - x_k) / (R T_k)) (b = g dx / (2 R T) = g dx rho / (2 p)), whose face
+            # values are the first-order states: a discrete isothermal atmosphere has equal face states
+            grow = xp.exp(cells[0] * DTYPE(0.5 * gravity * self.dx) / cells[-1])   # q0(x_k + dx/2) / q_k
+            inner_grow = grow[1:-1]
+            for component in (0, self.n_vars - 1):
+                values = cells[component]
+                centre = values[1:-1]
+                slope[component] = _minmod(centre / (inner_grow * inner_grow) - values[:-2],
+                                           values[2:] - centre * inner_grow * inner_grow, xp)
+            base_l, base_r = centre_l.copy(), centre_r.copy()
+            for component in (0, self.n_vars - 1):
+                base_l[component] *= grow[1:count + 2]
+                base_r[component] /= grow[2:count + 3]
+            del grow, inner_grow
+        else:
+            base_l, base_r = centre_l, centre_r
+        slope *= (gas[1:-1] & gas[:-2] & gas[2:])                      # first order next to solids
         half = DTYPE(0.5)
-        left = centre_l + half * slope[:, 0:count + 1]
-        right = centre_r - half * slope[:, 1:count + 2]
+        left = base_l + half * slope[:, 0:count + 1]
+        right = base_r - half * slope[:, 1:count + 2]
         del slope
         normal = 1 + axis
         positive = ((left[0] > 0.0) & (left[-1] > 0.0) & (right[0] > 0.0) & (right[-1] > 0.0))
-        left = xp.where(positive, left, centre_l)
-        right = xp.where(positive, right, centre_r)
+        left = xp.where(positive, left, base_l)
+        right = xp.where(positive, right, base_r)
         solid_l, solid_r = ~gas[1:count + 2], ~gas[2:count + 3]
-        # a face with one solid side: the gas cell's state against its mirror (zero normal velocity at the face)
-        mirror_r = centre_l.copy()
+        # a face with one solid side: the gas cell's (first-order, with gravity hydrostatic) face state against its
+        # mirror (zero normal velocity at the face)
+        mirror_r = base_l.copy()
         mirror_r[normal] *= DTYPE(-1.0)
-        mirror_l = centre_r.copy()
+        mirror_l = base_r.copy()
         mirror_l[normal] *= DTYPE(-1.0)
-        left = xp.where(solid_r & ~solid_l, centre_l, xp.where(solid_l & ~solid_r, mirror_l, left))
-        right = xp.where(solid_r & ~solid_l, mirror_r, xp.where(solid_l & ~solid_r, centre_r, right))
+        left = xp.where(solid_r & ~solid_l, base_l, xp.where(solid_l & ~solid_r, mirror_l, left))
+        right = xp.where(solid_r & ~solid_l, mirror_r, xp.where(solid_l & ~solid_r, base_r, right))
+        del base_l, base_r
         del mirror_l, mirror_r
         tangential = [1 + other for other in others]
         zero = DTYPE(0.0)
@@ -598,6 +698,13 @@ class CompressibleFlow(PhysicsSolver):
         velocity_r = [xp.where(solid_r, -left, right) for left, right in zip(velocity_l, velocity_r)]
         temperature_l = xp.where(solid_l, temperature_r, temperature_l)
         temperature_r = xp.where(solid_r, temperature_l, temperature_r)
+        # isothermal outer walls: the ghost temperature 2 T_wall - T of the gas cell (conduction to the wall over
+        # dx / 2; the ghost state itself is the adiabatic mirror of the Riemann flux)
+        lo, hi = self._axis_faces(axis)
+        if self.faces[lo][0] == 'isothermal':
+            temperature_l[0] = DTYPE(2.0 * self.faces[lo][1][0]) - temperature_r[0]
+        if self.faces[hi][0] == 'isothermal':
+            temperature_r[count] = DTYPE(2.0 * self.faces[hi][1][0]) - temperature_l[count]
         gradient = [[None] * ndim for _ in range(ndim)]   # gradient[i][j] = d u_j / d x_i at the faces
         for c in range(ndim):
             gradient[axis][c] = (velocity_r[c] - velocity_l[c]) * inv_dx

@@ -85,8 +85,10 @@ TURBULENCE_SETTINGS = (
                'pressure faces open), without van Driest damping (overestimates nu_t in the viscous sublayer) and '
                'without transport of turbulence (no wall functions: resolve the wall). k_epsilon is the standard '
                'two-equation RANS model (C_mu 0.09, C1 1.44, C2 1.92, sigma_k 1, sigma_eps 1.3, production limited to '
-               '20 eps), transported by one fused kernel per lattice step with a local pseudo time step (time_mode '
-               'stationary only: no URANS), nu_t = C_mu k^2 / eps into tau+ per cell; equilibrium wall functions on '
+               '20 eps), transported by one fused kernel per lattice step: in a steady march with a local pseudo '
+               'time step, in a transient run (URANS) in physical time with the lattice steps (sub-stepped to the '
+               'explicit advection-diffusion limit; the start needs an initial_turbulence feature), nu_t = C_mu k^2 / '
+               'eps into tau+ per cell; equilibrium wall functions on '
                'the wall faces (log law kappa 0.41, B 5.2 at y1 = dx / 2, linear law below y+ ~11; the wall shear '
                'enters as a force in the first cells and the lattice treats the wall as free slip; k and eps of the '
                'first cell from u_tau). Interior solid cells keep no-slip bounce-back without a wall function '
@@ -303,6 +305,12 @@ def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_initial_turbulence(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.set_initial_turbulence(mask, *(ctx.eval_field(values[name], mask=mask) for name in ('k', 'epsilon')))
+    return None
+
+
 def _apply_porous_medium(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask) for name in _POROUS_PARAMS))
@@ -445,21 +453,42 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
     issues.extend(_turbulence_issues(vctx, settings_values, path, len(fluids)))
     issues.extend(_multiphase_issues(vctx, physics_spec, settings_values, path, len(fluids)))
     issues.extend(_porous_issues(physics_spec, settings_values))
+    issues.extend(_initial_turbulence_issues(vctx, physics_spec, settings_values, path))
     return issues
 
 
+def _initial_turbulence_issues(vctx, physics_spec, settings_values, path):
+    """Transient k_epsilon (URANS) starts from an initial_turbulence feature (error without one); initial_turbulence
+    needs transient k_epsilon (the steady march starts from the mixing-length equilibrium)."""
+    urans = ((settings_values or {}).get('turbulence_model', 'none') == 'k_epsilon'
+             and _time_mode(vctx, settings_values) == 'transient')
+    features = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == 'initial_turbulence']
+    if urans and not features:
+        return [Issue('error', path, "transient turbulence_model 'k_epsilon' (URANS) needs an initial_turbulence "
+                                     'feature: the starting k and epsilon of the time-accurate transport')]
+    if not urans:
+        return [Issue('error', feature_path(physics_spec, feature),
+                      "initial_turbulence needs turbulence_model 'k_epsilon' with time_mode 'transient' in a "
+                      'time-dependent study (the steady march starts k and epsilon from the mixing-length '
+                      'equilibrium)')
+                for feature in features]
+    return []
+
+
 def _porous_issues(physics_spec, settings_values):
-    """A porous_medium feature takes no turbulence closure, viscosity model or phase field (the porous step kernel has
-    no local relaxation)."""
+    """A porous_medium feature takes no k_epsilon (no porous k / eps source terms) and no phase field; Smagorinsky /
+    mixing length (eddy viscosity in the Brinkman term) and the viscosity models (Darcy drag with the effective
+    viscosity) are allowed."""
     settings_values = settings_values or {}
-    models = [f"{name} '{settings_values.get(name)}'" for name, plain in
-              (('turbulence_model', 'none'), ('viscosity_model', 'newtonian'), ('multiphase', 'none'))
-              if settings_values.get(name, plain) != plain]
+    models = [f"{name} '{settings_values.get(name)}'" for name, refused in
+              (('turbulence_model', 'k_epsilon'), ('multiphase', 'phase_field'))
+              if settings_values.get(name) == refused]
     if not models:
         return []
     return [Issue('error', feature_path(physics_spec, feature),
-                  f"a porous medium takes no {' / '.join(models)} (the porous step kernel has no local relaxation or "
-                  'phase field)')
+                  f"a porous medium takes no {' / '.join(models)} (k-epsilon has no porous k / eps source terms; the "
+                  'phase field no porous momentum)')
             for feature in physics_spec.features if feature.enabled and feature.type == 'porous_medium']
 
 
@@ -563,9 +592,6 @@ def _turbulence_issues(vctx, settings_values, path, n_fluids):
     model = settings_values.get('turbulence_model', 'none')
     viscosity_model = settings_values.get('viscosity_model', 'newtonian')
     issues = []
-    if model == 'k_epsilon' and _time_mode(vctx, settings_values) != 'stationary':
-        issues.append(Issue('error', path, "turbulence_model 'k_epsilon' needs time_mode 'stationary' (steady RANS: "
-                                           'the transport takes a local pseudo time step)'))
     if model == 'k_epsilon' and n_fluids > 1:
         issues.append(Issue('error', path, "turbulence_model 'k_epsilon' needs one fluid material (uniform viscosity "
                                            f'in the wall functions), got {n_fluids}'))
@@ -772,6 +798,10 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
     return combine((fields, lattice))
 
 
+def _conformal(context):
+    return getattr(context.spec.solver_defaults, 'conformal_boundaries', False) is True
+
+
 def _memory_estimate(settings_values, mesh, context):
     kinematic = multiphase_kinematic(settings_values, context,
                                      kinematic_viscosities(context, fluid_materials(context)))
@@ -779,13 +809,25 @@ def _memory_estimate(settings_values, mesh, context):
     porous_items = ((('porous medium K_x, K_y, K_z, eps, c_F and lattice D_x, D_y, D_z, E, eps (10 x float32)',
                       10 * FLOAT32_BYTES),)
                     if porous else ())
+    # the momentum-exchange force of halfway walls builds a wall-row table (int32 per cell) when a derived value reads
+    # it (with conformal_boundaries the table is the Bouzidi one: model.boundary_locator's estimate)
+    force_table = (not _conformal(context)
+                   and any('solid_force' in derived.expression for derived in context.spec.derived_values))
+    force_items = (('wall-row table of the solid force (int32, wall rows approximate)', 4),) if force_table else ()
+    if any(feature.enabled and feature.type == 'initial_turbulence' for feature in context.physics_spec.features):
+        force_items += (('initial k, epsilon until the start (2 x float32)', 2 * FLOAT32_BYTES),)
     return lattice_memory_3d(settings_values, mesh, context, kinematic,
                              extra_items=turbulence_memory_items(settings_values)
-                             + multiphase_memory_items(settings_values) + porous_items)
+                             + multiphase_memory_items(settings_values) + porous_items + force_items,
+                             method_text=(' Solid walls that cut through cells sit at their true position '
+                                          '(interpolated bounce-back).' if _conformal(context) else ''))
 
 
 def _time_estimate(settings_values, mesh, context):
     if settings_values.get('turbulence_model', 'none') == 'k_epsilon':
+        if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
+            # URANS: the step plus ke_update sub-steps (booked as two; more with a large eddy diffusivity)
+            return time_estimate_3d(settings_values, mesh, context, launches_per_step=3)
         # two marches (mixing-length start, k-epsilon) of two launches per lattice step: booked as four launches
         return time_estimate_3d(settings_values, mesh, context, launches_per_step=4)
     if settings_values.get('multiphase', 'none') != 'phase_field':
@@ -797,6 +839,17 @@ def _time_estimate(settings_values, mesh, context):
 
 
 # ---- type ----
+_SOLID_FORCE_SCALARS = ('solid_force_x', 'solid_force_y', 'solid_force_z')
+_SCALARS_HELP = ('solid_force_x, solid_force_y, solid_force_z [N]: momentum-exchange force of the fluid on all interior '
+                 'solid cells of the window (the latest lattice step; outer-face walls not included; at the drawn '
+                 'walls with conformal_boundaries, else at the halfway walls). Not with a phase field.')
+
+
+def _scalar_outputs(settings_values, physics_spec):
+    """The solid force components (none with a phase field)."""
+    return () if settings_values.get('multiphase', 'none') == 'phase_field' else _SOLID_FORCE_SCALARS
+
+
 _TIME_VALUE_TEXT = ' Stationary flow re-marches to a steady state after each change in t.'
 _FACE_ONLY = dict(allow_interior=False, requires_uniform_mesh=True)
 
@@ -897,6 +950,22 @@ INITIAL_PHASE_FEATURE_3D = FeatureType(
     description="Needs the setting multiphase 'phase_field'. Cells outside every initial_phase start with the fluid "
                 'material (phase 1); a later feature wins its cells; solid cells hold no phase.',
     apply=_apply_initial_phase)
+INITIAL_TURBULENCE_FEATURE_3D = FeatureType(
+    'initial_turbulence', 'Initial turbulence', 'domain_condition', 'domain',
+    params=(Param('k', 'float', 0.0, label='Turbulent kinetic energy', unit='m^2/s^2', field_dependent=True,
+                  help='k >= 0 at the cell centres at the start (e.g. 1.5 (I U)^2 for a turbulence intensity I of a '
+                       'speed U).',
+                  tip='Turbulent kinetic energy of the selected domains at the start.'),
+            Param('epsilon', 'float', 1.0, label='Dissipation rate', unit='m^2/s^3', field_dependent=True,
+                  help='epsilon > 0 at the cell centres at the start (e.g. C_mu^0.75 k^1.5 / l for a length scale l, '
+                       'C_mu = 0.09); the eddy viscosity starts at C_mu k^2 / epsilon.',
+                  tip='Dissipation rate of the turbulent kinetic energy at the start.')),
+    summary='Starting turbulence (k and epsilon) of the selected domains for a transient k-epsilon run (URANS).',
+    description="Needs turbulence_model 'k_epsilon' with time_mode 'transient' in a time-dependent study, where it is "
+                'required. Cells outside every initial_turbulence start at the k and epsilon floors (laminar); a '
+                'later feature wins its cells; solid cells hold none. Values in m^2/s^2 and m^2/s^3, converted to '
+                'lattice units with the lattice time step (and rescaled when it changes).',
+    apply=_apply_initial_turbulence)
 POROUS_FEATURE_3D = FeatureType(
     'porous_medium', 'Porous medium', 'domain_condition', 'domain',
     params=(Param('permeability', 'float', 1e-10, label='Permeability', unit='m^2', field_dependent=True,
@@ -925,7 +994,11 @@ POROUS_FEATURE_3D = FeatureType(
                 'porosity and body forces act as eps G. The velocity output is the superficial (Darcy) velocity; the '
                 'pressure output in a porous cell is the Guo-Zhao lattice pressure eps p (p = pore pressure), '
                 'continuous across the interface with open fluid. A later feature wins its cells; solid cells stay '
-                'solid. Not with a turbulence closure, a viscosity model or a phase field. A pressure face on porous '
+                'solid. With les_smagorinsky / mixing_length: the eddy viscosity adds to the Brinkman viscosity, the '
+                'Darcy drag keeps the molecular one (a macroscopic porous turbulence model is not built); with a '
+                'viscosity model (power law, Carreau, Bingham): mu_eff of the local shear rate in the Brinkman term '
+                'and the Darcy drag eps mu_eff / K u (the previous step\'s mu_eff). Not with k_epsilon (no porous '
+                'k / eps source terms) or a phase field. A pressure face on porous '
                 'cells prescribes eps p. Anisotropic: permeability_x / _y / _z give a diagonal tensor along the axes '
                 '(the implicit velocity takes four Newton passes on |u| when the Forchheimer term is on).',
     apply=_apply_porous_medium, validate=_validate_porous)
@@ -942,6 +1015,7 @@ PROBE_FEATURE_3D = FeatureType(
     apply=_apply_flow_probe, result=_flow_probe_result, validate=validate_points_inside)
 FEATURES_3D = (WALL_FEATURE_3D, SLIP_FEATURE_3D, INLET_FEATURE_3D, PRESSURE_FEATURE_3D, PERIODIC_FEATURE_3D,
                BODY_FORCE_FEATURE_3D, INITIAL_FEATURE_3D, INITIAL_PHASE_FEATURE_3D, POROUS_FEATURE_3D,
+               INITIAL_TURBULENCE_FEATURE_3D,
                PROBE_FEATURE_3D)
 SLOT_DOCS_3D = {f'body_force_{axis}': ('N/m^3', f'Coupled force density along {axis}, added to the body_force '
                                                 'features; replaced by each transfer.') for axis in _AXES}
@@ -960,20 +1034,27 @@ FLUID_FLOW_3D = PhysicsType(
             'pressures or forces. Materials without viscosity are solid walls.',
     description='3D incompressible flow: D3Q19 lattice Boltzmann (TRT collision with the magic parameter 3/16, He-Luo '
                 'incompressible equilibrium, Guo forcing) on the window, which needs a uniform mesh of cubic cells. '
-                'Solid cells (no viscosity) are no-slip halfway bounce-back walls; unreferenced outer faces are fixed '
+                'Solid cells (no viscosity) are no-slip halfway bounce-back walls (solver_defaults.'
+                'conformal_boundaries: linear interpolated (Bouzidi) bounce-back at the drawn walls, located along '
+                'each link from the geometry once per fluid-mask change; second order on curved walls, also with '
+                'every closure and porous media; outer faces stay halfway); the momentum-exchange force on the '
+                'interior solids is the scalar output solid_force_x / _y / _z (not with a phase field); unreferenced '
+                'outer faces are fixed '
                 'no-slip walls. Faces: wall (moving along itself), slip_wall, inlet_velocity (uniform or an '
                 'expression of x, y, z), pressure (anti-bounce-back with the TRT shear term at the link midpoint), '
                 'periodic pairs on x, y or z; a link leaving through an edge between two faces takes the wall, then '
                 'the velocity, then the pressure face, then slip (two slip faces: bounce-back). Valid at lattice Mach '
                 '< 0.2. Storage: two population buffers (2 x 19 float32) and two velocity buffers per cell (~190 '
                 'bytes per cell with the macros: 1e7 cells ~2 GB); no in-place (AA) streaming, no half-precision '
-                'populations, no interpolated (Bouzidi) walls, no CUDA step graphs, no numba twin (the cpu backend '
+                'populations, no CUDA step graphs, no numba twin (the cpu backend '
                 'runs the far slower numpy twin; small models only). The ring of a PML (another physics) keeps 0 '
                 'flow fields. pressure is gauge pressure. No heat convection coupling yet. Turbulence '
                 '(turbulence_model): les_smagorinsky is LES (constant C_s, cell filter width, no wall damping); '
                 'mixing_length is an algebraic zero-equation RANS closure (Prandtl, no van Driest damping, no wall '
                 'functions); k_epsilon is the standard two-equation RANS model with equilibrium wall functions on the '
-                'wall faces (steady only, walls at rest, no velocity inlets, no wall function on interior solids); no '
+                'wall faces (steady, or transient URANS from an initial_turbulence feature with the k / eps '
+                'transport in physical time; walls at rest, no velocity inlets, no wall function on interior '
+                'solids); no '
                 'k-omega / SST. Both set a per-cell relaxation rate from the '
                 'local strain rate in the same lattice step (effective_viscosity output). Non-Newtonian '
                 '(viscosity_model, one fluid, no closure with it): power_law (capped at the material viscosity), '
@@ -984,8 +1065,11 @@ FLUID_FLOW_3D = PhysicsType(
                 'pressure faces with a density ratio; no VOF / level set, no phase change. Porous media (porous_medium '
                 'feature): '
                 'Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized model in the step kernel (implicit drag, '
-                'superficial velocity, mu_eff = mu, diagonal anisotropic permeability); no rotated permeability '
-                'tensor, no local thermal non-equilibrium.',
+                'superficial velocity, mu_eff = mu, diagonal anisotropic permeability); with les_smagorinsky / '
+                'mixing_length the eddy viscosity acts in the Brinkman term only (Darcy drag of the molecular '
+                'viscosity), with a viscosity model the Darcy drag and the Brinkman term take the effective viscosity '
+                '(lagged one step in the drag); not with k_epsilon (no porous k / eps sources) or a phase field; no '
+                'rotated permeability tensor, no local thermal non-equilibrium.',
     settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
@@ -1003,13 +1087,19 @@ FLUID_FLOW_3D = PhysicsType(
     solver_roles={'stepper': STEPPER_ROLE_3D},
     backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu)
     indicator_fields=('u_x', 'u_y', 'u_z'),
+    conformal_boundaries=True,
+    conformal_dimensions=(3,),
+    scalar_outputs=_scalar_outputs,
+    scalar_outputs_help=_SCALARS_HELP,
 )
 
 
 def _selftest_cases():
     """The fluid_flow_3d SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests3d import SELFTEST_CASES_3D
-    return SELFTEST_CASES_3D
+    from .selftests3d_turbulence import TURBULENCE_3D_CASES
+    from .selftests3d_walls import WALL_3D_CASES
+    return SELFTEST_CASES_3D + WALL_3D_CASES + TURBULENCE_3D_CASES
 
 
 def register(registry):

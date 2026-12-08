@@ -1,6 +1,7 @@
 """Analytic self-tests of compressible_flow (finite-volume ideal gas): the Sod shock tube against the exact Riemann
-solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave, and the
-cpu-vs-gpu parity of the shock tube; registered by definition_compressible.register."""
+solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave, an
+isothermal atmosphere at rest under gravity (well-balanced source), Couette flow between isothermal walls (viscous
+heating profile), and the cpu-vs-gpu parity of the shock tube; registered by definition_compressible.register."""
 import dataclasses
 import math
 
@@ -113,6 +114,12 @@ def field_values(results, component):
     """(float64 window values (nx, ny), x centres) of a gas field."""
     data = results.field(f'{GAS}.{component}')
     return np.asarray(data.values, dtype=np.float64), np.asarray(data.x_centers, dtype=np.float64)
+
+
+def column_values(results, component):
+    """(float64 values of the first x column (ny,), y centres) of a gas field."""
+    data = results.field(f'{GAS}.{component}')
+    return np.asarray(data.values, dtype=np.float64)[0], np.asarray(data.y_centers, dtype=np.float64)
 
 
 def final_time(results):
@@ -252,6 +259,105 @@ def _check_shear(results_by_name):
             'tolerance': _SHEAR_TOLERANCE, 'details': {'final_amplitude': amplitude, 'final_time_s': time}}
 
 
+# ---- isothermal atmosphere at rest ----
+_GAS_CONSTANT = 287.0                  # J/(kg K): = gas()
+_ATMOSPHERE_CELLS = 50
+_ATMOSPHERE_HEIGHT = 1.0e4             # m: 1.1 scale heights, b = g dx / (2 R T) ~ 0.011 per cell
+_ATMOSPHERE_CELL = _ATMOSPHERE_HEIGHT / _ATMOSPHERE_CELLS
+_ATMOSPHERE_GRAVITY = -9.81            # m/s^2 along y
+_ATMOSPHERE_TEMPERATURE = 300.0        # K
+_ATMOSPHERE_PRESSURE = 1.0e5           # Pa at y = 0
+_ATMOSPHERE_DURATION = 100.0           # s: ~3.5 acoustic crossings (sound speed ~347 m/s)
+_ATMOSPHERE_TOLERANCE = 1e-5           # Mach and relative p / rho deviation: float32 rounding only (a non-balanced
+                                       # MUSCL source leaves ~(g dx / R T)^2 ~ 5e-4 relative, Mach ~1e-4)
+
+
+def _atmosphere_profile(y):
+    """(pressure, density) of the isothermal hydrostatic atmosphere at heights y."""
+    rt = _GAS_CONSTANT * _ATMOSPHERE_TEMPERATURE
+    pressure = _ATMOSPHERE_PRESSURE * np.exp(_ATMOSPHERE_GRAVITY * np.asarray(y, dtype=np.float64) / rt)
+    return pressure, pressure / rt
+
+
+def _atmosphere_specs():
+    rt = repr(_GAS_CONSTANT * _ATMOSPHERE_TEMPERATURE)
+    pressure = f'{_ATMOSPHERE_PRESSURE!r} * exp({_ATMOSPHERE_GRAVITY!r} * y / {rt})'
+    return {RUN: gas_model(
+        'Self-test: isothermal atmosphere at rest (compressible flow)', (_ATMOSPHERE_CELL, _ATMOSPHERE_HEIGHT),
+        _ATMOSPHERE_CELL, [
+            FeatureSpec('start', 'initial_state', ['all'], {
+                'density': f'{pressure} / {rt}', 'velocity_x': 0.0, 'velocity_y': 0.0, 'velocity_z': 0.0,
+                'pressure': pressure}),
+            FeatureSpec('ends', 'wall', ['y_lo', 'y_hi']),
+            FeatureSpec('sides', 'slip_wall', ['x_lo', 'x_hi'])],
+        _ATMOSPHERE_DURATION, settings={'gravity_y': _ATMOSPHERE_GRAVITY})}
+
+
+def _check_atmosphere(results_by_name):
+    results = results_by_name[RUN]
+    pressure, y = column_values(results, 'pressure')
+    density, _ = column_values(results, 'density')
+    u_x, _ = column_values(results, 'u_x')
+    u_y, _ = column_values(results, 'u_y')
+    exact_p, exact_rho = _atmosphere_profile(y)
+    sound = math.sqrt(GAMMA * _GAS_CONSTANT * _ATMOSPHERE_TEMPERATURE)
+    errors = {'mach': float(np.max(np.hypot(u_x, u_y))) / sound,
+              'pressure': float(np.max(np.abs(pressure / exact_p - 1.0))),
+              'density': float(np.max(np.abs(density / exact_rho - 1.0)))}
+    return {'measured': errors['mach'], 'expected': 0.0, 'error': max(errors.values()),
+            'tolerance': _ATMOSPHERE_TOLERANCE, 'details': {'errors': errors, 'final_time_s': final_time(results)}}
+
+
+# ---- Couette flow between isothermal walls ----
+_COUETTE_CELLS = 16
+_COUETTE_CELL = 2.5e-7                 # m: the acoustic and viscous step limits about equal (cell Reynolds ~ 5)
+_COUETTE_GAP = _COUETTE_CELLS * _COUETTE_CELL
+_COUETTE_SPEED = 100.0                 # m/s of the y_hi wall along x (Mach 0.29)
+_COUETTE_WALL_TEMPERATURE = 300.0      # K, both walls
+_COUETTE_PRESSURE = 1.0e5              # Pa
+_COUETTE_VISCOSITY = 1.8e-5            # Pa s
+_COUETTE_PRANDTL = 0.71
+_COUETTE_HEAT_CAPACITY = GAMMA * _GAS_CONSTANT / (GAMMA - 1.0)
+_COUETTE_RISE = _COUETTE_PRANDTL * _COUETTE_SPEED ** 2 / (8.0 * _COUETTE_HEAT_CAPACITY)   # K, ~0.88 at mid-gap
+_COUETTE_DIFFUSIVITY = (_COUETTE_VISCOSITY * _COUETTE_WALL_TEMPERATURE * _GAS_CONSTANT
+                        / (_COUETTE_PRESSURE * _COUETTE_PRANDTL))                       # alpha = nu / Pr, m^2/s
+_COUETTE_DURATION = 10.0 * _COUETTE_GAP ** 2 / (math.pi ** 2 * _COUETTE_DIFFUSIVITY)    # slowest mode e^-10
+_COUETTE_TOLERANCE = 3e-2              # of the mid-gap rise: the ghost 2 T_w - T is O(dx^2) off on the quadratic
+                                       # profile (~1 / N^2), plus float32 energy rounding (~1e-3)
+
+
+def _couette_specs():
+    density = repr(_COUETTE_PRESSURE / (_GAS_CONSTANT * _COUETTE_WALL_TEMPERATURE))
+    return {RUN: gas_model(
+        'Self-test: Couette flow between isothermal walls (compressible flow)', (_COUETTE_CELL, _COUETTE_GAP),
+        _COUETTE_CELL, [
+            FeatureSpec('start', 'initial_state', ['all'], {
+                'density': density, 'velocity_x': f'{_COUETTE_SPEED!r} * y / {_COUETTE_GAP!r}', 'velocity_y': 0.0,
+                'velocity_z': 0.0, 'pressure': _COUETTE_PRESSURE}),
+            FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+            FeatureSpec('still', 'isothermal_wall', ['y_lo'], {
+                'temperature': _COUETTE_WALL_TEMPERATURE, 'velocity_x': 0.0, 'velocity_y': 0.0, 'velocity_z': 0.0}),
+            FeatureSpec('moving', 'isothermal_wall', ['y_hi'], {
+                'temperature': _COUETTE_WALL_TEMPERATURE, 'velocity_x': _COUETTE_SPEED, 'velocity_y': 0.0,
+                'velocity_z': 0.0})],
+        _COUETTE_DURATION, materials=[gas(viscosity=_COUETTE_VISCOSITY)], settings={'prandtl': _COUETTE_PRANDTL})}
+
+
+def _check_couette(results_by_name):
+    results = results_by_name[RUN]
+    temperature, y = column_values(results, 'temperature')
+    velocity, _ = column_values(results, 'u_x')
+    eta = y / _COUETTE_GAP
+    exact = _COUETTE_WALL_TEMPERATURE + 4.0 * _COUETTE_RISE * eta * (1.0 - eta)
+    errors = {'temperature': float(np.max(np.abs(temperature - exact))) / _COUETTE_RISE,
+              'velocity': float(np.max(np.abs(velocity - _COUETTE_SPEED * eta))) / _COUETTE_SPEED}
+    middle = int(np.argmin(np.abs(eta - 0.5)))
+    return {'measured': float(temperature[middle]) - _COUETTE_WALL_TEMPERATURE,
+            'expected': float(exact[middle]) - _COUETTE_WALL_TEMPERATURE, 'error': max(errors.values()),
+            'tolerance': _COUETTE_TOLERANCE, 'details': {'errors': errors, 'final_time_s': final_time(results),
+                                                         'peak_rise_K': _COUETTE_RISE}}
+
+
 COMPRESSIBLE_CASES = (
     SelfTestCase(
         name='compressible_sod_shock_tube', label='Compressible flow: Sod shock tube',
@@ -278,6 +384,27 @@ COMPRESSIBLE_CASES = (
                      't) without pressure coupling. measured = the decay rate of the sin(k x) amplitude; tolerance '
                      f'{_SHEAR_TOLERANCE:g}.'),
         specs=_shear_specs, check=_check_shear),
+    SelfTestCase(
+        name='compressible_hydrostatic_atmosphere', label='Compressible flow: isothermal atmosphere at rest',
+        description=(f'compressible_flow (Euler) on a 1 x {_ATMOSPHERE_CELLS} column {_ATMOSPHERE_HEIGHT:g} m high, '
+                     f'gravity_y = {_ATMOSPHERE_GRAVITY:g} m/s^2, walls at both ends, started at the isothermal '
+                     f'hydrostatic state p = {_ATMOSPHERE_PRESSURE:g} exp(g y / (R T)), rho = p / (R T), T = '
+                     f'{_ATMOSPHERE_TEMPERATURE:g} K, run to t = {_ATMOSPHERE_DURATION:g} s. The well-balanced source '
+                     '(local isothermal hydrostatic reconstruction, hydrostatic wall ghosts) keeps it at rest to '
+                     'rounding: error = max of the largest Mach number and the relative pressure / density '
+                     f'deviation; tolerance {_ATMOSPHERE_TOLERANCE:g} (a non-balanced scheme reaches ~1e-4).'),
+        specs=_atmosphere_specs, check=_check_atmosphere),
+    SelfTestCase(
+        name='compressible_isothermal_couette', label='Compressible flow: Couette flow between isothermal walls',
+        description=(f'compressible_flow with viscosity {_COUETTE_VISCOSITY:g} Pa s, Prandtl {_COUETTE_PRANDTL:g} on '
+                     f'1 x {_COUETTE_CELLS} cells across a {_COUETTE_GAP:g} m gap (periodic x), isothermal walls at '
+                     f'{_COUETTE_WALL_TEMPERATURE:g} K, y_hi sliding at {_COUETTE_SPEED:g} m/s; started from the '
+                     'linear velocity at the wall temperature and run 10 / pi^2 thermal diffusion times. Exact '
+                     '(constant mu and k, uniform pressure): u = U y / H, T = T_w + Pr U^2 / (2 c_p) (y / H)(1 - y / '
+                     'H) (viscous heating conducted to both walls). error = max of the temperature deviation / the '
+                     'mid-gap rise and the velocity deviation / U; measured = the mid-gap rise; tolerance '
+                     f'{_COUETTE_TOLERANCE:g}.'),
+        specs=_couette_specs, check=_check_couette, heavy=True),
 )
 
 

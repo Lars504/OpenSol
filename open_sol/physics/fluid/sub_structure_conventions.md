@@ -104,7 +104,18 @@ and docstrings; settings: their help texts.
 - Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
   the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
   store modes); publishing is a separate `to_physical_3d` launch.
-- Not built (stated in the type description): AA / in-place streaming, half_storage populations, Bouzidi walls, step
+- Interpolated walls (conformal_boundaries, `BOUZIDI` kernel macro, twin name suffix `_b1`; any closure / porous /
+  phase-field variant): `bouzidi.wall_links_3d` builds per wall cell (a fluid cell with an in-window solid source on
+  some link) a row of 18 fractions at each lattice refresh (cached on the host mask + periodic spans; host bisection,
+  `segment_crossings`). The step kernel takes `wall_row` / `wall_fraction` as its last two arguments (placeholders when
+  halfway). Outer faces keep their face rules; only interior solid cells are Bouzidi walls. Momentum exchange
+  (`wall_force_3d`, one thread per row, reads `_populations[1]` = the latest step's input and recomputes the pulled
+  wall value): halfway walls build a fraction-1/2 table lazily on the first `scalars()` call. The force uses the
+  shifted populations g (gauge: the reference pressure drops out on closed surfaces; a solid touching a non-periodic
+  outer face gets a different constant than with f). In a steady state the force equals the body force on the fluid
+  cells exactly (the self-tests check this): a quick sanity test of a run. `_force_ready` is False after an
+  equilibrium store (start, dt rescale) until a step has run (`scalars()` is empty then; the session raises).
+- Not built (stated in the type description): AA / in-place streaming, half_storage populations, step
   graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
   instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D.
 - Wall velocities are not functions of t (one value of t per face would need three follow_time components).
@@ -122,12 +133,19 @@ and docstrings; settings: their help texts.
   -u_tau^2 U_par / |U_par| on wall-face cells). The lattice step gets wall faces as slip (`_update_face_values`
   rewrites the device kinds; `_ke_face_kind` keeps the walls for ke_update): the momentum balance of the wall function
   is exact (drag = rho u_tau^2 per area), so the first cell follows the log law by construction and the self-test
-  grades the next cells. Steady only (local pseudo time step); `_march_to_steady` runs a mixing-length stage (mode 0,
+  grades the next cells. Steady: local pseudo time step; `_march_to_steady` runs a mixing-length stage (mode 0,
   `_mixing_length_sq` also built for k_epsilon) then initializes k / eps from its equilibrium (mode 2) and marches the
   transport (mode 1); snapshots carry k / eps. `_check_tau_offset` only warns for k_epsilon (high-Re molecular tau+
-  below the limit: the kernel clamp counts the cells without enough nu_t). Not built: wall functions on interior
-  solids, moving walls, velocity inlets (no inlet k / eps), URANS, k-omega / SST, low-Re damping; the ke twin is not in
-  the parity self-test (the log-law case marches too long for the cpu twin).
+  below the limit: the kernel clamp counts the cells without enough nu_t). Transient (URANS, `_urans`): mode 3
+  (`KE_MODE_URANS`) from `set_initial_turbulence` (required: the step raises, validation errors; no mixing-length
+  stage, `_mixing_length_sq` is a placeholder and needs no wall). It advances 1 / `_ke_substeps` lattice steps per
+  launch, point-implicit (positive at any step), and atomicMax-es the largest coefficient sum into `_counters[3]`.
+  `_velocity_change` resets the sub-step count from it, so a growing eddy diffusivity is followed one check interval
+  late (one warning). k / eps are lattice values of `_ke_dt` and are rescaled in `_prepare_lattice` when the lattice
+  dt changes (k ~ dt^2, eps ~ dt^3); p[15] of `_ke_params` carries the sub-step (`_write_ke_params`: ke_params
+  zeroes it). Render-only `turbulent_kinetic_energy` / `turbulent_dissipation` (`turbulence_window`). Not built: wall
+  functions on interior solids, moving walls, velocity inlets (no inlet k / eps), k-omega / SST, low-Re damping; the
+  ke twin is not in the parity self-test (the log-law case marches too long for the cpu twin).
 - viscosity_model (non-Newtonian, `VISCOSITY_MODEL` macro, exclusive with a closure: `step_kernel_3d` raises on
   both): two fixed-point passes per step from `_omega_effective` (not a closed form: |S| depends on tau), constants in
   model_params[3:6] rebuilt per dt (`_viscosity_model_params`). The material viscosity is the power-law cap / Carreau
@@ -157,7 +175,11 @@ and docstrings; settings: their help texts.
   refresh from (K_x, K_y, K_z, eps, c_F) (K = inf = open cell, so open and porous cells share one kernel; E uses the
   geometric-mean K); the implicit |u| takes `POROUS_NEWTON_PASSES` Newton passes from the closed form of the mean drag
   (exact at once when isotropic or without Forchheimer). Every kernel variant takes the `porous` argument (1-element placeholder
-  otherwise). No local relaxation or phase field with it (kernel factory, solver and validation all refuse). The
+  otherwise). With les_smagorinsky / mixing_length the eddy viscosity enters the lattice (Brinkman) stress only and
+  the Darcy drag keeps the molecular D; with a viscosity model the drag is scaled by nu_eff / nu_base of the previous
+  step's rate (`face_omega`; the rate of this step needs u). The closures' |Pi_neq| uses the Guo-Zhao 1/eps terms
+  (`non_equilibrium_moment(..., inv_eps, P)`). No k_epsilon (no porous k / eps sources) or phase field with it
+  (kernel factory, solver and validation all refuse). The
   pressure output is the lattice eps p; equilibrium starts (initial_velocity, dt rescale) ignore eps (a short
   transient). Open: a rotated (full) permeability tensor, a porous heat model.
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic
@@ -180,6 +202,16 @@ and docstrings; settings: their help texts.
   gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,
   solid cells hold a quiet reference state (rho 1, u 0, p 1) masked out of the update.
 - 2D models keep a u_z field of zeros (the output field list is static for both dimensions).
+- Gravity (settings gravity_x / _y / _z) is well-balanced only through three pieces that must stay consistent: the
+  reconstruction of rho and p about each cell's local isothermal equilibrium (face base q e^{+-b}, b = g dx rho / (2 p);
+  minmod on the deviations), the source S = 2 p sinh(b) / dx (exactly the flux difference of that equilibrium, not
+  rho g), and hydrostatic ghosts at wall / slip / isothermal faces along the gravity axis. Changing one (e.g. the
+  limiter on rho / p, or a plain rho g source) breaks the hydrostatic selftest at ~1e-4 Mach. Only isothermal
+  equilibria are exact (others second order); inflow / outflow / pressure faces along gravity are not balanced and
+  periodic faces along it are refused (solver and validation).
+- isothermal_wall: the wall temperature enters only the conductive flux (ghost T = 2 T_w - T overridden in
+  `_subtract_viscous`); the Riemann flux and the ghost density / pressure stay the adiabatic mirror, and the ghost
+  tangential velocity is 2 U - u (moving wall). No isothermal interior solids (they stay adiabatic).
 
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,
