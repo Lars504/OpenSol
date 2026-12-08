@@ -584,7 +584,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
   acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one
   monolithic Newmark system), pressure_acoustics_bem (2D exterior
-  boundary elements), ray_acoustics (2D energy ray tracing), couplings, not built / open.
+  boundary elements) and pressure_acoustics_bem_3d (triangle panels, dense Burton-Miller), ray_acoustics (2D energy
+  ray tracing) and ray_acoustics_3d (grid-accelerated triangles), couplings, not built / open.
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), fluid_flow_3d (D3Q19, face
   ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
   density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range),

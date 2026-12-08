@@ -1,0 +1,270 @@
+"""Self-tests of pressure_acoustics_bem_3d against the sphere closed forms (exp(+j omega t), outgoing h_n^(2)): a
+pulsating sphere p = rho c v (a / r) j k a / (1 + j k a) exp(-j k (r - a)), and a plane wave exp(-j k z) scattered by a
+sound-hard and a sound-soft sphere (the Mie series and its far field), also at the first interior Dirichlet
+eigenfrequency k a = pi, where the conventional equation alone fails and Burton-Miller must not: the bem3d kernels on
+a curved ball mesh without gmsh (CPU, specs() empty, check({})) and the model path on gmsh tetrahedra (skipped without
+gmsh); scipy and physics modules inside the checks."""
+import math
+
+import numpy as np
+
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
+from ...model.selftest_helpers import SubChecks, max_relative_error, normalized_result
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec,
+                           SolverDefaultsSpec, StudySpec)
+
+TYPE_NAME = 'pressure_acoustics_bem_3d'   # = definition_bem3d.TYPE_NAME (selftests never import definitions)
+PHYSICS = 'pressure_acoustics_bem_3d'
+_RHO, _C = 1.2, 343.0
+_RADIUS = 0.1                 # m
+_VELOCITY = 1e-3              # m/s, pulsating runs
+_SERIES_TERMS = 40
+_PROBE_RADII = (2.0, 3.0)     # x the radius
+_PROBE_POLAR = (0.0, 60.0, 120.0, 180.0)   # deg from +z (azimuth _PROBE_AZIMUTH)
+_PROBE_AZIMUTH = 30.0         # deg
+_FAR_ANGLES = 12              # far-field directions in the xz plane (polar angle from +z)
+_TOLERANCE = 3e-2             # of max |p| (|F|) of the closed form
+
+# ---- kernels on the curved ball (no gmsh) ----
+_BALL_CELLS = 6               # octant-split Kuhn cells per cube side (432 surface faces)
+_BALL_LEVEL = 1               # panel refinement: 1728 panels
+_KERNEL_RUNS = {              # name: (body kind, k a, Burton-Miller)
+    'pulsating ka=1': ('velocity', 1.0, True),
+    'hard ka=1': ('hard', 1.0, True),
+    'hard ka=pi': ('hard', math.pi, True),
+    'soft ka=pi': ('soft', math.pi, True),
+}
+
+
+def _probe_offsets():
+    """(m, 3) probe offsets from the sphere centre [m] and their polar angles [rad]."""
+    offsets, polar = [], []
+    azimuth = math.radians(_PROBE_AZIMUTH)
+    for factor in _PROBE_RADII:
+        for angle in _PROBE_POLAR:
+            theta = math.radians(angle)
+            r = factor * _RADIUS
+            offsets.append((r * math.sin(theta) * math.cos(azimuth), r * math.sin(theta) * math.sin(azimuth),
+                            r * math.cos(theta)))
+            polar.append(theta)
+    return np.array(offsets), np.array(polar)
+
+
+def _far_directions():
+    """(polar angles [rad] (m,), unit directions (m, 3)) of the far-field checks in the xz plane."""
+    polar = 2.0 * math.pi * np.arange(_FAR_ANGLES) / _FAR_ANGLES
+    return polar, np.column_stack([np.sin(polar), np.zeros_like(polar), np.cos(polar)])
+
+
+def _coefficients(kind, ka, n):
+    from scipy.special import spherical_jn, spherical_yn
+    if kind == 'hard':
+        return (spherical_jn(n, ka, derivative=True)
+                / (spherical_jn(n, ka, derivative=True) - 1j * spherical_yn(n, ka, derivative=True)))
+    return spherical_jn(n, ka) / (spherical_jn(n, ka) - 1j * spherical_yn(n, ka))
+
+
+def expected_pressure(kind, k, radii, polar):
+    """Closed-form total pressure about the sphere centre (incident exp(-j k z) referenced there; pulsating:
+    _VELOCITY)."""
+    from scipy.special import eval_legendre, spherical_jn, spherical_yn
+    radii = np.asarray(radii, dtype=np.float64)
+    ka = k * _RADIUS
+    if kind == 'velocity':
+        return (_RHO * _C * _VELOCITY * (_RADIUS / radii) * 1j * ka / (1.0 + 1j * ka)
+                * np.exp(-1j * k * (radii - _RADIUS)))
+    total = np.zeros(radii.size, dtype=np.complex128)
+    for n in range(_SERIES_TERMS):
+        hankel = spherical_jn(n, k * radii) - 1j * spherical_yn(n, k * radii)
+        total += ((2 * n + 1) * (-1j) ** n * (spherical_jn(n, k * radii) - _coefficients(kind, ka, n) * hankel)
+                  * eval_legendre(n, np.cos(polar)))
+    return total
+
+
+def expected_far_field(kind, k, polar):
+    """Closed-form far-field amplitude F about the sphere centre [Pa m]."""
+    from scipy.special import eval_legendre
+    ka = k * _RADIUS
+    if kind == 'velocity':
+        value = 1j * k * _RHO * _C * _RADIUS ** 2 * _VELOCITY * np.exp(1j * ka) / (1.0 + 1j * ka)
+        return np.full(np.size(polar), value, dtype=np.complex128)
+    total = np.zeros(np.size(polar), dtype=np.complex128)
+    for n in range(_SERIES_TERMS):
+        total += (2 * n + 1) * _coefficients(kind, ka, n) * eval_legendre(n, np.cos(polar))
+    return -1j / k * total
+
+
+def _ball_surface():
+    """(mesh, outer-face elements, surface3d.SurfaceTriangles) of the curved ball (built once per check)."""
+    from ...fem.curved3d import curved_mesh
+    from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    from .surface3d import surface_triangles
+    mesh = curved_mesh(ball_mesh(_BALL_CELLS, _RADIUS), [sphere_surface(_RADIUS)])
+    faces = np.flatnonzero(mesh.face_elements[:, 1] < 0)
+    element = mesh.face_elements[faces, 0].astype(np.int64)
+    return mesh, element, surface_triangles(mesh, faces, element, _BALL_LEVEL)
+
+
+def _ball_panels(ball, kind):
+    from .bem2d import KINDS
+    from .bem3d import panels_from_surface
+    mesh, element, surface = ball
+    kinds = np.full(mesh.n_elements, KINDS.index(kind), dtype=np.int64)
+    values = np.full(mesh.n_elements, _VELOCITY if kind == 'velocity' else 0.0, dtype=np.complex128)
+    return panels_from_surface(surface, element, kinds, values)
+
+
+def _kernel_solve(ball, kind, ka, burton_miller):
+    """(probe pressures, far field, panel count) of one bem3d solve on the ball."""
+    from .bem3d import far_field, field_values, solve_boundary
+    panels = _ball_panels(ball, kind)
+    k = ka / _RADIUS
+    omega = k * _C
+    if kind == 'velocity':
+        incident = np.zeros(panels.count, dtype=np.complex128)
+        flux = np.zeros(panels.count, dtype=np.complex128)
+    else:
+        incident = np.exp(-1j * k * panels.centroid[:, 2])
+        flux = -1j * k * panels.normal[:, 2] * incident
+    alpha = -1j / k if burton_miller else 0.0
+    pressure, boundary_flux = solve_boundary(np, panels, k, omega, _RHO, incident, flux, alpha)
+    offsets, _ = _probe_offsets()
+    values = field_values(np, panels, k, offsets, pressure, boundary_flux)
+    if kind != 'velocity':
+        values = values + np.exp(-1j * k * offsets[:, 2])
+    _, directions = _far_directions()
+    return values, far_field(np, panels, k, directions, pressure, boundary_flux), panels.count
+
+
+def _check_kernels(_):
+    """Probe pressures and far fields of the kernel runs against the closed forms (module header); the conventional
+    equation at k a = pi is recorded for comparison only."""
+    checks = SubChecks()
+    offsets, polar = _probe_offsets()
+    radii = np.linalg.norm(offsets, axis=1)
+    far_polar, _ = _far_directions()
+    details = {}
+    ball = _ball_surface()
+    for name, (kind, ka, burton_miller) in _KERNEL_RUNS.items():
+        k = ka / _RADIUS
+        values, far, count = _kernel_solve(ball, kind, ka, burton_miller)
+        checks.add_error(f'{name} probes', max_relative_error(values, expected_pressure(kind, k, radii, polar)),
+                         _TOLERANCE)
+        if ka == 1.0:
+            checks.add_error(f'{name} far field', max_relative_error(far, expected_far_field(kind, k, far_polar)),
+                             _TOLERANCE)
+        details['panels'] = count
+    values, _, _ = _kernel_solve(ball, 'hard', math.pi, False)
+    details['conventional hard ka=pi probe error (no check)'] = max_relative_error(
+        values, expected_pressure('hard', math.pi / _RADIUS, radii, polar))
+    return checks.result(**details)
+
+
+# ---- model path on gmsh tetrahedra ----
+_BOX = 0.6                    # m, cube window (display only)
+_CENTRE = (0.3, 0.3, 0.3)
+_SIZES = (0.06, 0.025)        # m: element size, on the sphere (~470 faces, 1880 panels)
+_MODEL_FREQUENCIES = {'pulsating': (_C / (2.0 * math.pi * _RADIUS),),
+                      'hard': (_C / (2.0 * math.pi * _RADIUS), _C / (2.0 * _RADIUS))}   # k a = 1, pi
+_MODEL_POLAR = (0.0, 60.0, 90.0, 180.0)   # deg in the xz plane, r = 2 a
+_FAR_PLANE_ANGLES = 36
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+
+
+def _model_points():
+    r = 2.0 * _RADIUS
+    return [(_CENTRE[0] + r * math.sin(math.radians(angle)), _CENTRE[1], _CENTRE[2] + r * math.cos(math.radians(angle)))
+            for angle in _MODEL_POLAR]
+
+
+def _model_spec(run):
+    geometry = [GeometrySpec('sphere', 'sphere', {'cx': _CENTRE[0], 'cy': _CENTRE[1], 'cz': _CENTRE[2], 'r': _RADIUS})]
+    if run == 'pulsating':
+        features = [FeatureSpec('body', 'vibrating_body', ['sphere'], {'normal_velocity': _VELOCITY})]
+    else:
+        features = [FeatureSpec('body', 'sound_hard_body', ['sphere']),
+                    FeatureSpec('wave', 'incident_plane_wave', [], {'amplitude': 1.0, 'theta': 0.0, 'phi': 0.0})]
+    features.append(FeatureSpec('far', 'far_field', [], {'plane': 'xz', 'n_angles': _FAR_PLANE_ANGLES}))
+    for index, (x, y, z) in enumerate(_model_points()):
+        geometry.append(GeometrySpec(f'p{index}', 'point', {'x': x, 'y': y, 'z': z}))
+        features.append(FeatureSpec(f'probe{index}', 'frequency_probe', [f'p{index}']))
+    settings = {'density': _RHO, 'sound_speed': _C, 'panel_refinement': 1, 'field_output': False}
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SIZES[0], max_ratio=1.3,
+                    mesher='gmsh', geometry_order=2, refinements=[RefinementSpec('sphere', _SIZES[1])])
+    return ModelSpec(
+        title=f'Self-test: 3D boundary elements, {run} sphere',
+        domain=DomainSpec(size_x=_BOX, size_y=_BOX, size_z=_BOX), geometry=geometry,
+        physics=[PhysicsSpec(PHYSICS, TYPE_NAME, settings=settings, features=features)], meshes=[mesh],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_MODEL_FREQUENCIES[run])}))
+
+
+def _model_specs():
+    """The model runs on gmsh tetrahedra; {} without gmsh (the check then passes as skipped)."""
+    from ...fem.gmsh_io import find_gmsh
+    if find_gmsh() is None:
+        return {}
+    return {run: _model_spec(run) for run in _MODEL_FREQUENCIES}
+
+
+def _check_model(results_by_name):
+    """Probes at r = 2 a and the xz far field (phase about the result's reference point) against the closed forms."""
+    if not results_by_name:
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': 1.0,
+                'details': {'skipped': 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)'}}
+    errors, details = {}, {}
+    polar = np.radians(_MODEL_POLAR)
+    radii = np.full(polar.size, 2.0 * _RADIUS)
+    for run, results in results_by_name.items():
+        kind = 'velocity' if run == 'pulsating' else 'hard'
+        for index, frequency in enumerate(_MODEL_FREQUENCIES[run]):
+            k = 2.0 * math.pi * frequency / _C
+            centre_phase = 1.0 if kind == 'velocity' else np.exp(-1j * k * _CENTRE[2])
+            measured = []
+            for probe in range(len(_MODEL_POLAR)):
+                series = results.result(PHYSICS, f'probe{probe}')['series']
+                measured.append(complex(series['p_re'][index], series['p_im'][index]))
+            item = f'{run} k a = {k * _RADIUS:.4g}'
+            errors[f'{item} probes'] = max_relative_error(np.array(measured),
+                                                          centre_phase * expected_pressure(kind, k, radii, polar))
+            far = results.result(PHYSICS, 'far', frequency_index=index)
+            angles = np.radians(np.asarray(far['x'], dtype=np.float64))
+            directions = np.column_stack([np.sin(angles), np.zeros_like(angles), np.cos(angles)])
+            shift = np.asarray(_CENTRE) - np.asarray(far['reference_point'])
+            expected = (centre_phase * expected_far_field(kind, k, angles) * np.exp(1j * k * directions @ shift))
+            measured_far = np.asarray(far['series']['p_far_re']) + 1j * np.asarray(far['series']['p_far_im'])
+            errors[f'{item} far field'] = max_relative_error(measured_far, expected)
+            details[item] = {'probe_abs': np.abs(measured).tolist()}
+    return normalized_result({item: error / _TOLERANCE for item, error in errors.items()}, details, errors=errors,
+                             tolerances={item: _TOLERANCE for item in errors})
+
+
+BEM3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='pressure_acoustics_bem_3d_sphere_kernels',
+        label='Pressure acoustics BEM 3D: sphere kernels vs closed forms and Mie series (Burton-Miller at k a = pi)',
+        description=(f'CPU, no gmsh: the bem3d solve on a curved ball (fem.selftests_curved3d.ball_mesh of '
+                     f'{_BALL_CELLS} cells, radius {_RADIUS:g} m, P2 surface; panel refinement {_BALL_LEVEL}: 1728 '
+                     f'panels) in air (rho {_RHO:g}, c {_C:g}): pulsating (v = {_VELOCITY:g} m/s) at k a = 1 against p '
+                     '= rho c v (a / r) j k a / (1 + j k a) exp(-j k (r - a)) and its far field; a unit plane wave '
+                     'exp(-j k z) on a sound-hard sphere at k a = 1 (probes and far field) and at k a = pi (the first '
+                     'interior Dirichlet eigenvalue, Burton-Miller), a sound-soft sphere at k a = pi, against the Mie '
+                     f'series ({_SERIES_TERMS} terms); probes at r = 2 a, 3 a, theta = 0, 60, 120, 180 deg, far field '
+                     f'at {_FAR_ANGLES} xz directions; each within {_TOLERANCE:g} of max |p| (|F|). The conventional '
+                     'equation at k a = pi is recorded, not checked. error = number of failed sub-checks, tolerance '
+                     '0.'),
+        specs=lambda: {}, check=_check_kernels, heavy=True,   # 5 dense solves of 1728 panels (not timed)
+        max_wall_time=600.0),
+    SelfTestCase(
+        name='pressure_acoustics_bem_3d_sphere',
+        label='Pressure acoustics BEM 3D: pulsating and rigid sphere on gmsh tetrahedra vs closed forms',
+        description=(f'Heavy, needs gmsh (else skipped and noted): frequency_response of pressure_acoustics_bem_3d '
+                     f'around a sphere of radius {_RADIUS:g} m at the centre of a {_BOX:g} m cube (gmsh tetrahedra '
+                     f'{_SIZES[0]:g} m, {_SIZES[1]:g} m on the sphere, geometry_order 2, panel_refinement 1): '
+                     'pulsating at k a = 1 and a sound-hard sphere under exp(-j k z) at k a = 1 and pi; probes at r '
+                     '= 2 a (theta 0, 60, 90, 180 deg in the xz plane) and the xz far_field against the closed forms '
+                     f'(phase of F about its reference point), within {_TOLERANCE:g} of max |p| (|F|). measured = '
+                     'error = the worst item in tolerance units, tolerance 1.'),
+        specs=_model_specs, check=_check_model, variants=_GPU_VARIANTS, heavy=True),
+)
