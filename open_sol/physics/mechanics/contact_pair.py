@@ -8,9 +8,13 @@ vectorised over (pair, Gauss point)."""
 # Segments: per candidate (slave edge, master edge) pair the slave parameter range where the master end-node normals
 # (averaged over the master edges at each master vertex, so neighbouring segments neither gap nor overlap; at a corner,
 # where an edge's own end normal is more than _CORNER_ANGLE off that average, the edge keeps its own: a side face's
-# normal would tilt the contact face's segment end off the corner) cut the slave chord, clipped to [0, 1]; 4 Gauss points each; the ends are frozen in the linearisation (`frozen_segments` keeps them
-# fixed for a finite-difference check). Force f_c = sum_A p_A dG_A; tangent K_c = sum_A act (eps_A / m_A) v_A v_A^T -
-# sum_gp w p_h Hg, v_A = dG_A = sum_gp w N_A dg, p_h = sum_A N_A p_A. Gauss-point kinematics on local dofs L = 2 (r_s +
+# normal would tilt the contact face's segment end off the corner) cut the slave chord, clipped to [0, 1]; 4 Gauss
+# points each; the ends are frozen in the linearisation (`frozen_segments` keeps them fixed for a finite-difference
+# check); Gauss points with a projection off the master's reach or a penetration deeper than the margin (a projection
+# through the body) drop out, open gaps never: a P2 corner basis is negative on the far half of its edge, so cutting the
+# far, wide-open points off an edge left G_A < 0 with every gap open (a node 0.1 mm away 'active', its multiplier
+# growing every round). Force f_c = sum_A p_A dG_A; tangent K_c = sum_A act (eps_A / m_A) v_A v_A^T - sum_gp w p_h Hg,
+# v_A = dG_A = sum_gp w N_A dg, p_h = sum_A N_A p_A. Gauss-point kinematics on local dofs L = 2 (r_s +
 # r_m) (slave nodes, then master nodes, interleaved components): a = [N_s, -N_m(xibar)], T1 = [0, N_m'], T2 = [0, N_m''],
 # tau = xbar', kap = xbar'', D = tau.tau - g n.kap: dxi = (tau^T a + g n^T T1) / D, dg = n^T a, dtau = T1 + kap (x) dxi,
 # dd = a - tau (x) dxi; Hg = g / tau.tau (n^T dtau)^T (n^T dtau) - sym2[(n^T T1)^T dxi] - (n.kap) dxi^T dxi; Hxi =
@@ -398,7 +402,7 @@ class MortarContactPair:
         normal_curvature = np.einsum('pqd,pqd->pq', normal, kap)
         determinant = square - gap * normal_curvature
         keep = (valid[:, None] & converged & (np.abs(xibar - 0.5) <= 0.5 + _PARAMETER_REACH)
-                & (np.abs(gap) <= self.margin) & (determinant > 0.0))
+                & (gap >= -self.margin) & (determinant > 0.0))
         weights = np.where(keep, weights, 0.0)
         determinant = np.where(keep, determinant, square)
         a, first, second = self._local_operators(slave_values, master_values, master_slopes, master_curvatures)

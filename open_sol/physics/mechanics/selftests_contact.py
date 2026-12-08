@@ -223,14 +223,12 @@ def _check_tangent(results_by_name):
 # default, twice the longest edge of the outlines, would give 28 candidate pairs per interface node). Uniaxial strain:
 # sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 - nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and
 # min, float32 fields) and the contact pressure = |sigma_yy| at every slave node (pressure_max, and pressure_max x
-# contact_length = F_n: uniform), P1 and P2. Augmented Lagrangian: the closed form within 1e-6 (Newton tolerance 1e-9,
-# rounds to 1e-8). Penalty (penetration p / eps adds compliance; its level not compared): uniform within 1e-5. eps_A
-# follows the slave edge lengths at the node, which the mesher leaves uneven by up to 1e-4, so the penalty pressures
-# ripple by up to ~5e-6 (P2: corner and mid nodes alternate; with one eps for every node they are uniform to 1e-9),
-# where a segment end tilted off a master corner gave 6e-5.
+# contact_length = F_n: uniform), P1 and P2. Augmented Lagrangian (Newton tolerance 1e-9, rounds to 1e-8): the closed
+# form within 1e-6; penalty (penetration p / eps adds compliance): uniform within 1e-6, its level not compared (eps_A
+# follows the slave edge lengths, which the mesher leaves uneven by ~1e-4: ~2e-7).
 _PATCH = {'width': 10e-3, 'height': 5e-3, 'clearance': 0.2e-3, 'press': 10e-6, 'search': 0.5e-3}
 _PATCH_MATERIALS = {'upper': (200e9, 0.3), 'lower': (70e9, 0.3)}
-_PATCH_TOLERANCES = {'augmented': 1e-6, 'penalty': 1e-5}
+_PATCH_TOLERANCE = 1e-6
 _PATCH_RUNS = {f'{order}_{method}': (order, method) for order in ('linear', 'quadratic')
                for method in ('augmented', 'penalty')}
 
@@ -277,7 +275,7 @@ def _check_patch(results_by_name):
         errors[f'{run} uniform pressure'] = (abs(table['pressure_max'] * table['contact_length'] / table['F_n'] - 1.0)
                                              if table['F_n'] > 0.0 else math.inf)
         details[run] = {'derived': derived, 'table': table, 'expected_sigma_yy': expected}
-    tolerances.update({item: _PATCH_TOLERANCES[_PATCH_RUNS[item.split()[0]][1]] for item in errors})
+    tolerances.update(dict.fromkeys(errors, _PATCH_TOLERANCE))
     return scaled_worst_result(errors, tolerances, **details)
 
 
@@ -327,7 +325,7 @@ def _check_cylinders(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- nonlinear_solid_contact_block_sliding: a 4 x 2 mm steel block (P2, h 0.25 mm) held at its top (u_y = 0, u_x
+# ---- nonlinear_solid_contact_block_sliding (heavy): a 4 x 2 mm steel block (P2, h 0.25 mm) held at its top (u_y = 0, u_x
 # = 8 um x max(t - 1, 0)) on a rigid plane rising 5 um x min(t, 1) under it, mu 0.3, augmented Lagrangian, steps of
 # 0.125 s. 'stick' (to t = 1.125 s, 1 um shift): |F_t| < 0.9 mu F_n and the centre half of the contact sticking
 # (stick_length >= contact_length / 2); 'slide' (to t = 3 s, 16 um: far past the ~4 um slip onset): gross sliding,
@@ -465,10 +463,8 @@ CONTACT_CASES = (
         label='Nonlinear solid contact: mortar patch test on non-matching meshes',
         description=('Two plane-strain blocks (200 / 70 GPa) 0.2 mm apart on non-matching meshes, pressed 10 um past '
                      'contact: sigma_yy = -d / (H1 / M1 + H2 / M2) in every element and the slave pressure uniform '
-                     f'and = |sigma_yy|, P1 / P2: augmented Lagrangian (exact) within '
-                     f"{_PATCH_TOLERANCES['augmented']:g}, penalty (uniform) within {_PATCH_TOLERANCES['penalty']:g} "
-                     '(its node penalties follow the uneven slave edge lengths). measured = error in tolerance units, '
-                     'tolerance 1.'),
+                     f'and = |sigma_yy|, P1 / P2, augmented Lagrangian (exact) and penalty (uniform), within '
+                     f'{_PATCH_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_patch_specs, check=_check_patch),
     SelfTestCase(
         name='nonlinear_solid_contact_two_cylinders',
@@ -485,7 +481,7 @@ CONTACT_CASES = (
                      'a 1 um shift |F_t| < 0.9 mu F_n with the centre half sticking; at 16 um gross sliding with '
                      f'|F_t| = mu F_n within {_SLIDE_TOLERANCE:g} and no sticking node. error = number of failed '
                      'sub-checks (tolerance 0).'),
-        specs=_block_specs, check=_check_block),
+        specs=_block_specs, check=_check_block, heavy=True),
     SelfTestCase(
         name='nonlinear_solid_contact_cattaneo_mindlin',
         label='Nonlinear solid contact: Cattaneo-Mindlin partial slip of a cylinder on a rigid plane',

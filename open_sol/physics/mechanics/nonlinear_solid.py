@@ -17,8 +17,16 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # step (held dofs start at rest). Convergence: |R_f| <= tolerance x max(|f_int|, |f_ext|, |f_c|, |inertia|, |R_f of
 # the solve's first iteration|), the forces over all dofs (reactions give the scale of displacement-driven loads); the
 # first residual keeps the scale when every force vanishes at the solution (a body moved rigidly by its holds before it
-# touches anything: f_int is round-off, and so would the target be). Reactions: the end-of-step residual at the held
-# dofs (inertia and damping included).
+# touches anything: f_int is round-off, and so would the target be). Or the last update moved no dof by more than
+# ROUND_OFF_STEP x the largest node coordinate: the residual sits at its round-off floor (stiff contact: penalty x
+# coordinate x machine epsilon per node; a contact round starting at a converged state with one node just touching), so
+# no iteration can lower it; an update that small is round-off of the coordinates, not a loose criterion. Line
+# search: R is the gradient of a potential along the update (symmetric tangents: frozen friction bounds, multipliers
+# fixed within a solve), so a full update that does not lower |R_f| by LINE_SEARCH_DECREASE is bisected on the sign
+# of R(u + alpha du) . du (the minimum along the line), at most LINE_SEARCH_BISECTIONS times; the next Newton step
+# starts from the last point. Without it, a frozen-bound friction solve cycles between two states (a node slipping one
+# way gets no tangential stiffness, the full step carries it past the narrow stick band, eps_T x band = mu pbar, to
+# slip the other way). Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the dynamic mass / damping data with it, never mid-Newton); a stale search
@@ -47,6 +55,9 @@ GEOMETRIES = ('planar', 'axisymmetric')
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
 _AXIS_TOLERANCE = 1e-9   # x_lo within this fraction of the window size of r = 0: the axis (u_r held)
+ROUND_OFF_STEP = 1e-14   # Newton update / largest node coordinate below which the residual is at round-off (header)
+LINE_SEARCH_BISECTIONS = 6    # bisections of a Newton update that does not lower the free residual (header)
+LINE_SEARCH_DECREASE = 1e-4   # relative decrease of |R_f| a full update must reach to be kept without a line search
 _MODEL_PARAMETERS = {
     'j2_plasticity': ('yield_stress', 'isotropic_hardening', 'kinematic_hardening'),
     'mooney_rivlin': ('c10', 'c01', 'bulk_modulus'),
@@ -150,6 +161,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self.n_increments = 0
         self.n_step_cuts = 0
         self.n_contact_rounds = 0
+        self.n_line_search_steps = 0
         self.prepare(domain)
 
     @staticmethod
@@ -250,10 +262,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def work_counters(self) -> dict:
         """Newton iterations (residual evaluations), accepted increments (load steps, time steps and their halves),
-        step cuts and augmented-Lagrangian contact rounds; the tangent factorisations count on the 'linear' runtime
+        step cuts, augmented-Lagrangian contact rounds and Newton line-search points; the tangent factorisations count on the 'linear' runtime
         (scripts without one: its fem_ counters here)."""
         counters = {'newton_iterations': self.n_newton_iterations, 'increments': self.n_increments,
-                    'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds}
+                    'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds,
+                    'line_search_steps': self.n_line_search_steps}
         if self.linear_solver is None and self.system.runtime.n_factorizations:
             counters.update({f'fem_{name}': value for name, value in self.system.linear_solver.work_counters().items()
                              if name != 'back_end'})
@@ -607,7 +620,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
         weight = 1.0 if dynamic is None else 1.0 - self._alpha_f
         u = displacement
         first_error = 0.0
-        for iteration in range(self.max_iterations + 1):
+        round_off_step = ROUND_OFF_STEP * float(np.abs(self.domain.mesh.points).max())
+        last_step = math.inf
+        base, base_error, step = u, math.inf, None   # the last Newton update `step` from `base` (line search)
+        bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
+        iteration = 0   # Newton updates so far (line-search points do not count)
+        while True:
             self.n_newton_iterations += 1
             deformation = assembler.deformation(u)
             try:
@@ -639,16 +657,29 @@ class NonlinearSolidPhysics(PhysicsSolver):
             error = float(np.linalg.norm(residual[free]))
             if not math.isfinite(error):
                 raise _NotConverged('non-finite residual')
-            if iteration == 0:
+            if step is None:
                 first_error = error
             scale = max(scale, first_error)
-            if error <= self.tolerance * scale:
+            if error <= self.tolerance * scale or last_step <= round_off_step:
                 return SimpleNamespace(u=u, internal=internal, contact_force=contact_force, contacts=contacts,
                                        trial=trial, cauchy=cauchy, deformation=deformation, acceleration=acceleration,
                                        velocity=velocity, reactions=reactions)
             if iteration == self.max_iterations:
                 raise _NotConverged(f'residual {error:.3g} above the target {self.tolerance * scale:.3g} (tolerance x '
                                     f'force scale {scale:.3g}) after {iteration} iterations')
+            searching = step is not None and (alpha < 1.0 or error > (1.0 - LINE_SEARCH_DECREASE) * base_error)
+            if searching and bisections < LINE_SEARCH_BISECTIONS:
+                slope = float(residual[free] @ step)
+                if alpha < 1.0 or slope > 0.0:   # (at alpha 1 a falling potential has no minimum inside)
+                    low, high = (alpha, high) if slope <= 0.0 else (low, alpha)
+                    alpha = 0.5 * (low + high)
+                    bisections += 1
+                    self.n_line_search_steps += 1
+                    u = base.copy()
+                    u[free] += alpha * step
+                    continue
+            base, base_error = u, error
+            bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
             data = None if dynamic is None else dynamic.base_data.copy()
             data = assembler.tangent_data(moduli, scale=weight, data=data)
             for index, contact_blocks in enumerate(blocks):
@@ -656,9 +687,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
             update = self.system.solve_tangent_reduced(assembler.pattern.reduced(data), -residual[free])
             if not np.all(np.isfinite(update)):
                 raise _NotConverged('non-finite Newton update')
+            last_step = float(np.abs(update).max(initial=0.0))
+            step = update
+            iteration += 1
             u = u.copy()
             u[free] += update
-        raise AssertionError('unreachable')
 
     def _commit(self, solution, external, dynamic):
         """Accept a converged increment: displacement, history, point stresses, contact states, dynamic state and the
