@@ -163,7 +163,13 @@ def _eigenvalue_table_result(session, solver, monitor, feature_spec, options):
 
 # ---- validation (CPU only) ----
 def _settings(vctx, physics_spec):
-    return vctx.values(_SETTINGS, physics_spec.settings) or {}
+    """Resolved settings of the physics by its own type's settings (the shared features of general_form_pde /
+    weak_form_pde call this too: resolving them by these settings would fail and leave n_variables at 1)."""
+    try:
+        params = vctx.registry.physics_type(physics_spec.type).settings
+    except KeyError:
+        params = _SETTINGS
+    return vctx.values(params, physics_spec.settings) or {}
 
 
 def _dimension(vctx) -> int:
@@ -262,7 +268,7 @@ def _validate(vctx, physics_spec, settings_values):
     if clashes:
         issues.append(Issue('error', path, f"parameters {', '.join(clashes)} clash with the {TYPE_NAME} names of the "
                                            'dependent variables / coupled sources: rename them'))
-    equations, orders = set(), {}
+    equations, orders, kinds = set(), {}, set()
     for feature in physics_spec.features:
         if not feature.enabled or feature.type != _COEFFICIENTS_FEATURE:
             continue
@@ -272,6 +278,7 @@ def _validate(vctx, physics_spec, settings_values):
         equations.add(values['equation'])
         order = 2 if not is_unset(values['e_a']) else (1 if not is_unset(values['d_a']) else 0)
         orders[values['equation']] = max(orders.get(values['equation'], 0), order)
+        kinds |= {name for name in ('d_a', 'e_a') if not is_unset(values[name])}
     missing = [str(number) for number in range(1, n_variables + 1) if number not in equations]
     if missing:
         issues.append(Issue('error', path, f"no enabled '{_COEFFICIENTS_FEATURE}' feature for equation(s) "
@@ -280,6 +287,9 @@ def _validate(vctx, physics_spec, settings_values):
         if not all(orders.get(number, 0) >= 1 for number in range(1, n_variables + 1)):
             issues.append(Issue('error', path, 'an eigenfrequency (eigenvalue) study needs d_a or e_a on every '
                                                'equation (the mass matrix M of K x = lambda M x)'))
+        if len(kinds) > 1:
+            issues.append(Issue('error', path, 'an eigenfrequency (eigenvalue) study takes d_a or e_a terms, not both '
+                                               '(a damped or mixed-order system is a quadratic eigenvalue problem)'))
     if (vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_mode') == 'transient'
             and equations and not any(orders.values())):
         issues.append(Issue('warning', path, 'time_mode transient but no equation has d_a or e_a: every step '
@@ -433,10 +443,13 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The coefficient_form_pde type, the 'pde_poisson_square' template and the selftest loader."""
+    """The coefficient_form_pde type, the 'pde_poisson_square' template and the selftest loader, then the
+    general_form_pde and weak_form_pde types (definition_forms.register; imported here: it imports this module)."""
+    from .definition_forms import register as register_forms
     registry.register_physics(COEFFICIENT_FORM_PDE)
     registry.register_template(
         'pde_poisson_square', POISSON_TEMPLATE_LABEL, POISSON_TEMPLATE_DESCRIPTION, poisson_template_spec,
         summary='A Poisson equation -div(grad u) = f written as a coefficient form PDE on a unit square with u = 0 '
                 'on the edges: the starting point for equation-based models.')
     registry.register_selftests(_selftest_cases)
+    register_forms(registry)

@@ -67,6 +67,7 @@ TEMPLATE_SOURCES = (
     ('physics.nlfd.definition', 'physics.nlfd.selftests_adjoint'),
     ('physics.nlfd.definition', 'physics.nlfd.selftests_sheets'),
     ('physics.pde.definition', 'physics.pde.selftests'),
+    ('physics.pde.definition_forms', 'physics.pde.selftests_forms'),
     ('physics.potential.definition', 'physics.potential.selftests'),
     ('physics.semiconductor.definition', 'physics.semiconductor.selftests'),
 )
