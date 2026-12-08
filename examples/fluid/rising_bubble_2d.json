@@ -1,0 +1,44 @@
+{
+  "title": "Rising bubble in a closed tank (2D lattice Boltzmann, phase field, qualitative)",
+  "description": "A light bubble (multiphase phase_field of laminar_flow, density ratio 0.1, gravity, surface tension) rises through a liquid in a closed tank: buoyancy lifts it, the liquid flows around it and closes in a wake below it. A qualitative demonstration of the two-fluid model in lattice-scaled units (tiny gravity and surface tension on 0.1 mm cells keep the lattice speeds small); the quantitative checks are the self-tests fluid_laplace_drop, fluid_hydrostatic_column, fluid_standing_wave and fluid_sessile_drop.\n\n### Model\n- laminar_flow (D2Q9 lattice Boltzmann, transient) in a tank of 40 x 100 cells of `dx_cell`, no-slip walls on every edge (contact angle 90 degrees: the walls prefer neither fluid).\n- multiphase phase_field: the material (`mu_l`, `rho_l`) is the liquid (phase 1), the bubble gas has density `rho_g` = 0.1 `rho_l` and viscosity `mu_g` (the same kinematic viscosity: relaxation_time 1 for both); interface_width 4 cells, phase_mobility 0.02, surface tension `sigma_s` (0.005 in lattice units), gravity `g_s` along -y (1e-5 in lattice units); settings repeat the parameters.\n- initial_phase: the tanh profile of a bubble of radius `R_b` = 10 cells centred 25 cells above the bottom.\n- initial_velocity: the hydrostatic pressure of the liquid column (the start avoids a large acoustic transient).\n- 12000 lattice steps of `dt_l`; the phase, pressure and speed are stored for the animation.\n\n### What to look at\n- The stored `fluid.phase` (Results, time slider): the bubble rises and flattens slightly (Eotvos number Eo = (rho_l - rho_g) g (2 R)^2 / sigma ~ 0.7: a nearly circular bubble).\n- `fluid.u_abs`: the flow around the bubble and the wake behind it.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `gas_area` | integral of (1 - phase): the bubble area at the end | ~2e-2 against pi R^2: the conservative phase field keeps it |\n| `gas_moment` | integral of (1 - phase) y | - |\n| `bubble_y` | gas_moment / gas_area: the height of the bubble centre at the end | - (above its start `y_b0`: the bubble rose) |",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_l", "expression": 0.001, "description": "dynamic viscosity of the liquid [Pa s]"},
+    {"name": "rho_l", "expression": 1000.0, "description": "density of the liquid [kg/m^3]"},
+    {"name": "rho_g", "expression": 100.0, "description": "density of the bubble gas [kg/m^3] (= second_density)"},
+    {"name": "mu_g", "expression": 0.0001, "description": "dynamic viscosity of the bubble gas [Pa s] (= second_viscosity)"},
+    {"name": "dx_cell", "expression": "0.1*mm", "description": "uniform square cell size [m]"},
+    {"name": "W_t", "expression": "40*dx_cell", "description": "tank width [m]"},
+    {"name": "H_t", "expression": "100*dx_cell", "description": "tank height [m]"},
+    {"name": "R_b", "expression": "10*dx_cell", "description": "bubble radius [m]"},
+    {"name": "y_b0", "expression": "25*dx_cell", "description": "starting height of the bubble centre [m]"},
+    {"name": "W_i", "expression": "4*dx_cell", "description": "interface width (= interface_width x dx) [m]"},
+    {"name": "dt_l", "expression": "0.5*dx_cell**2*rho_l/(3*mu_l)", "description": "lattice time step dt_lbm at relaxation_time 1 [s]"},
+    {"name": "sigma_s", "expression": "0.005*rho_l*dx_cell**3/dt_l**2", "description": "surface tension [N/m] (0.005 in lattice units; = the surface_tension setting)"},
+    {"name": "g_s", "expression": "1e-5*dx_cell/dt_l**2", "description": "gravity [m/s^2] (1e-5 in lattice units; = -gravity_y)"}
+  ],
+  "domain": {"size_x": "W_t", "size_y": "H_t"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "liquid", "library": null, "properties": {"viscosity": "mu_l", "rho": "rho_l"}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "fluid", "type": "laminar_flow",
+     "settings": {"time_mode": "transient", "relaxation_time": 1.0, "multiphase": "phase_field", "surface_tension": 1.8e-06, "interface_width": 4.0, "phase_mobility": 0.02, "contact_angle": 90.0, "second_viscosity": 0.0001, "second_density": 100.0, "gravity_x": 0.0, "gravity_y": -0.00036},
+     "features": [
+       {"name": "bubble", "type": "initial_phase", "selection": ["all"], "params": {"phase": "0.5 + 0.5*tanh(2*(sqrt((x - W_t/2)**2 + (y - y_b0)**2) - R_b)/W_i)"}, "enabled": true},
+       {"name": "hydrostatic", "type": "initial_velocity", "selection": ["all"], "params": {"u_x": 0.0, "u_y": 0.0, "pressure": "rho_l*g_s*(H_t/2 - y)"}, "enabled": true}
+     ],
+     "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "time_dependent", "settings": {"duration": "12000*dt_l"}, "stored_fields": ["fluid.phase", "fluid.pressure", "fluid.u_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "gas_area", "expression": "1 - fluid_phase", "selection": ["all"], "operation": "integral", "reference": "pi*R_b**2", "tolerance": 0.02},
+    {"name": "gas_moment", "expression": "(1 - fluid_phase)*y", "selection": ["all"], "operation": "integral"},
+    {"name": "bubble_y", "expression": "gas_moment/gas_area", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}

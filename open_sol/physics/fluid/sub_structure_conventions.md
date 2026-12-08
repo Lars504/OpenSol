@@ -45,6 +45,26 @@ and docstrings; settings: their help texts.
   step limit, expected march steps, lattice dt), and named by `LATTICE_STEP_ITEM`: a change to the march or the
   transient step changes the plan, never a copy in either place.
 
+## laminar_flow two fluids (multiphase 'phase_field': `definition_phase.py`, `solver_phase.py`, `phase_field.py`, `lattice_phase.py`)
+- The 2D port of the 3D phase field (same model, constants and rules; see the fluid_flow_3d bullet below), built
+  beside the shared step: `TwoPhaseFluidPhysics` subclasses `FluidPhysics` (definition._create_flow picks it when
+  multiphase is 'phase_field'), and its step kernel `lbm_phase_step` is its own twin compiled from
+  `lattice.STEP_HELPERS_SOURCE` (the device face rules) + its global; the numpy twin reuses `lattice._face_link_values`
+  / `_padded` / `_shifted`. So a face-rule change in lattice.py reaches it automatically, but a change of the bulk
+  gather / collision of `lbm_trt_step` must be mirrored in `lattice_phase` (both twins) by hand.
+- Four launches per lattice step (extend, derivatives, step, advance); the phase swaps buffers like the populations, so
+  step graphs run even step counts only and their key holds the ids of all four argument sets (kept[1] = the flat
+  forward arguments: `_drop_cell_arrays` finds freed force arrays there).
+- `_deviation` holds p* = p / (rho c_s^2): every SI conversion of the pressure (publish, initial flow) goes through
+  `_phase_density()`, never `_mass_density` alone (the kernel's publish multiplies `mass_density` = rho1 by rho(phi)).
+- Refused (validation error and solver raise): steady march, several fluid materials, every pressure face (the
+  pressure rule rebuilds the neighbours' velocity from populations and the external force only, missing their phase
+  forces: lifting it needs a per-cell total-acceleration array written race-free), conformal_boundaries (no wetting
+  rule on Bouzidi links), half_storage; gravity without the phase field. No numba twin (cpu = numpy twins). Per-cell
+  rates are not kept (`prepare` drops them; the memory estimate books none).
+- Contact angle on wall faces and stair-stepped solids only; slip / symmetry faces are the exact mirror for the phase
+  (zero-gradient clamp), so half-drop models on a symmetry face are exact. MAX_MOBILITY 1/4 (2D explicit limit).
+
 ## fluid_flow_3d (`definition3d.py`, `solver3d.py`, kernels in `lattice3d.py`)
 - A separate type (the 3D face vocabulary: wall velocity (u_x, u_y, u_z), periodic z), registered from
   `definition.register` (definition3d imports definition: the shared material Params `FLUID_MATERIAL_PROPERTIES`, never
