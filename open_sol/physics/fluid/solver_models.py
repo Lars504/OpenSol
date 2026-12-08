@@ -16,8 +16,8 @@ from .lattice import (FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FA
                       velocity_check)
 from .lattice_models import N_POROUS_VALUES_2D, model_step_kernel
 from .rans3d import KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT, N_KE_PARAMS, ke_params, ke_update
-from .solver import (_AXIS_FACES, GRAPH_STEPS, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, STORE_LATTICE, TAU_OFFSET_WARNING,
-                     FluidPhysics)
+from .solver import (_AXIS_FACES, GRAPH_STEPS, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, STORE_LATTICE,
+                     TAU_OFFSET_WARNING, FluidPhysics)
 from .solver3d import (KARMAN_CONSTANT, N_MODEL_PARAMS, TAU_CEILING, TURBULENCE_MODELS, VISCOSITY_MODELS,
                        FluidPhysics3D)
 
@@ -80,8 +80,9 @@ class FluidModelPhysics(FluidPhysics):
 
     def prepare(self, domain) -> None:
         """FluidPhysics.prepare, then the model arrays: the rate each cell relaxed with (local relaxation), l^2 of the
-        mixing length (mixing_length, k_epsilon), the model constants, the clamp counter (with the velocity check maxima:
-        one host read per check), k-epsilon's buffers, the porous arrays (kept across a re-prepare of the same window)."""
+        mixing length (mixing_length, k_epsilon), the model constants, the clamp counter (with the velocity check
+        maxima: one host read per check), k-epsilon's buffers, the porous arrays (kept across a re-prepare of the same
+        window)."""
         super().prepare(domain)
         xp = self.xp
         shape = self.window_shape
@@ -238,8 +239,9 @@ class FluidModelPhysics(FluidPhysics):
         self._fluid_density = rho_max
         mu0 = self._uniform_viscosity * rho_max
         if self.viscosity_model == 'carreau' and not self.viscosity_infinity < mu0:
-            raise ValueError(f"laminar flow '{self.name}': carreau viscosity_infinity {self.viscosity_infinity:.4g} Pa s "
-                             f'must lie below the zero-shear viscosity mu0 = the material viscosity {mu0:.4g} Pa s')
+            raise ValueError(f"laminar flow '{self.name}': carreau viscosity_infinity "
+                             f'{self.viscosity_infinity:.4g} Pa s must lie below the zero-shear viscosity mu0 = the '
+                             f'material viscosity {mu0:.4g} Pa s')
 
     def _refresh_mixing_length(self):
         """Per-cell l^2 [cells^2] of the mixing length: l = kappa d (capped at mixing_length_max), d the distance from
