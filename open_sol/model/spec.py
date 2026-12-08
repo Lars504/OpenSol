@@ -392,6 +392,9 @@ class AppInputSpec:
     step: float | int | None = None                # form step; None = (max - min) / 100 (or 1 % of the value)
     unit: str = ''
     description: str = ''
+    widget: str = ''                               # model.app_layout.WIDGET_KINDS; '' = automatic
+    choices: list = field(default_factory=list)    # combo widget: the values offered
+    choice_labels: list = field(default_factory=list)   # combo: text per choice ([] = the numbers)
 
 
 @dataclass
@@ -412,6 +415,7 @@ class AppSpec:
     description: str = ''
     inputs: list = field(default_factory=list)     # AppInputSpec
     outputs: list = field(default_factory=list)    # AppOutputSpec
+    layout: list | None = None                     # layout items (model.app_layout); None = the flat app
 
 
 @dataclass
@@ -811,6 +815,8 @@ class ModelSpec:
         for app_input in (self.app.inputs if self.app is not None else []):
             if isinstance(app_input, AppInputSpec) and app_input.parameter == old:
                 app_input.parameter = new
+        if self.app is not None:
+            _rename_layout_inputs(self.app.layout, old, new)
         for item in self._estimation_items('targets') + self._estimation_items('curves'):
             if hasattr(item, 'value'):
                 item.value = _rename_value(item.value, rename)
@@ -1078,6 +1084,18 @@ def _check_new_name(new, taken, category):
         raise ValueError(f'a {category} named {new!r} already exists')
 
 
+def _rename_layout_inputs(layout, old, new):
+    """{"input": old} items of an app layout (model.app_layout; any nesting) -> {"input": new}, in place."""
+    if isinstance(layout, dict):
+        if layout.get('input') == old:
+            layout['input'] = new
+        for value in layout.values():
+            _rename_layout_inputs(value, old, new)
+    elif isinstance(layout, list):
+        for item in layout:
+            _rename_layout_inputs(item, old, new)
+
+
 def _rename_dotted(value, old, new):
     """'<old>.<rest>' -> '<new>.<rest>' (stored fields, result keys); any other value unchanged."""
     return new + value[len(old):] if isinstance(value, str) and value.startswith(old + '.') else value
@@ -1171,7 +1189,7 @@ _NESTED_FIELDS = {
     EstimationSpec: {'parameters': (EstimatedParameterSpec, 'list'), 'targets': (EstimationTargetSpec, 'list'),
                      'curves': (EstimationCurveSpec, 'list')},
 }
-_LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion')}
+_LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion'), (AppSpec, 'layout')}
 # Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real
 # types (no `from __future__ import annotations` here), so every new field is covered.

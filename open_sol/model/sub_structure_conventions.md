@@ -748,9 +748,21 @@ templates, describe. Current state, no changelog.
   the user's model is never changed. The app is post-processing: `app_state.document.results_inputs` leaves it out.
 - References to the app follow renames in `spec.py` (`rename_parameter`, `rename_physics`, `rename_derived_value`,
   `rename_derived_curve`, `rename_result_key`, through `_app_outputs`): a new rename of a parameter, physics, derived
-  value, derived curve or feature must update app inputs / output sources too.
+  value, derived curve or feature must update app inputs / output sources too (a parameter rename also the layout
+  input items: `_rename_layout_inputs`).
 - Value outputs read `session.derived_values()` (every derived value, NaN on failure): a NaN becomes an error entry,
   never a silent value; front ends report `errors` (CLI exit 1).
+- Layout: `model/app_layout.py` is the one parse of `AppSpec.layout` into LayoutNodes (`app_layout`; null = the
+  flat app, which both renderers draw as before). Renderers never read the layout JSON: gui.app_form walks
+  `app_layout(app).all_items()`, viz.app_page gets `layout_plain` through `app.app_page_data`; a new item kind is a
+  `_Parser.node` branch, a `_node_json` entry, `LAYOUT_HELP` text and one branch in each renderer. Layout issues sit
+  at node ('app',) (the GUI tree has no app node) and name the item by its file location (`app.layout[0].items[1]`).
+  Unplaced inputs / outputs go to the default area with an info issue, never dropped.
+- Input controls: `input_control` / `input_widget` (automatic: 'combo' with choices, else 'number'; never a guessed
+  checkbox, so flat apps keep their meaning). Combo / checkbox values are enforced in `app_values` (`snap_choice`)
+  and are that input's page grid; `app_grid` refuses an invalid layout or control before any run.
+- Layout edits (`edit_layout`, `place_node`) change a copy and check nothing: the caller re-parses the result
+  (`app_layout`) and refuses it when invalid (the Qt editor does), so a saved layout is always valid.
 
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes
