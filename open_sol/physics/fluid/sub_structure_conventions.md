@@ -152,6 +152,16 @@ and docstrings; settings: their help texts.
   gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,
   solid cells hold a quiet reference state (rho 1, u 0, p 1) masked out of the update.
 - 2D models keep a u_z field of zeros (the output field list is static for both dimensions).
+- Gravity (settings gravity_x / _y / _z) is well-balanced only through three pieces that must stay consistent: the
+  reconstruction of rho and p about each cell's local isothermal equilibrium (face base q e^{+-b}, b = g dx rho / (2 p);
+  minmod on the deviations), the source S = 2 p sinh(b) / dx (exactly the flux difference of that equilibrium, not
+  rho g), and hydrostatic ghosts at wall / slip / isothermal faces along the gravity axis. Changing one (e.g. the
+  limiter on rho / p, or a plain rho g source) breaks the hydrostatic selftest at ~1e-4 Mach. Only isothermal
+  equilibria are exact (others second order); inflow / outflow / pressure faces along gravity are not balanced and
+  periodic faces along it are refused (solver and validation).
+- isothermal_wall: the wall temperature enters only the conductive flux (ghost T = 2 T_w - T overridden in
+  `_subtract_viscous`); the Riemann flux and the ghost density / pressure stay the adiabatic mirror, and the ghost
+  tangential velocity is 2 U - u (moving wall). No isothermal interior solids (they stay adiabatic).
 
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,
