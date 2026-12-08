@@ -570,8 +570,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), linear buckling, nonlinear_solid (material models, dynamics, rigid contact), beam (1D), plate
-  (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping, mechanical bath (quantum
+  tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material models, dynamics, rigid contact), beam
+  (1D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping, mechanical bath (quantum
   features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
   self-tests.

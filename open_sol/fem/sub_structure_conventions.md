@@ -395,6 +395,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   are tied to one assembler: rebuild both together.
 - Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
   `add_blocks` indexes them after the element groups. G is rebuilt per call, never cached.
+- 3D (`finite_strain3d.py`; nonlinear_solid_3d): full F rows (9, F_iJ at 3 i + J) on the FULL-mesh map of the
+  solid elements (no solid map: inactive dofs are simply outside the pattern and the free set). The pattern is
+  `kept_pattern(block=3)` whose groups are SCALAR element / face dofs (blocks (m, 3 r, 3 r) interleaved 3 d + c), one
+  group per CHUNK_ELEMENTS chunk, extra groups (contact faces) after them: a face group must touch a solid element.
+  Rules: P1 one point, P2 the 4-point degree-2 rule (not TangentAssembler3D's 14), mass from the exact reference
+  products; the tangent multiplies only the lower column groups (A must be symmetric). Affine elements only.
+  `reuse_tangent` (callable) makes tangent_data a no-op while the owner solves on a kept identical factor.
 
 ## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
 - `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching
