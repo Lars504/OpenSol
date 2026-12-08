@@ -141,8 +141,8 @@ VORONOI_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_voronoi3d_weights',
         label='Circumcentric dual of tetrahedra: weights and shares',
-        description='CPU checks of fem.voronoi3d, the box-method geometry of tetrahedra: the unit orthoscheme 000, 100, '
-                    '110, 111 has edge weights (1/8, 0, 0, 1/4, 0, 1/8) and node shares (1/48, 1/16, 1/16, 1/48); a '
+        description='CPU checks of fem.voronoi3d, the box-method geometry of tetrahedra: the unit orthoscheme 000, 100,'
+                    ' 110, 111 has edge weights (1/8, 0, 0, 1/4, 0, 1/8) and node shares (1/48, 1/16, 1/16, 1/48); a '
                     'regular tetrahedron of edge a has w = a sqrt 2 / 24 and shares V / 4. On a Kuhn box with '
                     'interior nodes jittered by up to 0.1 h the shares of every element sum to its volume and the '
                     'nodes to the box, the dual cell of every interior node closes (sum_j W_ij d_ij = 0 relative to '
