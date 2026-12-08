@@ -12,7 +12,7 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, no_runs, scaled_worst_result, skip_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, StudySpec)
+                           StudySpec)
 from .selftests_nonlinear_solid import (_creep_rate, _lateral_stretch, _mooney_nominal, _neo_hookean_nominal,
                                         uniaxial_j2)
 
@@ -397,13 +397,17 @@ def _check_patch(results_by_name):
 
 # ---- nonlinear_solid_3d_hertz_contact (heavy, gmsh): a steel sphere R = 10 mm as an eighth (symmetry rollers on
 # x_lo, y_lo; the centre plane z = R pushed down by 0.3 mm) on a rigid plane z = 0, linear elastic, P2 gmsh tetrahedra
-# refined on the sphere surface, 4 load steps, augmented Lagrangian. Hertz with the measured load P = 4 F_n: a = (3 P
-# R / (4 E*))^(1/3), p0 = 3 P / (2 pi a^2), E* = E / (1 - nu^2); a from the contact table's contact_area (pi a^2 / 4 of
-# the eighth) within 8 %, pressure_max within 8 % (faceted sphere, finite body), the centre-plane reaction balancing
-# F_n (1e-6). Skipped without gmsh.
+# (2.5 mm, max_ratio 1.3) refined to 0.15 mm at the contact by size points on the sphere surface (a grid of spacing
+# 0.3 mm over rho <= 2.1 mm; a = 1.8 mm), 2 load steps, augmented Lagrangian. The contact area is the lumped weight of
+# the active nodes, so a carries about half an element ring at the front: h / a ~ 0.08 at the contact, not a whole
+# sphere surface refined (0.4 mm there gave a 8.5 % high at 18k elements and 480 s of factorisations). Hertz with the
+# measured load P = 4 F_n: a = (3 P R / (4 E*))^(1/3), p0 = 3 P / (2 pi a^2), E* = E / (1 - nu^2); a from the contact
+# table's contact_area (pi a^2 / 4 of the eighth) within 8 %, pressure_max within 8 % (faceted sphere, finite body),
+# the centre-plane reaction balancing F_n (1e-6). Skipped without gmsh.
 _HERTZ_RADIUS = 10e-3
 _HERTZ_PUSH = 0.3e-3
-_HERTZ_SIZES = (2.5e-3, 0.4e-3)
+_HERTZ_SIZES = (2.5e-3, 0.15e-3)
+_HERTZ_ZONE = 2.1e-3         # rho of the refined contact zone (size points every 2 x _HERTZ_SIZES[1])
 _HERTZ_TOLERANCES = {'a': 8e-2, 'p0': 8e-2, 'balance': 1e-6}
 
 
@@ -413,8 +417,12 @@ def _hertz_specs():
         return {}
     youngs, poisson = _STEEL
     radius = _HERTZ_RADIUS
+    fine = _HERTZ_SIZES[1]
+    grid = np.arange(0.0, _HERTZ_ZONE + 0.5 * fine, 2.0 * fine)
+    points = [[x, y, radius - math.sqrt(radius * radius - x * x - y * y), fine] for x in grid for y in grid
+              if math.hypot(x, y) <= _HERTZ_ZONE]
     mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_HERTZ_SIZES[0], max_ratio=1.3,
-                    mesher='gmsh', refinements=[RefinementSpec('ball', _HERTZ_SIZES[1], where='surface')])
+                    mesher='gmsh', size_points=[[float(value) for value in point] for point in points])
     features = [FeatureSpec('symmetry', 'roller', ['x_lo', 'y_lo']),
                 FeatureSpec('push', 'displacement', ['z_hi'], {'u_x': None, 'u_y': None, 'u_z': -_HERTZ_PUSH}),
                 FeatureSpec('floor', 'rigid_contact', ['ball'],
@@ -422,7 +430,7 @@ def _hertz_specs():
                              'normal_z': 1.0, 'method': 'augmented_lagrangian', 'penalty_factor': 100.0})]
     return {'augmented': _spec(
         'Hertz contact of a sphere on a rigid plane', (radius, radius, radius),
-        {'discretization': 'quadratic', 'load_steps': 4, 'tolerance': 1e-9}, features,
+        {'discretization': 'quadratic', 'load_steps': 2, 'tolerance': 1e-9}, features,
         {'youngs_modulus': youngs, 'poisson_ratio': poisson}, None, StudySpec(type=STATIONARY_STUDY),
         geometry=[GeometrySpec('ball', 'sphere', {'cx': 0.0, 'cy': 0.0, 'cz': radius, 'r': radius})],
         selection=('ball',), mesh=mesh)}
@@ -497,7 +505,8 @@ NONLINEAR_SOLID_3D_CASES = (
     SelfTestCase(
         name='nonlinear_solid_3d_hertz_contact',
         label='Nonlinear solid 3D: Hertz contact of a sphere on a rigid plane (augmented Lagrangian, gmsh)',
-        description=('An eighth of a steel sphere R = 10 mm pushed 0.3 mm onto a rigid plane (P2 gmsh tetrahedra): '
+        description=('An eighth of a steel sphere R = 10 mm pushed 0.3 mm onto a rigid plane (P2 gmsh tetrahedra, '
+                     '0.15 mm at the contact): '
                      'contact radius and peak pressure against Hertz for the measured load (8 %) and the support '
                      'reaction balancing the contact force; skipped without gmsh. measured = error in tolerance '
                      'units, tolerance 1.'),
