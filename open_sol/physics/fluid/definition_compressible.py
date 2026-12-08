@@ -19,7 +19,8 @@ from .definition import FLUID_MATERIAL_PROPERTIES
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = selftests_compressible.COMPRESSIBLE_TYPE_NAME
 STEPPER_ROLE_COMPRESSIBLE = SolverRole('general', 'explicit_kernels', precisions=('single',))
 LOW_MACH_INFO = 0.3            # below this initial / inflow Mach number validation points to the lattice-Boltzmann flow
-_BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inflow', 'outflow', 'pressure_outlet', 'periodic'})
+_BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inflow', 'outflow', 'pressure_outlet', 'periodic',
+                                'isothermal_wall'})
 _AXES = 'xyz'
 # per window cell: state, RK stage, update (3 x n_vars), padded primitives (n_vars, +4 cells per axis: booked per cell),
 # gas masks; transient per axis sweep: slopes, face states, mirrors, fluxes and viscous gradients (~10 n_vars + 20)
@@ -38,6 +39,15 @@ _SETTINGS = (
           tip='Ratio of momentum to heat diffusion of the gas (air 0.71); only used with a viscosity.',
           help='Thermal conductivity k = mu c_p / prandtl, c_p = gamma R / (gamma - 1); ignored without a viscosity '
                '(Euler).'),
+    *(Param(f'gravity_{axis}', 'float', 0.0, label=f'Gravity {axis}', unit='m/s^2',
+            tip=f'Gravitational acceleration along {axis} (e.g. -9.81 along the vertical axis); 0 = none.',
+            help=f'Body force rho g_{axis} on the gas and its work rho u_{axis} g_{axis} in the energy. Well-balanced: '
+                 'density and pressure are reconstructed about each cell\'s local isothermal hydrostatic equilibrium, '
+                 'and wall / slip faces normal to the gravity hold hydrostatic ghosts, so an isothermal atmosphere at '
+                 'rest stays at rest to rounding (other equilibria to second order). Periodic faces normal to it are '
+                 'refused; inflow / outflow / pressure faces normal to it are not balanced.'
+                 + (' 3D models only.' if axis == 'z' else ''))
+      for axis in _AXES),
 )
 
 _GAS_PROPERTY_ARRAYS = {'heat_capacity_ratio': ('heat_capacity_ratio',), 'gas_constant': ('gas_constant',)}
@@ -65,6 +75,13 @@ def _outer_faces(solver, selection):
 def _apply_wall(ctx, solver, feature_spec, values, selection):
     for face in _outer_faces(solver, selection):
         solver.set_wall(face)
+    return None
+
+
+def _apply_isothermal_wall(ctx, solver, feature_spec, values, selection):
+    for face in _outer_faces(solver, selection):
+        solver.set_isothermal_wall(face, values['temperature'],
+                                   tuple(values[f'velocity_{axis}'] for axis in _AXES))
     return None
 
 
@@ -193,6 +210,7 @@ def validate_compressible(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', name), f"material '{name}' has a heat_capacity_ratio but no "
                                                              'gas_constant > 0'))
     enabled = {feature.type for feature in physics_spec.features if feature.enabled}
+    issues.extend(_gravity_wall_issues(vctx, physics_spec, settings_values, path, gases))
     if 'initial_state' not in enabled:
         issues.append(Issue('error', path, 'compressible_flow needs an initial_state feature (density and pressure > 0) '
                                            'on every gas cell'))
@@ -210,9 +228,42 @@ def validate_compressible(vctx, physics_spec, settings_values):
     return issues
 
 
+def _gravity_wall_issues(vctx, physics_spec, settings_values, path, gases):
+    """gravity_z only in 3D, no periodic pair normal to a gravity component; isothermal walls need a gas viscosity (the
+    solver refuses a wall velocity normal to its face)."""
+    settings_values = settings_values or {}
+    issues = []
+    dimensions = vctx.spec.dimensions
+    gravity = {axis: settings_values.get(f'gravity_{axis}', 0.0) or 0.0 for axis in _AXES}
+    if dimensions == 2 and gravity['z'] != 0.0:
+        issues.append(Issue('error', path, f"gravity_z = {gravity['z']:g} m/s^2 in a 2D model (no z axis): set it to 0"))
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        if feature.type == 'periodic':
+            try:
+                faces = {name for name in expand_entities(vctx.spec, feature.selection) if name in FACES_3D}
+            except (ValueError, KeyError, TypeError):
+                continue
+            for axis in _AXES:
+                if f'{axis}_lo' in faces and gravity[axis] != 0.0:
+                    issues.append(Issue('error', feature_path(physics_spec, feature),
+                                        f'periodic {axis} faces with gravity_{axis} = {gravity[axis]:g} m/s^2: the '
+                                        'hydrostatic pressure is not periodic (close those faces with walls)'))
+        if feature.type == 'isothermal_wall':
+            viscous = gases and all(evaluates_to(properties.get('viscosity'), vctx.parameters,
+                                                 lambda value: value > 0.0) for _, properties in gases)
+            if not viscous:
+                issues.append(Issue('error', feature_path(physics_spec, feature),
+                                    'an isothermal wall needs a gas viscosity > 0 (heat conduction k = mu c_p / '
+                                    'prandtl): without one the gas conducts no heat'))
+    return issues
+
+
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
-    return CompressibleFlow(ctx.domain, cfl=values['cfl'], prandtl=values['prandtl'])
+    return CompressibleFlow(ctx.domain, cfl=values['cfl'], prandtl=values['prandtl'],
+                            **{f'gravity_{axis}': values[f'gravity_{axis}'] for axis in _AXES})
 
 
 def _steps_in_time(settings_values):
@@ -299,6 +350,24 @@ WALL_FEATURE = FeatureType(
     description='Mirrored ghost cells: no flow through the face, adiabatic; no-slip (all velocity components '
                 'mirrored) when the gas has a viscosity, slip otherwise.',
     apply=_apply_wall)
+ISOTHERMAL_WALL_FEATURE = FeatureType(
+    'isothermal_wall', 'Isothermal wall', 'boundary_condition', 'boundary', **_FACE_ONLY,
+    params=(Param('temperature', 'float', 293.15, label='Wall temperature', unit='K', min=0.0, min_exclusive=True,
+                  help='Fixed temperature of the wall (> 0): the conductive flux through the face takes it (ghost '
+                       'temperature 2 T_wall - T of the gas cell).',
+                  tip='Temperature the wall holds.'),
+            *(Param(f'velocity_{axis}', 'float', 0.0, label=f'Wall velocity {axis}', unit='m/s',
+                    help=f'{axis} component of the wall velocity (moving along itself: the component normal to the '
+                         'face must be 0' + ('; 3D models only' if axis == 'z' else '') + ').',
+                    tip=f'Speed of the wall along {axis}.')
+              for axis in _AXES)),
+    summary='No-slip wall at a fixed temperature (optionally sliding along itself) on the selected domain faces.',
+    description='Needs a gas viscosity (validation error otherwise). The viscous stress and the heat conduction '
+                'through the face take the wall velocity and temperature (no-slip ghost 2 U - u, ghost temperature 2 '
+                'T_wall - T, i.e. first-order one-sided at dx / 2); the Riemann flux sees the adiabatic mirror of the '
+                'gas cell, so no mass passes. A sliding wall does work on the gas (viscous heating, e.g. Couette flow). '
+                'Uniform values only.',
+    apply=_apply_isothermal_wall)
 SLIP_FEATURE = FeatureType(
     'slip_wall', 'Slip wall (symmetry)', 'boundary_condition', 'boundary', **_FACE_ONLY,
     summary='Frictionless wall on the selected domain faces: no flow through it, free flow along it.',
@@ -348,7 +417,7 @@ PROBE_FEATURE = FeatureType(
     summary='Records a gas quantity at a point after every time step.',
     description='The cell containing the point.',
     apply=_apply_probe, result=_probe_result, validate=validate_points_inside)
-FEATURES = (WALL_FEATURE, SLIP_FEATURE, INFLOW_FEATURE, OUTFLOW_FEATURE, PRESSURE_OUTLET_FEATURE, PERIODIC_FEATURE,
+FEATURES = (WALL_FEATURE, ISOTHERMAL_WALL_FEATURE, SLIP_FEATURE, INFLOW_FEATURE, OUTFLOW_FEATURE, PRESSURE_OUTLET_FEATURE, PERIODIC_FEATURE,
             INITIAL_FEATURE, PROBE_FEATURE)
 
 _FIELD_INFOS = tuple(GasRenderer.field_infos.values())
@@ -366,11 +435,16 @@ COMPRESSIBLE_FLOW = PhysicsType(
                 'and where it would lose positivity), HLLC Riemann fluxes, SSP-RK2 time steps at cfl. One gas: '
                 'heat_capacity_ratio, gas_constant and optionally viscosity (Navier-Stokes with the Stokes hypothesis '
                 'and k = mu c_p / prandtl; central viscous fluxes, first-order wall shear in the cross terms next to '
-                'interior solids). Cells without a gas are solid walls (slip, or no-slip with a viscosity; adiabatic). '
+                'interior solids). Cells without a gas are solid walls (slip, or no-slip with a viscosity; adiabatic); '
+                'isothermal_wall faces hold a temperature (and may slide along themselves) with a viscosity. Gravity '
+                '(gravity_x / _y / _z): the body force in momentum and energy, well-balanced (local isothermal '
+                'hydrostatic reconstruction and hydrostatic wall ghosts: an isothermal atmosphere at rest stays at '
+                'rest; no periodic faces normal to it, inflow / outflow / pressure faces normal to it not balanced). '
                 'Mach range: shock-capturing at any Mach number, accurate above ~0.3; below that the lattice-Boltzmann '
                 'physics (laminar_flow, fluid_flow_3d, valid below lattice Mach ~0.2) are faster and less diffusive '
                 '(no low-Mach preconditioning here). Time-dependent studies only (no steady solver). Not built: '
-                'real-gas equations of state, multi-species / combustion, turbulence models, body forces, '
+                'real-gas equations of state, multi-species / combustion, turbulence models, body forces other than '
+                'uniform gravity, isothermal interior solids, '
                 'non-uniform meshes, couplings to other physics, a fused per-axis kernel (the reconstruction is '
                 'vectorised array code; only the HLLC flux is one kernel).',
     settings=_SETTINGS,
