@@ -1,6 +1,6 @@
 """The 'eigenfrequency' StudyType (A6): background physics to a stationary fixed point, then the source-free resonances
-of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, plate,
-shell), one labelled snapshot per resonance number."""
+of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, frame,
+plate, shell), one labelled snapshot per resonance number."""
 import math
 import time
 

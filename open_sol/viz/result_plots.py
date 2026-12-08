@@ -44,8 +44,9 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0):
 
 def save_result_figure(result, path, title='', freq_index=None, curves=()):
     """PNG of a feature-result dict: timeseries, flux spectrum, far-field polar plot, DFT intensity map (freq_index
-    picks a frequency of 'intensity_all'), xy curves, table or the frequency table of a mode_shapes result (the shapes
-    animate in viz.mode_player); curves [(label, abscissa in the result's units, values, series)] are drawn dashed (far
+    picks a frequency of 'intensity_all'), xy curves, table (a frame_shape table, extras figure 'frame': its line
+    drawing, viz.frame_figure) or the frequency table of a mode_shapes result (the shapes animate in viz.mode_player);
+    curves [(label, abscissa in the result's units, values, series)] are drawn dashed (far
     field: normalised, curve k in the colour of far_field_wavelengths(result)[k % n]; a table draws none: plot
     analytic.table_xy of it instead). Creates the parent directory; returns str(path)."""
     if not isinstance(result, dict):
@@ -58,6 +59,11 @@ def save_result_figure(result, path, title='', freq_index=None, curves=()):
         raise ValueError(f"cannot plot result kind {kind!r}; supported kinds: {', '.join(_RESULT_FIGURE_SIZES)}")
     if freq_index is not None and kind != 'dft_fields':
         raise ValueError(f'freq_index applies to dft_fields results only, not to {kind}')
+    if kind == 'table' and result.get('figure') == 'frame':   # frame_shape: the line drawing, not its node table
+        from .frame_figure import draw_frame_figure
+        fig = _new_figure(_STYLE['figsize_single'])
+        draw_frame_figure(fig, result, title)
+        return _save_png(fig, path)
     fig = _new_figure(_figure_size(result, kind))
     if kind == 'timeseries':
         ax = fig.add_subplot()

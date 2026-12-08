@@ -1,0 +1,1268 @@
+"""Plane and space frames (type frame, definition_frame.py): straight members joined at nodes on a 2D model (plane
+frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: three translations and three rotations
+per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St Venant torsion G J, bending about the
+local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
+springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
+(geometric stiffness of the static axial forces) and time_dependent studies. Host numpy / scipy (SuperLU)."""
+# Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
+# coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
+# end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
+# support); members crossing elsewhere are not joined. Each member segment between nodes takes n_elements elements.
+# Local axes per element: e1 along the member (start -> end); plane frames e3 = global z, e2 = e3 x e1; space frames
+# e2 = the member's reference vector made normal to e1 (a member parallel to it takes global z, or global x when it lies
+# along z), e3 = e1 x e2. Local dofs per node (u, v, w, theta_x, theta_y, theta_z) along (e1, e2, e3); theta_z = dv/dx,
+# theta_y = -dw/dx (right-hand rule). Bending in the e1-e2 plane uses I_z and the shear area A_y (Timoshenko phi_y = 12
+# E I_z / (G A_y h^2)), in the e1-e3 plane I_y and A_z; torsion G J; the consistent mass has rho A (Hermite cubic in
+# bending, linear axially), the torsional inertia rho (I_y + I_z) and, with rotary_inertia, rho I_y / rho I_z; the
+# geometric stiffness per axial force N (tension > 0) is the Hermite form in both planes plus N (I_y + I_z) / (A h) on
+# the twist. Timoshenko mass and geometric stiffness are the Hermite forms (as the beam type).
+# Section forces at a station x of an element (local axes; s = K_e u_e - f_e the force the start node exerts on the
+# element, q the uniform load per length): N = -s_u - q_x x (tension > 0), V_y = s_v + q_y x = dM_z/dx, V_z = s_w +
+# q_z x = -dM_y/dx, T = -s_theta_x = G J dtheta_x/dx, M_y = -s_theta_y - x s_w - q_z x^2 / 2 = E I_y dtheta_y/dx, M_z =
+# -s_theta_z + x s_v + q_y x^2 / 2 = E I_z dtheta_z/dx: exact for nodal and uniform member loads (2D: N, V_y, M_z as
+# the beam type's N, V, M).
+# Releases: 'pinned' frees the bending moments (theta_y, theta_z) at a member end: the element is condensed (T_c = [I;
+# -K_rr^-1 K_ra], K_c = T_c^T K T_c, same for M, K_G and the loads) and the released rotations are recovered for the
+# end forces. Truss members carry E A only (consistent translational mass, string geometric stiffness N / h) and are
+# one element. A node every element end of which is rotation-free (truss ends; pinned ends of a plane frame) has its
+# rotations held at zero (they are decoupled); a nodal moment there raises. Mechanisms: an unsupported connected part,
+# a dof with no stiffness or a singular K factor (near-zero pivot) raises with the nodes the mechanism moves.
+import math
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.constants import DTYPE, TENSOR_MESH
+from ...core.monitors import FieldProbe
+from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...core.solver_base import PhysicsSolver, quasi_static_step
+from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
+from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+
+MEMBER_KINDS = ('beam', 'truss')
+RELEASES = ('rigid', 'pinned')
+GLOBAL_COMPONENTS = ('x', 'y', 'z', 'rotation_x', 'rotation_y', 'rotation_z')
+PLANE_COMPONENTS = (0, 1, 5)            # of the six global components: u_x, u_y, theta_z
+SPACE_COMPONENTS = (0, 1, 2, 3, 4, 5)
+FORCE_NAMES = ('F_x', 'F_y', 'F_z', 'M_x', 'M_y', 'M_z')
+FORCE_UNITS = ('N', 'N', 'N', 'N*m', 'N*m', 'N*m')
+DISPLACEMENT_NAMES = ('u_x', 'u_y', 'u_z', 'rotation_x', 'rotation_y', 'rotation_z')
+DISPLACEMENT_UNITS = ('m', 'm', 'm', 'rad', 'rad', 'rad')
+SECTION_FORCE_NAMES = ('axial_force', 'shear_force_y', 'shear_force_z', 'torsion_moment', 'bending_moment_y',
+                       'bending_moment_z')
+SECTION_FORCE_UNITS = ('N', 'N', 'N', 'N*m', 'N*m', 'N*m')
+PLANE_SECTION_FORCES = (0, 1, 5)        # N, V_y, M_z of a plane frame
+SUPPORT_HOLDS = {'fixed': SPACE_COMPONENTS, 'pinned': (0, 1, 2)}   # global components held; roller: its normal
+ROLLER_NORMALS = ('x', 'y', 'z')
+NODE_TOLERANCE = 1e-9                   # x the frame size: member ends / points this close are one node
+PIVOT_FLOOR = 1e-11                     # smallest / largest |U_ii| of the equilibrated K_ff factor below this: singular
+DENSE_BUCKLING_DOFS = 600               # dense generalized eigh up to this many free dofs, ARPACK above
+SAMPLES_PER_CELL = 2                    # field rasterisation: samples per smallest window cell along each element
+_MECHANISM_NODES = 4                    # nodes named in a mechanism message
+
+_SHOWN_DISPLACEMENTS = DISPLACEMENT_NAMES + ('u_abs',)
+FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('u_abs', 'Displacement |u|', unit='m', cmap='viridis', primary=True),
+    FieldInfo('u_x', 'Displacement u_x', unit='m', signed=True, cmap='RdBu_r'),
+    FieldInfo('u_y', 'Displacement u_y', unit='m', signed=True, cmap='RdBu_r'),
+    FieldInfo('u_z', 'Displacement u_z', unit='m', signed=True, cmap='RdBu_r'),
+    FieldInfo('rotation_x', 'Rotation about x', unit='rad', signed=True, cmap='RdBu_r'),
+    FieldInfo('rotation_y', 'Rotation about y', unit='rad', signed=True, cmap='RdBu_r'),
+    FieldInfo('rotation_z', 'Rotation about z', unit='rad', signed=True, cmap='RdBu_r'),
+    FieldInfo('axial_force', 'Axial force N (tension > 0)', unit='N', signed=True, cmap='RdBu_r'),
+    FieldInfo('shear_force_y', 'Shear force V_y (local y)', unit='N', signed=True, cmap='RdBu_r'),
+    FieldInfo('shear_force_z', 'Shear force V_z (local z)', unit='N', signed=True, cmap='RdBu_r'),
+    FieldInfo('torsion_moment', 'Torsion moment T', unit='N*m', signed=True, cmap='RdBu_r'),
+    FieldInfo('bending_moment_y', 'Bending moment M_y (about local y)', unit='N*m', signed=True, cmap='RdBu_r'),
+    FieldInfo('bending_moment_z', 'Bending moment M_z (about local z)', unit='N*m', signed=True, cmap='RdBu_r'),
+)}
+PROBE_COMPONENTS = _SHOWN_DISPLACEMENTS
+
+
+@dataclass(frozen=True, eq=False)
+class FrameSection:
+    """Section constants of a member [m^2, m^4]: area A, second moments I_y / I_z about the local y / z axes, torsion
+    constant J, shear areas A_y / A_z (Timoshenko)."""
+    area: float
+    second_moment_y: float
+    second_moment_z: float
+    torsion_constant: float
+    shear_area_y: float
+    shear_area_z: float
+
+
+def frame_section(area, second_moment_y, second_moment_z, torsion_constant, shear_area_y=None, shear_area_z=None):
+    """FrameSection with every value finite and > 0; shear areas None = 5/6 A."""
+    values = {'area': area, 'second_moment_y': second_moment_y, 'second_moment_z': second_moment_z,
+              'torsion_constant': torsion_constant,
+              'shear_area_y': 5.0 / 6.0 * float(area) if shear_area_y is None else shear_area_y,
+              'shear_area_z': 5.0 / 6.0 * float(area) if shear_area_z is None else shear_area_z}
+    for label, value in values.items():
+        if not (math.isfinite(float(value)) and float(value) > 0.0):
+            raise ValueError(f'frame section: {label} must be finite and > 0, got {value!r}')
+    return FrameSection(**{label: float(value) for label, value in values.items()})
+
+
+@dataclass(frozen=True, eq=False)
+class FrameMember:
+    """One member as given by a feature: name, end points (3,) [m], section, reference vector, kind, end releases,
+    elements per segment between nodes."""
+    name: str
+    start: np.ndarray
+    end: np.ndarray
+    section: FrameSection
+    reference: np.ndarray
+    kind: str
+    release_start: str
+    release_end: str
+    n_elements: int
+
+
+@dataclass(frozen=True, eq=False)
+class FrameMembers:
+    """Runtime object of a member feature: its feature name and member names."""
+    name: str
+    members: tuple
+
+
+@dataclass(eq=False)
+class FrameSupport:
+    """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) or spring
+    stiffnesses (6,) [N/m, N m/rad] (spring); nodes resolved at assembly."""
+    name: str
+    points: tuple
+    held: tuple = ()
+    springs: np.ndarray | None = None
+    nodes: np.ndarray | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class FramePoint:
+    """A probe point: label and position (3,) [m] (its node: FramePhysics._node_of after assembly)."""
+    label: str
+    position: np.ndarray
+
+
+class FrameMarker:
+    """Runtime object of a frame result feature (member_forces, frame_shape) whose result reads the solver."""
+
+
+def _constant(value):
+    value = float(value)
+    return lambda t: value
+
+
+def _callable(value):
+    return value if callable(value) else _constant(value)
+
+
+def _point(value) -> np.ndarray:
+    point = np.zeros(3)
+    values = np.asarray(value, dtype=np.float64).reshape(-1)
+    if values.size not in (2, 3) or not np.all(np.isfinite(values)):
+        raise ValueError(f'frame: a point needs 2 or 3 finite coordinates, got {value!r}')
+    point[:values.size] = values
+    return point
+
+
+# ---- element blocks (vectorised over elements) ----
+def _bending_block(rigidity, phi, h):
+    """(m, 4, 4) stiffness of (w1, t1, w2, t2), t = dw/dx (interdependent interpolation; Hermite at phi = 0)."""
+    c = rigidity / ((1.0 + phi) * h ** 3)
+    one = np.ones_like(h)
+    rows = [[12 * one, 6 * h, -12 * one, 6 * h], [6 * h, (4 + phi) * h ** 2, -6 * h, (2 - phi) * h ** 2],
+            [-12 * one, -6 * h, 12 * one, -6 * h], [6 * h, (2 - phi) * h ** 2, -6 * h, (4 + phi) * h ** 2]]
+    return c[:, None, None] * np.stack([np.stack(row, 1) for row in rows], 1)
+
+
+def _hermite_mass(h):
+    """(m, 4, 4) Hermite consistent mass per unit rho A h / 420."""
+    one = np.ones_like(h)
+    rows = [[156 * one, 22 * h, 54 * one, -13 * h], [22 * h, 4 * h ** 2, 13 * h, -3 * h ** 2],
+            [54 * one, 13 * h, 156 * one, -22 * h], [-13 * h, -3 * h ** 2, -22 * h, 4 * h ** 2]]
+    return np.stack([np.stack(row, 1) for row in rows], 1)
+
+
+def _cubic(h):
+    """(m, 4, 4) integral of N_i' N_j' of the Hermite cubic (geometric stiffness per unit N; rotary inertia per
+    rho I)."""
+    one = np.ones_like(h)
+    rows = [[36 * one, 3 * h, -36 * one, 3 * h], [3 * h, 4 * h ** 2, -3 * h, -h ** 2],
+            [-36 * one, -3 * h, 36 * one, -3 * h], [3 * h, -h ** 2, -3 * h, 4 * h ** 2]]
+    return np.stack([np.stack(row, 1) for row in rows], 1) / (30.0 * h)[:, None, None]
+
+
+_XY = np.ix_((1, 5, 7, 11), (1, 5, 7, 11))   # (v1, theta_z1, v2, theta_z2)
+_XZ = np.ix_((2, 4, 8, 10), (2, 4, 8, 10))   # (w1, theta_y1, w2, theta_y2): theta_y = -dw/dx
+_XZ_SIGNS = np.outer((1.0, -1.0, 1.0, -1.0), (1.0, -1.0, 1.0, -1.0))
+
+
+def _pair(blocks, i, j, value):
+    """Add value [[1, -1], [-1, 1]] on local dofs (i, j)."""
+    blocks[:, i, i] += value
+    blocks[:, j, j] += value
+    blocks[:, i, j] -= value
+    blocks[:, j, i] -= value
+
+
+def _mass_pair(blocks, i, j, total):
+    """Add the linear-element consistent mass total / 6 [[2, 1], [1, 2]] on local dofs (i, j)."""
+    blocks[:, i, i] += total / 3.0
+    blocks[:, j, j] += total / 3.0
+    blocks[:, i, j] += total / 6.0
+    blocks[:, j, i] += total / 6.0
+
+
+def local_blocks(h, youngs, shear_modulus, rho, sections, truss, timoshenko, rotary_inertia):
+    """(K, M, K_G per unit tension) local (m, 12, 12) blocks of frame / truss elements; sections: dict of (m,) arrays
+    area, second_moment_y, second_moment_z, torsion_constant, shear_area_y, shear_area_z."""
+    m = h.size
+    beam = (~truss).astype(np.float64)
+    bar = truss.astype(np.float64)
+    area, iy, iz = sections['area'], sections['second_moment_y'], sections['second_moment_z']
+    polar = iy + iz
+    stiffness, mass, geometric = (np.zeros((m, 12, 12)) for _ in range(3))
+    _pair(stiffness, 0, 6, youngs * area / h)
+    _pair(stiffness, 3, 9, beam * shear_modulus * sections['torsion_constant'] / h)
+    if timoshenko:
+        phi_y = 12.0 * youngs * iz / (shear_modulus * sections['shear_area_y'] * h ** 2)
+        phi_z = 12.0 * youngs * iy / (shear_modulus * sections['shear_area_z'] * h ** 2)
+    else:
+        phi_y = phi_z = np.zeros(m)
+    stiffness[:, _XY[0], _XY[1]] += beam[:, None, None] * _bending_block(youngs * iz, phi_y, h)
+    stiffness[:, _XZ[0], _XZ[1]] += beam[:, None, None] * _XZ_SIGNS * _bending_block(youngs * iy, phi_z, h)
+    line = rho * area * h
+    _mass_pair(mass, 0, 6, line)
+    _mass_pair(mass, 1, 7, bar * line)
+    _mass_pair(mass, 2, 8, bar * line)
+    _mass_pair(mass, 3, 9, beam * rho * polar * h)
+    hermite = (line / 420.0)[:, None, None] * _hermite_mass(h)
+    cubic = _cubic(h)
+    rotary = 1.0 if rotary_inertia else 0.0
+    mass[:, _XY[0], _XY[1]] += beam[:, None, None] * (hermite + rotary * (rho * iz)[:, None, None] * cubic)
+    mass[:, _XZ[0], _XZ[1]] += beam[:, None, None] * _XZ_SIGNS * (hermite
+                                                                   + rotary * (rho * iy)[:, None, None] * cubic)
+    geometric[:, _XY[0], _XY[1]] += beam[:, None, None] * cubic
+    geometric[:, _XZ[0], _XZ[1]] += beam[:, None, None] * _XZ_SIGNS * cubic
+    _pair(geometric, 3, 9, beam * polar / (area * h))
+    _pair(geometric, 1, 7, bar / h)
+    _pair(geometric, 2, 8, bar / h)
+    return stiffness, mass, geometric
+
+
+def local_loads(q_local, h, truss) -> np.ndarray:
+    """(m, 12) consistent local vectors of uniform loads per length q_local (m, 3) along (e1, e2, e3); trusses carry
+    the transverse load to their ends as forces only."""
+    q_x, q_y, q_z = q_local[:, 0], q_local[:, 1], q_local[:, 2]
+    moment = np.where(truss, 0.0, 1.0) * h * h / 12.0
+    loads = np.zeros((h.size, 12))
+    loads[:, 0] = loads[:, 6] = q_x * h / 2.0
+    loads[:, 1] = loads[:, 7] = q_y * h / 2.0
+    loads[:, 2] = loads[:, 8] = q_z * h / 2.0
+    loads[:, 5], loads[:, 11] = q_y * moment, -q_y * moment
+    loads[:, 4], loads[:, 10] = -q_z * moment, q_z * moment
+    return loads
+
+
+def condensation(stiffness, release_start, release_end, truss):
+    """(T_c, W) (m, 12, 12) of the end releases: full local u = T_c u + W f (T_c = identity and W = 0 where nothing is
+    released; released rows of T_c = -K_rr^-1 K_ra, W[r, r] = K_rr^-1)."""
+    m = stiffness.shape[0]
+    transform = np.broadcast_to(np.eye(12), (m, 12, 12)).copy()
+    recovery = np.zeros((m, 12, 12))
+    beam = ~truss
+    for start, end in ((True, False), (False, True), (True, True)):
+        chosen = np.flatnonzero(beam & (release_start == start) & (release_end == end))
+        if not chosen.size:
+            continue
+        released = ((4, 5) if start else ()) + ((10, 11) if end else ())
+        kept = tuple(index for index in range(12) if index not in released)
+        inverse = np.linalg.inv(stiffness[np.ix_(chosen, released, released)])
+        coupling = inverse @ stiffness[np.ix_(chosen, released, kept)]
+        transform[np.ix_(chosen, released, released)] = 0.0
+        transform[np.ix_(chosen, released, kept)] = -coupling
+        recovery[np.ix_(chosen, released, released)] = inverse
+    return transform, recovery
+
+
+def _congruent(transform, blocks):
+    """T^T A T per element."""
+    return np.einsum('mki,mkl,mlj->mij', transform, blocks, transform, optimize=True)
+
+
+def _to_global(blocks, axes):
+    """(m, 12, 12) local blocks -> global, axes (m, 3, 3) rows e1, e2, e3 (u_local = axes u_global per node)."""
+    m = blocks.shape[0]
+    rotated = np.einsum('mai,mpaqb,mbj->mpiqj', axes, blocks.reshape(m, 4, 3, 4, 3), axes, optimize=True)
+    return rotated.reshape(m, 12, 12)
+
+
+def local_axes(starts, ends, references, space) -> tuple:
+    """(lengths (m,), axes (m, 3, 3) rows e1, e2, e3) of straight elements (module header rule)."""
+    delta = ends - starts
+    lengths = np.linalg.norm(delta, axis=1)
+    e1 = delta / lengths[:, None]
+    if not space:
+        e3 = np.broadcast_to(np.array([0.0, 0.0, 1.0]), e1.shape)
+        e2 = np.cross(e3, e1)
+        return lengths, np.stack([e1, e2, e3], axis=1)
+    reference = np.array(references, dtype=np.float64)
+    parallel = np.linalg.norm(np.cross(e1, reference), axis=1) <= 1e-6 * np.linalg.norm(reference, axis=1)
+    along_z = np.abs(e1[:, 2]) > 1.0 - 1e-12
+    fallback = np.where(along_z[:, None], np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+    reference = np.where(parallel[:, None], fallback, reference)
+    e2 = reference - np.sum(reference * e1, axis=1)[:, None] * e1
+    e2 /= np.linalg.norm(e2, axis=1)[:, None]
+    return lengths, np.stack([e1, e2, np.cross(e1, e2)], axis=1)
+
+
+def section_forces(ends, q_local, x) -> np.ndarray:
+    """(m, 6) N, V_y, V_z, T, M_y, M_z at stations x [m] (m,) from the start-end forces `ends` (m, >= 6) and the uniform
+    local loads q_local (m, 3) (module header formulas)."""
+    q_x, q_y, q_z = q_local[:, 0], q_local[:, 1], q_local[:, 2]
+    return np.stack([-ends[:, 0] - q_x * x, ends[:, 1] + q_y * x, ends[:, 2] + q_z * x, -ends[:, 3],
+                     -ends[:, 4] - x * ends[:, 2] - 0.5 * q_z * x * x,
+                     -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
+
+
+class FramePhysics(PhysicsSolver):
+    """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
+    from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
+    midpoint cell."""
+
+    coordinate_grids = ('cartesian',)
+
+    def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
+                 time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
+                 target_frequency=0.0):
+        if theory not in THEORIES:
+            raise ValueError(f"frame: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
+        if time_integration not in TIME_INTEGRATIONS:
+            raise ValueError(f"frame: time_integration must be one of {', '.join(TIME_INTEGRATIONS)}, got "
+                             f'{time_integration!r}')
+        if not (math.isfinite(float(time_step)) and float(time_step) > 0.0):
+            raise ValueError(f'frame: time_step must be finite and > 0, got {time_step!r}')
+        for label, value in (('rayleigh_alpha', rayleigh_alpha), ('rayleigh_beta', rayleigh_beta),
+                             ('target_frequency', target_frequency)):
+            if not (math.isfinite(float(value)) and float(value) >= 0.0):
+                raise ValueError(f'frame: {label} must be finite and >= 0, got {value!r}')
+        if not 0.0 <= float(rho_infinity) <= 1.0:
+            raise ValueError(f'frame: rho_infinity must lie in [0, 1], got {rho_infinity!r}')
+        from .nonlinear_solid import time_parameters
+        self.theory = theory
+        self.rotary_inertia = bool(rotary_inertia)
+        self.stepping = bool(stepping)
+        self.time_integration = time_integration
+        self.dynamic = self.stepping and time_integration != 'quasi_static'
+        self.time_step = float(time_step)
+        self.rayleigh = (float(rayleigh_alpha), float(rayleigh_beta))
+        self.target_frequency = float(target_frequency)
+        self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
+        self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
+        self.prepare(domain)   # features add members, supports and loads right after create, before finalize
+
+    def _label(self):
+        return f"frame '{self.name}'"
+
+    # --- PhysicsSolver contract ---------------------------------------------
+
+    def prepare(self, domain) -> None:
+        """Register the material arrays and the window (clears members, supports, loads and probes)."""
+        coordinates = getattr(domain, 'coordinates', None)
+        if (domain.grid_kind != TENSOR_MESH or coordinates is None or coordinates.line
+                or coordinates.grid != 'cartesian'):
+            raise ValueError(f'{self._label()}: needs a 2D or 3D Cartesian model on rectangular cells')
+        self.domain = domain
+        self.xp = domain.xp
+        self.space = int(getattr(domain, 'dimensions', 2)) == 3
+        self.components = SPACE_COMPONENTS if self.space else PLANE_COMPONENTS
+        self.per_node = len(self.components)
+        self.force_columns = tuple(FORCE_NAMES[c] for c in self.components)
+        self.section_columns = (SECTION_FORCE_NAMES if self.space
+                                else tuple(SECTION_FORCE_NAMES[i] for i in PLANE_SECTION_FORCES))
+        domain.materials.add_properties(self.material_schema)
+        self._window = tuple(domain.physical_window())
+        edges = domain.cell_edges()
+        self._window_edges = tuple(np.asarray(edges[axis], dtype=np.float64)[window.start:window.stop + 1]
+                                   for axis, window in enumerate(self._window))
+        self._members = []
+        self._groups = {}        # member / member_table feature name -> member names
+        self._supports = []
+        self._nodal_loads = []   # (points, values (6 callables))
+        self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t))
+        self._self_weight = []   # (g (3,) [m/s^2], factor(t))
+        self.probes = []         # (FieldProbe, FramePoint)
+        self.eigen_solve = None
+        self.selected_resonance = None
+        self.buckling_solve = None
+        self.selected_buckling_mode = None
+        self.time = 0.0
+        self.n_static_solves = self.n_time_steps = self.n_eigen_solves = self.n_buckling_solves = 0
+        self.n_factorizations = 0
+        self.auto_held_nodes = 0
+        self._solved = False
+        self._dirty = True
+        self._assembled = False
+        self._factors = {}
+        self._shown_u = None
+        self._shown_time = 0.0
+        self._outputs = None
+        self.finalize_notes = []
+
+    def finalize(self) -> None:
+        self._assemble()
+
+    def materials_changed(self, names) -> None:
+        if set(names) & set(self.material_schema):
+            self._dirty = True
+
+    def dt_limit(self) -> float:
+        return self.time_step if self.stepping else math.inf
+
+    def state(self) -> dict:
+        return {}
+
+    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
+        """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to
+        t + dt (quasi_static: the static solve at t + dt), probes sampled at the end."""
+        t = 0.0 if t is None else float(t)
+        finite = dt is not None and math.isfinite(dt)
+        if not finite or not self.stepping:
+            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
+                              self._record_probes)
+            return
+        if not dt > 0.0:
+            raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
+        if self._dirty:
+            self._assemble()
+        end = t + float(dt)
+        if self.dynamic:
+            self._dynamic_step(t, end)
+        else:
+            self._static_solve(end)
+        self.time = end
+        self.n_time_steps += 1
+        self._solved = True
+        self._record_probes(end, False)
+
+    def renderer(self):
+        return FrameRenderer(self)
+
+    def work_counters(self) -> dict:
+        return {'static_solves': self.n_static_solves, 'time_steps': self.n_time_steps,
+                'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves,
+                'factorizations': self.n_factorizations}
+
+    def solution_state(self, materials=False) -> dict:
+        if not self._solved:
+            return {}
+        return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
+                'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time}
+
+    def restore_solution(self, state) -> None:
+        if not state:
+            return
+        self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
+        self.time = state['time']
+        self._show(state['shown'], state['time'], state['factor'], state['loads'])
+
+    # --- features --------------------------------------------------------------
+
+    def add_member(self, name, start, end, section, reference=(0.0, 0.0, 1.0), kind='beam', release_start='rigid',
+                   release_end='rigid', n_elements=1) -> FrameMember:
+        """One straight member from start to end [m] ((x, y) or (x, y, z))."""
+        if kind not in MEMBER_KINDS:
+            raise ValueError(f"{self._label()}: member kind must be one of {', '.join(MEMBER_KINDS)}, got {kind!r}")
+        for release in (release_start, release_end):
+            if release not in RELEASES:
+                raise ValueError(f"{self._label()}: end release must be one of {', '.join(RELEASES)}, got "
+                                 f'{release!r}')
+        if isinstance(n_elements, bool) or int(n_elements) != n_elements or int(n_elements) < 1:
+            raise ValueError(f'{self._label()}: n_elements must be an integer >= 1, got {n_elements!r}')
+        if kind == 'truss' and int(n_elements) != 1:
+            raise ValueError(f"{self._label()}: truss member '{name}' is one element (n_elements 1): a chain of truss "
+                             'elements is a mechanism')
+        start, end, reference = _point(start), _point(end), _point(reference)
+        if not self.space and (start[2] != 0.0 or end[2] != 0.0):
+            raise ValueError(f"{self._label()}: member '{name}' leaves the plane z = 0 of a plane frame")
+        if self.space and not np.linalg.norm(reference) > 0.0:
+            raise ValueError(f"{self._label()}: member '{name}' needs a nonzero reference vector")
+        member = FrameMember(str(name), start, end, section, reference, kind, release_start, release_end,
+                             int(n_elements))
+        self._members.append(member)
+        self._dirty = True
+        return member
+
+    def add_members(self, name, members) -> FrameMembers:
+        """Name a group of members (a member or member_table feature): member loads may name the group."""
+        group = FrameMembers(str(name), tuple(member.name for member in members))
+        if group.name in self._groups:
+            raise ValueError(f"{self._label()}: two member groups named '{group.name}'")
+        self._groups[group.name] = group.members
+        return group
+
+    def _check_components(self, label, values, what):
+        if self.space:
+            return
+        for component, value in enumerate(values):
+            if component not in PLANE_COMPONENTS and value is not None and float(_callable(value)(0.0)) != 0.0:
+                raise ValueError(f"{self._label()}: {label} sets {what[component]} = {_callable(value)(0.0)!r}, "
+                                 'out of the plane of a plane frame (use u_x, u_y and rotation_z only)')
+
+    def add_support(self, name, points, kind, normal='y') -> FrameSupport:
+        """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at zero at the
+        nodes of points ((label, (x, y[, z])), ...)."""
+        if kind == 'roller':
+            if normal not in ROLLER_NORMALS:
+                raise ValueError(f"{self._label()}: roller normal must be one of {', '.join(ROLLER_NORMALS)}")
+            held = (ROLLER_NORMALS.index(normal),)
+        elif kind in SUPPORT_HOLDS:
+            held = SUPPORT_HOLDS[kind]
+        else:
+            raise ValueError(f"{self._label()}: support kind must be fixed, pinned or roller, got {kind!r}")
+        held = tuple(component for component in held if component in self.components)
+        if not held:
+            raise ValueError(f"{self._label()}: roller '{name}' with normal {normal} holds nothing in the plane of a "
+                             'plane frame: use normal x or y')
+        return self._support(FrameSupport(str(name), self._points(name, points), held=held))
+
+    def add_spring_support(self, name, points, stiffness) -> FrameSupport:
+        """Springs to ground (6,) [N/m along x, y, z; N m/rad about x, y, z] at the nodes of points."""
+        values = np.asarray([float(value) for value in stiffness], dtype=np.float64)
+        if values.shape != (6,) or not np.all(np.isfinite(values)) or np.any(values < 0.0):
+            raise ValueError(f"{self._label()}: spring_support '{name}' needs six finite stiffnesses >= 0")
+        self._check_components(f"spring_support '{name}'", values,
+                               ('k_x', 'k_y', 'k_z', 'k_rotation_x', 'k_rotation_y', 'k_rotation_z'))
+        if not np.any(values[list(self.components)] > 0.0):
+            raise ValueError(f"{self._label()}: spring_support '{name}' has no positive stiffness")
+        return self._support(FrameSupport(str(name), self._points(name, points), springs=values))
+
+    def _support(self, support):
+        self._supports.append(support)
+        self._dirty = True
+        return support
+
+    def _points(self, name, points) -> tuple:
+        points = tuple((str(label), _point(position)) for label, position in points)
+        if not points:
+            raise ValueError(f"{self._label()}: '{name}' selects no point")
+        if not self.space and any(position[2] != 0.0 for _, position in points):
+            raise ValueError(f"{self._label()}: '{name}': plane frame points lie at z = 0")
+        return points
+
+    def add_nodal_load(self, name, points, values) -> None:
+        """Forces (F_x, F_y, F_z) [N] and moments (M_x, M_y, M_z) [N m] (callables of t or numbers) at the nodes of
+        points; a point inside a member becomes a node."""
+        values = tuple(_callable(value) for value in values)
+        if len(values) != 6:
+            raise ValueError(f'{self._label()}: a nodal load takes six values (F_x, F_y, F_z, M_x, M_y, M_z)')
+        self._check_components(f"nodal_load '{name}'", values, FORCE_NAMES)
+        self._nodal_loads.append((self._points(name, points), values))
+        self._dirty = True
+
+    def add_member_load(self, members, q, factor) -> None:
+        """Uniform load per length q (3,) [N/m] along global x, y, z on the members named (None = every member) times
+        factor(t)."""
+        q = np.asarray([float(value) for value in q], dtype=np.float64)
+        if q.shape != (3,) or not np.all(np.isfinite(q)):
+            raise ValueError(f'{self._label()}: a member load needs three finite components (q_x, q_y, q_z)')
+        if not self.space and q[2] != 0.0:
+            raise ValueError(f'{self._label()}: q_z = {q[2]!r} is out of the plane of a plane frame')
+        self._distributed.append((None if members is None else tuple(members), q, _callable(factor)))
+        self._dirty = True
+
+    def add_self_weight(self, gravity, factor) -> None:
+        """rho A g per length on every member (g (3,) [m/s^2]) times factor(t)."""
+        gravity = np.asarray([float(value) for value in gravity], dtype=np.float64)
+        if gravity.shape != (3,) or not np.all(np.isfinite(gravity)) or not np.any(gravity != 0.0):
+            raise ValueError(f'{self._label()}: self_weight needs a finite, nonzero gravity vector')
+        if not self.space and gravity[2] != 0.0:
+            raise ValueError(f'{self._label()}: g_z = {gravity[2]!r} is out of the plane of a plane frame')
+        self._self_weight.append((gravity, _callable(factor)))
+        self._dirty = True
+
+    def add_probe(self, label, position, component) -> FieldProbe:
+        if component not in PROBE_COMPONENTS:
+            raise ValueError(f"frame probe component {component!r} is not one of {', '.join(PROBE_COMPONENTS)}")
+        point = FramePoint(str(label), self._points(label, [(label, position)])[0][1])
+        probe = FieldProbe(0, 0, component)
+        self.probes.append((probe, point))
+        self._dirty = True
+        return probe
+
+    # --- topology ------------------------------------------------------------------
+
+    def _split_points(self) -> list:
+        """(label, (3,)) of every support, load and probe point (each becomes a node)."""
+        points = [point for support in self._supports for point in support.points]
+        points += [point for load_points, _ in self._nodal_loads for point in load_points]
+        points += [(point.label, point.position) for _, point in self.probes]
+        return points
+
+    def _build_topology(self):
+        """Nodes (merged ends and points), member splits at interior nodes, subdivision; sets node_xyz, element_nodes,
+        element_member, element_positions, release / truss flags and the point -> node map."""
+        import scipy.sparse
+        from scipy.sparse.csgraph import connected_components
+        from scipy.spatial import cKDTree
+        members = self._members
+        if not members:
+            raise ValueError(f'{self._label()}: no members (add a member or member_table feature)')
+        n_members = len(members)
+        starts = np.array([member.start for member in members])
+        ends = np.array([member.end for member in members])
+        points = self._split_points()
+        point_xyz = np.array([position for _, position in points], dtype=np.float64).reshape(-1, 3)
+        candidates = np.concatenate([starts, ends, point_xyz])
+        lengths = np.linalg.norm(ends - starts, axis=1)
+        size = max(float(np.max(np.ptp(candidates, axis=0))), float(lengths.max()))
+        tolerance = NODE_TOLERANCE * size
+        short = [member.name for member, length in zip(members, lengths) if not length > tolerance]
+        if short:
+            raise ValueError(f"{self._label()}: zero-length member(s) {', '.join(short[:5])}")
+        pairs = cKDTree(candidates).query_pairs(tolerance, output_type='ndarray')
+        count = len(candidates)
+        graph = scipy.sparse.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(count, count))
+        _, cluster = connected_components(graph, directed=False)
+        _, first, cluster = np.unique(cluster, return_index=True, return_inverse=True)
+        node_xyz = candidates[first]
+        start_node, end_node = cluster[:n_members], cluster[n_members:2 * n_members]
+        point_node = cluster[2 * n_members:]
+        if np.any(start_node == end_node):
+            raise ValueError(f'{self._label()}: a member whose ends are one node')
+        near = cKDTree(node_xyz).query_ball_point(0.5 * (starts + ends), 0.5 * lengths + 2.0 * tolerance)
+        coordinates = [node_xyz]
+        n_nodes = len(node_xyz)
+        element_nodes, element_member, element_positions, first_of_member, last_of_member = [], [], [], [], []
+        for index, member in enumerate(members):
+            axis = (ends[index] - starts[index]) / lengths[index]
+            candidates_near = np.asarray(near[index], dtype=np.int64)
+            offset = node_xyz[candidates_near] - starts[index]
+            along = offset @ axis
+            distance = np.linalg.norm(offset - along[:, None] * axis, axis=1)
+            inside = (distance <= tolerance) & (along > tolerance) & (along < lengths[index] - tolerance)
+            order = np.argsort(along[inside])
+            chain = [int(start_node[index]), *candidates_near[inside][order].tolist(), int(end_node[index])]
+            stations = [0.0, *along[inside][order].tolist(), float(lengths[index])]
+            if member.kind == 'truss' and len(chain) > 2:
+                raise ValueError(f"{self._label()}: truss member '{member.name}' has a node inside it (a member end or "
+                                 'a point): a chain of truss elements is a mechanism; split it into braced members')
+            first_element = len(element_nodes)
+            for (node_a, node_b), (station_a, station_b) in zip(zip(chain[:-1], chain[1:]),
+                                                                  zip(stations[:-1], stations[1:])):
+                fractions = np.arange(1, member.n_elements) / member.n_elements
+                inner = station_a + (station_b - station_a) * fractions
+                inner_nodes = list(range(n_nodes, n_nodes + inner.size))
+                if inner.size:
+                    coordinates.append(starts[index] + inner[:, None] * axis)
+                    n_nodes += inner.size
+                sequence = [node_a, *inner_nodes, node_b]
+                positions = [station_a, *inner.tolist(), station_b]
+                for k in range(len(sequence) - 1):
+                    element_nodes.append((sequence[k], sequence[k + 1]))
+                    element_positions.append((positions[k], positions[k + 1]))
+                    element_member.append(index)
+            first_of_member.append(first_element)
+            last_of_member.append(len(element_nodes) - 1)
+        self.node_xyz = np.concatenate(coordinates)
+        self.element_nodes = np.asarray(element_nodes, dtype=np.int64)
+        self.element_member = np.asarray(element_member, dtype=np.int64)
+        self.element_positions = np.asarray(element_positions, dtype=np.float64)
+        m = len(element_nodes)
+        self.element_truss = np.array([members[k].kind == 'truss' for k in element_member], dtype=bool)
+        self.release_start = np.zeros(m, dtype=bool)
+        self.release_end = np.zeros(m, dtype=bool)
+        for index, member in enumerate(members):
+            self.release_start[first_of_member[index]] = member.release_start == 'pinned'
+            self.release_end[last_of_member[index]] = member.release_end == 'pinned'
+        used = np.zeros(len(self.node_xyz), dtype=bool)
+        used[self.element_nodes.ravel()] = True
+        for (label, position), node in zip(points, point_node):
+            if not used[node]:
+                raise ValueError(f"{self._label()}: point '{label}' at {self._where(position)} lies on no member")
+        self._point_nodes = {id(position): int(node) for (_, position), node in zip(points, point_node)}
+        self.n_nodes, self.n_elements = len(self.node_xyz), m
+        self.n_dofs = self.per_node * self.n_nodes
+        self.tolerance = tolerance
+
+    def _node_of(self, position) -> int:
+        return self._point_nodes[id(position)]
+
+    def _where(self, position) -> str:
+        values = position if self.space else position[:2]
+        return '(' + ', '.join(f'{float(value):.6g}' for value in values) + ') m'
+
+    # --- assembly ----------------------------------------------------------------
+
+    def _element_materials(self, points):
+        """(E, nu, rho) float64 at the cells holding points (m, 3) [m] (window cells)."""
+        materials = self.domain.materials
+        index = []
+        for axis, window in enumerate(self._window):
+            cells = np.searchsorted(self._window_edges[axis], points[:, axis], side='right') - 1
+            index.append(np.clip(cells, 0, window.stop - window.start - 1) + window.start)
+        key = tuple(self.xp.asarray(cells) for cells in index)
+        return tuple(np.asarray(to_host(getattr(materials, name)[key]), dtype=np.float64)
+                     for name in ('youngs_modulus', 'poisson_ratio', 'rho'))
+
+    def _assemble(self):
+        """Topology, element blocks, global K, M (C), the supports, loads and the checked K_ff factor."""
+        import scipy.sparse
+        self._build_topology()
+        members = self._members
+        nodes = self.element_nodes
+        starts, ends = self.node_xyz[nodes[:, 0]], self.node_xyz[nodes[:, 1]]
+        references = np.array([members[k].reference for k in self.element_member])
+        self.lengths, self.axes = local_axes(starts, ends, references, self.space)
+        youngs, poisson, rho = self._element_materials(0.5 * (starts + ends))
+        if np.any(~np.isfinite(youngs) | (youngs <= 0.0)):
+            raise ValueError(f'{self._label()}: youngs_modulus must be > 0 on every member')
+        if np.any((poisson <= -1.0) | (poisson >= 0.5)):
+            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every member')
+        self.youngs, self.rho = youngs, rho
+        shear = youngs / (2.0 * (1.0 + poisson))
+        sections = {name: np.array([getattr(members[k].section, name) for k in self.element_member])
+                    for name in FrameSection.__dataclass_fields__}
+        self.sections = sections
+        stiffness, mass, geometric = local_blocks(self.lengths, youngs, shear, rho, sections, self.element_truss,
+                                                  self.theory == 'timoshenko', self.rotary_inertia)
+        transform, recovery = condensation(stiffness, self.release_start, self.release_end, self.element_truss)
+        self.local_stiffness, self.condensation, self.recovery = stiffness, transform, recovery
+        selected = np.array([6 * end + component for end in (0, 1) for component in self.components])
+        self._selected = selected
+
+        def global_blocks(blocks):
+            return _to_global(_congruent(transform, blocks), self.axes)[:, selected][:, :, selected]
+        self.element_stiffness = global_blocks(stiffness)
+        self.element_mass = global_blocks(mass)
+        self.element_geometric = global_blocks(geometric)
+        self.element_dofs = (nodes[:, :, None] * self.per_node + np.arange(self.per_node)).reshape(self.n_elements, -1)
+        self.structure_stiffness = self._global(self.element_stiffness)
+        self.mass = self._global(self.element_mass)
+        self._assemble_supports()
+        self.stiffness = (self.structure_stiffness + scipy.sparse.diags(self.springs)).tocsr()
+        alpha, beta = self.rayleigh
+        self.damping = (alpha * self.mass + beta * self.stiffness).tocsr() if (alpha > 0.0 or beta > 0.0) else None
+        if self.dynamic and np.any(~(rho > 0.0)):
+            raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every member')
+        self._assemble_loads()
+        self._assemble_sampling()
+        self._factors = {}
+        self._free_dofs = np.flatnonzero(~self.held)
+        self._static_factor = self._factor('static', self.stiffness)
+        self._a = None
+        if not (self._assembled and self._u.size == self.n_dofs):   # a re-assembly (materials changed) keeps the state
+            self._u = np.zeros(self.n_dofs)
+            self._v = np.zeros(self.n_dofs)
+            self._reaction = np.zeros(self.n_dofs)
+            self._show(self._u, self.time, None, np.zeros((self.n_elements, 3)))
+        self._outputs = None
+        self._dirty = False
+        self._assembled = True
+        self.finalize_notes = [f'{self._label()}: {self.n_nodes} nodes, {self.n_elements} elements, {self.n_dofs} '
+                               f"dofs ({'space' if self.space else 'plane'} frame)"]
+        if self.auto_held_nodes:
+            self.finalize_notes.append(f'{self._label()}: rotations held at {self.auto_held_nodes} node(s) joined only '
+                                       'by truss members or pinned ends (they carry no moment)')
+
+    def _global(self, blocks):
+        """Host CSR (n_dofs, n_dofs) of element blocks (m, d, d)."""
+        import scipy.sparse
+        width = self.element_dofs.shape[1]
+        rows = np.repeat(self.element_dofs, width, axis=1).ravel()
+        columns = np.tile(self.element_dofs, (1, width)).ravel()
+        return scipy.sparse.csr_matrix((blocks.ravel(), (rows, columns)), shape=(self.n_dofs, self.n_dofs))
+
+    def _assemble_supports(self):
+        """held (n_dofs,) bool, springs (n_dofs,), the rotations of rotation-free nodes; ValueError for an
+        unsupported connected part."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        per_node = self.per_node
+        held = np.zeros(self.n_dofs, dtype=bool)
+        springs = np.zeros(self.n_dofs)
+        for support in self._supports:
+            support.nodes = np.array([self._node_of(position) for _, position in support.points], dtype=np.int64)
+            if support.springs is not None:
+                for position, component in enumerate(self.components):
+                    springs[support.nodes * per_node + position] += support.springs[component]
+            else:
+                for component in support.held:
+                    held[support.nodes * per_node + self.components.index(component)] = True
+        supported = (held | (springs > 0.0)).reshape(-1, per_node).any(axis=1)
+        nodes = self.element_nodes
+        graph = coo_matrix((np.ones(self.n_elements), (nodes[:, 0], nodes[:, 1])), shape=(self.n_nodes,) * 2)
+        n_parts, part = connected_components(graph, directed=False)
+        part_supported = np.bincount(part, weights=supported.astype(np.float64), minlength=n_parts) > 0.0
+        if not np.all(part_supported):
+            loose = np.flatnonzero(~part_supported[part])
+            raise ValueError(f'{self._label()}: {n_parts - int(part_supported.sum())} connected part(s) of the frame '
+                             'have no support (a free body): nodes at '
+                             f"{', '.join(self._where(self.node_xyz[node]) for node in loose[:_MECHANISM_NODES])}"
+                             f"{' ...' if loose.size > _MECHANISM_NODES else ''}; add a support or join the members")
+        rotation_free = np.stack([self.element_truss | (self.release_start & (not self.space)),
+                                  self.element_truss | (self.release_end & (not self.space))], axis=1)
+        incident = np.bincount(nodes.ravel(), minlength=self.n_nodes)
+        free_ends = np.bincount(nodes.ravel(), weights=rotation_free.ravel().astype(np.float64), minlength=self.n_nodes)
+        auto = (incident > 0) & (free_ends == incident)
+        rotations = [position for position, component in enumerate(self.components) if component >= 3]
+        self._auto_held = np.zeros(self.n_dofs, dtype=bool)
+        for position in rotations:
+            self._auto_held[np.flatnonzero(auto) * per_node + position] = True
+        self.auto_held_nodes = int(auto.sum())
+        self.held = held | self._auto_held
+        self.springs = np.where(self._auto_held, 0.0, springs)
+
+    def _assemble_loads(self):
+        """(unit vector (n_dofs,), q per element (m, 3) global or None, value(t)) terms of every load."""
+        terms = []
+        per_node = self.per_node
+        for points, values in self._nodal_loads:
+            for position_index, component in enumerate(self.components):
+                unit = np.zeros(self.n_dofs)
+                dofs = np.array([self._node_of(position) for _, position in points]) * per_node + position_index
+                unit[dofs] = 1.0
+                if component >= 3 and np.any(self._auto_held[dofs]) and float(values[component](0.0)) != 0.0:
+                    raise ValueError(f'{self._label()}: a nodal moment {FORCE_NAMES[component]} acts on a node joined '
+                                     'only by truss members or pinned ends, which carries no moment (a mechanism)')
+                terms.append((unit, None, values[component]))
+        member_index = {member.name: index for index, member in enumerate(self._members)}
+        for names, q, factor in self._distributed:
+            if names is None:
+                chosen = np.ones(self.n_elements, dtype=bool)
+            else:
+                missing = [name for name in names if name not in member_index and name not in self._groups]
+                if missing:
+                    raise ValueError(f"{self._label()}: member load on unknown member(s) or member feature(s) "
+                                     f"{', '.join(missing)}")
+                chosen_members = [member_index[member] for name in names
+                                  for member in ((name,) if name in member_index else self._groups[name])]
+                chosen = np.isin(self.element_member, chosen_members)
+            loads = np.where(chosen[:, None], q, 0.0)
+            terms.append((self._load_vector(loads), loads, factor))
+        for gravity, factor in self._self_weight:
+            if np.any(~(self.rho > 0.0)):
+                raise ValueError(f'{self._label()}: self_weight needs rho > 0 on every member')
+            loads = (self.rho * self.sections['area'])[:, None] * gravity
+            terms.append((self._load_vector(loads), loads, factor))
+        self._load_terms = terms
+
+    def _element_vectors(self, q_global) -> np.ndarray:
+        """(m, 2 per_node) global consistent element vectors of uniform loads q_global (m, 3) [N/m]."""
+        q_local = np.einsum('mai,mi->ma', self.axes, q_global)
+        condensed = np.einsum('mki,mk->mi', self.condensation, local_loads(q_local, self.lengths, self.element_truss))
+        vectors = np.einsum('mai,mpa->mpi', self.axes, condensed.reshape(-1, 4, 3)).reshape(-1, 12)
+        return vectors[:, self._selected]
+
+    def _load_vector(self, q_global) -> np.ndarray:
+        return np.bincount(self.element_dofs.ravel(), weights=self._element_vectors(q_global).ravel(),
+                           minlength=self.n_dofs)
+
+    def _external(self, t):
+        """(load vector (n_dofs,), q per element (m, 3) global [N/m]) at time t."""
+        loads = np.zeros(self.n_dofs)
+        q = np.zeros((self.n_elements, 3))
+        for unit, element_q, value in self._load_terms:
+            factor = float(value(t))
+            loads += factor * unit
+            if element_q is not None:
+                q += factor * element_q
+        return loads, q
+
+    def _assemble_sampling(self):
+        """Element samples and their window cells for the rasterised fields (SAMPLES_PER_CELL per smallest cell)."""
+        widths = min(float(np.min(np.diff(edges))) for edges in self._window_edges)
+        counts = np.maximum(2, np.ceil(self.lengths * SAMPLES_PER_CELL / widths).astype(np.int64) + 1)
+        elements = np.repeat(np.arange(self.n_elements), counts)
+        offsets = np.arange(elements.size) - np.repeat(np.cumsum(counts) - counts, counts)
+        xi = offsets / (counts[elements] - 1.0)
+        nodes = self.element_nodes
+        points = (self.node_xyz[nodes[elements, 0]]
+                  + xi[:, None] * (self.node_xyz[nodes[elements, 1]] - self.node_xyz[nodes[elements, 0]]))
+        cells = []
+        for axis, edges in enumerate(self._window_edges):
+            cells.append(np.clip(np.searchsorted(edges, points[:, axis], side='right') - 1, 0, edges.size - 2))
+        self._samples = (elements, xi, tuple(cells))
+        self._window_shape = tuple(edges.size - 1 for edges in self._window_edges)
+
+    # --- factors and mechanisms -------------------------------------------------------
+
+    def _factor(self, key, matrix):
+        """Checked, cached (SuperLU, scale) of the equilibrated free-dof block of matrix (mechanism named on a zero
+        diagonal or a near-zero pivot)."""
+        if key in self._factors:
+            return self._factors[key]
+        from ...fem.line_fem import _equilibration, _scaled, restrict
+        from ...solvers.sparse_direct import _host_superlu
+        free = self._free_dofs
+        if free.size == 0:
+            raise ValueError(f'{self._label()}: every dof is held, nothing to solve')
+        block = restrict(matrix, free)
+        diagonal = block.diagonal()
+        empty = np.flatnonzero(~(diagonal > 0.0))
+        if empty.size:
+            raise ValueError(self._mechanism_text(free[empty[:_MECHANISM_NODES]], 'has no stiffness'))
+        scale = _equilibration(block)
+        scaled = _scaled(block, scale).tocsc()
+        try:
+            factor = _host_superlu(scaled)
+        except RuntimeError as exc:   # exactly singular
+            raise ValueError(f'{self._label()}: singular stiffness ({exc}): a mechanism the supports and joints do not '
+                             'hold') from None
+        pivots = np.abs(factor.U.diagonal())
+        if not pivots.min() > PIVOT_FLOOR * pivots.max():
+            raise ValueError(self._mechanism_text(free[self._null_dofs(factor, scale)], 'moves freely'))
+        self.n_factorizations += 1
+        self._factors[key] = (factor, scale)
+        return self._factors[key]
+
+    def _null_dofs(self, factor, scale) -> np.ndarray:
+        """Free-dof indices carrying the near-null vector (three inverse iterations on the singular factor)."""
+        from ...solvers.sparse_direct import superlu_solve
+        vector = np.random.default_rng(0).standard_normal(scale.size)
+        for _ in range(3):
+            vector = superlu_solve(factor, vector)
+            vector /= np.linalg.norm(vector)
+        vector = np.abs(scale * vector)
+        order = np.argsort(-vector)
+        return order[vector[order] >= 0.1 * vector[order[0]]]
+
+    def _mechanism_text(self, dofs, what) -> str:
+        nodes = dict.fromkeys(int(dof) // self.per_node for dof in dofs)
+        parts = []
+        for node in list(nodes)[:_MECHANISM_NODES]:
+            names = [GLOBAL_COMPONENTS[self.components[int(dof) % self.per_node]] for dof in dofs
+                     if int(dof) // self.per_node == node]
+            parts.append(f"{self._where(self.node_xyz[node])} along {' / '.join(dict.fromkeys(names))}")
+        return (f"{self._label()}: singular stiffness, the frame {what} at node(s) {'; '.join(parts)}"
+                f"{' ...' if len(nodes) > _MECHANISM_NODES else ''}: a mechanism the supports and joints do not hold "
+                '(check the supports, pinned ends and truss bracing; a space-frame node with pinned members only needs '
+                'truss members or a fixed support)')
+
+    def _solve(self, factor, rhs) -> np.ndarray:
+        """Full (n_dofs,) solution with held dofs 0 of a free-dof factor and a full rhs."""
+        from ...solvers.sparse_direct import superlu_solve
+        lu, scale = factor
+        solution = np.zeros(self.n_dofs)
+        solution[self._free_dofs] = scale * superlu_solve(lu, scale * rhs[self._free_dofs])
+        if not np.all(np.isfinite(solution)):
+            raise ValueError(f'{self._label()}: non-finite solution (a mechanism or a degenerate section)')
+        return solution
+
+    # --- solves -------------------------------------------------------------------
+
+    def _static_solve(self, t):
+        """K u = f(t) with the supports held; reactions K u - f."""
+        if self._dirty:
+            self._assemble()
+        loads, q = self._external(t)
+        self._u = self._solve(self._static_factor, loads)
+        self._reaction = self.stiffness @ self._u - loads
+        self.n_static_solves += 1
+        self._solved = True
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(self._u, t, None, q)
+        return loads
+
+    def _dynamic_step(self, start, end):
+        """One generalised-alpha (Newmark: alpha_m = alpha_f = 0) step [start, end]; linear: one solve on the cached
+        factor of the effective matrix."""
+        dt = end - start
+        mass, damping, stiffness = self.mass, self.damping, self.stiffness
+        alpha_m, alpha_f, gamma, beta = self._alpha_m, self._alpha_f, self._gamma, self._beta
+        if self._a is None:   # rest start: M_ff a0 = (f0 - K u0 - C v0)_f
+            loads0, _ = self._external(start)
+            rhs = loads0 - stiffness @ self._u - (damping @ self._v if damping is not None else 0.0)
+            self._a = self._solve(self._factor('mass', mass), rhs)
+            self._loads0 = loads0
+        u0, v0, a0, loads0 = self._u, self._v, self._a, self._loads0
+        loads1, q = self._external(end)
+
+        def kinematics(u1):
+            a1 = (u1 - u0 - dt * v0) / (beta * dt * dt) - (0.5 / beta - 1.0) * a0
+            return a1, v0 + dt * ((1.0 - gamma) * a0 + gamma * a1)
+
+        a_zero, v_zero = kinematics(np.zeros(self.n_dofs))
+        residual = (mass @ ((1.0 - alpha_m) * a_zero + alpha_m * a0) + alpha_f * (stiffness @ u0)
+                    - ((1.0 - alpha_f) * loads1 + alpha_f * loads0))
+        if damping is not None:
+            residual += damping @ ((1.0 - alpha_f) * v_zero + alpha_f * v0)
+        key = ('effective', dt)
+        if key not in self._factors:
+            effective = ((1.0 - alpha_m) / (beta * dt * dt)) * mass + (1.0 - alpha_f) * stiffness
+            if damping is not None:
+                effective = effective + ((1.0 - alpha_f) * gamma / (beta * dt)) * damping
+            self._factor(key, effective.tocsr())
+        u1 = self._solve(self._factors[key], -residual)
+        a1, v1 = kinematics(u1)
+        self._u, self._v, self._a, self._loads0 = u1, v1, a1, loads1
+        self._reaction = mass @ a1 + stiffness @ u1 - loads1 + (damping @ v1 if damping is not None else 0.0)
+        self._show(u1, end, None, q)
+
+    def _translation_normalised(self, vector) -> np.ndarray:
+        """vector / s, s the peak node translation magnitude signed so that its largest component is positive; a mode
+        that barely translates (peak translation below 1e-8 x frame size x peak rotation, such as the torsion modes of
+        a straight space frame member) is scaled to a peak rotation of 1 rad instead."""
+        per_node = vector.reshape(-1, self.per_node)
+        moves = 3 if self.space else 2
+        translations, rotations = per_node[:, :moves], per_node[:, moves:]
+        magnitude = np.linalg.norm(translations, axis=1)
+        turn = np.linalg.norm(rotations, axis=1)
+        size = self.tolerance / NODE_TOLERANCE
+        chosen = translations
+        if not magnitude.max() > 1e-8 * size * turn.max():
+            chosen, magnitude = rotations, turn
+        peak = int(np.argmax(magnitude))
+        if not magnitude[peak] > 0.0:
+            raise ValueError(f'{self._label()}: a zero mode vector')
+        value = chosen[peak, int(np.argmax(np.abs(chosen[peak])))]
+        return vector / (magnitude[peak] * math.copysign(1.0, value))
+
+    def solve_eigenfrequencies(self, n_resonances):
+        """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free
+        dofs, line_fem.line_eigenpairs); mode 1 shown."""
+        from ...fem.line_fem import line_eigenpairs
+        if self._dirty:
+            self._assemble()
+        if np.any(~(self.rho > 0.0)):
+            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every member')
+        count = int(n_resonances)
+        if count < 1:
+            raise ValueError(f'{self._label()}: n_resonances must be >= 1, got {n_resonances!r}')
+        started = time.perf_counter()
+        free = self._free_dofs
+        warnings = []
+        if count > free.size:
+            warnings.append(f'{count} modes asked, the frame has {free.size} free dofs')
+            count = free.size
+        target = (2.0 * math.pi * self.target_frequency) ** 2
+        values, vectors = line_eigenpairs(self.stiffness, self.mass, free, count, target)
+        if np.any(np.iscomplex(values)) or np.any(values.real <= 0.0):
+            raise ValueError(f'{self._label()}: non-positive or complex omega^2 ({values}): check rho > 0 and the '
+                             'supports')
+        resonances = []
+        for value, vector in zip(values.real, vectors.T.real):
+            omega = math.sqrt(float(value))
+            resonances.append(BeamResonance(omega / (2.0 * math.pi), omega, self._translation_normalised(vector)))
+        self.eigen_solve = BeamEigenSolve(resonances, {
+            'n_requested': int(n_resonances), 'n_free': int(free.size), 'target_frequency': self.target_frequency,
+            'eigen_seconds': time.perf_counter() - started, 'warnings': warnings})
+        self.n_eigen_solves += 1
+        self._solved = True
+        self.selected_buckling_mode = None
+        if resonances:
+            self.select_resonance(1)
+        return self.eigen_solve
+
+    def select_resonance(self, number):
+        if self.eigen_solve is None or not 1 <= int(number) <= len(self.eigen_solve.resonances):
+            raise ValueError(f'{self._label()}: no resonance {number}')
+        self.selected_resonance = int(number)
+        self._show(self.eigen_solve.resonances[number - 1].displacement, self.time, None,
+                   np.zeros((self.n_elements, 3)))
+
+    def solve_buckling(self, n_modes):
+        """BucklingSolve: the static state of every load (element axial force N at the element middle), K_G = sum N
+        K_G1, then the smallest positive lambda of (K + lambda K_G) phi = 0 (-K_G phi = mu K phi, lambda = 1 / mu:
+        dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown."""
+        import scipy.linalg
+        import scipy.sparse.linalg
+
+        from ...fem.line_fem import _equilibration, _scaled, restrict
+        count = int(n_modes)
+        if count < 1:
+            raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
+        started = time.perf_counter()
+        self._static_solve(self.time)
+        ends, q_local, _ = self._end_state(self._u, self._shown_loads)
+        axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
+        geometric = self._global(axial[:, None, None] * self.element_geometric)
+        free = self._free_dofs
+        if free.size < 2:
+            raise ValueError(f'{self._label()}: {free.size} free dof(s), nothing can buckle')
+        stiffness = restrict(self.stiffness, free)
+        pencil = -restrict(geometric, free)
+        if not np.any(pencil.data):
+            raise ValueError(f'{self._label()}: no axial force in the static state: apply a load that compresses a '
+                             'member')
+        wanted = min(count, free.size - 1)
+        if free.size <= DENSE_BUCKLING_DOFS:
+            scale = _equilibration(stiffness)
+            mu, vectors = scipy.linalg.eigh(_scaled(pencil, scale).toarray(), _scaled(stiffness, scale).toarray())
+            vectors = scale[:, None] * vectors
+        else:
+            lu, scale = self._static_factor
+            from ...solvers.sparse_direct import superlu_solve
+            inverse = scipy.sparse.linalg.LinearOperator(
+                (free.size, free.size), dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
+                    lu, scale * np.asarray(vector).reshape(-1)))
+            mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
+                                                    which='LA')
+        top = float(np.max(np.abs(mu))) if mu.size else 0.0
+        positive = np.flatnonzero(mu > MU_FLOOR * top)
+        order = positive[np.argsort(-mu[positive])][:count]
+        modes = []
+        for index in order:
+            full = np.zeros(self.n_dofs)
+            full[free] = vectors[:, index]
+            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]),
+                                      displacement=self._translation_normalised(full)))
+        warnings = []
+        if len(modes) < count:
+            warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the frame is mostly in '
+                            'tension (the reversed load may buckle) or has too few free dofs')
+        seconds = time.perf_counter() - started
+        self.buckling_solve = BucklingSolve(modes, {
+            'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
+            'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
+            'operator_applications': 0, 'factor_seconds': 0.0, 'eigen_seconds': seconds, 'wall_seconds': seconds,
+            'warnings': warnings})
+        self.n_buckling_solves += 1
+        self.selected_resonance = None
+        if modes:
+            self.select_buckling_mode(1)
+        return self.buckling_solve
+
+    def select_buckling_mode(self, number):
+        if self.buckling_solve is None or not 1 <= int(number) <= len(self.buckling_solve.modes):
+            raise ValueError(f'{self._label()}: no buckling mode {number}')
+        self.selected_buckling_mode = int(number)
+        mode = self.buckling_solve.modes[number - 1]
+        self._show(mode.displacement, self.time, mode.load_factor, np.zeros((self.n_elements, 3)))
+
+    # --- outputs ------------------------------------------------------------------
+
+    def _show(self, displacement, t, factor, loads):
+        """Show a displacement over every dof with its element loads q (m, 3) global (zero for a mode shape)."""
+        self._shown_u = np.array(displacement, dtype=np.float64)
+        self._shown_loads = np.array(loads, dtype=np.float64)
+        self._shown_factor = factor
+        self._shown_time = t
+        self._outputs = None
+
+    def nodal_displacements(self, displacement=None) -> np.ndarray:
+        """(n_nodes, 6) global (u_x, u_y, u_z, theta_x, theta_y, theta_z) of the shown state (or `displacement`)."""
+        values = self._shown_u if displacement is None else displacement
+        full = np.zeros((self.n_nodes, 6))
+        full[:, list(self.components)] = values.reshape(-1, self.per_node)
+        return full
+
+    def _end_state(self, displacement, q_global) -> tuple:
+        """(start-end local forces (m, 12) s = K u - f with the released rotations recovered, local loads (m, 3),
+        element end displacements (m, 2, 6) global) of a state."""
+        ends_global = self.nodal_displacements(displacement)[self.element_nodes]
+        local = np.einsum('mai,mpi->mpa', self.axes, ends_global.reshape(-1, 4, 3)).reshape(-1, 12)
+        q_local = np.einsum('mai,mi->ma', self.axes, q_global)
+        loads = local_loads(q_local, self.lengths, self.element_truss)
+        full = (np.einsum('mij,mj->mi', self.condensation, local)
+                + np.einsum('mij,mj->mi', self.recovery, loads))
+        return np.einsum('mij,mj->mi', self.local_stiffness, full) - loads, q_local, ends_global
+
+    def _ensure_outputs(self) -> dict:
+        if self._outputs is None:
+            ends, q_local, ends_global = self._end_state(self._shown_u, self._shown_loads)
+            self._outputs = {'ends': ends, 'q_local': q_local, 'ends_global': ends_global, 'fields': {}}
+        return self._outputs
+
+    def element_section_forces(self) -> np.ndarray:
+        """(m, 2, 6) N, V_y, V_z, T, M_y, M_z at both ends of every element in the shown state."""
+        outputs = self._ensure_outputs()
+        return np.stack([section_forces(outputs['ends'], outputs['q_local'], 0.0 * self.lengths),
+                         section_forces(outputs['ends'], outputs['q_local'], self.lengths)], axis=1)
+
+    def _sample_values(self, component) -> np.ndarray:
+        """(n_samples,) values of a field at the element samples of the shown state."""
+        outputs = self._ensure_outputs()
+        elements, xi, _ = self._samples
+        if component in SECTION_FORCE_NAMES:
+            index = SECTION_FORCE_NAMES.index(component)
+            return section_forces(outputs['ends'][elements], outputs['q_local'][elements],
+                                  xi * self.lengths[elements])[:, index]
+        ends = outputs['ends_global'][elements]
+        values = (1.0 - xi)[:, None] * ends[:, 0] + xi[:, None] * ends[:, 1]
+        if component == 'u_abs':
+            return np.linalg.norm(values[:, :3], axis=1)
+        return values[:, DISPLACEMENT_NAMES.index(component)]
+
+    def window_field(self, component):
+        """Float32 window-shaped run-backend array of a field rasterised along the members (0 off them; a cell several
+        members cross shows the last one)."""
+        if component not in FIELD_INFOS:
+            raise KeyError(f"{self._label()} has no field '{component}'")
+        if not self._assembled:
+            return self.xp.zeros(tuple(w.stop - w.start for w in self._window), dtype=DTYPE)
+        fields = self._ensure_outputs()['fields']
+        if component not in fields:
+            values = np.zeros(self._window_shape, dtype=DTYPE)
+            values[self._samples[2]] = self._sample_values(component)
+            fields[component] = values
+        return self.xp.asarray(fields[component])
+
+    def node_value(self, node, component) -> float:
+        values = self.nodal_displacements()[node]
+        if component == 'u_abs':
+            return float(np.linalg.norm(values[:3]))
+        return float(values[DISPLACEMENT_NAMES.index(component)])
+
+    def support_rows(self, support) -> list:
+        """[[feature, x, y(, z), forces...]] per node of a support at the end of the last solve: the reaction (holds;
+        dynamics: with inertia and damping) or the spring force -k u, global components."""
+        if not self._solved:
+            raise ValueError(f"support '{support.name}': not solved yet")
+        rows = []
+        for node in support.nodes:
+            dofs = node * self.per_node + np.arange(self.per_node)
+            if support.springs is None:
+                forces = np.where(self.held[dofs], self._reaction[dofs], 0.0)
+                forces = np.where([component in support.held for component in self.components], forces, 0.0)
+            else:
+                forces = -support.springs[list(self.components)] * self._u[dofs]
+            position = self.node_xyz[node][:3 if self.space else 2]
+            rows.append([support.name, *(float(value) for value in position), *(float(value) for value in forces)])
+        return rows
+
+    def member_force_rows(self) -> list:
+        """[[member, element, end, position, section forces...]] of every element end in the shown state (position
+        along the member from its start [m])."""
+        forces = self.element_section_forces()
+        chosen = list(PLANE_SECTION_FORCES) if not self.space else list(range(6))
+        rows = []
+        for element in range(self.n_elements):
+            name = self._members[self.element_member[element]].name
+            for end, label in enumerate(('start', 'end')):
+                rows.append([name, element + 1, label, float(self.element_positions[element, end]),
+                             *(float(value) for value in forces[element, end, chosen])])
+        return rows
+
+    def time_label(self):
+        if self.selected_resonance is not None:
+            resonance = self.eigen_solve.resonances[self.selected_resonance - 1]
+            return f'resonance {self.selected_resonance}: {resonance.text()}'
+        if self.selected_buckling_mode is not None:
+            mode = self.buckling_solve.modes[self.selected_buckling_mode - 1]
+            return f'buckling mode {self.selected_buckling_mode}: {mode.text()}'
+        return f't = {self._shown_time:.6g} s' if self.stepping else None
+
+    def _record_probes(self, t, replace_same_time):
+        for probe, point in self.probes:
+            probe.record_value(np.float32(self.node_value(self._node_of(point.position), probe.field_component)), t,
+                               replace_same_time)
+
+
+class FrameRenderer(PhysicsRenderer):
+    """Window fields of a frame rasterised along its members (FramePhysics.window_field)."""
+
+    field_infos = FIELD_INFOS
+
+    def __init__(self, physics):
+        self.physics = physics
+        self.name = physics.name
+
+    def device_field(self, component):
+        self.field_info(component)
+        return self.physics.window_field(component)
+
+    def time_label(self):
+        return self.physics.time_label()

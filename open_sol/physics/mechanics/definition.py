@@ -36,7 +36,8 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICA
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
-from . import definition3d, definition_beam, definition_nonlinear_solid, definition_plate, definition_shell
+from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid, definition_plate,
+               definition_shell)
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
@@ -2766,15 +2767,16 @@ def _selftest_cases(registry):
 
 def register(registry):
     """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), nonlinear_solid,
-    beam, plate and shell (definition_nonlinear_solid / _beam / _plate / _shell.register: type, selftest loader), the
-    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress', 'silicon_beam_thermoelastic_damping'
-    and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it reads the registered EM types when it
-    runs). The couplings with the EM types and the optomechanics templates: coupling/definitions_mechanics.py
-    (registered after every physics package)."""
+    beam, frame, plate and shell (definition_nonlinear_solid / _beam / _frame / _plate / _shell.register: type, selftest
+    loader), the heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
+    'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
+    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics
+    templates: coupling/definitions_mechanics.py (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
     definition_nonlinear_solid.register(registry)
     definition_beam.register(registry)
+    definition_frame.register(registry)
     definition_plate.register(registry)
     definition_shell.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)

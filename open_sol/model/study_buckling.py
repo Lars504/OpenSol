@@ -1,7 +1,7 @@
 """The 'linear_buckling' StudyType: background physics to a stationary fixed point, then per solver with
-solve_buckling (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra, beam on 1D models, shell) the static
-state of every load and the smallest positive critical load factors of (K + lambda K_sigma) phi = 0, one labelled
-snapshot per buckling mode number (mode 1 stays shown)."""
+solve_buckling (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra, beam on 1D models, frame, shell)
+the static state of every load and the smallest positive critical load factors of (K + lambda K_sigma) phi = 0, one
+labelled snapshot per buckling mode number (mode 1 stays shown)."""
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, Param, StudyType
 from .solver_hooks import BucklingSolver
@@ -10,7 +10,8 @@ from .study import (_background_fixed_point_params, _background_stage, _log_eige
 
 STUDY_NAME = LINEAR_BUCKLING_STUDY
 _BUCKLING_STAGE = 'Buckling solve'
-_SOLVED_TYPES_TEXT = 'solid_mechanics (triangles), solid_mechanics_3d (tetrahedra), beam (1D models) or shell'
+_SOLVED_TYPES_TEXT = ('solid_mechanics (triangles), solid_mechanics_3d (tetrahedra), beam (1D models), frame (2D / 3D '
+                      'models) or shell')
 
 
 def _run_buckling(session, values, emit, control, service):

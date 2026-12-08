@@ -545,8 +545,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
   `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
 - Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
-  `nonlinear_solid.time_parameters`. Not built: frames (several members, joints), 3D beams with torsion, interior
-  supports, prescribed displacements.
+  `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
+  torsion and interior supports: type frame below).
+
+## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
+- The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
+  mesh only supplies (E, nu, rho) at each element midpoint cell and the window the fields are rasterised on (a cell
+  several members cross shows the last one). Element formulas, local axes, signs and section-force formulas: module
+  header. Host numpy / scipy on every backend.
+- Topology (`_build_topology`): member ends and every support / load / probe point within NODE_TOLERANCE x frame size
+  are one node; a node inside another member splits it (T joints, interior supports); crossing members are NOT joined.
+  Points find their node by `id(position)` of the tuple stored at add time (`_node_of`): keep passing the same tuple.
+- Releases are static condensation per element (`condensation`: T_c and the recovery W); a new element matrix or load
+  goes through it (K, M, K_G and the load vectors), or a pinned end carries moment. Nodes whose every element end is
+  rotation-free (truss ends; pinned ends in 2D) get their rotations held (`_auto_held`): those rows are not reactions
+  and a nodal moment there raises.
+- Mechanisms fail loudly in `_factor`: an unsupported connected part, a zero diagonal, or a pivot ratio below
+  PIVOT_FLOOR (the inverse-iteration null vector names the nodes). Keep all three when changing the factorisation.
+- member_load names drawn members (line names) or member groups (`add_members`: member / member_table feature names,
+  `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
+- Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
+  straight member) to a peak rotation of 1 rad (`_translation_normalised`).
+- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss) are what
+  `viz/frame_figure.py` draws (Hermite curves, node rotations even at released ends); change both together.
+- Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
+  P-delta (geometrically nonlinear) statics, member loads other than uniform (point loads go on a point node).
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
