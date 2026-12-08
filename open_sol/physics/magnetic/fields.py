@@ -91,3 +91,9 @@ AC_3D_FIELD_NAMES = (*(f'B_{axis}_{part}' for axis in 'xyz' for part in ('re', '
                      *(f'J_{axis}_{part}' for axis in 'xyz' for part in ('re', 'im')), 'J_abs',
                      'q_eddy', 'q_magnetic', 'w_mag')
 AC_3D_PROBE_COMPONENTS = ('B_abs', 'J_abs')   # fields a magnetic_fields_ac_3d probe may record (at the point)
+
+# magnetic_fields_transient_3d (tetrahedra): per-element float32 values at the latest step (element means; B_abs and
+# J_abs the magnitudes of the mean vectors, H_abs the mean |H|). J is the total current density (stranded coils, eddy
+# currents and solid conductors); q_eddy the ohmic loss density, w_mag the energy density int_0^B H dB.
+TRANSIENT_3D_FIELD_NAMES = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_abs', 'J_x', 'J_y', 'J_z', 'J_abs', 'q_eddy', 'w_mag')
+TRANSIENT_3D_PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'B_z', 'J_abs')   # evaluated at the point

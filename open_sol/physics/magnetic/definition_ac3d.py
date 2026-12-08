@@ -70,6 +70,9 @@ _MATERIAL_PROPERTIES = (
                     f"Static conductivity along {axis}; replaces 'Static conductivity' there.") for axis in 'xyz'),
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
+# public: magnetic_fields_transient_3d reuses these Param objects (sigma_dc, sigma_dc_xx / _yy / _zz)
+MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES = tuple(param for param in _MATERIAL_PROPERTIES
+                                               if param.name.startswith('sigma_dc'))
 
 
 # ---- feature callbacks ----

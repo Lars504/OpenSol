@@ -1,0 +1,576 @@
+"""Model-layer definition of the 'magnetic_fields_transient_3d' physics type (3D time-domain magnetics with eddy
+currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded
+coils driven by a current / voltage waveform or an external circuit, solid conductors with terminals, saturating
+curves, material vocabulary, validation, estimates, scalars) and its selftest loader; registered through
+definition.py. The create builds MagneticTransientFEMPhysics3D (solver_transient_fem3d.py). Imports no cupy at module
+level."""
+from ...core import time_estimate as te
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
+from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
+                                     MemoryEstimate, host_lu_bytes)
+from ...core.mirror import mirror_faces
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
+                                         element_order, evaluates_to, face_conflicts, linear_solver_cudss,
+                                         reports_model_checks, selected_material_data, validate_points_inside)
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.roles import SolverRole
+from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, external_circuit_feature,
+                               validate_circuit_drive)
+from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
+from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
+from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
+from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
+                        SATURATION_ARRAY)
+from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
+
+MAGNETIC_TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'   # = selftests_transient3d.TRANSIENT_3D_TYPE_NAME
+_GRIDS = (TETRAHEDRON_MESH,)
+_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor', 'magnetic_field'})
+_DEVICE_FEATURES = ('coil', 'solid_conductor')
+# The 'linear' job: one real symmetric factor per operator (circuit.RecycledFactor(real=True): LDL^T; a linear model
+# factorises once per c0 / dt, a saturating one per Newton iteration); Automatic on the gpu backend with nvmath-python
+# a double cuDSS factor, else host SuperLU.
+MAGNETIC_TRANSIENT_3D_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
+                                               setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
+                                               auto_back_ends={TETRAHEDRON_MESH: 'cudss'})
+NEWTON_ITERATIONS_GUESS = 4   # Newton iterations per step of a saturating model (uncalibrated)
+MIN_STEPS_PER_PERIOD = 20     # a sine drive with fewer steps per period: warning
+# Stored entries per row of the Nedelec curl-curl + mass operator (as magnetic_fields_ac_3d; uncalibrated)
+_ROW_ENTRIES = {1: 16.0, 2: 45.0}
+_LOCAL_DOFS = {1: 6, 2: 20}
+_REAL_FACTOR_SHARE = 12.0 / 20.0   # real SuperLU factor bytes / complex (8 B values + indices against 16 B + indices)
+
+
+# ---- settings ----
+_SETTINGS = (
+    Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
+          help='Step of the time scheme (dt_limit). Keep it well below the waveform period (20 steps per period or '
+               'more) and the eddy-current time mu sigma L^2 of interest.',
+          tip='Length of one time step. Use at least 20 steps per period of the excitation.'),
+    Param('time_scheme', 'choice', 'bdf2', label='Time scheme', choices=('bdf2', 'backward_euler'),
+          choice_labels=(('bdf2', 'BDF2 (second order)'), ('backward_euler', 'Backward Euler (first order)')),
+          help="'bdf2': variable-step second-order backward differences (backward Euler on the first step); "
+               "'backward_euler': first order, strongly damped. An external_circuit needs 'backward_euler' (the "
+               'circuit steps by backward Euler).',
+          tip='Order of the time stepping; BDF2 is more accurate for the same step.'),
+    DISCRETIZATION_PARAM,
+    Param('gauge_regularization', 'float', 1e-6, label='Gauge regularisation', unit='1', min=0.0,
+          min_exclusive=True, max=1e-2,
+          help='A in non-conducting regions is fixed only up to a gradient: the operator adds alpha int A . W dV, '
+               'alpha = this x nu0 / (mu_r L^2) per element (mu_r its initial relative permeability, L the window '
+               'diagonal), a relative change of the curl part of order this value. Every load is orthogonal to '
+               'gradients, so A is the discretely divergence-free one.',
+          tip='Small number that makes the vector potential unique in insulators. Keep the default.'),
+    Param('nonlinear_tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
+          max=1e-2,
+          help='Relative residual and relative change that end a step (saturating models only; a linear model solves '
+               'each step once).',
+          tip='Accuracy of each nonlinear step; keep the default.'),
+    Param('nonlinear_max_iterations', 'int', 30, label='Newton iteration limit', unit='1', min=1,
+          help='A step that has not converged by then stops the run (error): use a smaller time_step.',
+          tip='Most Newton iterations per step before the run stops with an error.'),
+)
+
+
+# ---- material vocabulary (the magnetostatics_3d mu_dc, J_s and bh_curve Params, the AC 3D sigma_dc Params) ----
+def _named(params, name):
+    return next(param for param in params if param.name == name)
+
+
+_MATERIAL_PROPERTIES = (
+    *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
+    _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, SATURATION_ARRAY),
+    _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY),
+    *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
+)
+_BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
+_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
+_PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
+
+
+# ---- feature callbacks ----
+_WAVEFORMS = ('sine', 'constant')
+_WAVEFORM_LABELS = (('sine', 'Sine'), ('constant', 'Step (constant from t = 0)'))
+
+
+def _waveform_params(visible_if=()):
+    """waveform (visible per visible_if), frequency and phase (visible for the sine)."""
+    sine = (('waveform', ('sine',)),)
+    return (Param('waveform', 'choice', 'sine', label='Waveform', choices=_WAVEFORMS, choice_labels=_WAVEFORM_LABELS,
+                  visible_if=visible_if,
+                  help="'sine': amplitude sin(2 pi f t + phase); 'constant': the amplitude from t = 0+ (a step).",
+                  tip='Time dependence of the excitation.'),
+            Param('frequency', 'float', 50.0, label='Frequency', unit='Hz', min=0.0, visible_if=sine,
+                  help='Of the sine waveform.', tip='Frequency of the sine excitation.'),
+            Param('phase', 'float', 0.0, label='Phase', unit='deg', visible_if=sine,
+                  help='Of the sine waveform.', tip='Phase of the sine excitation in degrees.'))
+
+
+def _face_setter(kind):
+    def apply_faces(ctx, solver, feature_spec, values, selection):
+        faces = ctx.boundary_faces(selection.entities)
+        if kind == 'magnetic_field':
+            solver.set_boundary(faces, kind, (values['H_x'], values['H_y'], values['H_z']), values['waveform'],
+                                values['frequency'], values['phase'], name=feature_spec.name)
+        else:
+            solver.set_boundary(faces, kind)
+        return None
+    return apply_faces
+
+
+def _amplitude(values):
+    """The drive amplitude of a coil / conductor: current [A], voltage [V] or 0 (circuit)."""
+    return {'current': values.get('current', 0.0), 'voltage': values.get('voltage', 0.0)}.get(values['drive'], 0.0)
+
+
+def _apply_coil(ctx, solver, feature_spec, values, selection):
+    return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
+                           _amplitude(values), values['waveform'], values['frequency'], values['phase'],
+                           values['fill_factor'], values['drive'])
+
+
+COIL_RESULT_COLUMNS = ('current', 'voltage', 'flux_linkage', 'resistance')
+_COIL_UNITS = ('A', 'V', 'Wb', 'Ohm')
+
+
+def _coil_result(session, solver, coil, feature_spec, options):
+    """One table row [feature, current, voltage, flux_linkage, resistance] at the latest step."""
+    row = (coil.current, coil.voltage, coil.flux_linkage, coil.resistance)
+    return {'kind': 'table', 'columns': ['feature', *COIL_RESULT_COLUMNS], 'units': ['', *_COIL_UNITS],
+            'rows': [[coil.name, *row]], 'time': solver.time, **dict(zip(COIL_RESULT_COLUMNS, row))}
+
+
+def _apply_solid_conductor(ctx, solver, feature_spec, values, selection):
+    return solver.add_solid_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['plus_face'],
+                                      values['minus_face'], values['drive'], _amplitude(values), values['waveform'],
+                                      values['frequency'], values['phase'])
+
+
+CONDUCTOR_RESULT_COLUMNS = ('current', 'voltage', 'resistance')
+_CONDUCTOR_UNITS = ('A', 'V', 'Ohm')
+
+
+def _conductor_result(session, solver, conductor, feature_spec, options):
+    """One table row [feature, current, voltage, resistance = 1 / G_c (DC)] at the latest step."""
+    row = (conductor.current, conductor.voltage, conductor.resistance)
+    return {'kind': 'table', 'columns': ['feature', *CONDUCTOR_RESULT_COLUMNS], 'units': ['', *_CONDUCTOR_UNITS],
+            'rows': [[conductor.name, *row]], 'time': solver.time, **dict(zip(CONDUCTOR_RESULT_COLUMNS, row))}
+
+
+def _validate_conductor(vctx, physics_spec, feature_spec, values):
+    """validate_circuit_drive plus different terminal sides (literal values)."""
+    issues = list(validate_circuit_drive(vctx, physics_spec, feature_spec, values))
+    if values.get('plus_face') == values.get('minus_face'):
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            f"plus_face and minus_face are both '{values.get('plus_face')}': give two different "
+                            'window sides'))
+    return issues
+
+
+def _apply_probe(ctx, solver, feature_spec, values, selection):
+    if len(selection.objects) != 1:
+        raise ValueError(f"magnetic probe '{feature_spec.name}' needs exactly one point object, got "
+                         f'{len(selection.objects)}')
+    return solver.add_probe_at(ctx.point_position(selection.objects[0]), values['component'])
+
+
+def _probe_result(session, solver, probe, feature_spec, options):
+    from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
+    return probe_result(probe, unit=MAGNETIC_TRANSIENT_3D_FIELD_INFOS[probe.field_component].unit)
+
+
+# ---- validation (CPU only) ----
+def _unknowns(mesh, settings_values) -> int:
+    """Nedelec dofs of a TetrahedronMeshEstimate before the held faces drop theirs (an upper figure): the edges
+    (degree 1), 2 x (edges + faces) (degree 2); faces by Euler when the estimate has none."""
+    edges = int(mesh.n_edges)
+    if element_order(settings_values) == 1:
+        return edges
+    faces = int(getattr(mesh, 'n_faces', 0)) or edges + int(mesh.n_elements) - int(mesh.n_nodes) + 1
+    return 2 * (edges + faces)
+
+
+def _enabled(physics_spec, feature_type):
+    return [feature for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
+
+
+def _drive_issues(physics_spec, settings_values, path):
+    """'bdf2' or a voltage-driven coil beside an external circuit (errors); a sine drive with fewer than
+    MIN_STEPS_PER_PERIOD steps per period (warning)."""
+    issues = []
+    if _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
+        if settings_values.get('time_scheme') == 'bdf2':
+            issues.append(Issue('error', path, "an external_circuit steps by backward Euler: set time_scheme "
+                                               "'backward_euler'"))
+        voltage = [feature.name for feature in _enabled(physics_spec, 'coil')
+                   if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage']
+        if voltage:
+            issues.append(Issue('error', path, f"coil(s) {', '.join(voltage)} with drive 'voltage' beside an "
+                                               'external_circuit: drive them from the circuit (a V source)'))
+    time_step = settings_values.get('time_step')
+    if isinstance(time_step, float):
+        for feature in physics_spec.features:
+            params = feature.params if isinstance(feature.params, dict) else {}
+            frequency = params.get('frequency', 50.0)
+            if (feature.enabled and feature.type in ('coil', 'solid_conductor', 'magnetic_field')
+                    and params.get('waveform', 'sine') == 'sine' and params.get('drive') != 'circuit'
+                    and isinstance(frequency, (int, float)) and frequency > 0.0
+                    and time_step * frequency > 1.0 / MIN_STEPS_PER_PERIOD):
+                issues.append(Issue('warning', path, f"feature '{feature.name}': {1.0 / (time_step * frequency):.3g} "
+                                                     f'steps per period of its {frequency:g} Hz sine (fewer than '
+                                                     f'{MIN_STEPS_PER_PERIOD}): reduce time_step'))
+    return issues
+
+
+def _material_issues(vctx, physics_spec):
+    """Once per model, per selected material: J_s with a bh_curve, J_s with mu_dc differing between axes (errors)."""
+    issues = []
+    if not reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME):
+        return issues
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if not evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0):
+            continue
+        path = ('material', material.name)
+        if properties.get(BH_CURVE_PROPERTY) is not None:
+            issues.append(Issue('error', path, f"material '{material.name}' sets both {SATURATION_ARRAY} and "
+                                               f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'))
+            continue
+        components = [properties.get(name, properties.get('mu_dc')) for name in _PERMEABILITY_NAMES]
+        if components[1] != components[0] or components[2] != components[0]:
+            issues.append(Issue('error', path, f"material '{material.name}' sets {SATURATION_ARRAY} with different "
+                                               'mu_dc_xx / mu_dc_yy / mu_dc_zz: the saturating curve is isotropic; '
+                                               'give one mu_dc'))
+    return issues
+
+
+def _validate_transient_3d(vctx, physics_spec, settings_values):
+    """Mirror planes, face conflicts, scipy, a cusolver_qr node, the host direct size limits, the drive rules
+    (_drive_issues), the saturation material rules (errors); once per model an info without conductors."""
+    path = ('physics', physics_spec.name)
+    issues = []
+    if mirror_faces(vctx.spec, physics_spec.name):
+        issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} does not unfold over model mirror '
+                                           'planes (a symmetry face of another physics): draw the whole model'))
+    issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
+    issues.extend(_drive_issues(physics_spec, settings_values, path))
+    issues.extend(_material_issues(vctx, physics_spec))
+    if not scipy_available():
+        issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
+                                           'install scipy'))
+        return issues
+    resolved = (vctx.solvers(physics_spec) or {}).get('linear')
+    if resolved is not None and resolved.values.get('back_end') == 'cusolver_qr':
+        issues.append(Issue('error', path, f"linear solver '{resolved.node}': {MAGNETIC_TRANSIENT_3D_TYPE_NAME} "
+                                           'factorises host matrices: use a host direct or cuDSS back end, or '
+                                           'Automatic'))
+    mesh = vctx.mesh
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
+        unknowns = _unknowns(mesh, settings_values)
+        if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+            issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '
+                                               'limit of the host direct solver: coarsen the mesh away from the '
+                                               'conductors, use linear elements or run on the gpu with cuDSS'))
+        elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
+            issues.append(Issue('warning', path, f'{unknowns:,} unknowns: the host direct factor needs many GB and '
+                                                 'minutes (a saturating model refactorises per Newton iteration); '
+                                                 'consider cuDSS on the gpu backend'))
+    if reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME) and not any(
+            conducts(properties, vctx.parameters, 'sigma_dc') for _, properties, _ in selected_material_data(vctx.spec)):
+        issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: no eddy currents (a sequence of '
+                                          'magnetostatic solves)'))
+    return issues
+
+
+# ---- physics factory, estimates ----
+def _create(ctx, physics_spec, values):
+    """MagneticTransientFEMPhysics3D with the build's 'linear' runtime plus one add_bh_curve per material region with
+    a bh_curve; model mirror planes are refused."""
+    if mirror_faces(ctx.spec, physics_spec.name):
+        raise ValueError(f"{MAGNETIC_TRANSIENT_3D_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
+                         'planes')
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D   # lazy: the solver imports cupy
+    solver = MagneticTransientFEMPhysics3D(ctx.domain, values['time_step'], discretization=values['discretization'],
+                                           time_scheme=values['time_scheme'],
+                                           gauge_regularization=values['gauge_regularization'],
+                                           nonlinear_tolerance=values['nonlinear_tolerance'],
+                                           nonlinear_max_iterations=values['nonlinear_max_iterations'],
+                                           host_solver=ctx.solvers(physics_spec.name)['linear'])
+    for region in ctx.material_regions:
+        raw_rows = region.properties.get(BH_CURVE_PROPERTY)
+        if raw_rows is not None:
+            rows = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
+            solver.add_bh_curve(region.mask, rows)
+    return solver
+
+
+def _saturates(context) -> bool:
+    return context.material_sets(SATURATION_ARRAY) or context.material_sets(BH_CURVE_PROPERTY)
+
+
+_N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
+_CSR_DATA = 7          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced
+_TANGENT_POINT_VALUES = 6 + 3 + 3 + 3   # float64 per rule point of a saturating element: D, B, H, direction
+_RULE_POINTS = {1: 4, 2: 11}            # tetrahedron_rule(2 x degree) points (uncalibrated: the rule's size)
+
+
+def _memory_estimate(settings_values, mesh, context):
+    """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU from the 3D curl-curl
+    heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct items at 8 B), one assembly chunk of element blocks, A
+    and its history, the element results, materials and loss window, the saturating elements' rule-point tangents
+    when a material saturates, the conductors' vectors; device: the float32 element state (uncalibrated)."""
+    from .solver_transient_fem3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
+    order = element_order(settings_values)
+    dofs = _unknowns(mesh, settings_values)
+    elements = int(mesh.n_elements)
+    entries = int(round(_ROW_ENTRIES[order] * dofs))
+    local = _LOCAL_DOFS[order]
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
+                                          'uncalibrated)', int(host_lu_bytes(dofs, dimensions=3) * _REAL_FACTOR_SHARE),
+                                          dofs, entries, value_bytes=FLOAT64_BYTES)
+    built_items = (('operator pattern and its float64 data arrays (host)',
+                    FLOAT64_CSR_ENTRY_BYTES * entries + _CSR_DATA * FLOAT64_BYTES * entries),
+                   ('element blocks of one assembly chunk (float64 curl and mass stacks)',
+                    2 * FLOAT64_BYTES * local * local * min(elements, ASSEMBLY_CHUNK)),
+                   ('Nedelec dof maps, A, its history, rate and loads (host)',
+                    INT64_BYTES * (local + 6) * elements + 8 * FLOAT64_BYTES * dofs),
+                   ('element results, materials and loss window (host float64)',
+                    (_N_FIELDS + 13) * FLOAT64_BYTES * elements))
+    if _saturates(context):   # all elements counted (an upper figure)
+        built_items += (('rule-point tangents of the saturating elements (host float64)',
+                         _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
+    conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
+    if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
+        built_items += (('solid-conductor potentials, couplings and the bordered matrix (host)',
+                         3 * conductors * FLOAT64_BYTES * dofs + 2 * FLOAT64_CSR_ENTRY_BYTES * entries),)
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES)
+    fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
+    return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
+
+
+def _time_estimate(settings_values, mesh, context):
+    """Per time step (dt_limit = time_step): the 'linear' solves (saturating: a guess of NEWTON_ITERATIONS_GUESS, each
+    a new operator, plus one per circuit port; linear: one solve on the kept factor, factorised once per c0 / dt: twice
+    per run with BDF2); assembly, the Newton tangents and post-processing are not estimated."""
+    order = element_order(settings_values)
+    unknowns = float(_unknowns(mesh, settings_values))
+    saturating = _saturates(context)
+    ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES) + sum(
+        1 for feature in _enabled(context.physics_spec, 'coil')
+        if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
+    iterations = float(NEWTON_ITERATIONS_GUESS) if saturating else 1.0
+    bdf2 = settings_values.get('time_scheme') == 'bdf2'
+    on_cudss = linear_solver_cudss(context.solvers)
+    host = {} if on_cudss else {'backend': 'cpu'}
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=8,
+                                 dimensions=3, solves=iterations * (1.0 + ports) if saturating else 1.0,
+                                 solves_kind='guess' if saturating else 'exact', per_step=True,
+                                 factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
+                                 factorizations_kind='guess' if saturating else 'exact',
+                                 factorizations_per_step=saturating, **host)
+    return te.combine((te.TimeEstimate(not_estimated=('tetrahedron Nedelec assembly, Newton tangents and '
+                                                      'post-processing',),
+                                       dt_limit=float(settings_values['time_step'])), linear))
+
+
+def _steps_in_time(settings_values):
+    """Always: dt_limit = time_step (finite), so the type steps a time_dependent study."""
+    return True
+
+
+def _scalar_outputs(settings_values, physics_spec):
+    """energy, eddy_loss, eddy_energy, then <coil>_current / _voltage / _flux_linkage per enabled coil and
+    <conductor>_current / _voltage per enabled solid_conductor."""
+    names = ['energy', 'eddy_loss', 'eddy_energy']
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'coil':
+            names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
+        elif feature.enabled and feature.type == 'solid_conductor':
+            names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
+    return tuple(names)
+
+
+def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
+    order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    scheme = 'BDF2' if settings_values.get('time_scheme') == 'bdf2' else 'backward Euler'
+    return (f'Edge (Nedelec) finite elements on tetrahedra ({order}) for the vector potential, {scheme} in time with '
+            'a Newton loop per step on saturating materials.', [])
+
+
+# ---- texts ----
+_INSULATION_DESCRIPTION = ('n x A = 0 on the selected outer faces: B . n = 0, field lines run along the face (a '
+                           'distant boundary). The default of every outer face no other feature sets; solid-conductor '
+                           'terminals must lie on such faces.')
+_PMC_DESCRIPTION = ('n x H = 0 on the selected outer faces (natural condition): field lines cross the face at right '
+                    'angles; the mirror plane of a field normal to it. Totals are not unfolded.')
+_FIELD_DESCRIPTION = (
+    'Applied tangential magnetic field n x H = n x H0 f(t) on the selected outer faces (natural condition, load -int '
+    'W . (n x H0) f(t) dS), f the waveform: e.g. a uniform field H0 parallel to a slab on the faces beside it. Normal '
+    'components do nothing.')
+_COIL_DESCRIPTION = (
+    'Stranded coil around the axis (param axis) on the selected winding objects: every section normal to the axis must '
+    'close around a hole inside the window (the magnetostatics_3d edge drive T, J = turns I curl(T per ampere)). No '
+    'eddy current flows in the winding. drive current: I(t) = the current waveform; voltage: the terminal voltage '
+    'waveform V(t) = R_dc I + d(flux linkage)/dt sets I; circuit: an external_circuit feature naming the coil. Result '
+    "'table': [feature, current, voltage, flux_linkage, resistance] at the latest step (also scalars "
+    '<feature>_current / _voltage / _flux_linkage): flux linkage = int T / I . B dV, voltage = R_dc I + d(flux '
+    'linkage)/dt (the time scheme\'s difference), R_dc = int |J|^2 / (fill_factor sigma_dc) per A^2 (0 where sigma_dc '
+    'is unset).')
+_CONDUCTOR_DESCRIPTION = (
+    'Solid (massive) conductor on the selected domains between two terminals: its faces on the window sides plus_face '
+    'and minus_face (insulation faces: electrodes). E = -dA/dt - V grad phi0 with phi0 the DC potential (1 on the plus '
+    'terminal, 0 on the minus one, solved once per build), so the net current I = int sigma (dA/dt + V grad phi0) . '
+    'grad phi0 dV enters at plus. drive voltage: V(t) = the voltage waveform; current: I(t) = the current waveform '
+    '(V a bordered unknown); circuit: an external_circuit feature naming the conductor. sigma_dc > 0 on every axis in '
+    'every element; not on a coil or another conductor. Result \'table\': [feature, current, voltage, resistance] at '
+    'the latest step (also scalars <feature>_current / _voltage); resistance = 1 / int sigma |grad phi0|^2 dV (DC). '
+    'Its ohmic loss is part of q_eddy, eddy_loss and eddy_energy.')
+_PROBE_DESCRIPTION = 'B components, |B| or |J| evaluated at the point after every step.'
+_SCALARS_HELP = (
+    'energy [J]: magnetic energy int w dV (w = int_0^B H dB) at the latest step; eddy_loss [W]: ohmic loss int sigma '
+    '|E|^2 dV of eddy currents and solid conductors at the latest step; eddy_energy [J]: cumulative eddy_loss x dt; '
+    'per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor <conductor>_current, _voltage.')
+_PHYSICS_DESCRIPTION = (
+    '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
+    'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
+    'face sees n x A = 0 there), except in solid_conductor features (E = -dA/dt - V grad phi0, with terminals). H(B) '
+    'is linear (mu_dc per axis) or, where a material sets saturation_polarization or a bh_curve, an isotropic '
+    'single-valued saturating curve (Newton with an Armijo line search per step; no hysteresis). Edge (Nedelec first '
+    'kind) elements of degree 2 (quadratic) or 1 on affine tetrahedra; in insulators A is fixed by a small '
+    'regularisation (setting gauge_regularization). Time: BDF2 (backward Euler on the first step) or backward Euler '
+    '(setting time_scheme). Stranded coils with current or voltage waveforms or an external circuit (backward Euler '
+    'only); applied tangential H(t) on outer faces. Outer faces default to magnetic insulation; mirror planes are '
+    'refused. One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
+    'backend with nvmath-python, else host SuperLU). Not here: hysteresis, remanence, an external field, motion.')
+_PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
+                    'conductors driven by waveforms or circuits, on tetrahedron meshes.')
+
+
+# ---- type ----
+_FEATURES = (
+    FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
+                summary='Makes the magnetic field run along the selected domain faces, as on a far boundary. Every '
+                        'face without another condition has it.',
+                description=_INSULATION_DESCRIPTION, apply=_face_setter('insulation'), grids=_GRIDS),
+    FeatureType('perfect_magnetic_conductor', 'Perfect magnetic conductor', 'boundary_condition', 'boundary',
+                allow_interior=False,
+                summary='Makes the magnetic field cross the selected domain faces at right angles.',
+                description=_PMC_DESCRIPTION, apply=_face_setter('perfect_magnetic_conductor'), grids=_GRIDS),
+    FeatureType('magnetic_field', 'Applied magnetic field', 'boundary_condition', 'boundary', allow_interior=False,
+                params=(*(Param(f'H_{axis}', 'float', 0.0, label=f'Applied magnetic field {axis}', unit='A/m',
+                                help='Amplitude (tangential part used).',
+                                tip=f'Strength of the applied magnetic field along {axis} at the face.')
+                          for axis in 'xyz'),
+                        *_waveform_params()),
+                summary='Applies a time-varying magnetic field along the selected outer faces.',
+                description=_FIELD_DESCRIPTION, apply=_face_setter('magnetic_field'), grids=_GRIDS),
+    FeatureType('coil', 'Coil', 'domain_condition', 'domain', result_kind='table',
+                params=(Param('axis', 'choice', 'z', label='Coil axis', choices=('x', 'y', 'z'),
+                              help='Axis the winding circles.', tip='Direction of the coil axis.'),
+                        Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage', 'circuit'),
+                              choice_labels=(('current', 'Current waveform'), ('voltage', 'Voltage waveform'),
+                                             ('circuit', 'External circuit')),
+                              help="'current': the current waveform; 'voltage': the terminal voltage waveform; "
+                                   "'circuit': an external_circuit feature naming this coil sets the current.",
+                              tip='Whether the current, the voltage or a circuit drives the coil.'),
+                        Param('current', 'float', 1.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),),
+                              help='Per turn, > 0 counter-clockwise seen from +axis.',
+                              tip='Amplitude of the current in each turn.'),
+                        Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V',
+                              visible_if=(('drive', ('voltage',)),),
+                              help='At the coil terminals (> 0 drives a current counter-clockwise seen from +axis).',
+                              tip='Amplitude of the voltage applied to the coil.'),
+                        *_waveform_params((('drive', ('current', 'voltage')),)),
+                        Param('turns', 'int', 1, label='Turns', unit='1', min=1, help='Spread over the winding.',
+                              tip='Number of wire turns in the winding.'),
+                        Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
+                              min_exclusive=True,
+                              help='Conducting share of the winding; R_dc = int |J|^2 / (fill_factor sigma_dc).',
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
+                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=validate_circuit_drive,
+                grids=_GRIDS),
+    FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
+                params=(Param('plus_face', 'choice', 'x_lo', label='Plus terminal', choices=FACES_3D,
+                              help='Window side of the plus terminal (the conductor\'s faces there; current enters '
+                                   'here).',
+                              tip='Window side where the current enters the conductor.'),
+                        Param('minus_face', 'choice', 'x_hi', label='Minus terminal', choices=FACES_3D,
+                              help='Window side of the minus terminal.', tip='Window side where the current leaves.'),
+                        Param('drive', 'choice', 'voltage', label='Drive', choices=('voltage', 'current', 'circuit'),
+                              choice_labels=(('voltage', 'Voltage waveform'), ('current', 'Current waveform'),
+                                             ('circuit', 'External circuit')),
+                              help="'voltage': V(t) between the terminals; 'current': the net current I(t); 'circuit': "
+                                   'an external_circuit feature naming this conductor.',
+                              tip='Whether the voltage, the current or a circuit drives the conductor.'),
+                        Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V',
+                              visible_if=(('drive', ('voltage',)),), help='phi plus - phi minus.',
+                              tip='Voltage between the plus and minus terminals.'),
+                        Param('current', 'float', 1.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),), help='Entering at the plus terminal.',
+                              tip='Net current through the conductor.'),
+                        *_waveform_params((('drive', ('current', 'voltage')),))),
+                summary='A massive conductor between two terminal faces with eddy currents and a net current or '
+                        'voltage; reports its current, voltage and resistance at every step.',
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
+                validate=_validate_conductor, grids=_GRIDS),
+    FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
+                params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=TRANSIENT_3D_PROBE_COMPONENTS,
+                              choice_labels=tuple((name, MAGNETIC_TRANSIENT_3D_FIELD_INFOS[name].label)
+                                                  for name in TRANSIENT_3D_PROBE_COMPONENTS),
+                              help='Sampled at the point after every step.', tip='Quantity recorded at the point.'),),
+                result_kind='timeseries',
+                summary='Records a magnetic quantity at a point after every time step.',
+                description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
+                validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
+)
+
+_FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())
+
+MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
+    name=MAGNETIC_TRANSIENT_3D_TYPE_NAME,
+    label='Magnetic Fields, Transient (3D)',
+    default_instance_name='magnetic',
+    family='',
+    group='electrical',
+    dimensions=(3,),
+    description=_PHYSICS_DESCRIPTION,
+    summary=_PHYSICS_SUMMARY,
+    settings=_SETTINGS,
+    features=_FEATURES,
+    material_properties=_MATERIAL_PROPERTIES,
+    material_schema=dict(MAGNETIC_TRANSIENT_3D_SCHEMA),
+    optional_material_schema=dict(OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA),
+    state_fields=_FIELD_INFOS,
+    output_fields=_FIELD_INFOS,
+    supported_studies=(TIME_DEPENDENT_STUDY,),
+    default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 0.002}},
+    uses_dispersion=False,
+    create=_create,
+    steps_in_time=_steps_in_time,
+    validate=_validate_transient_3d,
+    memory_estimate=_memory_estimate,
+    time_estimate=_time_estimate,
+    scalar_outputs=_scalar_outputs,
+    scalar_outputs_help=_SCALARS_HELP,
+    solver_roles={'linear': MAGNETIC_TRANSIENT_3D_LINEAR_ROLE},
+    backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
+    grids=_GRIDS,
+    mesh_method=_mesh_method,
+)
+
+
+def _selftest_cases():
+    """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
+    return TRANSIENT_3D_SELFTEST_CASES
+
+
+def register(registry):
+    """The magnetic_fields_transient_3d type, then its selftest loader."""
+    registry.register_physics(MAGNETIC_FIELDS_TRANSIENT_3D)
+    registry.register_selftests(_selftest_cases)

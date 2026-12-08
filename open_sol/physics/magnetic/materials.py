@@ -69,3 +69,12 @@ MAGNETIC_TRANSIENT_PROPERTY_ARRAYS = {
     **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS)},
 }
 TRANSIENT_OPERATOR_ARRAYS = frozenset(MAGNETIC_TRANSIENT_SCHEMA)
+
+# magnetic_fields_transient_3d: the magnetic_fields_ac_3d arrays (mu_dc and sigma_dc per axis) plus the optional J_s of
+# the saturating curve (allocated only when a material sets one; isotropic: refused beside differing mu_dc axes).
+MAGNETIC_TRANSIENT_3D_SCHEMA = dict(MAGNETIC_AC_3D_SCHEMA)
+OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {SATURATION_ARRAY: (0.0, (SATURATION_ARRAY,))}
+MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
+    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name != 'mu_dc_loss'},
+    SATURATION_ARRAY: (SATURATION_ARRAY,),
+}

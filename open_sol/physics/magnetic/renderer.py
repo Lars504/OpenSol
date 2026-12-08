@@ -158,3 +158,23 @@ class MagneticACRenderer(MagneticRenderer):
 
     def time_label(self):
         return f"f = {self.physics.frequency:.4g} Hz, solve {self.physics.n_solves}"
+
+
+# magnetic_fields_transient_3d: values at the latest step; B = curl A axial, J polar (the type refuses mirror planes;
+# the parities only label the components).
+MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('B_abs', 'Magnetic flux density magnitude', unit='T', cmap='viridis', primary=True),
+    *(FieldInfo(f'B_{axis}', f'Magnetic flux density {axis}', unit='T', signed=True, cmap='RdBu_r',
+                parity=f'axial_{axis}') for axis in 'xyz'),
+    FieldInfo('H_abs', 'Magnetic field magnitude', unit='A/m', cmap='viridis'),
+    FieldInfo('J_abs', 'Current density magnitude (coils, eddy currents, solid conductors)', unit='A/m^2',
+              cmap='inferno'),
+    *(FieldInfo(f'J_{axis}', f'Current density {axis} (coils, eddy currents, solid conductors)', unit='A/m^2',
+                signed=True, cmap='RdBu_r', parity=f'polar_{axis}') for axis in 'xyz'),
+    FieldInfo('q_eddy', 'Ohmic loss density', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density int H . dB', unit='J/m^3', cmap='magma'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+    FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
+)}
