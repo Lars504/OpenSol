@@ -2,12 +2,14 @@
 electric_currents_ac at 0 Hz and at 50 Hz heating a steady heat physics on the same P2 triangles
 (currents_ac_heat_joule: centre rise q L^2 / (8 k), the AC rise half the DC one), and a Jiles-Atherton sample in a
 uniform sine field heating a steady heat physics through magnetic_transient_heat_loss with a one-period window (the
-centre rise of the last period's loop area x frequency). Specs built fresh; registered by definitions_acdc."""
-from ..core.constants import TRIANGLE_MESH
-from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+centre rise of the last period's loop area x frequency), and a copper block in a 3D field step heating a steady heat
+physics through magnetic_transient_3d_heat_loss over the whole run (the window integral of the source against the
+magnetic eddy_energy / duration). Specs built fresh; registered by definitions_acdc."""
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import SubChecks, float32_value, last_value
-from ..model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                          PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
+                          ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
 CURRENTS_AC_JOULE = 'currents_ac_heat_joule'     # = definitions_acdc.CURRENTS_AC_JOULE_NAME (not imported)
 TRANSIENT_LOSS = 'magnetic_transient_heat_loss'  # = definitions_acdc.TRANSIENT_LOSS_NAME (not imported)
@@ -140,4 +142,61 @@ TRANSIENT_HEAT_CASES = (
                      'q = loop area x frequency in every element, centre rise q L^2 / (8 k) from the recorded loop; '
                      f'tolerance {_RISE_TOLERANCE:g} (float32 probe; the solver sums the same trapezoids).'),
         specs=lambda: {'run': _ja_heat_spec()}, check=_check_ja_heat),
+)
+
+
+# ---- magnetic_transient_3d_heat_loss_block: a 3D field step on a copper block, steady heat stride = the whole run ----
+TRANSIENT_3D_LOSS = 'magnetic_transient_3d_heat_loss'   # = definitions_acdc.TRANSIENT_3D_LOSS_NAME (not imported)
+_TRANSIENT_3D_TYPE = 'magnetic_fields_transient_3d'
+_BLOCK_SIZE = (5e-4, 5e-4, 4e-3)     # m: copper filling the window, H_x stepped on at z_lo / z_hi
+_BLOCK_CELL = 2.5e-4                 # m, Kuhn cubes
+_BLOCK_FIELD, _BLOCK_SIGMA, _BLOCK_K = 1e3, 5.8e7, 400.0   # A/m, S/m, W/(m K)
+_BLOCK_STEP, _BLOCK_STEPS = 2e-6, 20   # s, steps (= the heat every: one transfer window over the whole run)
+_BLOCK_TOLERANCE = 1e-5              # float32 q_eddy / heat source per element
+
+
+def _block_heat_spec():
+    magnetic_features = [
+        FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+        FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
+        FeatureSpec('applied', 'magnetic_field', ['z_lo', 'z_hi'],
+                    {'H_x': _BLOCK_FIELD, 'H_y': 0.0, 'H_z': 0.0, 'waveform': 'constant'})]
+    return ModelSpec(
+        title='Self-test: 3D transient eddy-current loss heating',
+        domain=DomainSpec(size_x=_BLOCK_SIZE[0], size_y=_BLOCK_SIZE[1], size_z=_BLOCK_SIZE[2]),
+        materials=[MaterialSpec('copper', properties={'sigma_dc': _BLOCK_SIGMA, 'k': _BLOCK_K}, selection=['all'])],
+        physics=[PhysicsSpec('magnetic', _TRANSIENT_3D_TYPE, features=magnetic_features,
+                             settings={'time_step': _BLOCK_STEP, 'time_scheme': 'bdf2', 'discretization': 'linear'}),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=_BLOCK_STEPS, features=[
+                     FeatureSpec('base', 'temperature', ['z_lo'], {'temperature': _T0})])],
+        couplings=[CouplingSpec('loss', TRANSIENT_3D_LOSS, 'magnetic', 'heat')],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_BLOCK_CELL, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _BLOCK_STEPS * _BLOCK_STEP}),
+        derived_values=[DerivedValueSpec('P_heat', 'heat_Q', ['all'], 'integral'),
+                        DerivedValueSpec('E_eddy', 'magnetic_eddy_energy', [], GLOBAL_DERIVED_OPERATION)])
+
+
+def _check_block_heat(results_by_name):
+    """One window over the whole run: int q dV of the transferred source = eddy_energy / duration."""
+    derived = results_by_name['run'].summary()['derived']
+    power = float(derived['P_heat'])
+    expected = float(derived['E_eddy']) / (_BLOCK_STEPS * _BLOCK_STEP)
+    checks = SubChecks()
+    checks.add('loss_positive', expected > 0.0, expected)
+    checks.add_relative('window_power', power, expected, _BLOCK_TOLERANCE)
+    return checks.result()
+
+
+TRANSIENT_3D_HEAT_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_heat_loss_block', label='Transient magnetics 3D + heat: eddy-current loss heating',
+        description=(f'A copper block {_BLOCK_SIZE[0] * 1e3:g} x {_BLOCK_SIZE[1] * 1e3:g} x {_BLOCK_SIZE[2] * 1e3:g} '
+                     f'mm (sigma_dc {_BLOCK_SIGMA:g} S/m) on Kuhn tetrahedra, magnetic_fields_transient_3d (linear, '
+                     f'BDF2) with H_x = {_BLOCK_FIELD:g} A/m stepped on at z_lo / z_hi, {_BLOCK_STEPS} steps of '
+                     f'{_BLOCK_STEP:g} s; steady heat on the same mesh with every {_BLOCK_STEPS}, so the one '
+                     'magnetic_transient_3d_heat_loss window spans the run: the integral of the transferred heat Q '
+                     'against the magnetic eddy_energy / duration; tolerance '
+                     f'{_BLOCK_TOLERANCE:g} (float32 per-element values).'),
+        specs=lambda: {'run': _block_heat_spec()}, check=_check_block_heat),
 )
