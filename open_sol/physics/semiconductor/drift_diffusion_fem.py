@@ -203,7 +203,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         vector = -self.vt * np.einsum('mk,mkc->mc', u[self.element_sites], self.gradients)
         tangent = self.face_tangent[self.element_faces]   # (m, edges, dim)
         along = np.einsum('mc,mec->me', vector, tangent)
-        normal = np.sqrt(np.maximum(np.einsum('mc,mc->m', vector, vector)[:, None] - along * along, 0.0))
+        normal = np.linalg.norm(vector[:, None, :] - along[..., None] * tangent, axis=2)   # no |E|^2 - (E.t)^2 cancel
         weight = np.broadcast_to(self.semiconductor_elements[:, None], normal.shape).astype(np.float64)
         counts = self._face_sum_of(weight)
         return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)

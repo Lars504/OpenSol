@@ -1,0 +1,81 @@
+{
+  "title": "Abrupt pn junction in a 3D bar of tetrahedra: depletion charge and width (analytic)",
+  "description": "The junction of analytic_pn_junction_3d solved by 3D drift-diffusion on a builtin tetrahedron mesh (cubes split into six tetrahedra; a bar two cubes across in y and z): depleted charge, depletion width and peak field against the square-root law.\n\n### Model\n- Abrupt silicon junction: `N_A` = 1e23 1/m^3 for x < `x_j`, `N_D` = 2e23 1/m^3 beyond, relative permittivity 11.7, n_i 1e16 1/m^3.\n- A 1 um bar of 2 x 2 cubes of 2.5 nm across (a 1D problem in a 3D model), each cube split into six tetrahedra.\n- Box method on the corner nodes with the circumcentric (Voronoi) dual of each tetrahedron: on this split it is the node-centred finite-volume scheme, so the nodes on the junction plane take the mean of both dopings.\n- Ohmic contacts on the outer 10 nm: `anode` at 0 V, `cathode` at `V_R` (reverse bias); a contact holds every node of its tetrahedra.\n- Stationary sweep `V_R` = 0..4 V.\n\n### Analytic\nDepletion approximation with the -2 V_T correction for the majority-carrier tails:\n- E_j = sqrt(2 q N_A N_D (V_bi + V_R - 2 V_T) / (eps (N_A + N_D))), V_bi = V_T (asinh(N_A / 2 n_i) + asinh(N_D / 2 n_i))\n- depleted charge Q = eps E_j Ly Lz [C] (a volume integral in 3D)\n- W = x_p + x_n = eps E_j (1/N_A + 1/N_D) / q\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Q_dep` | volume integral of the positive space charge (all on the n side, per tetrahedron) | ~1e-3 (as the voxel example: the same spacing along x) |\n| `W_dep` | Q_dep (1/N_A + 1/N_D) / (q Ly Lz) | as `Q_dep` |\n| `E_max` | max of -E_x (per tetrahedron: the linear field across the first cube on the p side) against E_j - q N_A dx / (2 eps) | ~1e-3 |\n\n### Sweep tab\n`Q_dep`, `W_dep` and `E_max` versus `V_R` with their dashed square-root-law curves.",
+  "version": 2,
+  "parameters": [
+    {"name": "V_R", "expression": 2.0, "description": "reverse bias: cathode (n side) voltage, anode at 0 V [V]; swept 0..4 V"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "lattice temperature of the semiconductor [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage k_B T / q [V]; 25.85 mV"},
+    {"name": "n_i", "expression": 1e16, "description": "intrinsic carrier density [1/m^3]"},
+    {"name": "eps_si", "expression": 11.7, "description": "static relative permittivity of silicon"},
+    {"name": "eps_s", "expression": "eps0_const*eps_si", "description": "absolute permittivity of silicon [F/m]"},
+    {"name": "N_A", "expression": 1e23, "description": "acceptor doping of the p side [1/m^3]"},
+    {"name": "N_D", "expression": 2e23, "description": "donor doping of the n side [1/m^3]"},
+    {"name": "Lx", "expression": "1*um", "description": "bar length along x [m]"},
+    {"name": "dx_cell", "expression": "2.5*nm", "description": "uniform cube size of the builtin mesher [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "bar width along y [m]; two cubes"},
+    {"name": "Lz", "expression": "2*dx_cell", "description": "bar height along z [m]; two cubes"},
+    {"name": "x_j", "expression": "0.6*um", "description": "position of the metallurgical junction, on a node plane [m]"},
+    {"name": "w_contact", "expression": "10*nm", "description": "width of each ohmic contact at the bar ends [m]"},
+    {"name": "psi_p", "expression": "-V_T*log(N_A/(2*n_i) + sqrt((N_A/(2*n_i))**2 + 1))",
+     "description": "potential of the neutral p side, -V_T asinh(N_A / 2 n_i) [V]"},
+    {"name": "psi_n0", "expression": "V_T*log(N_D/(2*n_i) + sqrt((N_D/(2*n_i))**2 + 1))",
+     "description": "potential of the neutral n side at zero bias [V]"},
+    {"name": "V_bi", "expression": "psi_n0 - psi_p", "description": "built-in potential [V]; 0.851 V"},
+    {"name": "E_j", "expression": "sqrt(2*q_e*N_A*N_D*(V_bi + V_R - 2*V_T)/(eps_s*(N_A + N_D)))",
+     "description": "field magnitude at the junction [V/m]"},
+    {"name": "W_ref", "expression": "eps_s*E_j*(1/N_A + 1/N_D)/q_e", "description": "analytic depletion width [m]"},
+    {"name": "Q_ref", "expression": "eps_s*E_j*Ly*Lz", "description": "analytic depleted charge of one side [C]"},
+    {"name": "E_cell_ref", "expression": "E_j - q_e*N_A*dx_cell/(2*eps_s)",
+     "description": "largest element field magnitude next to the junction plane (the p-side cube) [V/m]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly", "size_z": "Lz"},
+  "geometry": [
+    {"name": "p_side", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "x_j", "y1": "Ly", "z1": "Lz"}},
+    {"name": "n_side", "kind": "box", "params": {"x0": "x_j", "y0": 0.0, "z0": 0.0, "x1": "Lx", "y1": "Ly", "z1": "Lz"}},
+    {"name": "anode_pad", "kind": "box",
+     "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "w_contact", "y1": "Ly", "z1": "Lz"}},
+    {"name": "cathode_pad", "kind": "box",
+     "params": {"x0": "Lx - w_contact", "y0": 0.0, "z0": 0.0, "x1": "Lx", "y1": "Ly", "z1": "Lz"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null,
+     "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": "eps_si", "lifetime": 1e-6},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {"temperature": "T_lat", "max_bias_step": 0.5, "max_iterations": 100},
+      "features": [
+        {"name": "p_doping", "type": "doping", "selection": ["p_side"], "params": {"acceptors": "N_A"}, "enabled": true},
+        {"name": "n_doping", "type": "doping", "selection": ["n_side"], "params": {"donors": "N_D"}, "enabled": true},
+        {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "dx_cell", "mesher": "builtin"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [],
+            "sweep": {"parameter": "V_R", "values": [0.0, 1.0, 2.0, 4.0]}},
+  "derived_values": [
+    {"name": "Q_dep", "expression": "max(semiconductor_space_charge, 0)", "selection": [], "operation": "integral",
+     "reference": "Q_ref", "tolerance": 0.003},
+    {"name": "W_dep", "expression": "max(semiconductor_space_charge, 0)*(1/N_A + 1/N_D)/(q_e*Ly*Lz)", "selection": [],
+     "operation": "integral", "reference": "W_ref", "tolerance": 0.003},
+    {"name": "E_max", "expression": "-semiconductor_E_x", "selection": [], "operation": "max",
+     "reference": "E_cell_ref", "tolerance": 0.003}
+  ],
+  "analytic_curves": [
+    {"name": "Q_dep_curve", "target": "sweep", "expression": "Q_ref", "tolerance": 0.003, "series": "Q_dep"},
+    {"name": "W_dep_curve", "target": "sweep", "expression": "W_ref", "tolerance": 0.003, "series": "W_dep"},
+    {"name": "E_max_curve", "target": "sweep", "expression": "E_cell_ref", "tolerance": 0.003, "series": "E_max"}
+  ]
+}
