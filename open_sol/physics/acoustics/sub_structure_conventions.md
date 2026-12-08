@@ -192,6 +192,23 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   and specular parts deterministic (no noise), diffuse reflections use xp.random.RandomState(seed) (cpu and gpu
   differ). The exposure map samples a ray subset (field_rays) on a square grid read at the element centroids.
 
+## thermoviscous_acoustics (`solver_thermoviscous.py`, `definition_thermoviscous.py`; pencil in fem/thermoviscous.py)
+- One HarmonicSystem(S0, None, empty mass, free, terms=(FrequencyTerm(S1, j omega),), scale_terms=(SchurScaleTerm(B at
+  the pressure rows),)) on the 'linear' runtime: hint_unknowns before the first factor, the factor released
+  (cudss_factor.release_factor) before every rebuild, at prepare and at publish_frequency_response. Direct sweeps only
+  (the reduced sweeps refuse frequency terms). Never a bare splu / .solve, never chained CSR `+` (pattern_sum /
+  embedded).
+- Held values: the union of every feature's holds, the later value wins a component held twice, ports first (walls
+  win the port corners). Port = traction -p0 n + tangential v held 0, never a held p (the P1 p is the continuity
+  multiplier). Slip / symmetry / port edges must be straight and axis-aligned (held components): oblique or curved
+  ones raise. Axisymmetric: v_r = 0 held on the x_lo axis edges, features on x_lo refused.
+- gamma = 1 or kappa = 0 drops T (two-field v-p, compressibility 1 / (rho c^2)) and refuses isothermal walls; never
+  divide by gamma - 1. mu > 0 required (inviscid: use pressure_acoustics).
+- Every window element must be fluid (rho, sound_speed > 0): solid walls are the fluid's outline, not domains.
+- Display: kept full-mesh P2 (v, T) and P1 (p) maps (geometry order 2), values scattered by global_ids; state p_* per
+  element (P1 centroid mean); probe record components p, v_x, v_y, T (units fixed per component in the definition's
+  result). Probes and the memory / time estimates are bounded (whole mesh fluid, T on), uncalibrated.
+
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
   k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
@@ -220,6 +237,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pressure_acoustics_bem: 3D / axisymmetric kernels, higher-order panels, a fast multipole or H-matrix (dense only),
   interior or half-space problems (a ground plane by image kernels), coupling to pressure_acoustics FEM or to a solid,
   reduced sweeps, a far-field / directivity output.
+- thermoviscous_acoustics: PML, background field, tetrahedra, m > 0, reduced sweeps, eigenfrequency, impedance walls,
+  prescribed T != 0, oblique / curved slip and ports, surface / dissipation monitors, a device publish kernel, an
+  anisotropic wall-layer mesher, solve-flow methods, a coupling to pressure_acoustics.
 - ray_acoustics: 3D, frequency bands (absorption per octave), source directivity and time signals, beam / cone
   tracing or image-source hybrids, a spatial acceleration grid for many walls, edge diffraction, transmission through
   thin walls, room-acoustic parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study.
