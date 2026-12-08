@@ -14,13 +14,14 @@ from .solver_rays import FIELD_INFOS, STATE_NAMES
 TYPE_NAME = 'ray_acoustics_3d'   # = selftests_rays3d.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'ray_acoustics_3d'
 _GRIDS = (TETRAHEDRON_MESH,)
-# run-time recipe (uncalibrated): per ray and grid cell visited per bounce the candidate walls' Moller-Trumbore tests
-# (~45 flops, ~10 float64 arrays of the (rays, width) chunk) and the cell step; per ray and receiver the chord (~35
-# flops); cells visited per bounce ~ the mean free path / cell size + 1; candidates per cell ~ the grid width guess
-_WALL_FLOPS, _WALL_ARRAYS = 45.0, 10
+# run-time recipe (uncalibrated): per ray and grid cell visited per bounce the candidate walls' plane tests
+# (ray_trace3d._hit_distances: ~35 flops; the 12 gathered wall_planes rows and ~7 float64 temporaries of the (rays,
+# width) chunk) and the cell step; per ray and receiver the chord (~35 flops); cells visited per bounce ~ the mean free
+# path / cell size + 1; candidates per cell ~ the grid width guess
+_WALL_FLOPS, _WALL_ARRAYS = 35.0, 19
 _RECEIVER_FLOPS, _RECEIVER_ARRAYS = 35.0, 8
 _RAY_ARRAYS = 14
-_CHUNK_ARRAYS = 10
+_CHUNK_ARRAYS = 19     # float64 (plus as many bool) per chunk value at once: the plane test's (receivers: fewer)
 _CANDIDATES_PER_CELL = 4.0
 _FACE_AREA = math.sqrt(3.0) / 4.0
 
@@ -206,7 +207,7 @@ def _memory_estimate(settings_values, mesh, context):
          ('wall triangles and acceleration grid', int(walls * 16 * FLOAT64_BYTES) + grid)),
         transient_items=(('trace', 'ray state', int(_RAY_ARRAYS * FLOAT64_BYTES * rays)),
                          ('trace', 'wall / receiver chunk temporaries',
-                          int(_CHUNK_ARRAYS * 3 * (FLOAT64_BYTES + BOOL_BYTES) * CHUNK_VALUES)),
+                          int(_CHUNK_ARRAYS * (FLOAT64_BYTES + BOOL_BYTES) * CHUNK_VALUES)),
                          ('trace', 'map samples', int(6 * (FLOAT64_BYTES + INT64_BYTES) * CHUNK_VALUES))))
 
 
@@ -219,7 +220,7 @@ def _time_estimate(settings_values, mesh, context):
     _, receivers, rays, _, bounces, cells, samples, _ = _counts(settings_values, mesh, context)
     seconds = ('solvers', context.name, 'counters', 'trace_seconds')
     candidates = cells * _CANDIDATES_PER_CELL
-    per_bounce = (te.Elementwise(_WALL_ARRAYS * 3 * FLOAT64_BYTES * candidates
+    per_bounce = (te.Elementwise(_WALL_ARRAYS * FLOAT64_BYTES * candidates
                                  + _RECEIVER_ARRAYS * FLOAT64_BYTES * receivers, _RAY_ARRAYS * FLOAT64_BYTES,
                                  flops=_WALL_FLOPS * candidates + _RECEIVER_FLOPS * receivers, flop_bytes=8),)
     limit = rays * (settings_values['max_reflections'] + 1.0)

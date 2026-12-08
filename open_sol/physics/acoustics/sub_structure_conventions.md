@@ -226,7 +226,13 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as a padded int32 table cells x width; rays
   advance in lock-step cell by cell (Amanatides-Woo) and accept a hit only up to the current cell's exit. One crowded
   cell (many small walls next to large cells) widens the table for every cell (memory and per-step work cells x
-  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics).
+  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics). The pair test is
+  memory-bound numpy on (rays, width) arrays: keep its per-pair temporaries few (the packed `wall_planes` rows, no
+  per-pair cross products).
+- Receiver accuracy: the chord-weighted Fibonacci directions integrate a ball far better than hit counting: ~100 rays
+  through a receiver (N R^2 / (4 d^2)) give ~1 % (measured over random directions), 800 give ~0.1 %; size image-source
+  checks by that, not by Monte Carlo statistics. A receiver's arrival windows (d +- R) merge into one cluster beyond
+  ~4 m in a 6 x 4 x 3 m room, so image checks use early arrivals and short durations.
 - Directions: a Fibonacci sphere (deterministic specular parts); diffuse reflections draw from
   xp.random.RandomState(seed) (cpu and gpu differ). air attenuation x c x duration > 600 raises (exp overflow of the
   room-energy difference array).

@@ -10,7 +10,9 @@ response, the room energy decay, an optional exposure map, and an exact energy l
 # E0 / (4 pi c) x the ball mean of 1 / r^2 ~ E0 / (4 pi c d^2), with images of the source for the specular reflections.
 # Room energy decay: the energy of all rays in flight at each bin centre (air attenuation included), so its sum over
 # time x c / volume is the room-mean energy density.
-# Intersection: Moller-Trumbore per (ray, candidate) pair; candidates are the walls registered in the ray's current
+# Intersection: per (ray, candidate) pair from 12 numbers per wall packed once (wall_planes: normal n, n . p0 and the
+# dual-basis rows U, V of the edges, u = U . (x - p0) along e1, v = V . (x - p0) along e2: Moller-Trumbore's
+# barycentrics without its two cross products per pair); candidates are the walls registered in the ray's current
 # cell of a uniform grid over the walls' bounding box (a wall is registered in every cell its bounding box touches: a
 # padded (cells, max per cell) table on the xp); the rays step from cell to cell (Amanatides-Woo) in lock-step, a cell's
 # hit counts only up to the distance where the ray leaves that cell (a nearer wall cannot lie in a later cell). A ray
@@ -157,27 +159,39 @@ def _cross(xp, a, b):
                      a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]], axis=-1)
 
 
-def _hit_distances(xp, wall_arrays, origin, direction, candidates, last, t_min):
-    """(a, w) Moller-Trumbore distances of rays (a, 3) to candidate walls (a, w) (-1 none), inf where no hit."""
-    start, edge_1, edge_2 = wall_arrays
+def wall_planes(walls) -> np.ndarray:
+    """(12, k) host float64 rows per wall: normal n = e1 x e2 (3), n . p0, U = (e2 x n) / |n|^2 (3), -U . p0, V = (n x
+    e1) / |n|^2 (3), -V . p0 (module header "Intersection"; x - p0 = u e1 + v e2 on the plane). Rows first, so a gather
+    of candidates gives 12 contiguous (a, w) arrays."""
+    start = walls.corners[:, 0]
+    edge_1, edge_2 = walls.corners[:, 1] - start, walls.corners[:, 2] - start
+    normal = np.cross(edge_1, edge_2)
+    square = np.einsum('kc,kc->k', normal, normal)[:, None]
+    first = np.cross(edge_2, normal) / square
+    second = np.cross(normal, edge_1) / square
+    return np.ascontiguousarray(np.column_stack([normal, np.einsum('kc,kc->k', normal, start), first,
+                                                 -np.einsum('kc,kc->k', first, start), second,
+                                                 -np.einsum('kc,kc->k', second, start)]).T)
+
+
+def _hit_distances(xp, planes, origin, direction, candidates, last, t_min):
+    """(a, w) distances of rays (a, 3) to candidate walls (a, w) (-1 none) of the wall_planes table, inf where no
+    hit."""
     valid = (candidates >= 0) & (candidates != last[:, None])
-    safe = xp.where(candidates >= 0, candidates, 0)
-    e1, e2 = edge_1[safe], edge_2[safe]                                  # (a, w, 3)
-    d = direction[:, None, :]
-    p = _cross(xp, d, e2)
-    determinant = _dot(e1, p)
-    usable = valid & (xp.abs(determinant) > 1e-300)
-    inverse = 1.0 / xp.where(usable, determinant, 1.0)
-    s = origin[:, None, :] - start[safe]
-    u = _dot(s, p) * inverse
-    q = _cross(xp, s, e1)
-    v = _dot(d, q) * inverse
-    t = _dot(e2, q) * inverse
+    nx, ny, nz, offset, ux, uy, uz, u0, vx, vy, vz, v0 = planes[:, xp.where(candidates >= 0, candidates, 0)]
+    ox, oy, oz = (origin[:, None, axis] for axis in range(3))
+    dx, dy, dz = (direction[:, None, axis] for axis in range(3))
+    along = nx * dx + ny * dy + nz * dz                                  # n . d
+    usable = valid & (xp.abs(along) > 1e-300)
+    t = (offset - nx * ox - ny * oy - nz * oz) / xp.where(usable, along, 1.0)
+    x, y, z = ox + t * dx, oy + t * dy, oz + t * dz
+    u = ux * x + uy * y + uz * z + u0
+    v = vx * x + vy * y + vz * z + v0
     hit = (usable & (u >= -_HIT_SLACK) & (v >= -_HIT_SLACK) & (u + v <= 1.0 + _HIT_SLACK) & (t > t_min))
     return xp.where(hit, t, xp.inf)
 
 
-def _traverse(xp, wall_arrays, grid, origin, direction, last):
+def _traverse(xp, planes, grid, origin, direction, last):
     """(distance (n,) inf none, wall index (n,) -1 none) of rays through the grid (module header)."""
     count = origin.shape[0]
     shape = xp.asarray(np.array(grid.shape, dtype=np.int64))
@@ -201,7 +215,7 @@ def _traverse(xp, wall_arrays, grid, origin, direction, last):
         current = cell[active]
         candidates = grid.table[(current[:, 0] * ny + current[:, 1]) * nz + current[:, 2]]
         leave = t_max[active].min(axis=1)
-        t = _hit_distances(xp, wall_arrays, origin[active], direction[active], candidates, last[active], t_min)
+        t = _hit_distances(xp, planes, origin[active], direction[active], candidates, last[active], t_min)
         t = xp.where(t <= leave[:, None] * (1.0 + 1e-12) + t_min, t, xp.inf)
         best = xp.argmin(t, axis=1)
         value = xp.take_along_axis(t, best[:, None], axis=1)[:, 0]
@@ -219,7 +233,7 @@ def _traverse(xp, wall_arrays, grid, origin, direction, last):
     return distance, index
 
 
-def _nearest_wall(xp, wall_arrays, grid, origin, direction, last):
+def _nearest_wall(xp, planes, grid, origin, direction, last):
     """_traverse over ray chunks of CHUNK_VALUES / grid width rays."""
     n = origin.shape[0]
     distance = xp.full(n, xp.inf)
@@ -227,7 +241,7 @@ def _nearest_wall(xp, wall_arrays, grid, origin, direction, last):
     rows = max(1, CHUNK_VALUES // max(grid.width, 1))
     for low in range(0, n, rows):
         high = min(n, low + rows)
-        distance[low:high], index[low:high] = _traverse(xp, wall_arrays, grid, origin[low:high],
+        distance[low:high], index[low:high] = _traverse(xp, planes, grid, origin[low:high],
                                                         direction[low:high], last[low:high])
     return distance, index
 
@@ -322,8 +336,7 @@ def trace_3d(xp, walls, grid, sources, centres, radii, *, sound_speed, attenuati
                          f'{attenuation * sound_speed * duration:.4g} exceeds {_MAX_DECAY_EXPONENT:g} (the energy is '
                          'gone long before the end: shorten the duration)')
     n_bins = int(math.ceil(duration / time_bin - 1e-9))
-    start = walls.corners[:, 0]
-    wall_arrays = (xp.asarray(start), xp.asarray(walls.corners[:, 1] - start), xp.asarray(walls.corners[:, 2] - start))
+    planes = xp.asarray(wall_planes(walls))
     wall_normal = xp.asarray(walls.normal)
     wall_absorption = xp.asarray(walls.absorption)
     wall_scattering = xp.asarray(walls.scattering)
@@ -369,7 +382,7 @@ def trace_3d(xp, walls, grid, sources, centres, radii, *, sound_speed, attenuati
         if energy.size == 0:
             break
         iterations += 1
-        hit_distance, wall = _nearest_wall(xp, wall_arrays, grid, origin, direction, last)
+        hit_distance, wall = _nearest_wall(xp, planes, grid, origin, direction, last)
         left = (duration - time) * sound_speed
         travel = xp.minimum(hit_distance, left)
         if count:

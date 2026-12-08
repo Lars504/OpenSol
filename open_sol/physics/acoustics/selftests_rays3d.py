@@ -20,11 +20,12 @@ _ENERGY = 1.0                           # J
 # ---- image sources ----
 _ROOM = (6.0, 4.0, 3.0)                 # m, the room = the window
 _SOURCE = (1.7, 1.3, 1.1)
-_RECEIVERS = ((4.2, 2.9, 1.8), (5.1, 1.0, 2.2), (1.1, 3.2, 0.7))
+_RECEIVERS = ((2.7, 1.3, 0.8), (2.6, 0.8, 1.9), (1.0, 2.1, 0.9))   # 4 + 4 + 3 separate clusters, 1.0 - 3.8 m
 _RADIUS = 0.25                          # m
-_DURATION = 0.02                        # s: paths up to 6.9 m
+_DURATION = 0.0125                      # s: paths up to 4.3 m (later arrivals merge into one cluster per receiver)
 _TIME_BIN = 1e-4                        # s
-_RAYS = 2_000_000                       # ~870 rays cross a receiver at 6 m
+_RAYS = 100_000                         # ~110 rays cross a receiver at 3.8 m: the chord-weighted Fibonacci quadrature
+#                                         of the ball is then within ~1 % (measured over random directions)
 _IMAGE_RANGE = 2                        # lattice images +-2 periods per axis (covers 6.9 m)
 _IMAGE_RUNS = {
     'uniform': {'walls': {face: 0.2 for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')},
@@ -222,7 +223,7 @@ RAY3D_SELFTEST_CASES = (
                  label='Ray acoustics 3D: shoebox room impulse response vs image sources',
                  description=_IMAGE_DESCRIPTION, specs=lambda: {run: _image_spec(run) for run in _IMAGE_RUNS},
                  check=_check_images, variants=_GPU_VARIANTS,
-                 heavy=True),   # 2 x 2M rays over ~7 m paths (estimated >= 5 s on a CPU; not timed)
+                 heavy=True),
     SelfTestCase(name='ray_acoustics_3d_diffuse_decay',
                  label='Ray acoustics 3D: diffuse room energy decay vs Eyring',
                  description=_DECAY_DESCRIPTION, specs=lambda: {run: _decay_spec(run) for run in _DECAY_RUNS},
