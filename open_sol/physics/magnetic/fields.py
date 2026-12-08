@@ -69,13 +69,13 @@ class MagneticFields3D:
 # magnitudes, and the time-averaged loss and energy densities.
 AC_FIELD_NAMES = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im', 'B_abs',
                   'J_conduction_re', 'J_conduction_im', 'J_total_re', 'J_total_im', 'J_total_abs',
-                  'q_eddy', 'q_magnetic', 'w_mag', 'J_coupled', 'J_applied_re', 'J_applied_im')
+                  'q_eddy', 'q_magnetic', 'w_mag', 'J_coupled', 'J_applied_re', 'J_applied_im', 'q_core')
 
 
 class MagneticFieldsAC2D:
     """Full-grid float32 phasor fields of magnetic_fields_ac (AC_FIELD_NAMES): A [T m] (axisymmetric A_phi), B [T],
     conduction / total current density [A/m^2], q_eddy / q_magnetic [W/m^3], w_mag [J/m^3], J_coupled (real),
-    J_applied (re / im); xp: the Domain's array module."""
+    J_applied (re / im), q_core [W/m^3] (core_loss features, 0 elsewhere); xp: the Domain's array module."""
 
     def __init__(self, nx: int, ny: int, xp=np):
         self.nx = nx
@@ -89,5 +89,5 @@ class MagneticFieldsAC2D:
 # coils + eddy currents).
 AC_3D_FIELD_NAMES = (*(f'B_{axis}_{part}' for axis in 'xyz' for part in ('re', 'im')), 'B_abs',
                      *(f'J_{axis}_{part}' for axis in 'xyz' for part in ('re', 'im')), 'J_abs',
-                     'q_eddy', 'q_magnetic', 'w_mag')
+                     'q_eddy', 'q_magnetic', 'w_mag', 'q_core')
 AC_3D_PROBE_COMPONENTS = ('B_abs', 'J_abs')   # fields a magnetic_fields_ac_3d probe may record (at the point)

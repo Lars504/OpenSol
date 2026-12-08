@@ -20,6 +20,7 @@ from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldl
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA
@@ -252,12 +253,12 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature."""
+    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <feature>_loss per core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
-    return tuple(names)
+    return tuple(names + core_loss_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -295,7 +296,8 @@ _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated 
 _SCALARS_HELP = (
     'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV; eddy_loss [W]: time-averaged ohmic loss int '
     'sigma_dc |E|^2 / 2 dV of the eddy currents (windings excluded); magnetic_loss [W]: (omega / 2) Im int B* . nu B '
-    'dV (mu_dc_loss); per enabled coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result.')
+    'dV (mu_dc_loss); per enabled coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; '
+    + CORE_LOSS_SCALARS_HELP + ' [W].')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '
@@ -303,7 +305,8 @@ _PHYSICS_DESCRIPTION = (
     'the window face sees n x A = 0 there). Edge (Nedelec first kind) elements of degree 2 (quadratic) or 1 on '
     'affine tetrahedra (setting discretization); in insulators A is fixed by a small regularisation (setting '
     'gauge_regularization). Stranded coils only (no solid conductors with terminals). B, J, q_eddy, q_magnetic and '
-    'w_mag are element means. Outer faces default to magnetic insulation; mirror planes are refused. One complex '
+    'w_mag are element means. Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti '
+    'from the local peak B per rule point, field q_core). Outer faces default to magnetic insulation; mirror planes are refused. One complex '
     'symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with '
     'nvmath-python, else host SuperLU); a material change recycles the old factor by GMRES.')
 _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses and coil '
@@ -370,6 +373,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('coil',), _GRIDS),
+    core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())

@@ -9,6 +9,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, face_conflicts, linear_solver_cudss,
                                          reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
@@ -18,6 +19,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
@@ -33,6 +35,9 @@ MAGNETIC_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisio
 _WAVEFORMS = ('sine', 'constant')
 _WAVEFORM_LABELS = (('sine', 'Sine'), ('constant', 'Step (constant from t = 0)'))
 NEWTON_ITERATIONS_GUESS = 4   # Newton iterations per step of a hysteretic model (uncalibrated)
+MOTION_ITERATIONS_GUESS = 3   # field solves per step of a dynamic rotor's angle loop (secant; uncalibrated)
+_LOAD_NAMES = ('omega', 'theta')   # besides t and the parameters, the load torque may use these (rad/s, rad)
+_DYNAMIC = (('motion', ('dynamic',)),)
 
 
 # ---- settings ----
@@ -187,22 +192,54 @@ def _bh_loop_result(session, solver, loop, feature_spec, options):
             'loop_energy_density': loop.loop_energy_density()}
 
 
+def _load_torque(parameters, text):
+    """load(t, omega, theta) -> T_load [N m] of the load_torque expression (parameters, t, omega, theta)."""
+    expression = compile_expression(str(text))
+    namespace = dict(parameters)
+
+    def load(time, omega, theta):
+        namespace.update(t=time, omega=omega, theta=theta)
+        return float(expression.evaluate(namespace))
+    return load
+
+
 def _apply_moving_band(ctx, solver, feature_spec, values, selection):
+    motion = {'motion': values['motion']}
+    if values['motion'] == 'dynamic':
+        motion.update(inertia=values['inertia'], damping=values['damping'],
+                      load=_load_torque(ctx.parameters, values['load_torque']),
+                      angle_tolerance=values['angle_tolerance'], max_iterations=values['motion_max_iterations'])
     return solver.add_moving_band(feature_spec.name, (values['centre_x'], values['centre_y']), values['inner_radius'],
                                   values['outer_radius'], values['speed'], values['initial_angle'],
-                                  values['harmonics'])
+                                  values['harmonics'], **motion)
 
 
 def _band_result(session, solver, band, feature_spec, options):
-    """'xy': x = step times [s], series torque [N m] on the rotor about +z and the rotor angle [deg]."""
+    """'xy': x = step times [s], series torque [N m] on the rotor about +z, the rotor angle [deg] and speed [rpm];
+    the mechanical bookkeeping [J] of the latest step."""
     return {'kind': 'xy', 'x': list(band.times), 'x_label': 't', 'x_unit': 's', 'y_label': 'torque',
-            'series': {'torque': list(band.torques), 'angle': list(band.angles)},
-            'series_units': {'torque': 'N m', 'angle': 'deg'}}
+            'series': {'torque': list(band.torques), 'angle': list(band.angles), 'speed': list(band.speeds)},
+            'series_units': {'torque': 'N m', 'angle': 'deg', 'speed': 'rpm'},
+            'mechanical_work': band.mechanical_work, 'kinetic_energy': band.kinetic_energy,
+            'friction_energy': band.friction_energy, 'load_energy': band.load_energy}
 
 
 def _validate_band(vctx, physics_spec, feature_spec, values):
-    """inner_radius < outer_radius (literal values) and one enabled moving_band per physics."""
+    """inner_radius < outer_radius (literal values), one enabled moving_band per physics (several bands are refused),
+    a dynamic rotor's load_torque expression (names: parameters, t, omega, theta; a parameter named omega / theta is
+    an error)."""
     issues = []
+    if values.get('motion') == 'dynamic':
+        path = feature_path(physics_spec, feature_spec)
+        clashes = sorted(set(_LOAD_NAMES) & set(vctx.parameters))
+        if clashes:
+            issues.append(Issue('error', path, f"parameter(s) {', '.join(clashes)} shadow the load_torque variables "
+                                               'omega / theta: rename them'))
+        try:
+            compile_expression(str(values.get('load_torque', '0'))).check_names(
+                set(vctx.parameters) | {'t', *_LOAD_NAMES}, 'a load torque may use parameters, t, omega and theta')
+        except ExpressionError as error:
+            issues.append(Issue('error', path, f'load_torque: {error_message(error)}'))
     inner, outer = values.get('inner_radius'), values.get('outer_radius')
     if isinstance(inner, float) and isinstance(outer, float) and not inner < outer:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
@@ -277,7 +314,7 @@ def _create(ctx, physics_spec, values):
                                        host_solver=ctx.solvers(physics_spec.name)['linear'])
 
 
-_N_FIELDS = 8          # solver_transient_fem.TRANSIENT_FIELD_NAMES
+_N_FIELDS = 9          # solver_transient_fem.TRANSIENT_FIELD_NAMES
 _CSR_COPIES = 6        # host CSR copies: stiffness, mass, their sum, the free rows, the free block, the complex cast
 _JA_ARRAYS = 40        # float64 (n, 2) arrays per hysteretic element of one Jiles-Atherton evaluation (state, trial,
                        # sub-increment temporaries; uncalibrated)
@@ -312,6 +349,9 @@ def _memory_estimate(settings_values, mesh, context):
     if hysteretic:
         built_items += (('Jiles-Atherton state and evaluation (host float64)',
                          _JA_ARRAYS * 2 * FLOAT64_BYTES * elements),)
+    if any(feature.enabled and feature.type == 'core_loss' for feature in context.physics_spec.features):
+        # window sums (3), 2 x 8 projection extremes, 8 parameters, 3 densities per element (all elements counted)
+        built_items += (('core-loss windows (host float64, all elements counted)', 30 * FLOAT64_BYTES * elements),)
     if any(feature.enabled and feature.type == 'moving_band' for feature in context.physics_spec.features):
         # two circles of ~2 sqrt(nodes) nodes each (a guess): the dense block, its COO / CSR copies and the products
         circle_nodes = 4.0 * dofs ** 0.5
@@ -326,24 +366,28 @@ def _memory_estimate(settings_values, mesh, context):
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step): the 'linear' solves of the Newton loop (hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator; linear: one solve on the kept factor, a turning moving band a new
-    operator per step) plus one per circuit coil when the operator changes; assembly, the band block, Jiles-Atherton and
-    post-processing are not estimated."""
+    operator per step; a dynamic rotor MOTION_ITERATIONS_GUESS field solves per step) plus one per circuit coil when
+    the operator changes; assembly, the band block, Jiles-Atherton and post-processing are not estimated."""
     unknowns = float(_unknowns(mesh))
     hysteretic = context.material_sets('ja_ms')
-    turning = any(feature.enabled and feature.type == 'moving_band' and feature.params.get('speed', 0.0) != 0.0
-                  for feature in context.physics_spec.features)
-    iterations = float(NEWTON_ITERATIONS_GUESS) if hysteretic else 1.0
+    bands = [feature for feature in context.physics_spec.features
+             if feature.enabled and feature.type == 'moving_band']
+    dynamic = any(feature.params.get('motion') == 'dynamic' for feature in bands)
+    turning = dynamic or any(feature.params.get('speed', 0.0) != 0.0 for feature in bands)
+    iterations = (float(NEWTON_ITERATIONS_GUESS) if hysteretic else 1.0) * (MOTION_ITERATIONS_GUESS if dynamic
+                                                                              else 1.0)
     circuit_coils = sum(1 for feature in context.physics_spec.features
                         if feature.enabled and feature.type == 'coil' and feature.params.get('drive') == 'circuit')
     changing = hysteretic or turning
     solves = iterations * (1.0 + circuit_coils) if changing else 1.0
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
+    guessed = hysteretic or dynamic
     linear = context.solver_work('linear', unknowns=unknowns, nnz=lagrange_entries_per_dof(mesh, 1) * unknowns,
                                  value_bytes=16, dimensions=2, solves=solves,
-                                 solves_kind='guess' if hysteretic else 'exact', per_step=True,
+                                 solves_kind='guess' if guessed else 'exact', per_step=True,
                                  factorizations=iterations if changing else 1.0,
-                                 factorizations_kind='guess' if hysteretic else 'exact',
+                                 factorizations_kind='guess' if guessed else 'exact',
                                  factorizations_per_step=changing, **host)
     return te.combine((te.TimeEstimate(not_estimated=('P1 assembly, moving-band block, Jiles-Atherton evaluation and '
                                                       'post-processing',),
@@ -356,17 +400,22 @@ def _steps_in_time(settings_values):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """hysteresis_energy, eddy_energy, eddy_loss, then <coil>_current / _voltage / _flux_linkage per enabled coil,
-    <conductor>_current / _voltage per enabled solid_conductor and <band>_torque / _angle of an enabled moving band."""
-    names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss']
+    """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping, then <coil>_current / _voltage /
+    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle /
+    _speed / _mechanical_work (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic rotor) of an enabled
+    moving band, <feature>_loss per core_loss."""
+    names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
+             'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
         elif feature.enabled and feature.type == 'moving_band':
-            names.extend((f'{feature.name}_torque', f'{feature.name}_angle'))
-    return tuple(names)
+            names.extend(f'{feature.name}_{key}' for key in ('torque', 'angle', 'speed', 'mechanical_work'))
+            if feature.params.get('motion') == 'dynamic':
+                names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
+    return tuple(names + core_loss_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -410,7 +459,15 @@ _SCALARS_HELP = (
     'cycles the hysteresis loss); eddy_energy [J]: cumulative eddy-current loss int int sigma (dA/dt)^2 dV dt; '
     'eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage; a moving band\'s '
-    '<band>_torque [N m] on the rotor about +z and <band>_angle [deg].')
+    '<band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], <band>_mechanical_work [J] (the '
+    'field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at frozen flux), a dynamic rotor\'s '
+    '<band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) [J]. Energy bookkeeping '
+    '(cumulative, J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work and '
+    'V I dt of the solid conductors; magnetic_energy = stored energy of the linear elements and the band; '
+    'numerical_dissipation = the backward-Euler algorithmic loss (1/2) dH . dB dV + (1/2) dA . K_band dA per step; '
+    'energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - eddy_energy - '
+    'numerical_dissipation, 0 up to the solve (Newton) residual: electrical in = stored + mechanical out + losses; '
+    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection): the window elements whose centroids lie between inner_radius and '
     'outer_radius about the centre form an air annulus (mu_dc 1, no sigma_dc, no coil) that leaves the FEM; the field '
@@ -419,10 +476,16 @@ _BAND_DESCRIPTION = (
     'initial_angle) to the stator (outside) at any angle. Draw two circle objects of exactly these radii about the '
     'centre (both circles must be mesh lines) and keep every other element wholly inside or outside the gap. Torque '
     "on the rotor = -dE_band / dtheta (the Maxwell stress in the gap; Arkkio's band average gives the same value). "
-    "Result 'xy': x = time, series torque [N m] and angle [deg] per step (also scalars <feature>_torque, _angle). "
-    'Rotor-side fields, probes, B-H loops and coils are in the rotor frame (the displayed rotor does not turn); the '
-    'band elements show the analytic field in the stator frame. Eddy currents in the rotor are correct in its own '
-    'frame (no motional term).')
+    "Result 'xy': x = time, series torque [N m], angle [deg] and speed [rpm] per step (also scalars <feature>_torque, "
+    "_angle, _speed, _mechanical_work). Motion 'dynamic': the rotor follows J d omega/dt = T_em - T_load(t, omega, "
+    'theta) - b omega, d theta/dt = omega from initial_angle and speed, backward Euler coupled inside each step by a '
+    'secant iteration on the angle (each iterate a field solve at that angle, so the accepted field, torque and angle '
+    'agree to angle_tolerance; stiff electrical time constants stay implicit). The fixed point alone would need dt < '
+    'sqrt(J / k) for a magnetic stiffness k; the secant does not, but resolve the mechanical period anyway (backward '
+    'Euler damps it and lengthens it by (omega_n dt)^2 / 3). One moving band per physics: several bands (several '
+    'rotors) are refused. Rotor-side fields, probes, B-H loops and coils are in the rotor frame (the displayed rotor '
+    'does not turn); the band elements show the analytic field in the stator frame. Eddy currents in the rotor are '
+    'correct in its own frame (no motional term).')
 _PHYSICS_DESCRIPTION = (
     'Planar 2D time-domain magnetics by the out-of-plane vector potential: curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z). H(B) is linear (mu_dc per axis) or, where a material sets ja_ms > 0, the inverse Jiles-Atherton '
@@ -435,7 +498,10 @@ _PHYSICS_DESCRIPTION = (
     '(-dA/dt + u) with u per conductor from its net current (0: isolated) or voltage. Stranded coils with current '
     'waveforms or an external '
     'circuit (R / L / C / V / I netlist, backward Euler, committed per accepted step). Rotating machines: one moving '
-    'band (an analytic air-gap annulus) turns the rotor at a prescribed speed and gives the torque. Outer faces '
+    'band (an analytic air-gap annulus) turns the rotor at a prescribed speed or by its equation of motion (inertia, '
+    'damping, load torque) and gives torque, angle and speed. Energy bookkeeping scalars check electrical input = '
+    'stored + mechanical output + losses per step. Iron loss: feature core_loss (Steinmetz / iGSE / Bertotti over '
+    'windows of the element B(t), field q_core). Outer faces '
     'default to magnetic insulation. Planar only (no axisymmetric geometry); mirror planes are refused.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D with eddy currents, magnetic hysteresis (Jiles-Atherton), '
                     'permanent magnets and rotating machines: B-H loops, hysteresis and eddy losses, torque, coils '
@@ -528,9 +594,38 @@ _FEATURES = (
                         Param('outer_radius', 'float', 1.1e-2, label='Stator bore radius', unit='m', min=0.0,
                               min_exclusive=True, help='Outer circle of the air-gap band (the stator bore).',
                               tip='Radius of the stator bore; a circle object of this radius must exist.'),
+                        Param('motion', 'choice', 'prescribed', label='Motion', choices=('prescribed', 'dynamic'),
+                              choice_labels=(('prescribed', 'Prescribed speed'),
+                                             ('dynamic', 'Equation of motion (inertia, load)')),
+                              help="'prescribed': theta = initial_angle + speed t; 'dynamic': J d omega/dt = T_em - "
+                                   'T_load - b omega from initial_angle and speed, solved with the field each step.',
+                              tip='Whether the rotor turns at a set speed or is driven by the magnetic torque '
+                                  'against its inertia and load.'),
                         Param('speed', 'float', 0.0, label='Speed', unit='rpm',
-                              help='Prescribed rotor speed, counter-clockwise > 0.',
-                              tip='Rotation speed of the rotor in revolutions per minute.'),
+                              help='Prescribed rotor speed (dynamic: the initial speed), counter-clockwise > 0.',
+                              tip='Rotation speed of the rotor in revolutions per minute (its starting speed when '
+                                  'it moves by its equation of motion).'),
+                        Param('inertia', 'float', 1e-4, label='Rotor inertia', unit='kg m^2', min=0.0,
+                              min_exclusive=True, visible_if=_DYNAMIC,
+                              help='Moment of inertia J of the rotor and load about the axis, for the model '
+                                   'thickness (a solid cylinder: m R^2 / 2).',
+                              tip='Moment of inertia of everything that turns with the rotor.'),
+                        Param('damping', 'float', 0.0, label='Viscous damping', unit='N m s', min=0.0,
+                              visible_if=_DYNAMIC, help='b of the friction torque b omega (per radian per second).',
+                              tip='Friction torque per unit speed; 0 for none.'),
+                        Param('load_torque', 'str', '0', label='Load torque', unit='N m', visible_if=_DYNAMIC,
+                              help='Expression of the parameters, t [s], omega [rad/s] and theta [rad]; > 0 opposes '
+                                   'counter-clockwise rotation (a brake or driven load), e.g. 0.5 + 1e-3 * omega '
+                                   '(fan: c * omega * abs(omega)); for the model thickness.',
+                              tip='Torque the load takes from the shaft; may depend on time t and speed omega.'),
+                        Param('angle_tolerance', 'float', 1e-10, label='Angle tolerance', unit='rad', min=0.0,
+                              min_exclusive=True, visible_if=_DYNAMIC,
+                              help='Angle residual ending the per-step angle loop (each iteration one field solve).',
+                              tip='Accuracy of the rotor angle in each step; keep the default.'),
+                        Param('motion_max_iterations', 'int', 20, label='Angle iteration limit', unit='1', min=1,
+                              visible_if=_DYNAMIC,
+                              help='A step whose angle loop has not converged by then stops the run (error).',
+                              tip='Most field solves per step for the rotor angle before the run stops.'),
                         Param('initial_angle', 'float', 0.0, label='Initial angle', unit='deg',
                               help='Rotor angle at t = 0 relative to the meshed position.',
                               tip='Starting angle of the rotor.'),
@@ -538,10 +633,13 @@ _FEATURES = (
                               help='Fourier harmonics of the gap field; 0 = half the nodes of the coarser circle '
                                    '(the most the P1 traces resolve).',
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),
-                summary='Turns a rotor inside an air gap at a set speed and reports the torque on it.',
+                summary='Turns a rotor inside an air gap at a set speed, or lets the magnetic torque drive it '
+                        'against its inertia and load, and reports torque, angle and speed.',
                 description=_BAND_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
                 validate=_validate_band, grids=_GRIDS),
     external_circuit_feature(('coil',), _GRIDS),
+    core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
+                                         'thickness'),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_FIELD_INFOS.values())
