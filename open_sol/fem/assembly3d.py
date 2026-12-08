@@ -31,7 +31,7 @@ import numpy as np
 from .assembly import (PATTERN_REUSE_CALLS, DirichletSystem, _tensor_blocks, _to_csr, append_blocks,   # noqa: F401
                        blocks_csr, eliminate_dirichlet, restrict)   # DirichletSystem, eliminate_dirichlet, restrict,
 #                                                                     PATTERN_REUSE_CALLS re-exported
-from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_curls_3d, piola_vectors_3d,
+from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
 from .quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule, triangle_face_rule
