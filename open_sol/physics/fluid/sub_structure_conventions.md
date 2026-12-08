@@ -117,7 +117,9 @@ and docstrings; settings: their help texts.
   equilibrium store (start, dt rescale) until a step has run (`scalars()` is empty then; the session raises).
 - Not built (stated in the type description): AA / in-place streaming, half_storage populations, step
   graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
-  instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D.
+  instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D
+  (heat in 3D flows: fluid_heat_fluid_velocity into heat_fluid, buoyancy back through heat_flow_buoyancy; both in
+  coupling/).
 - Wall velocities are not functions of t (one value of t per face would need three follow_time components).
 - Local relaxation (turbulence_model): `step_kernel_3d(code)` compiles one kernel per closure (`TURBULENCE` /
   `LOCAL_RELAXATION` macros; numpy twin `_step_host(code)`). tau+ per cell and step from |Pi_neq| (Guo-corrected) in

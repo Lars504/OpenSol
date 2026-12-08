@@ -11,7 +11,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
-from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
+from ...core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
@@ -454,7 +454,8 @@ def _apply_out_of_plane_convection(ctx, solver, feature_spec, values, selection)
 
 
 def _apply_phase_change(ctx, solver, feature_spec, values, selection):
-    """Latent heat on the selected cells (HeatPhysics.add_phase_change; transient steps only)."""
+    """Latent heat on the selected cells / elements (HeatPhysics / FEMHeatMixin.add_phase_change; transient steps
+    only)."""
     solver.add_phase_change(ctx.domain_mask(selection.entities), values['T_pc'], values['dT'], values['L'])
     return None
 
@@ -587,17 +588,149 @@ def _validate_surface_to_surface(vctx, physics_spec, feature_spec, values):
                 issues.append(Issue('error', path, f"every surface_to_surface_radiation of a physics forms one "
                                                    f"enclosure: {', '.join(differing)} must equal those of "
                                                    f"'{other.name}'"))
+        if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
+            issues.extend(_s2s_medium_issues(vctx, physics_spec, feature_spec, values, path))
+    return issues
+
+
+_S2S_PREVIEW_CELLS_3D = 48   # xy pixels along the longer side and z layers of the tetrahedra medium check
+
+
+def _surely_conducts(properties, parameters):
+    """True / False when a merged material's k_xx (else k; unset = 0) is a plain number > 0 / <= 0, None when unknown
+    (a field- or state-dependent value, a material whose data does not resolve): the build's conducting test."""
+    if properties is None:
+        return None
+    value = properties.get('k_xx', properties.get('k'))
+    if value is None:
+        return False
+    number = plain_number(value, parameters)
+    return None if number is None else number > 0.0
+
+
+def _selection_raster(shapes, entities, x_centres, y_centres, z):
+    """bool (mx, my) mask of the domain objects of `entities` on the pixel centres (3D: their cross-section at z)."""
+    from ...model.geometry import domain_object_rasterizer
+    import numpy as np
+    mask = np.zeros((x_centres.size, y_centres.size), dtype=bool)
+    if 'all' in entities:
+        mask[...] = True
+        return mask
+    object_mask = domain_object_rasterizer(shapes, x_centres, y_centres, np, z)
+    for entity in entities:
+        try:
+            window_mask = object_mask(entity)
+        except (ValueError, KeyError, TypeError):   # a failed part of a composite: reported at the geometry
+            continue
+        if window_mask is not None:
+            window, cropped = window_mask
+            mask[window] |= cropped
+    return mask
+
+
+def _s2s_preview(vctx, selections):
+    """(material index raster: 2D the preview (mx, my), 3D voxels (mx, my, mz) of the layer previews; one bool raster
+    per selection) on the material preview pixels, None when the preview or a selection does not resolve."""
+    import numpy as np
+    from ...model.geometry import material_preview, preview_pixel_centers
+    spec = vctx.spec
+    try:
+        entity_lists = [expand_entities(spec, selection) for selection in selections]
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return None
+    if not spec.is_3d:
+        preview = vctx.material_map()
+        if preview is None or not preview[0].size:
+            return None
+        image, _, extent = preview
+        x_centres, y_centres = preview_pixel_centers(extent, image.shape)
+        return image, [_selection_raster(vctx.shapes, entities, x_centres, y_centres, None)
+                       for entities in entity_lists]
+    from ...model.geometry import domain_size_z
+    try:
+        size_z = domain_size_z(spec, vctx.parameters)
+        layers = []
+        for index in range(_S2S_PREVIEW_CELLS_3D):
+            z = np.float32((index + 0.5) * size_z / _S2S_PREVIEW_CELLS_3D)
+            layers.append((z, material_preview(spec, vctx.parameters, max_cells=_S2S_PREVIEW_CELLS_3D,
+                                               shapes=vctx.shapes, z=z)))
+    except (ValueError, KeyError, TypeError, ArithmeticError):   # reported by the geometry / domain checks
+        return None
+    image = np.stack([preview[0] for _, preview in layers], axis=-1)
+    x_centres, y_centres = preview_pixel_centers(layers[0][1][2], image.shape[:2])
+    masks = [np.stack([_selection_raster(vctx.shapes, entities, x_centres, y_centres, z) for z, _ in layers],
+                      axis=-1) for entities in entity_lists]
+    return image, masks
+
+
+def _s2s_medium_issues(vctx, physics_spec, feature_spec, values, path):
+    """Triangles / tetrahedra (surface_radiation.mesh_patches refuses the same at run start): error when a material that
+    surely conducts borders the feature's radiating surfaces on the medium side (the entity condition would act on
+    both conducting sides), or one that surely does not conduct on the owner (solid) side. Judged on the material
+    preview pixels (3D: _S2S_PREVIEW_CELLS_3D layers), so a part thinner than a pixel can escape it."""
+    import numpy as np
+    features = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == feature_spec.type]
+    if feature_spec not in features:
+        return []
+    preview = _s2s_preview(vctx, [feature.selection for feature in features])
+    if preview is None:
+        return []
+    image, masks = preview
+    union = masks[features.index(feature_spec)]
+    union_all = np.logical_or.reduce(masks)
+    outside = values['side'] == 'outside'
+    owner = union if outside else ~union_all
+    medium = ~union_all if outside else union
+    merged = merged_materials(vctx)
+    states = [_surely_conducts(properties, vctx.parameters) for _, properties, _ in merged]
+    surely = np.array([False] + [state is True for state in states], dtype=bool)   # index 0: no material, k = 0
+    surely_not = np.array([True] + [state is False for state in states], dtype=bool)
+    conducting_medium, insulating_owner = set(), set()
+    for axis in range(image.ndim):
+        lower = tuple(slice(0, -1) if other == axis else slice(None) for other in range(image.ndim))
+        upper = tuple(slice(1, None) if other == axis else slice(None) for other in range(image.ndim))
+        for owner_side, medium_side in ((lower, upper), (upper, lower)):
+            face = owner[owner_side] & medium[medium_side]
+            medium_index = image[medium_side][face]
+            owner_index = image[owner_side][face]
+            conducting_medium.update(int(index) for index in np.unique(medium_index[surely[medium_index]]))
+            insulating_owner.update(int(index) for index in np.unique(owner_index[surely_not[owner_index]]))
+
+    def names(indices):
+        return ', '.join(f"'{merged[index - 1][0].name}'" if index else 'no material' for index in sorted(indices))
+    issues = []
+    if conducting_medium:
+        issues.append(Issue('error', path, f'on a triangle / tetrahedron mesh the radiating medium must not conduct '
+                                           f'(k = 0: the radiation condition on the interface acts on every '
+                                           f'conducting side), but {names(conducting_medium)} with k > 0 borders '
+                                           f"these surfaces on the {values['side']} side: set k = 0 there, or use a "
+                                           'tensor mesh'))
+    if insulating_owner:
+        issues.append(Issue('error', path, f'a radiating surface borders {names(insulating_owner)} without thermal '
+                                           'conductivity on its solid side: set k > 0 there (the surface temperature '
+                                           'is that of the conducting solid)'))
     return issues
 
 
 def _validate_phase_change(vctx, physics_spec, feature_spec, values):
     """Info in a steady solve (latent heat only acts in transient steps); error for two enabled phase_change features
-    whose selections may overlap (one transition per cell)."""
+    whose selections may overlap (one transition per cell), and on triangles / tetrahedra for quadratic elements (the
+    per-node enthalpy needs the row-sum lumped capacity of linear elements)."""
     issues = []
     path = feature_path(physics_spec, feature_spec)
     if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
         issues.append(Issue('info', path, 'latent heat only acts in transient steps (a time-dependent study with '
                                           "time_mode 'transient'); a steady solve ignores it"))
+    if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
+        settings_values = vctx.values(settings_params(physics_spec), physics_spec.settings)
+        # a type without the discretization setting (heat_fluid: always P1 on element meshes) is linear
+        if (settings_values and DISCRETIZATION_PARAM.name in settings_values
+                and element_order(settings_values) != 1):
+            issues.append(Issue('error', path, "phase change on a triangle / tetrahedron mesh needs discretization "
+                                               "'linear': each mesh node carries its own enthalpy on a lumped heat "
+                                               'capacity, and quadratic elements have no positive lumped vertex '
+                                               'capacity'))
     for other in physics_spec.features:
         if other is feature_spec:
             break
@@ -606,6 +739,10 @@ def _validate_phase_change(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f"its selection may overlap that of phase_change '{other.name}': a "
                                                'cell has one transition, make the selections disjoint'))
     return issues
+
+
+def _has_phase_change(physics_spec) -> bool:
+    return any(feature.enabled and feature.type == 'phase_change' for feature in physics_spec.features)
 
 
 def _has_anchor(vctx, physics_spec):
@@ -890,9 +1027,19 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
 def _phase_change_memory(values, n_selected_cells, mesh):
     """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
     build; per transient step the unknown copy, the Newton iterate, direction and line-search trial / residual (window,
-    float64) and ~12 float64 work vectors per phase cell."""
-    if mesh.kind != TENSOR_MESH:   # refused on element meshes (FeatureType.grids): nothing allocated
-        return MemoryEstimate()
+    float64) and ~12 float64 work vectors per phase cell. Triangles / tetrahedra (FEMHeatMixin, linear elements, host):
+    the element mask, L per element and T_pc / dT per node; the kept lumped diagonal term (CSR + input copy); per step
+    ~10 full-numbering float64 vectors (start, iterate, trial values, latent diagonal, drive, row sums, residual) and
+    ~16 float64 per phase node (the selection's share of the nodes)."""
+    if mesh.kind in FREE_MESH_KINDS:
+        nodes = int(mesh.n_nodes)   # linear elements (validation refuses quadratic ones)
+        elements = max(int(mesh.n_elements), 1)
+        phase_nodes = int(math.ceil(nodes * min(max(int(n_selected_cells), 0) / elements, 1.0)))
+        return MemoryEstimate.from_items(host_items=(
+            ('phase change element and node arrays (host)', elements * (1 + FLOAT64_BYTES) + 2 * nodes * FLOAT64_BYTES),
+            ('phase change lumped capacity diagonal (host, kept term)', nodes * (2 * FLOAT64_BYTES + 2 * 4)),
+            ('phase change Newton vectors (host, transient)',
+             10 * nodes * FLOAT64_BYTES + 16 * phase_nodes * FLOAT64_BYTES)))
     cells = window_cell_count(mesh)
     selected = int(n_selected_cells)
     return MemoryEstimate.from_items(
@@ -1036,8 +1183,11 @@ def _memory_estimate(settings_values, mesh, context):
         estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         order = element_order(settings_values)
         fraction = _active_fraction(context, mesh, transient)
+        # a phase change re-assembles and refactorises per enthalpy Newton iterate (its latent diagonal changes)
+        phase = transient and _has_phase_change(context.physics_spec)
         estimate = estimator(mesh, order, element_fields=4, direct=linear_solver_direct(context),
-                             multigrid=linear_solver_multigrid(context), cudss=cudss, refactorizes=refactorizes,
+                             multigrid=linear_solver_multigrid(context), cudss=cudss,
+                             refactorizes=refactorizes or phase,
                              active_fraction=fraction,
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
         n_dofs, entries = fem_time_system(mesh, order)
@@ -1375,22 +1525,28 @@ def _time_estimate(settings_values, mesh, context):
     held = None if transient else _HELD_TEMPERATURE   # implicit steps: the capacity term is not in the estimate
     # the operator is re-assembled only when k changes (a coupling writing Q leaves the build's factorisation)
     operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
+    phase = transient and _has_phase_change(context.physics_spec)
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
-        estimate = diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
+        dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+        # phase change: enthalpy Newton per step, ~_PHASE_SOLVES_GUESS solves (uncalibrated guess)
+        estimate = diffusion_time_estimate(context, unknowns, dimensions,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
-                                           operator_changes=operator_changes, entries_per_row=entries)
+                                           operator_changes=operator_changes, entries_per_row=entries,
+                                           iterations=(_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS) if phase else None)
         # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
         rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
                         fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
                         counter=rhs.counter)
-        return combine_time((estimate, TimeEstimate((host,))))
+        parts = [estimate, TimeEstimate((host,))]
+        if phase:
+            parts.append(_fem_phase_time(context, estimate, unknowns, entries, dimensions))
+        return combine_time(parts)
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     iterations = optimization
-    if transient and any(feature.enabled and feature.type == 'phase_change'
-                         for feature in context.physics_spec.features):
+    if phase:
         # enthalpy Newton per step: ~3 solves (a melting front), each on a refreshed capacity (uncalibrated guess)
         iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
     return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
@@ -1399,6 +1555,27 @@ def _time_estimate(settings_values, mesh, context):
                                    operator_changes=operator_changes or optimization is not None,
                                    iterations=iterations,
                                    face_value_updates=time_following_values(context.physics_spec))
+
+
+_FEM_PHASE_ASSEMBLY_ITEM = 'phase change re-assembly per Newton solve'
+
+
+def _fem_phase_time(context, estimate, unknowns, entries, dimensions) -> TimeEstimate:
+    """Per transient step with a phase change on triangles / tetrahedra (FEMHeatMixin._solve_phase_change): each
+    enthalpy Newton solve (~_PHASE_SOLVES_GUESS) re-assembles on the kept terms and refactorises the 'linear' solver
+    (its latent diagonal changes), which diffusion_time_estimate prices once per transient run. Uncounted (their
+    counters belong to the estimate's own items)."""
+    assembly = next(item for item in estimate.items if item.label == DIFFUSION_ASSEMBLY_ITEM)
+    reassembly = replace(assembly, label=_FEM_PHASE_ASSEMBLY_ITEM, count=_PHASE_SOLVES_GUESS, count_kind='guess',
+                         limit=float(PHASE_MAX_ITERATIONS), per_step=True, counter=(), seconds_counter=())
+    stencil = 7.0 if dimensions == 3 else 5.0
+    factor = context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries) * float(unknowns),
+                                 dimensions=dimensions, solves=0.0, factorizations=_PHASE_SOLVES_GUESS,
+                                 factorizations_kind='guess', per_step=True, factorizations_per_step=True,
+                                 factor_scale=float(entries) / stencil, solve_scale=float(entries) / stencil)
+    factor = replace(factor, items=tuple(replace(item, counter=(), seconds_counter=()) for item in factor.items
+                                         if float(item.count) > 0.0))
+    return combine_time((TimeEstimate((reassembly,)), factor))
 
 
 _NOISE_FEATURE_TYPES = ('thermorefractive_noise', 'particle_noise')
@@ -1821,7 +1998,9 @@ _FEATURES = (
                 description='Diffuse grey surface-to-surface radiation by the radiosity method. Patches: the faces '
                             'between the selected objects and the radiating medium (tensor meshes: cell / voxel faces, '
                             'each owned by its solid cell; triangles / tetrahedra: the interface edges / faces, the '
-                            'medium must not conduct). View factors: 2D Hottel crossed strings of the mutually facing '
+                            'medium must not conduct and the solid side must: a validation error judged on the '
+                            'material preview pixels, the run refuses what a sub-pixel part hides). View factors: 2D '
+                            'Hottel crossed strings of the mutually facing '
                             'parts (pairs partly obstructed: 4 x 4 sub-pairs by their centre rays), 3D the contour '
                             'integral from 2 x 2 Gauss points (point kernel for pairs straddling a plane, Gauss-point '
                             'rays for obstruction); A F symmetrised, rows capped at 1 (open) or scaled to 1 (closed). '
@@ -1940,9 +2119,14 @@ _FEATURES = (
                             'per cell from the linearised enthalpy, the step halved until the residual decreases) '
                             'until no cell moves by more than 1e-6 dT (at most '
                             '40 solves, then a run warning): energy-conserving for any dT and step. Needs rho and cp; '
-                            'a steady solve ignores it (validation info). Tensor meshes only; one phase_change per '
-                            'cell (overlaps are an error).',
-                apply=_apply_phase_change, validate=_validate_phase_change, grids=(TENSOR_MESH,),
+                            'a steady solve ignores it (validation info). One phase_change per cell (overlaps are an '
+                            'error). Triangles (planar or axisymmetric) and tetrahedra: linear elements only (an '
+                            "error for discretization 'quadratic'); the enthalpy is per mesh node on the row-sum "
+                            'lumped capacity of the selected elements (each node: its share of rho cp and rho L), the '
+                            'temperature recovered per node and every Newton solve refactorises; phase_indicator is '
+                            'per element the mean of its nodes\' fractions; features of different T_pc / dT may not '
+                            'share a mesh node (run error).',
+                apply=_apply_phase_change, validate=_validate_phase_change, grids=_FEM_GRIDS,
                 memory_estimate=_phase_change_memory),
     FeatureType('temperature_probe', 'Temperature probe', 'probe', 'point',
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
@@ -2042,6 +2226,7 @@ def _selftest_cases():
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
     from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
+    from .selftests_phase_change_fem import PHASE_CHANGE_FEM_SELFTEST_CASES
     from .selftests_radiation import RADIATION_SELFTEST_CASES
     from .selftests_s2s import S2S_SELFTEST_CASES
     from .selftests_surfaces_3d import SURFACE_3D_SELFTEST_CASES
@@ -2052,7 +2237,8 @@ def _selftest_cases():
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
-            + PHASE_CHANGE_SELFTEST_CASES + S2S_SELFTEST_CASES + FLUID_SELFTEST_CASES)
+            + PHASE_CHANGE_SELFTEST_CASES + PHASE_CHANGE_FEM_SELFTEST_CASES + S2S_SELFTEST_CASES
+            + FLUID_SELFTEST_CASES)
 
 
 def register(registry):

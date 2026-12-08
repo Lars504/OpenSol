@@ -137,6 +137,17 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   regions, losses and materials re-assemble; Dirichlet / Robin-external values refresh the lift on the next solve and
   Neumann values are read every solve, so a fixed-dt transient factors once. Terms whose inputs repeat (KeptTerms,
   SlotSum, ReducedSplit) are reused, so a radiation or sigma(T) loop re-assembles only what moved, on one pattern.
+- Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
+  keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
+  pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
+  `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
+  (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
+  all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
+- `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
+  -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
+  nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
+  It combines with the lumped capacity (heat_fluid phase change): both are terms of one assembly, so the reduced
+  operator, `reduced_residual` and the factor include it.
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the
   opposite). Object outlines = `BuildContext.boundary_edges`; a flux there is a line source feeding both sides (unlike
   tensor perimeter cells inside the object).

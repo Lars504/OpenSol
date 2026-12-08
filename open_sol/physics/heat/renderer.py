@@ -47,5 +47,6 @@ class HeatRenderer(PhysicsRenderer):
         return f"solve {heat.n_solves}"
 
 
-# the triangle / tetrahedron heat renderers: no phase_indicator (phase_change runs on tensor meshes only)
-FEM_FIELD_INFOS = {name: info for name, info in HeatRenderer.field_infos.items() if name != 'phase_indicator'}
+# the triangle / tetrahedron heat renderers (solver_fem.FEMHeatMixin._field): the same fields, phase_indicator per
+# element (the element mean of the nodal liquid fraction)
+FEM_FIELD_INFOS = dict(HeatRenderer.field_infos)

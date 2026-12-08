@@ -3,7 +3,8 @@ tetrahedra): a heated, nearly isothermal grey plate facing an equal black plate 
 (surface_to_surface_radiation, open enclosure), against the closed-form view factors (2D crossed strings, 3D Hottel's
 aligned parallel rectangles). The plates have equal footprints, so the side faces of either see nothing of the other
 and the grey plate sees no part of itself: its loss is eps1 sigma (S1 T1^4 - A F12 T2^4 - (S1 - A F12) T_amb^4) with
-S1 its whole surface; registered by definition.register."""
+S1 its whole surface. heat_s2s_medium_validation: validation only, the element-mesh rules (non-conducting medium,
+conducting owner) on the same models; registered by definition.register."""
 import math
 
 import numpy as np
@@ -178,4 +179,61 @@ S2S_SELFTEST_CASES = (
         specs=lambda: {'tensor': _spec_3d('tensor'), 'tetrahedra': _spec_3d(TETRAHEDRON_MESH)},
         check=lambda results_by_name: _check(results_by_name, _expected_3d(),
                                              {'tensor': TOLERANCE_3D, 'tetrahedra': TOLERANCE_3D})),
+)
+
+
+# ---- heat_s2s_medium_validation: the element-mesh medium / owner rules at check time (no run) ----
+_MEDIUM_TEXT = 'radiating medium must not conduct'
+_OWNER_TEXT = 'without thermal conductivity on its solid side'
+_S2S_FEATURES = ('grey', 'black')
+
+
+def _with_material_k(spec, material, conductivity):
+    """spec with the conductivity of one of its materials replaced (vacuum: the gap; plates: both plates)."""
+    for entry in spec.materials:
+        if entry.name == material:
+            entry.properties = {**entry.properties, 'k': conductivity}
+    return spec
+
+
+def _validation_specs():
+    """{label: (spec, expected message part, None for a model that must carry neither error)}."""
+    cases = {}
+    for kind, build in ((TRIANGLE_MESH, _spec_2d), (TETRAHEDRON_MESH, _spec_3d)):
+        cases[f'{kind}_clean'] = (build(kind), None)
+        cases[f'{kind}_conducting_gap'] = (_with_material_k(build(kind), 'vacuum', 0.5), _MEDIUM_TEXT)
+        cases[f'{kind}_insulating_plates'] = (_with_material_k(build(kind), 'plates', 0.0), _OWNER_TEXT)
+    return cases
+
+
+def _check_validation(_results_by_name):
+    """Per case the number of radiating features missing the expected error (clean: the number of either error)."""
+    from ...model.schema import get_registry
+    from ...model.selftest_helpers import worst_result
+    from ...model.validate import validate
+    registry = get_registry()
+    paths = {name: ('feature', PHYSICS_NAME, name) for name in _S2S_FEATURES}
+    errors = {}
+    for label, (spec, text) in _validation_specs().items():
+        issues = [issue for issue in validate(spec, registry)
+                  if issue.level == 'error' and tuple(issue.path) in paths.values()]
+        if text is None:
+            errors[label] = float(sum(_MEDIUM_TEXT in issue.message or _OWNER_TEXT in issue.message
+                                      for issue in issues))
+        else:
+            errors[label] = float(sum(not any(tuple(issue.path) == path and text in issue.message
+                                              for issue in issues) for path in paths.values()))
+    return worst_result(errors, 0.5)
+
+
+S2S_SELFTEST_CASES += (
+    SelfTestCase(
+        name='heat_s2s_medium_validation', label='Heat: surface-to-surface radiation medium rules at check time',
+        description=('Validation only (no run) of the parallel-plate models on P2 triangles and builtin tetrahedra: '
+                     'with the gap given k = 0.5 W/(m K) both radiating features carry the error that the radiating '
+                     'medium must not conduct, with k = 0 plates the error of a non-conducting solid side, and the '
+                     'unchanged models carry neither (judged on the material preview, 3D on its layers). error = '
+                     'per case the radiating features missing the expected error (clean: the errors present); '
+                     'tolerance 0.5.'),
+        specs=lambda: {}, check=_check_validation),
 )

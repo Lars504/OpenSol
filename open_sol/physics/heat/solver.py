@@ -93,6 +93,21 @@ def radiation_unconverged(name, iterations, radiating) -> str:
             f'relative temperature change on radiating {radiating} above {RADIATION_TOLERANCE:g}); the last solve is '
             'kept')
 
+def check_phase_change(name, T_pc, dT, L) -> None:
+    """ValueError unless T_pc > 0 K, dT > 0 K and L >= 0 J/kg (all finite)."""
+    if not (math.isfinite(T_pc) and T_pc > 0.0 and math.isfinite(dT) and dT > 0.0 and math.isfinite(L)
+            and L >= 0.0):
+        raise ValueError(f"heat '{name}': phase change needs T_pc > 0 K, dT > 0 K and L >= 0 J/kg, got "
+                         f'{T_pc}, {dT}, {L}')
+
+
+def phase_unconverged(name, time, change) -> str:
+    """The runtime warning of an enthalpy Newton loop that did not settle in PHASE_MAX_ITERATIONS solves."""
+    return (f"heat '{name}': the phase-change iteration did not converge in {PHASE_MAX_ITERATIONS} solves at "
+            f't = {time:.6g} s (largest change {change:.3g} dT above {PHASE_TOLERANCE:g}); the last iterate is '
+            'kept: shorten time_step or widen dT')
+
+
 def phase_fraction(temperature, centre, width, xp) -> tuple:
     """(liquid fraction alpha, d alpha / dT [1/K]) of the smoothed phase change: alpha = 3 s^2 - 2 s^3 with
     s = clip((T - T_pc) / dT + 1/2, 0, 1) (0 below T_pc - dT / 2, 1 above T_pc + dT / 2, C1 at both ends)."""
@@ -621,10 +636,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         """Latent heat L [J/kg] released / absorbed over T_pc -/+ dT / 2 [K] (smoothstep liquid fraction,
         phase_fraction) on the window cells under mask; transient steps solve the enthalpy form (_solve_phase_change),
         a steady solve ignores it. ValueError on cells another phase change already covers."""
-        if not (math.isfinite(T_pc) and T_pc > 0.0 and math.isfinite(dT) and dT > 0.0 and math.isfinite(L)
-                and L >= 0.0):
-            raise ValueError(f"heat '{self.name}': phase change needs T_pc > 0 K, dT > 0 K and L >= 0 J/kg, got "
-                             f'{T_pc}, {dT}, {L}')
+        check_phase_change(self.name, T_pc, dT, L)
         xp = self.xp
         system = self.system
         mask_window = xp.asarray(system.window_mask(mask, 'phase change'), dtype=bool)
@@ -755,10 +767,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                 self.phase_iterations += 1
             if step_scale == 1.0 and change <= PHASE_TOLERANCE:
                 return
-        self.runtime_warnings.append(
-            f"heat '{self.name}': the phase-change iteration did not converge in {PHASE_MAX_ITERATIONS} solves at "
-            f't = {self.time:.6g} s (largest change {change:.3g} dT above {PHASE_TOLERANCE:g}); the last iterate is '
-            'kept: shorten time_step or widen dT')
+        self.runtime_warnings.append(phase_unconverged(self.name, self.time, change))
 
     def set_initial_temperature(self, mask, T) -> None:
         """Write T [K] (scalar or full-grid array; 3D also a layer or a BoxValues) on window cells under mask."""

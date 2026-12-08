@@ -18,9 +18,9 @@ from .assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_
                          assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
                          element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
-                        FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, direct_factor_item,
-                        fem_system_estimate, host_direct_name, lagrange_entries_per_dof, robin_anchoring,
-                        robin_assembled)
+                        FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, diagonal_csr,
+                        direct_factor_item, fem_system_estimate, host_direct_name, lagrange_entries_per_dof,
+                        robin_anchoring, robin_assembled)
 from .dofs3d import lagrange_dofs_3d
 from .mesh import side_members
 from .mesh3d import clamp_into_window_3d, plane_slack, window_faces
@@ -134,9 +134,15 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         return faces[first | second]
 
     # ---- assembly ----
-    def assemble(self, tensor, capacity_over_dt=None) -> None:
+    def row_sum_masses(self, density, elements) -> np.ndarray:
+        return assemble_lagrange_load_3d(self.full, np.asarray(density, dtype=np.float64),
+                                         elements=np.asarray(elements, dtype=bool))
+
+    def assemble(self, tensor, capacity_over_dt=None, lumped=None, nodal_capacity=None) -> None:
         """Assemble on the window elements that conduct (tensor (n_elements, 3, 3) of C), lose or (capacity_over_dt
-        per element, transient) store; eliminate the fixed dofs, check every free region's anchor, factorise."""
+        per element, transient) store; lumped (bool per element) / nodal_capacity (full numbering): a diagonal
+        capacity (_capacity_split, linear elements); eliminate the fixed dofs, check every free region's anchor,
+        factorise."""
         mesh, full = self.mesh, self.full
         tensor = np.asarray(tensor, dtype=np.float64)
         if tensor.shape != (mesh.n_elements, 3, 3):
@@ -158,12 +164,15 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             loss = self.loss_coefficient
             terms.append(kept.term('loss', (active, loss),
                                    lambda: assemble_lagrange_mass_3d(full, loss, elements=active)))
-        self._capacity_matrix = None
+        self._capacity_matrix = self._capacity_diagonal = None
         if capacity_over_dt is not None:
-            self._capacity_matrix = kept.term('capacity', (active, capacity_over_dt),
-                                              lambda: assemble_lagrange_mass_3d(full, capacity_over_dt,
-                                                                                elements=active))
+            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active)
+            self._capacity_matrix = kept.term('capacity', (active, consistent),
+                                              lambda: assemble_lagrange_mass_3d(full, consistent, elements=active))
             terms.append(self._capacity_matrix)
+            if diagonal is not None:
+                self._capacity_diagonal = diagonal
+                terms.append(kept.term('lumped capacity', (active, diagonal), lambda: diagonal_csr(diagonal)))
         active_dofs = np.zeros(full.n_dofs, dtype=bool)
         active_dofs[full.element_dofs[active].ravel()] = True
         self._active_dofs = active_dofs
@@ -178,6 +187,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 terms.append(kept.term(f'robin {index}', (faces, condition.h),
                                        lambda: assemble_face_mass_3d(full, faces, condition.h)))
                 anchored_dofs[full.face_dofs(robin_anchoring(faces, condition))] = True
+        if self.extra_operator is not None:   # FEMDiffusionSystemCommon.extra_operator; zero row sums: no anchor
+            elements = np.flatnonzero(active)
+            terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
         kept.drop_unused()
         fixed_value, _ = self._fixed_values()
         held = ~np.isnan(fixed_value)
@@ -260,6 +272,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             load += assemble_point_load_3d(full, np.array(elements), np.array(references), np.array(powers))
         if self._capacity_matrix is not None:
             load += self._capacity_matrix @ self.values
+        if self._capacity_diagonal is not None:
+            load += self._capacity_diagonal * self.values
         self._solve_reduced(load)
         self._extend_into_shell()
         self.n_solves += 1
@@ -273,6 +287,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             values, _ = evaluate_lagrange_3d(self.full, self.values, elements, reference, gradients=False)
             found = elements >= 0
             self.values[ids[found]] = values[found]
+
+    def _extend_padding(self) -> None:
+        self._extend_into_shell()
 
     # ---- reactions, fluxes, post-processing ----
     def reaction(self, dof_indices) -> float:

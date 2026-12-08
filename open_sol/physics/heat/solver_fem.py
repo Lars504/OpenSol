@@ -17,9 +17,11 @@ from ..em.index_reference import record_reference_index
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
 from .renderer import FEM_FIELD_INFOS
-from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT,
-                     check_radiating_temperature, check_radiation, check_time_settings, radiation_linearisation,
-                     radiation_stream, radiation_unconverged)
+from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
+                     RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT, check_phase_change,
+                     check_radiating_temperature, check_radiation, check_time_settings, invert_phase_enthalpy,
+                     phase_fraction, phase_unconverged, radiation_linearisation, radiation_stream,
+                     radiation_unconverged)
 
 
 class FEMHeatMixin:
@@ -58,6 +60,11 @@ class FEMHeatMixin:
         self._s2s_settings = None
         self._s2s = None
         self.s2s_patches = 0
+        # phase change (add_phase_change; transient steps, linear elements): {'elements' bool, 'latent' L per element,
+        # 'centre' T_pc / 'width' dT per full dof (NaN off the phase nodes)}; None = none
+        self._phase = None
+        self._phase_capacity = None   # full-numbering latent diagonal L m d alpha / dT / dt of the last iterate
+        self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -114,10 +121,13 @@ class FEMHeatMixin:
                     break
                 if iteration:
                     self.radiation_iterations += 1
-            if (self.system.operator_dirty or time_step != self._assembled_time_step
-                    or (transient and self._capacity_stale)):
-                self._assemble(time_step)
-            self.system.solve(self._source())
+            if transient and self._phase is not None:
+                self._solve_phase_change(time_step)   # assembles per Newton iterate
+            else:
+                if (self.system.operator_dirty or time_step != self._assembled_time_step
+                        or (transient and self._capacity_stale)):
+                    self._assemble(time_step)
+                self.system.solve(self._source())
         else:
             if iterations > 1:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
@@ -166,6 +176,56 @@ class FEMHeatMixin:
         """Write T [K] (a number) on the dofs of the masked elements."""
         self.set_initial_value(mask, T)
 
+    def add_phase_change(self, mask, T_pc, dT, L) -> None:
+        """Latent heat L [J/kg] over T_pc -/+ dT / 2 [K] (solver.phase_fraction) on the masked window elements, as a
+        per-node enthalpy: their capacity is row-sum lumped (linear elements only), so a node's energy is its lumped
+        heat capacity x T plus its lumped latent mass x alpha(T_node); transient steps solve the enthalpy form
+        (_solve_phase_change), a steady solve ignores it. ValueError on elements another phase change covers, or on
+        nodes shared with one of another T_pc / dT (a node has one transition)."""
+        check_phase_change(self.name, T_pc, dT, L)
+        system = self.system
+        if system.order != 1:
+            raise ValueError(f"heat '{self.name}': phase change on triangles / tetrahedra needs linear elements "
+                             "(discretization 'linear'): its per-node enthalpy takes the row-sum lumped capacity, "
+                             'and quadratic vertex rows sum to zero or below')
+        elements = self.element_mask(mask) & system.window_elements
+        if not elements.any():
+            raise ValueError(f"heat '{self.name}': the phase change selects no window element")
+        full = system.full
+        if self._phase is None:
+            self._phase = {'elements': np.zeros(elements.shape, dtype=bool), 'latent': np.zeros(elements.shape),
+                           'centre': np.full(full.n_dofs, np.nan), 'width': np.full(full.n_dofs, np.nan)}
+        phase = self._phase
+        if (phase['elements'] & elements).any():
+            raise ValueError(f"heat '{self.name}': two phase_change features cover the same elements; one material "
+                             'has one transition per element: make their selections disjoint')
+        nodes = np.unique(full.element_dofs[elements])
+        shared = nodes[~np.isnan(phase['centre'][nodes])]
+        if shared.size and not (np.all(phase['centre'][shared] == float(T_pc))
+                                and np.all(phase['width'][shared] == float(dT))):
+            raise ValueError(f"heat '{self.name}': two phase_change features of different T_pc / dT touch at mesh "
+                             'nodes, but a node carries one transition: separate them by a layer without phase '
+                             'change, or give them equal T_pc and dT')
+        phase['elements'] |= elements
+        phase['latent'][elements] = float(L)
+        phase['centre'][nodes] = float(T_pc)
+        phase['width'][nodes] = float(dT)
+        self._phase_capacity = None
+        system.operator_dirty = True   # the transient capacity of these elements becomes lumped
+
+    def phase_indicator(self):
+        """Liquid fraction per element (float32 run backend): on phase_change elements the mean of alpha(T) at their
+        nodes (the element mean of the nodal fraction on linear elements), 0 elsewhere."""
+        indicator = np.zeros(self.domain.mesh.n_elements)
+        phase = self._phase
+        if phase is not None:
+            elements = phase['elements']
+            dofs = self.system.full.element_dofs[elements]
+            fraction, _ = phase_fraction(self.T0 + self.system.values[dofs], phase['centre'][dofs],
+                                         phase['width'][dofs], np)
+            indicator[elements] = fraction.mean(axis=1)
+        return self.xp.asarray(indicator, dtype=DTYPE)
+
     def rebuild_operator(self) -> None:
         """Re-assemble at the last step length (before any step: time_step when transient)."""
         time_step = self._assembled_time_step
@@ -193,6 +253,8 @@ class FEMHeatMixin:
             return self.element_field(getattr(self, component))
         if component == 'heat_flux_abs':
             return self.element_field(self.heat_flux_magnitude())
+        if component == 'phase_indicator':
+            return self.element_field(self.phase_indicator())
         raise KeyError(f"heat '{self.name}' has no field '{component}'")
 
     def warm_start_fields(self) -> dict:
@@ -336,14 +398,109 @@ class FEMHeatMixin:
     def _assemble(self, time_step):
         materials = self.domain.materials
         tensor = self._coefficient_tensor(materials)
-        capacity = None
+        capacity = lumped = None
         if math.isfinite(time_step):
             capacity = (np.asarray(to_host(materials.rho), dtype=np.float64)
                         * np.asarray(to_host(materials.cp), dtype=np.float64) / time_step)
-        self.system.assemble(tensor, capacity)
+            if self._phase is not None:   # per-node enthalpy: the phase elements' capacity lumped, + latent part
+                lumped = self._phase['elements']
+        self.system.assemble(tensor, capacity, lumped=lumped,
+                             nodal_capacity=self._phase_capacity if lumped is not None else None)
         self._tensor = tensor
         self._assembled_time_step = time_step
         self._capacity_stale = False
+
+    def _solve_phase_change(self, time_step) -> None:
+        """One implicit-Euler step with latent heat on the per-node enthalpy E_i(T) = C_i T + L_i alpha_i(T) (C_i, L_i:
+        row sums of rho cp and rho L over the node's phase elements, whose capacity is lumped), HeatPhysics.
+        _solve_phase_change on the nodes: iteration k assembles the latent slope L_i alpha'_i(T_k) / dt on the
+        diagonal and solves from the step start u^n with the drive L_i (alpha'_k (T_k - T_n) - (alpha_k - alpha_n)) /
+        dt, then steps along the Newton direction (E of the free phase nodes, u of the other free dofs) with
+        backtracking on |F| (F = the reduced residual + L_i (alpha(T) - alpha_k - alpha'_k (T - T_k)) / dt), each
+        phase node at the T whose E equals the stepped energy (invert_phase_enthalpy). Stops when a full step moves no
+        phase node by more than PHASE_TOLERANCE dT (else a run warning, the last iterate kept). Every iteration
+        re-assembles and refactorises (the diagonal changes; the kept terms and slot maps make that a value scatter)."""
+        system = self.system
+        if system.operator_dirty or time_step != self._assembled_time_step or self._capacity_stale:
+            self._assemble(time_step)   # the free set of this step
+        phase = self._phase
+        materials = self.domain.materials
+        density = np.asarray(to_host(materials.rho), dtype=np.float64)
+        heat = np.asarray(to_host(materials.cp), dtype=np.float64)
+        elements = phase['elements']
+        if not bool(np.all((density[elements] > 0.0) & (heat[elements] > 0.0))):
+            raise ValueError(f"heat '{self.name}': phase change needs rho > 0 and cp > 0 in every phase-change element "
+                             'of a transient step: set them on the selected materials')
+        # J/K and J per node (planar 2D: per m of depth; (r, z): per radian, like every assembled term)
+        capacity_full = system.row_sum_masses(density * heat, elements)
+        latent_full = system.row_sum_masses(density * phase['latent'], elements)
+        free = system.free_ids()
+        positions = np.flatnonzero(capacity_full[free] > 0.0)   # the free phase nodes, in the reduced order
+        source = self._source()
+        if not positions.size:   # every phase node held: a plain step on the lumped capacity
+            if self._phase_capacity is not None:
+                self._phase_capacity = None
+                self._assemble(time_step)
+            system.solve(source)
+            return
+        nodes = free[positions]
+        heat_capacity, latent = capacity_full[nodes], latent_full[nodes]
+        centre, width = phase['centre'][nodes], phase['width'][nodes]
+        values = system.values
+        start = values[free].copy()   # u^n of the free dofs: the capacity terms of every iteration read it
+        iterate = start.copy()        # the Newton iterate (phase nodes: T_k - T0)
+        work = values.copy()          # full-numbering trial values of the residual (its free part)
+        count = values.size
+        start_temperature = start[positions] + self.T0
+        start_fraction, _ = phase_fraction(start_temperature, centre, width, np)
+        temperature = start_temperature
+        change = math.inf
+        for iteration in range(PHASE_MAX_ITERATIONS):
+            fraction, slope = phase_fraction(temperature, centre, width, np)
+            enthalpy = heat_capacity * (temperature - start_temperature) + latent * (fraction - start_fraction)
+            enthalpy_slope = heat_capacity + latent * slope
+            latent_capacity = np.zeros(count)
+            latent_capacity[nodes] = latent * slope / time_step
+            self._phase_capacity = latent_capacity
+            drive = np.zeros(count)
+            drive[nodes] = (latent * (slope * (temperature - start_temperature) - (fraction - start_fraction))
+                            / time_step)
+            values[free] = iterate   # an iterative solve starts from the iterate (seeded at the factorisation)
+            self._assemble(time_step)
+            values[free] = start
+            system.solve(source, extra_load=drive)
+            direction = values[free] - iterate
+            enthalpy_step = enthalpy_slope * (values[nodes] + self.T0 - temperature)   # Newton direction of E
+            # |F(T_k)| = the linear residual at the iterate (E_lin = E there)
+            work[free] = iterate
+            start_norm = float(np.linalg.norm(system.reduced_residual(work)))
+            step_scale = 1.0
+            while True:
+                trial = iterate + step_scale * direction
+                target = enthalpy + step_scale * enthalpy_step
+                recovered = invert_phase_enthalpy(target, start_temperature, start_fraction, heat_capacity, latent,
+                                                  centre, width, trial[positions] + self.T0, np)
+                trial[positions] = recovered - self.T0
+                change = float(np.max(np.abs(recovered - temperature) / width))
+                if step_scale == 1.0 and change <= PHASE_TOLERANCE:   # converged: the full step barely moves
+                    break
+                work[free] = trial
+                residual = system.reduced_residual(work)
+                recovered_fraction, _ = phase_fraction(recovered, centre, width, np)
+                residual[positions] += latent * (recovered_fraction - fraction
+                                                 - slope * (recovered - temperature)) / time_step
+                if float(np.linalg.norm(residual)) < start_norm or step_scale <= PHASE_MIN_STEP_SCALE:
+                    break
+                step_scale *= 0.5
+            iterate = trial
+            temperature = recovered
+            if iteration:
+                self.phase_iterations += 1
+            if step_scale == 1.0 and change <= PHASE_TOLERANCE:
+                break
+        else:
+            self.runtime_warnings.append(phase_unconverged(self.name, self.time, change))
+        system.set_free_values(iterate)
 
     def _publish(self):
         """Per-element state from the solution: T at the centroids; |k grad T| only marked stale (computed on read)."""

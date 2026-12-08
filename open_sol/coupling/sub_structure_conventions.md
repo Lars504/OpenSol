@@ -71,6 +71,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   to every family-'em' type, em_solid_optical_force, the optomechanics templates of
   physics/mechanics/definition_optomechanics). A physics definition keeps only couplings with fixed endpoint names
   (heat_solid_thermal_strain in physics/mechanics/definition.py).
+- Heat in flows: `definitions_heat_fluid.py` (fluid_heat_fluid_velocity, laminar_flow / fluid_flow_3d ->
+  heat_fluid, mesh_transfer 'field' + partner_materials: the fluid cells on the heat mesh come from the painted
+  viscosity; tetrahedra have no transfer) and `definitions_buoyancy.py` (heat_flow_buoyancy, heat / heat_fluid ->
+  the flow's overwriting body_force_* slots, one CouplingGroup of a term per axis). Together they are a stationary
+  loop-back pair; selftests in `selftests_heat_fluid.py`.
 - Hook couplings (`definitions_ale.py`: the moving-mesh couplings): the transform calls a method of its target
   (set_coupled_displacement / set_mesh_displacement / set_coupled_traction) and returns None, so nothing reaches
   inject_source; `writes()` still names one pseudo slot per hook so the one-overwriting-writer rule applies. Their

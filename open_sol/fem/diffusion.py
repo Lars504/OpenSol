@@ -91,6 +91,11 @@ class FEMDiffusionSystemCommon:
         self._free = self._fixed = self._dof_owner = None
         self._coupling = None       # reduced rows x fixed columns of the last assembly (the lift)
         self._lift = self._static_load = self._load = self._solution = None
+        self._capacity_diagonal = None   # lumped / nodal capacity of the last assembly per system dof (None: none)
+        # optional extra operator term: extra_operator(element ids, their dofs (m, n_local) in the assembly numbering,
+        # n_dofs, the (n_elements, d, d) tensor) -> host CSR (n_dofs, n_dofs) added to every assembly (heat_fluid's
+        # edge-based convection rows; a nonsymmetric term needs a linear solver that does not assume symmetry)
+        self.extra_operator = None
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
@@ -147,6 +152,60 @@ class FEMDiffusionSystemCommon:
         self.loss_coefficient += np.where(mask, coefficient, 0.0)
         self.loss_drive += np.where(mask, coefficient * external, 0.0)
         self.operator_dirty = True
+
+    # ---- lumped capacity (heat phase change: per-node enthalpy) ----
+    def row_sum_masses(self, density, elements) -> np.ndarray:
+        """Full-numbering float64 row sums int density phi_i of the mass matrix of the masked elements (density per
+        element; axisymmetric: x r, per radian): the lumped (row-sum) masses, positive per node on linear elements."""
+        raise NotImplementedError
+
+    def _capacity_split(self, capacity_over_dt, lumped, nodal_capacity, active) -> tuple:
+        """(consistent capacity per element, full-numbering capacity diagonal or None) of an assembly: the capacity of
+        the active `lumped` elements moves to its row sums on the diagonal, plus nodal_capacity (full numbering,
+        >= 0). Row-sum lumping needs linear elements (quadratic vertex rows sum to <= 0)."""
+        if lumped is None and nodal_capacity is None:
+            return capacity_over_dt, None
+        if capacity_over_dt is None:
+            raise ValueError(f'{self.label()}: a lumped or nodal capacity needs a transient (capacity) assembly')
+        if self.order != 1:
+            raise ValueError(f'{self.label()}: a lumped (row-sum) capacity needs linear elements: quadratic vertex '
+                             'rows of the mass matrix sum to zero (triangles) or below (tetrahedra)')
+        diagonal = np.zeros(self.full.n_dofs)
+        consistent = capacity_over_dt
+        if lumped is not None:
+            lumped = np.asarray(lumped, dtype=bool) & active
+            diagonal += self.row_sum_masses(capacity_over_dt, lumped)
+            consistent = np.where(lumped, 0.0, capacity_over_dt)
+        if nodal_capacity is not None:
+            nodal_capacity = np.asarray(nodal_capacity, dtype=np.float64)
+            if nodal_capacity.shape != diagonal.shape or not (nodal_capacity >= 0.0).all():
+                raise ValueError(f'{self.label()}: nodal_capacity must be {diagonal.shape} finite values >= 0')
+            diagonal += nodal_capacity
+        return consistent, diagonal
+
+    def free_ids(self) -> np.ndarray:
+        """Full-mesh ids of the free dofs of the last assembly (the reduced unknowns, in their order)."""
+        if self._free is None:
+            raise RuntimeError(f'{self.label()}: assemble first')
+        return self._full_ids(self._free)
+
+    def reduced_residual(self, values) -> np.ndarray:
+        """Residual (reduced A) u_free + lift - load_free of the last solve's system at full-numbering `values` (the
+        free part read; the fixed values are those of the lift), in free_ids order."""
+        if self._load is None:
+            raise RuntimeError(f'{self.label()}: solve first')
+        values = np.asarray(values, dtype=np.float64)
+        return self._reduced @ values[self._full_ids(self._free)] + self._lift - self._load[self._free]
+
+    def set_free_values(self, free_values) -> None:
+        """Write the free dofs (free_ids order; a caller's own iterate in place of the last solution) and extend them
+        into the PML ring / shell as a solve does."""
+        self.values[self._full_ids(self._free)] = free_values
+        self._extend_padding()
+
+    def _extend_padding(self) -> None:
+        """PML ring (triangles) / shell (tetrahedra) dofs from the window field."""
+        raise NotImplementedError
 
     # ---- factor and solve ----
     def _check_anchors(self, reduced, anchored_rows) -> None:
@@ -205,6 +264,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         self.element_map = lagrange_dofs(mesh, 0, geometry_order=self.geometry_order)     # P0 fields
         self.values = np.zeros(self.full.n_dofs)
         self.geometry = mesh        # mesh view the assembly integrates on (set_geometry: a moving mesh's DeformedMesh)
+        self._geometry_full = None  # all-element Lagrange map on a moved view (row_sum_masses), per view
         self.window_elements = mesh.pml_faces == 0
         self.face_conditions = {face: (EdgeCondition(), 0) for face in FACES}   # face -> (condition, sequence)
         self.edge_conditions = []   # [edges, EdgeCondition, sequence] of object outlines
@@ -227,6 +287,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: set_geometry needs this mesh or a DeformedMesh of it')
         self.geometry = view
         self._dof_map_cache = None
+        self._geometry_full = None
         self._terms = KeptTerms()
         self.operator_dirty = True
 
@@ -263,6 +324,20 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: node {node} is not a mesh node')
         self.point_sources[node] = self.point_sources.get(node, 0.0) + float(power)
 
+    def row_sum_masses(self, density, elements) -> np.ndarray:
+        """As the base; integrated on the current geometry (a moving mesh's view: a Lagrange map of all elements on
+        it, cached per view, scattered to the reference `full` numbering by mesh entity)."""
+        density = np.where(np.asarray(elements, dtype=bool), np.asarray(density, dtype=np.float64), 0.0)
+        if self.geometry is self.mesh:
+            return assemble_load(self.full, density, axisymmetric=self.axisymmetric)
+        if self._geometry_full is None:
+            self._geometry_full = lagrange_dofs(self.geometry, self.order, geometry_order=self.geometry_order)
+        view_full = self._geometry_full
+        result = np.zeros(self.full.n_dofs)
+        result[np.searchsorted(self.full.global_ids, view_full.global_ids)] = assemble_load(
+            view_full, density, axisymmetric=self.axisymmetric)
+        return result
+
     def face_edges(self, face) -> np.ndarray:
         """Int64 mesh edges on the window edge of an outer face (the inner side of a PML ring when ringed)."""
         cached = self._face_edges.get(face)
@@ -278,9 +353,11 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             yield edges, condition, sequence
 
     # ---- assembly ----
-    def assemble(self, tensor, capacity_over_dt=None) -> None:
+    def assemble(self, tensor, capacity_over_dt=None, lumped=None, nodal_capacity=None) -> None:
         """Assemble on the window elements that conduct (tensor (n_elements, 2, 2) of C), lose or (capacity_over_dt
-        per element, transient) store; eliminate the fixed dofs, check every free region's anchor, factorise."""
+        per element, transient) store; lumped (bool per element) / nodal_capacity (full numbering): a diagonal
+        capacity (_capacity_split, linear elements); eliminate the fixed dofs, check every free region's anchor,
+        factorise."""
         mesh = self.mesh
         tensor = np.asarray(tensor, dtype=np.float64)
         if tensor.shape != (mesh.n_elements, 2, 2):
@@ -303,12 +380,17 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self.loss_coefficient.any():
             loss = self.loss_coefficient
             terms.append(kept.term('loss', (dofs, loss), lambda: assemble_mass(dofs, loss, axisymmetric=axisymmetric)))
-        self._capacity_matrix = None
+        self._capacity_matrix = self._capacity_diagonal = None
         if capacity_over_dt is not None:
-            self._capacity_matrix = kept.term('capacity', (dofs, capacity_over_dt), lambda: assemble_mass(
-                dofs, capacity_over_dt, axisymmetric=axisymmetric))
+            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active)
+            self._capacity_matrix = kept.term('capacity', (dofs, consistent), lambda: assemble_mass(
+                dofs, consistent, axisymmetric=axisymmetric))
             terms.append(self._capacity_matrix)
             storing |= active & (capacity_over_dt > 0.0)
+            if diagonal is not None:
+                local = diagonal[dofs.global_ids]
+                self._capacity_diagonal = local
+                terms.append(kept.term('lumped capacity', (dofs, local), lambda: diagonal_csr(local)))
         anchored_dofs = np.zeros(dofs.n_dofs, dtype=bool)   # anchors by topology (floating_region_count)
         anchored_dofs[dofs.element_dofs[dofs.element_position[storing]].ravel()] = True
         inside = dofs.element_position >= 0
@@ -319,6 +401,8 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
                 anchoring = robin_anchoring(edges, condition)
                 first, second = side_members(mesh.edge_elements[anchoring], inside)
                 anchored_dofs[dofs.edge_dofs(anchoring[first | second])] = True
+        if self.extra_operator is not None:   # zero row sums assumed: it anchors nothing
+            terms.append(self.extra_operator(dofs.elements, dofs.element_dofs, dofs.n_dofs, tensor))
         kept.drop_unused()
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         fixed_value, _ = self._fixed_values(dofs)
@@ -379,9 +463,10 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         self._constants_stale = False
 
     # ---- solve ----
-    def solve(self, source_density=None) -> None:
-        """Solve with the P0 source density f per element (None: none) on top of the edge, loss and point terms
-        (transient: + C/dt u of the current values); writes `values` and extends them into the PML ring."""
+    def solve(self, source_density=None, extra_load=None) -> None:
+        """Solve with the P0 source density f per element (None: none) and an assembled full-numbering extra_load
+        (None: none) on top of the edge, loss and point terms (transient: + C/dt u of the current values, the lumped
+        diagonal too); writes `values` and extends them into the PML ring."""
         if self.operator_dirty or self.dofs is None:
             raise RuntimeError(f'{self.label()}: assemble before solve')
         if self._constants_stale:
@@ -389,6 +474,8 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         dofs = self.dofs
         axisymmetric = self.axisymmetric
         load = self._static_load.copy()
+        if extra_load is not None:
+            load += np.asarray(extra_load, dtype=np.float64)[dofs.global_ids]
         if source_density is not None:
             density = np.asarray(source_density, dtype=np.float64)
             if density.any():
@@ -400,6 +487,8 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             load[dofs.node_dofs([node])] += power / (RING_ANGLE if axisymmetric else 1.0)
         if self._capacity_matrix is not None:
             load += self._capacity_matrix @ self.values[dofs.global_ids]
+        if self._capacity_diagonal is not None:
+            load += self._capacity_diagonal * self.values[dofs.global_ids]
         self._solve_reduced(load)
         self._extend_into_ring()
         self.n_solves += 1
@@ -411,6 +500,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         ids, location = self._ring
         if ids.size:
             self.values[ids] = evaluate(self.full, self.values, location=location)
+
+    def _extend_padding(self) -> None:
+        self._extend_into_ring()
 
     # ---- reactions, fluxes, post-processing ----
     def reaction(self, dof_indices) -> float:
@@ -489,6 +581,15 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['dissipation'][elements] = np.einsum('mqc,mcd,mqd,mq->m', point_gradients, tensor[elements],
                                                         point_gradients, weights)
         return result
+
+
+def diagonal_csr(values):
+    """Canonical scipy CSR diag(values) keeping every entry, explicit zeros too (a fixed pattern for SlotSum)."""
+    from scipy.sparse import csr_matrix
+    values = np.asarray(values, dtype=np.float64)
+    count = values.size
+    return csr_matrix((values.copy(), np.arange(count, dtype=np.int32), np.arange(count + 1, dtype=np.int32)),
+                      shape=(count, count))
 
 
 def _same_operator(previous, condition) -> bool:
