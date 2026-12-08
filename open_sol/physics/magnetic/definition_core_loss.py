@@ -96,8 +96,8 @@ def core_loss_feature(grids, time_domain, loss_unit, totals_text) -> FeatureType
     cover."""
     if time_domain:
         how = ('From the element B(t) of every accepted step (P1: piecewise linear in time) over consecutive windows '
-               'of the period: dB_pp the diameter of the B trajectory (largest peak-to-peak of 8 projections, at most '
-               '1.9 % low for a rotating field), |dB/dt| per step. q_core holds the mean density of the latest closed '
+               'of the period: dB_pp the diameter of the B trajectory (largest peak-to-peak of 16 projections, refined '
+               'by a parabola: ~1e-4 relative), |dB/dt| per step. q_core holds the mean density of the latest closed '
                'window per element (0 before the first). Rotor elements of a moving band see B in the rotor frame.')
     else:
         how = ('From the B phasor at each quadrature point (tensor cells: the cell B): B_peak the major semi-axis of '

@@ -21,9 +21,10 @@ import numpy as np
 CORE_LOSS_MODELS = ('steinmetz', 'igse', 'bertotti')
 CORE_LOSS_COMPONENTS = ('hysteresis', 'classical', 'excess')
 EXCESS_POWER = 1.5
-# directions of the projections whose peak-to-peak spans give the trajectory diameter dB_pp of an in-plane B(t): exact
-# for B along a multiple of 180 / _DIRECTIONS deg, at most 1 - cos(90 / _DIRECTIONS deg) (1.9 %) low otherwise
-_DIRECTIONS = 8
+# directions of the projections whose peak-to-peak spans w(d) give the trajectory diameter dB_pp = max_d w(d) of an
+# in-plane B(t), refined by a parabola through the largest span and its two neighbours (w has period 180 deg): exact
+# for B along a multiple of 180 / _DIRECTIONS deg, ~3e-5 relative otherwise for a straight trajectory (w = L |cos|)
+_DIRECTIONS = 16
 _WINDOW_SLACK = 1e-9    # relative: a window closes at the first step whose accumulated time reaches (1 - slack) period
 
 
@@ -172,6 +173,19 @@ class CoreLossSet:
             region.totals = {key: 0.0 for key in CORE_LOSS_COMPONENTS}
 
 
+def _diameter(widths) -> np.ndarray:
+    """(m,) trajectory diameters from the (m, _DIRECTIONS) projection spans: the largest span plus the parabolic
+    vertex correction (w_- - w_+)^2 / (8 (2 w_0 - w_- - w_+)) through its neighbours (none where not curved down)."""
+    rows = np.arange(widths.shape[0])
+    peak = np.argmax(widths, axis=1)
+    centre = widths[rows, peak]
+    before = widths[rows, (peak - 1) % _DIRECTIONS]
+    after = widths[rows, (peak + 1) % _DIRECTIONS]
+    curvature = 2.0 * centre - before - after
+    curved = curvature > 0.0
+    return centre + np.where(curved, (before - after) ** 2 / (8.0 * np.where(curved, curvature, 1.0)), 0.0)
+
+
 class TimeDomainCoreLoss:
     """Window accumulator of the transient type over the region items' in-plane B per accepted step: int
     |dB/dt|^alpha dt, int (dB/dt)^2 dt, int |dB/dt|^1.5 dt (per step |B - B_prev| / dt, exact for the P1 element B
@@ -237,7 +251,7 @@ class TimeDomainCoreLoss:
     def _close(self, mask, projection, weights) -> None:
         p = {key: value[mask] for key, value in self.parameters.items()}
         duration = self._window_time[self._regions[mask]]
-        swing = np.max(self._maximum[mask] - self._minimum[mask], axis=1)   # dB_pp [T]
+        swing = _diameter(self._maximum[mask] - self._minimum[mask])   # dB_pp [T]
         alpha, beta = p['alpha'], p['beta']
         steinmetz = p['k_h'] * duration ** -alpha * (0.5 * swing) ** beta
         positive = swing > 0.0

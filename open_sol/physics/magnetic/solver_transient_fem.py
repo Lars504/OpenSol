@@ -855,6 +855,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         start = self.values.copy()
         if self.n_steps == 0:   # B and H at rest (H = -nu B_r in magnets): the trapezoid energies start from them
             self._last_B, self._last_H = self._constitutive(start)[:2]
+            if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
+                self._core_time.reset(self._last_B[self._core_positions])
         load = self._prescribed_load(time)
         self._step_context = (dt, start)
         band = self.band
@@ -918,9 +920,10 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         theta_n + dt omega, coupled by a secant iteration on the scalar angle residual r(theta) = theta_n + dt
         omega(T_em(theta)) - theta (first a fixed-point step from the predictor theta_n + dt omega_n). Each iterate
         solves the field at its angle, so the accepted state is consistent (field at theta_n+1, speed = (theta_n+1 -
-        theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while dt^2 |dT/dtheta|
-        < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the secant converges
-        superlinearly on the smooth scalar r without the field Jacobian's extra solves. Non-convergence raises."""
+        theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while dt^2
+        |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the secant
+        converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. Non-convergence
+        raises."""
         band = self.band
         theta_n = band.theta
         theta = theta_n + dt * band.speed

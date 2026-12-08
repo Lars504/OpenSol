@@ -642,7 +642,8 @@ def _selftest_cases():
     """The magnetic_fields_ac SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_ac_fem import AC_FEM_SELFTEST_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
-    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES
+    from .selftests_core_loss import CORE_LOSS_AC_CASES
+    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES
 
 
 def register(registry):

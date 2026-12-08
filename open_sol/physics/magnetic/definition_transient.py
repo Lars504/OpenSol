@@ -350,8 +350,8 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('Jiles-Atherton state and evaluation (host float64)',
                          _JA_ARRAYS * 2 * FLOAT64_BYTES * elements),)
     if any(feature.enabled and feature.type == 'core_loss' for feature in context.physics_spec.features):
-        # window sums (3), 2 x 8 projection extremes, 8 parameters, 3 densities per element (all elements counted)
-        built_items += (('core-loss windows (host float64, all elements counted)', 30 * FLOAT64_BYTES * elements),)
+        # window sums (3), 2 x 16 projection extremes, 8 parameters, 3 densities per element (all elements counted)
+        built_items += (('core-loss windows (host float64, all elements counted)', 46 * FLOAT64_BYTES * elements),)
     if any(feature.enabled and feature.type == 'moving_band' for feature in context.physics_spec.features):
         # two circles of ~2 sqrt(nodes) nodes each (a guess): the dense block, its COO / CSR copies and the products
         circle_nodes = 4.0 * dofs ** 0.5
@@ -459,10 +459,12 @@ _SCALARS_HELP = (
     'cycles the hysteresis loss); eddy_energy [J]: cumulative eddy-current loss int int sigma (dA/dt)^2 dV dt; '
     'eddy_loss [W]: at the latest step; per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage; a moving band\'s '
-    '<band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], <band>_mechanical_work [J] (the '
+    '<band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], <band>_mechanical_work [J] '
+    '(the '
     'field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at frozen flux), a dynamic rotor\'s '
     '<band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) [J]. Energy bookkeeping '
-    '(cumulative, J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work and '
+    '(cumulative, J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work '
+    'and '
     'V I dt of the solid conductors; magnetic_energy = stored energy of the linear elements and the band; '
     'numerical_dissipation = the backward-Euler algorithmic loss (1/2) dH . dB dV + (1/2) dA . K_band dA per step; '
     'energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - eddy_energy - '
@@ -680,7 +682,8 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
-    return TRANSIENT_SELFTEST_CASES
+    from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
+    return TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES
 
 
 def register(registry):
