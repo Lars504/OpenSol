@@ -28,6 +28,7 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils3d import coil_edge_drive_per_ampere
+from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
@@ -145,6 +146,7 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         self._operator_revision = 0
         self._n_harmonic_solves = 0
         self._totals = {}
+        self._core_losses = CoreLossSet(mesh.n_elements, self._label())
         self._element_values = {name: np.zeros(mesh.n_elements) for name in AC_3D_FIELD_NAMES}
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in AC_3D_FIELD_NAMES}
 
@@ -228,6 +230,7 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
     def work_counters(self) -> dict:
@@ -303,6 +306,14 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         self._source_dirty = True
         return coil
 
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters) on the masked window elements: its density, integrated on
+        the post-processing rule from the point B phasors, joins q_core and its totals [W] the scalars per solve."""
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        region = self._core_losses.add(name, elements, parameters)
+        self._source_dirty = True   # a solve publishes q_core
+        return region
+
     def set_coil_current(self, coil: ACCoil3D, current: complex) -> None:
         """New prescribed complex current [A] of a 'current' coil (time-dependent / swept feature values)."""
         if coil.drive != 'current':
@@ -353,6 +364,7 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         state = {'values': self.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals),
+                 'core_totals': [dict(region.totals) for region in self._core_losses.regions],
                  'circuit_currents': [coil.circuit_current for coil in self.coils]}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
@@ -366,6 +378,8 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         self.values = state['values'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
+        for region, totals in zip(self._core_losses.regions, state['core_totals']):
+            region.totals = dict(totals)
         for coil, current in zip(self.coils, state['circuit_currents']):
             coil.circuit_current = current
         xp = self.xp
@@ -578,6 +592,8 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
         coil_density = self._coil_density()
         degree = 2 * self.order
         energy = eddy = magnetic = 0.0
+        core = self._core_losses
+        core_integrals = np.zeros((len(CORE_LOSS_COMPONENTS), count)) if core else None
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             potential, flux, weights = rule_values_3d(self.dofs, self.values, chunk, degree)
@@ -601,11 +617,20 @@ class MagneticACFEMPhysics3D(PhysicsSolver):
             values['w_mag'][chunk] = energy_density / volume
             values['q_magnetic'][chunk] = magnetic_density / volume
             values['q_eddy'][chunk] = eddy_loss / volume
+            if core:   # densities nonlinear in |B|: per rule point, never from the element mean
+                peak = peak_flux_density((flux[..., 0], flux[..., 1], flux[..., 2]))
+                densities = core.harmonic_densities(core.parameter_arrays(chunk, padded=True), peak, self.frequency)
+                for row, density in enumerate(densities):
+                    core_integrals[row, chunk] = np.einsum('mq,mq->m', density, weights)
+                values['q_core'][chunk] = core_integrals[:, chunk].sum(axis=0) / volume
             energy += float(energy_density.sum())
             magnetic += float(magnetic_density.sum())
             eddy += float(eddy_loss.sum())
         self._element_values = values
         self._totals = {'energy': energy, 'eddy_loss': eddy, 'magnetic_loss': magnetic}
+        if core:
+            items = core.items
+            core.set_totals(items, core_integrals[:, items])
         xp = self.xp
         for name in AC_3D_FIELD_NAMES:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)

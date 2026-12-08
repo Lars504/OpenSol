@@ -247,6 +247,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   copies, so `_split_cad_copies` / `_cad_membership` run on the RAW arrays (also from the disk cache) before clipping;
   the copies' place (CAD_COPY_SHIFT) bounds how far a CAD shape may reach beyond the box (refused beyond). The file's
   size / mtime sit in a .geo comment: without them an edited CAD file would hit the cached mesh.
+- `assembly3d.nedelec_curl_tangent_blocks_3d(dofs, tensor, elements)`: curl-curl blocks with a symmetric 3 x 3
+  tensor per element and quadrature point (m, q, 6 pairs in the order xx, yy, zz, xy, xz, yz), at the
+  tetrahedron_rule(degree) points (default 2 x the Nedelec degree; `rule_values_3d` at that degree gives the curls). These are the Newton tangents of magnetic_fields_transient_3d.
+  Affine only: it raises on a curved mesh, so it is not on the curved-tetrahedra list below. With a diagonal
+  tensor it equals `nedelec_blocks_3d` (self-test fem_nedelec_tangent_blocks).
 
 ## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
 - Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local

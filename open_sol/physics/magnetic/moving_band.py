@@ -9,7 +9,10 @@ the piecewise-linear trace in phi; the rotor's turned by exp(-i n theta)), harmo
     D11 = D22 = pi nu0 n (1 + q^2) / (1 - q^2),  D12 = -2 pi nu0 n q / (1 - q^2),  q = rho^-n,  rho = r_outer / r_inner,
 gives a dense symmetric block on the circle dofs (the rotor-rotor and stator-stator parts do not depend on theta), and
 the torque on the rotor -dE/dtheta = -thickness sum_n n D12 Im(z1 exp(-i n theta) conj z2) [N m] (the Maxwell stress
-integral, r-independent in the band; Arkkio's band average gives the same value). Numpy only (scipy inside matrix)."""
+integral, r-independent in the band; Arkkio's band average gives the same value). Motion 'prescribed' turns the rotor
+at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega, theta) - b omega, d theta/dt = omega by
+backward Euler inside each field step (MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle).
+Numpy only (scipy inside matrix)."""
 import math
 
 import numpy as np
@@ -17,6 +20,9 @@ import numpy as np
 from ...core.constants import MU0
 
 _SERIES_LIMIT = 1e-2    # k L below which the ramp integral uses its series (cancellation of the closed form)
+MOTIONS = ('prescribed', 'dynamic')
+_SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one for a load torque affine in omega)
+_SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
 
 
 def _ramp(k, length):
@@ -51,11 +57,16 @@ def trace_projection(angles, harmonics) -> tuple:
 
 
 class MovingBand:
-    """The band of one rotating machine: geometry and motion (centre [m], radii [m], speed [rpm], initial angle
-    [deg], harmonics: 0 = half the nodes of the coarser circle), bound to the circle dofs by bind(); the operator block
-    per angle (cached for the last angle), torque and band fields from nodal A."""
+    """The band of one rotating machine: geometry and motion (centre [m], radii [m], speed [rpm] (dynamic: the initial
+    speed), initial angle [deg], harmonics: 0 = half the nodes of the coarser circle), bound to the circle dofs by
+    bind(); the operator block per angle (cached for the last angle), torque and band fields from nodal A. Dynamic
+    motion: rotor inertia [kg m^2] > 0, viscous damping [N m s/rad] >= 0, load(t, omega, theta) -> load torque [N m]
+    (opposing positive rotation when > 0), the angle loop's tolerance [rad] and iteration limit. State: theta [rad]
+    and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J]."""
 
-    def __init__(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0, harmonics=0):
+    def __init__(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0, harmonics=0,
+                 motion='prescribed', inertia=None, damping=0.0, load=None, angle_tolerance=1e-10,
+                 max_iterations=20):
         centre = tuple(float(value) for value in centre)
         r_inner, r_outer = float(r_inner), float(r_outer)
         if not (len(centre) == 2 and all(math.isfinite(value) for value in centre)):
@@ -70,13 +81,90 @@ class MovingBand:
         self.omega = 2.0 * math.pi * float(speed_rpm) / 60.0
         self.theta0 = math.radians(float(initial_angle))
         self.requested_harmonics = int(harmonics)
-        self.torque = 0.0
-        self.times, self.torques, self.angles = [], [], []
+        if motion not in MOTIONS:
+            raise ValueError(f"moving band '{name}': motion must be one of {', '.join(MOTIONS)}, got {motion!r}")
+        self.motion = motion
+        if self.dynamic:
+            if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
+                raise ValueError(f"moving band '{name}': dynamic motion needs a finite inertia > 0 kg m^2, got "
+                                 f'{inertia}')
+            if not (math.isfinite(float(damping)) and float(damping) >= 0.0):
+                raise ValueError(f"moving band '{name}': damping must be finite and >= 0, got {damping}")
+            if not (float(angle_tolerance) > 0.0 and int(max_iterations) >= 1):
+                raise ValueError(f"moving band '{name}': needs angle_tolerance > 0 and max_iterations >= 1")
+        self.inertia = None if inertia is None else float(inertia)
+        self.damping = float(damping)
+        self._load = load if load is not None else (lambda time, omega, theta: 0.0)
+        self.angle_tolerance = float(angle_tolerance)
+        self.max_iterations = int(max_iterations)
+        self.motion_iterations = 0   # field solves of the angle loops (work counter)
         self._cached = None
+        self.times, self.torques, self.angles, self.speeds = [], [], [], []
+        self.clear()
+
+    @property
+    def dynamic(self) -> bool:
+        return self.motion == 'dynamic'
 
     def angle(self, time) -> float:
-        """Rotor angle [rad] at `time` [s]."""
+        """Prescribed rotor angle [rad] at `time` [s] (dynamic motion: ValueError, the angle is solved)."""
+        if self.dynamic:
+            raise ValueError(f"moving band '{self.name}': a dynamic rotor has no prescribed angle")
         return self.theta0 + self.omega * float(time)
+
+    def load_torque(self, time, omega, theta) -> float:
+        """T_load [N m] at (t [s], omega [rad/s], theta [rad]); a non-finite value raises."""
+        value = float(self._load(float(time), float(omega), float(theta)))
+        if not math.isfinite(value):
+            raise ValueError(f"moving band '{self.name}': the load torque is {value} at t = {time:.6g} s, omega = "
+                             f'{omega:.6g} rad/s')
+        return value
+
+    def speed_after(self, time, dt, torque) -> float:
+        """Backward-Euler speed [rad/s] at the step end `time` from the accepted state for the electromagnetic torque
+        [N m]: the root of J (omega - omega_n) / dt + b omega + T_load(t, omega, theta_n + dt omega) = torque (secant;
+        exact in one step for a load affine in omega and theta); RuntimeError when it does not converge."""
+        scale = self.inertia / dt
+
+        def residual(omega):
+            return (scale * (omega - self.speed) + self.damping * omega
+                    + self.load_torque(time, omega, self.theta + dt * omega) - torque)
+        omega_a = self.speed
+        value_a = residual(omega_a)
+        omega_b = omega_a - value_a / (scale + self.damping)
+        for _ in range(_SPEED_ITERATIONS):
+            value_b = residual(omega_b)
+            size = max(abs(torque), scale * max(abs(omega_b), abs(self.speed)), self.damping * abs(omega_b), 1e-300)
+            if abs(value_b) <= _SPEED_TOLERANCE * size:
+                return omega_b
+            if value_b == value_a:
+                break
+            omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
+        raise RuntimeError(f"moving band '{self.name}': the speed equation at t = {time:.6g} s did not converge (a "
+                           'load torque not smooth in omega?): use a smaller time_step')
+
+    def commit(self, time, dt, theta, speed, torque) -> None:
+        """Accept a step ending at `time`: state, mechanical bookkeeping (dynamic: friction b omega^2 dt and load
+        T_load omega dt, right-point as the backward-Euler step) and the series."""
+        if self.dynamic:
+            self.friction_energy += self.damping * speed * speed * dt
+            self.load_energy += self.load_torque(time, speed, theta) * speed * dt
+        self.theta, self.speed = float(theta), float(speed)
+        self.record(time, theta, torque)
+
+    @property
+    def kinetic_energy(self) -> float:
+        """(1/2) J omega^2 [J] (0 for prescribed motion: no inertia)."""
+        return 0.0 if not self.dynamic else 0.5 * self.inertia * self.speed ** 2
+
+    def state(self) -> dict:
+        return {'torque': self.torque, 'theta': self.theta, 'speed': self.speed,
+                'mechanical_work': self.mechanical_work, 'friction_energy': self.friction_energy,
+                'load_energy': self.load_energy}
+
+    def restore(self, state) -> None:
+        for key, value in state.items():
+            setattr(self, key, value)
 
     def polar(self, points) -> tuple:
         """(r, phi) of points (n, 2) about the centre."""
@@ -160,9 +248,16 @@ class MovingBand:
         self.times.append(float(time))
         self.angles.append(math.degrees(theta))
         self.torques.append(float(torque))
+        self.speeds.append(self.speed * 60.0 / (2.0 * math.pi))
 
     def clear(self) -> None:
+        """Back to rest at t = 0: the initial angle and speed, zero bookkeeping, empty series."""
         self.torque = 0.0
+        self.theta, self.speed = self.theta0, self.omega
+        self.mechanical_work = 0.0    # field work on the rotor at frozen flux: sum E_band(A_n, theta_n) - (.., theta_n+1)
+        self.friction_energy = 0.0
+        self.load_energy = 0.0
         self.times.clear()
         self.torques.clear()
         self.angles.clear()
+        self.speeds.clear()

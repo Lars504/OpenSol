@@ -75,8 +75,13 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (set_coupled_displacement / set_mesh_displacement / set_coupled_traction) and returns None, so nothing reaches
   inject_source; `writes()` still names one pseudo slot per hook so the one-overwriting-writer rule applies. Their
   endpoints are tuples (2D and 3D solids; the coefficient / general / weak form PDEs, electrostatics,
-  electric_currents and heat as deformed-mesh targets), registered when any accepted type is. electrostatic_solid_force reads the solid's `solid_elements`, set
-  by its first assembly: validation requires the solid listed before the electrostatics (list = step order).
+  electric_currents and heat as deformed-mesh targets), registered when any accepted type is.
+  electrostatic_solid_force reads the solid's `solid_elements`, set by its first assembly: validation requires the
+  solid listed before the electrostatics (list = step order).
+- Transient loss heat (`definitions_acdc.py`): magnetic_transient_heat_loss (planar) and
+  magnetic_transient_3d_heat_loss share `_create_transient_loss` (the source's `take_loss_power`, one reader per
+  source physics). `_transient_loss_issues` counts the readers per coupling type, so one physics of each type
+  may have its own reader.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

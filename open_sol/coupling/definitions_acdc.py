@@ -1,8 +1,9 @@
 """AC/DC loss -> heat coupling types, each an E13 'sum' contributor into heat volumetric_power right after its source
 solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic) and magnetic_transient_heat_loss (magnetic_fields_transient eddy +
-hysteresis loss averaged over the transfer window); transforms physics/magnetic/loss_couplings.py; discovered and
-registered by definitions.register."""
+hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of the core_loss features of
+magnetic_fields_ac / _ac_3d / _transient); transforms physics/magnetic/loss_couplings.py; discovered and registered by
+definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
@@ -13,12 +14,20 @@ from .index_terms import after_source_step, physics_and_type
 # = physics.potential.definition_ac / physics.magnetic.definition_ac3d / definition_transient type names (not imported)
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'
+MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'
 MAGNETIC_TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'
 CURRENTS_AC_JOULE_NAME = 'currents_ac_heat_joule'      # = selftests_acdc_heat.CURRENTS_AC_JOULE (not imported)
 MAGNETIC_3D_INDUCTION_NAME = 'magnetic_3d_heat_induction'
 TRANSIENT_LOSS_NAME = 'magnetic_transient_heat_loss'   # = selftests_acdc_heat.TRANSIENT_LOSS (not imported)
+CORE_LOSS_NAME = 'magnetic_heat_core_loss'
+CORE_LOSS_FEATURE = 'core_loss'   # = physics.magnetic.definition_core_loss.CORE_LOSS_FEATURE (not imported)
+CORE_LOSS_SOURCE_TYPES = (MAGNETIC_AC_TYPE_NAME, MAGNETIC_AC_3D_TYPE_NAME, MAGNETIC_TRANSIENT_TYPE_NAME)
 _HEAT_SLOT = 'volumetric_power'
 _GEOMETRY_SETTING = 'geometry'
+# magnetic_transient_3d_heat_loss: the 3D transient's ohmic loss window (= physics.magnetic.definition_transient3d /
+# selftests_acdc_heat names, not imported)
+MAGNETIC_TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'
+TRANSIENT_3D_LOSS_NAME = 'magnetic_transient_3d_heat_loss'
 
 
 # ---- create callbacks (worker thread, GPU) ----
@@ -40,6 +49,10 @@ def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
 
 def _create_transient_loss(ctx, coupling_spec, values, every):
     return _term(ctx, coupling_spec, every, 'q_eddy', TransientLossHeatSource())
+
+
+def _create_core_loss(ctx, coupling_spec, values, every):
+    return _term(ctx, coupling_spec, every, 'q_core')
 
 
 # ---- validation (CPU only) ----
@@ -68,19 +81,48 @@ def _geometry_issues(vctx, coupling_spec, values):
 
 
 def _transient_loss_issues(vctx, coupling_spec, values):
-    """Error for a second enabled magnetic_transient_heat_loss reading the same source (each transfer restarts the
-    source's loss window, so a second reader would see only what the first left), plus the geometry check."""
+    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss or _3d_heat_loss) reading the
+    same source (each transfer restarts the source's loss window, so a second reader would see only what the first
+    left), plus the geometry check."""
     readers = [coupling.name for coupling in vctx.spec.couplings
-               if coupling.enabled and coupling.type == TRANSIENT_LOSS_NAME and coupling.source == coupling_spec.source]
+               if coupling.enabled and coupling.type == coupling_spec.type and coupling.source == coupling_spec.source]
     issues = []
     if len(readers) > 1 and readers[0] != coupling_spec.name:
         issues.append(Issue('error', ('coupling', coupling_spec.name),
                             f"'{readers[0]}' already reads the loss of '{coupling_spec.source}': each transfer "
-                            'restarts its loss window, so one magnetic_transient_heat_loss per magnetic physics'))
+                            f'restarts its loss window, so one {coupling_spec.type} per magnetic physics'))
+    return issues + _geometry_issues(vctx, coupling_spec, values)
+
+
+def _core_loss_issues(vctx, coupling_spec, values):
+    """Warning when the source has no enabled core_loss feature (q_core stays 0), plus the geometry check."""
+    physics_spec, physics_type = physics_and_type(vctx, coupling_spec.source)
+    issues = []
+    if physics_type is not None and not any(feature.enabled and feature.type == CORE_LOSS_FEATURE
+                                            for feature in physics_spec.features):
+        issues.append(Issue('warning', ('coupling', coupling_spec.name),
+                            f"'{coupling_spec.source}' has no enabled core_loss feature: q_core is 0 and this "
+                            'coupling adds nothing'))
     return issues + _geometry_issues(vctx, coupling_spec, values)
 
 
 # ---- types ----
+MAGNETIC_TRANSIENT_3D_HEAT_LOSS = CouplingType(
+    TRANSIENT_3D_LOSS_NAME, 'Eddy-current loss (magnetic fields transient 3D -> heat)', MAGNETIC_TRANSIENT_3D_TYPE_NAME,
+    HEAT_TYPE_NAME,
+    summary='Turns the eddy-current and solid-conductor losses of the 3D transient magnetic field, averaged over the '
+            'time since the previous transfer, into a heat source of the heat physics.',
+    description='Per tetrahedron the mean of sigma |E|^2 (eddy currents and solid conductors, the q_eddy of each step) '
+                'over the steps since the previous transfer (take_loss_power) becomes the heat source; '
+                + HEAT_SOURCE_SUM_TEXT + ' Its window integral is the eddy_energy gained over the window / its '
+                'length. Each transfer restarts the window: one such coupling per magnetic physics (validation '
+                'error). No step since the last transfer: the heat keeps its last source. Stranded coils carry no eddy '
+                'current, and their resistive loss is not transferred.',
+    create=_create_transient_loss,
+    validate=_transient_loss_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
 CURRENTS_AC_HEAT_JOULE = CouplingType(
     CURRENTS_AC_JOULE_NAME, 'Joule heating (AC electric currents -> heat)', CURRENTS_AC_TYPE_NAME, HEAT_TYPE_NAME,
     summary='Turns the resistive heating of the AC (or DC, at 0 Hz) currents into a heat source of the heat physics. '
@@ -129,6 +171,23 @@ MAGNETIC_TRANSIENT_HEAT_LOSS = CouplingType(
     mesh_transfer='value')
 
 
+MAGNETIC_HEAT_CORE_LOSS = CouplingType(
+    CORE_LOSS_NAME, 'Core (iron) loss (magnetic fields -> heat)', CORE_LOSS_SOURCE_TYPES, HEAT_TYPE_NAME,
+    summary='Turns the iron loss of the core_loss features (Steinmetz, iGSE or Bertotti) into a heat source of the '
+            'heat physics. It adds up with the other heating couplings of that heat physics.',
+    description='q_core [W/m^3] of the source becomes the heat source: magnetic_fields_ac / _ac_3d the period average '
+                'from the peak B of the last solve, magnetic_fields_transient the mean over the latest closed window '
+                'of the B(t) waveform (0 before the first window closes). ' + HEAT_SOURCE_SUM_TEXT + ' Its integral is '
+                'the sum of the <feature>_loss scalars. Transfers right after each source solve or step. The core-loss '
+                'model replaces the resolved iron loss it describes: with magnetic_transient_heat_loss or an eddy / '
+                'induction coupling on the same source, a core_loss region that also has sigma_dc or Jiles-Atherton '
+                'hysteresis counts that loss twice (give the core sigma_dc 0 and no hysteresis).',
+    create=_create_core_loss,
+    validate=_core_loss_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
+
 def _currents_selftest_cases():
     """The currents_ac_heat_joule SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_acdc_heat import CURRENTS_AC_HEAT_CASES
@@ -139,6 +198,12 @@ def _transient_selftest_cases():
     """The magnetic_transient_heat_loss SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_acdc_heat import TRANSIENT_HEAT_CASES
     return TRANSIENT_HEAT_CASES
+
+
+def _transient_3d_selftest_cases():
+    """The magnetic_transient_3d_heat_loss SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_acdc_heat import TRANSIENT_3D_HEAT_CASES
+    return TRANSIENT_3D_HEAT_CASES
 
 
 def register(registry, physics):
@@ -152,6 +217,11 @@ def register(registry, physics):
         registry.register_selftests(_currents_selftest_cases)
     if MAGNETIC_AC_3D_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_3D_HEAT_INDUCTION)
+    if MAGNETIC_TRANSIENT_3D_TYPE_NAME in names:
+        registry.register_coupling(MAGNETIC_TRANSIENT_3D_HEAT_LOSS)
+        registry.register_selftests(_transient_3d_selftest_cases)
     if MAGNETIC_TRANSIENT_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_TRANSIENT_HEAT_LOSS)
         registry.register_selftests(_transient_selftest_cases)
+    if any(name in names for name in CORE_LOSS_SOURCE_TYPES):
+        registry.register_coupling(MAGNETIC_HEAT_CORE_LOSS)

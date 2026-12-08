@@ -27,6 +27,11 @@ MAGNETIC_FIELD_INFOS = {
 }
 
 
+# core_loss features (core_loss.py): time-averaged iron loss, 0 outside their domains
+_CORE_LOSS_INFO = FieldInfo('q_core', 'Core (iron) loss density of the core_loss features', unit='W/m^3',
+                            cmap='inferno')
+
+
 def _phasor_infos(name, label, unit, parity):
     """(re, im) FieldInfos of one phasor component (both parts share its mirror parity)."""
     return (FieldInfo(f'{name}_re', f'{label}, real part', unit=unit, signed=True, cmap='RdBu_r', parity=parity),
@@ -46,6 +51,7 @@ MAGNETIC_AC_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    _CORE_LOSS_INFO,
     MAGNETIC_FIELD_INFOS['J_coupled'],
     *_phasor_infos('J_applied', 'Applied current density', 'A/m^2', 'polar_z'),
     MAGNETIC_FIELD_INFOS['mu_dc_xx'],
@@ -87,6 +93,7 @@ MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    _CORE_LOSS_INFO,
     MAGNETIC_FIELD_INFOS['mu_dc_xx'],
     MAGNETIC_FIELD_INFOS['mu_dc_yy'],
     FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
@@ -105,6 +112,7 @@ MAGNETIC_TRANSIENT_FIELD_INFOS = {info.name: info for info in (
               parity='polar_z'),
     FieldInfo('q_eddy', 'Eddy-current loss density', unit='W/m^3', cmap='inferno'),
     FieldInfo('w_hyst', 'Cumulative magnetic work int H . dB', unit='J/m^3', signed=True, cmap='magma'),
+    _CORE_LOSS_INFO,
     MAGNETIC_FIELD_INFOS['mu_dc_xx'],
     MAGNETIC_FIELD_INFOS['mu_dc_yy'],
     FieldInfo('sigma_dc_xx', 'Static conductivity', unit='S/m', cmap='cividis'),
@@ -158,3 +166,23 @@ class MagneticACRenderer(MagneticRenderer):
 
     def time_label(self):
         return f"f = {self.physics.frequency:.4g} Hz, solve {self.physics.n_solves}"
+
+
+# magnetic_fields_transient_3d: values at the latest step; B = curl A axial, J polar (the type refuses mirror planes;
+# the parities only label the components).
+MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('B_abs', 'Magnetic flux density magnitude', unit='T', cmap='viridis', primary=True),
+    *(FieldInfo(f'B_{axis}', f'Magnetic flux density {axis}', unit='T', signed=True, cmap='RdBu_r',
+                parity=f'axial_{axis}') for axis in 'xyz'),
+    FieldInfo('H_abs', 'Magnetic field magnitude', unit='A/m', cmap='viridis'),
+    FieldInfo('J_abs', 'Current density magnitude (coils, eddy currents, solid conductors)', unit='A/m^2',
+              cmap='inferno'),
+    *(FieldInfo(f'J_{axis}', f'Current density {axis} (coils, eddy currents, solid conductors)', unit='A/m^2',
+                signed=True, cmap='RdBu_r', parity=f'polar_{axis}') for axis in 'xyz'),
+    FieldInfo('q_eddy', 'Ohmic loss density', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density int H . dB', unit='J/m^3', cmap='magma'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+    FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
+)}

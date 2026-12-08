@@ -9,6 +9,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
+  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`) is registered last.
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
@@ -262,7 +263,61 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   re-meshed or moved, so rotor fields, probes, loops and B / H components are in the rotor frame. Both circles must be
   mesh lines (draw circle objects of the band radii) and no element may straddle them (checked at build). Harmonics
   stay <= half the nodes of the coarser circle (aliasing). The torque is the exact -dE_band/dtheta of the discrete
-  system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step.
+  system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step; a model
+  without hysteresis keeps the FEM part K + M / dt (`_fem_operator`) and adds only the new band block. Several bands
+  (several rotors) are refused: `add_moving_band` raises on a second one and validation errors.
+- Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
+  theta_n + dt w, coupled by `_solve_motion`: a secant on the scalar r(theta) = theta_n + dt w(T_em(theta)) - theta,
+  each iterate a full field solve (`_solve_field`, the Newton loop) at that angle, first a fixed-point step from
+  theta_n + dt w_n. Do not replace it by the plain fixed point: it diverges once dt^2 k / J > 1 (stiff magnetic
+  spring) or dt c / J > 1 (eddy damping c). The accepted speed is (theta_n+1 - theta_n) / dt, so field, torque and
+  angle agree to angle_tolerance; non-convergence raises. `MovingBand.speed_after` solves the scalar speed equation
+  (secant; nonlinear loads in w are fine). The band state (theta, speed, bookkeeping) is in solution_state.
+- Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / numerical_dissipation /
+  energy_balance_error, band _mechanical_work): exact for the backward-Euler step up to the solve residual, because
+  dA . R(A_n+1) = 0 splits into trapezoid work + (1/2) dH . dB and the band term dA . K_b(theta_n+1) A_n+1 into the
+  band energy change + the frozen-flux rotor work E_b(A_n, theta_n) - E_b(A_n, theta_n+1) + (1/2) dA . K_b dA. Keep
+  it exact when adding terms: B / H at rest (magnets: H = -nu B_r) seed `_last_B` / `_last_H` before the first step,
+  `_band_full` must be the block of the ACCEPTED angle when `_finish_step` runs, and a time-dependent held A (not
+  present: held dofs are 0) would break it. The mechanical side (kinetic + friction + load energy) is NOT exactly
+  the rotor work: backward Euler damps the swing by (1/2) J dw^2 per step and T(theta_n+1) dtheta differs from the
+  frozen-flux work by O(dt).
+- Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
+  <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
+  ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
+  or cell centres (tensor), totals x window_mirror_factor (2D) and rings; the transient type keeps windows per element
+  (`TimeDomainCoreLoss`): sums of |dB/dt|^p dt per step and 16 projection extremes for dB_pp (refined by a parabola),
+  closed every `period` of accumulated step time; q_core holds the last closed window (0 before the first). Elements
+  in the moving band are refused. Overlapping core_loss selections raise. Densities from the region parameters only:
+  a core with sigma_dc or Jiles-Atherton also has that loss resolved, so the heat coupling would count it twice.
+
+## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
+- `nedelec_common3d.NedelecMagnetics3D` holds the Nedelec helpers (space, faces, probes, material arrays, coil load,
+  held dofs, Lagrange post-processing). The AC 3D solver still has its own copies and has not been moved onto it.
+  Change both, or move AC 3D, when one of them changes.
+- Unknown: real A on Nedelec degree 1 / 2 (`discretization`). The gauge alpha_e = gauge nu0 / (mu_e L^2) is per
+  element, with the largest initial mu (bh_curve: 1 / (mu0 initial_reluctivity)). Time schemes: variable-step BDF2
+  (backward Euler on the first step) or backward_euler. The factor is real (`RecycledFactor(real=True)`;
+  harmonic_direct estimates with value_bytes 8).
+- Operator: one FixedPatternCsr over the window element dofs, with one group per `NONLINEAR_CHUNK` saturating
+  elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
+  A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
+  (`fem.assembly3d.nedelec_curl_tangent_blocks_3d`) every Newton iteration.
+- Constitutive seam: `constitutive_points(flux, curve_index, ...)` returns (H, dH/dB as 6 pair entries, energy
+  density) per quadrature point. Index -1 is the saturation_polarization law, k is bh curve k. A new law (hysteresis)
+  goes there, not into Newton.
+- Newton minimises W_nl + z C z / 2 - load z with an Armijo line search (system_fem constants). Port currents stay
+  frozen in the line search. Non-convergence raises.
+- Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
+  conductor). The terminal potential phi0 is solved once on G^T M_sigma G (a real Cholesky factor, released after).
+  Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`).
+- The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
+  A voltage-driven coil beside a circuit is refused for the same reason.
+- Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
+  q_eddy) like the planar type.
+- Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
+  better (the default 1e-6 shifts the energy at that level). The backward-Euler slab loss tolerance is 5e-2
+  (numerical damping, about 3.5 %).
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
@@ -270,4 +325,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
   (`selftests_fem.py`) use the CONTINUOUS closed forms (P2 holds piecewise-quadratic A exactly). No tensor
   flux-driven saturation case; Anderson deep saturation is the example `bh_curve_table_core.json`.
+- `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
+  (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
+  checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
+  0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
+  where the P1 band traces (~1e-2) would dominate.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

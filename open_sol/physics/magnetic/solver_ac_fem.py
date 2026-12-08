@@ -19,6 +19,7 @@ from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance, triangle_size_issue)
+from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES
 from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -118,6 +119,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._area = self.system.element_area         # plain x-y / r-z area
         self._axis_tolerance = window_inset(mesh.window)
         self.fields = ElementFields(AC_FIELD_NAMES, mesh.n_elements, self.xp)
+        self._core_losses = CoreLossSet(mesh.n_elements, self._label())
         self.coils = []
         self._circuit_devices = {}   # coil name -> CircuitDevice of the coils with drive 'circuit'
         self._bordered = None        # bordered host matrix of the last solve (circuit_solve)
@@ -221,6 +223,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
     def work_counters(self) -> dict:
@@ -288,6 +291,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._host_dirty = True   # stranded elements lose their eddy currents, solid ones add a circuit row
         self._source_dirty = True
         return coil
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters) on the masked window elements: its density, integrated on
+        the curl quadrature from the point B phasors, joins q_core and its totals (x window_mirror_factor, whole rings
+        axisymmetric) the scalars at every solve."""
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.system.window_elements
+        region = self._core_losses.add(name, elements, parameters)
+        self._source_dirty = True   # a solve publishes q_core
+        return region
 
     def coil_results(self, coil: FEMACCoilRegion) -> dict:
         """Complex current and loop voltage (stranded: R_dc I + j omega flux linkage; solid: the circuit unknown and
@@ -475,6 +487,24 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                       'value here): use the isotropic sigma_dc')
         return np.where(window, sigma_xx, 0.0)
 
+    def _core_density(self, blocks, flux, active, count) -> np.ndarray:
+        """Per element int q_core dV (per radian axisymmetric) of the core_loss regions from the quadrature-point B
+        phasors (densities nonlinear in |B|: integrated per point, never from the element mean), and their totals."""
+        core = self._core_losses
+        if not core:
+            return np.zeros(count)
+        parts = ([], [], [])
+        for block, block_flux in zip(blocks, flux):
+            elements = block.elements
+            peak = peak_flux_density((block_flux[..., 0], block_flux[..., 1]))
+            densities = core.harmonic_densities(core.parameter_arrays(elements, padded=True), peak, self.frequency)
+            for target, density in zip(parts, densities):
+                target.append(active[elements][:, None] * density)
+        integrals = [element_integrals(blocks, part, count) for part in parts]
+        items = core.items
+        core.set_totals(items, [integral[items] for integral in integrals], self._ring() * self.window_mirror_factor)
+        return sum(integrals)
+
     def _point_values(self, per_element, radius_power=0):
         """Per block (m, q) point values of a per-element array, divided by r^radius_power at the points."""
         return [np.broadcast_to(per_element[block.elements][:, None], block.weights.shape)
@@ -623,7 +653,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                   'J_total_re': J_total.real, 'J_total_im': J_total.imag, 'J_total_abs': np.abs(J_total),
                   'q_eddy': element_integrals(blocks, q_eddy, count) / safe,
                   'q_magnetic': element_integrals(blocks, q_magnetic, count) / safe,
-                  'w_mag': element_integrals(blocks, w_mag, count) / safe}
+                  'w_mag': element_integrals(blocks, w_mag, count) / safe,
+                  'q_core': self._core_density(blocks, flux, active, count) / safe}
         xp = self.xp
         for name, array in values.items():
             xp.copyto(getattr(self.fields, name), xp.asarray(array, dtype=DTYPE))

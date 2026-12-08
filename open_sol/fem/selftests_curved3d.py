@@ -149,6 +149,28 @@ def _check_ball_volume(_):
     return checks.result(errors=errors)
 
 
+def _check_tangent_blocks(_):
+    """nedelec_curl_tangent_blocks_3d with a diagonal tensor per rule point (the per-element nu of every axis) equals
+    the curl blocks of nedelec_blocks_3d, degree 1 and 2, on the graded box."""
+    from .assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d
+    from .dofs3d import nedelec_dofs_3d
+    from .quadrature3d import tetrahedron_rule
+    mesh = _box_mesh()
+    rng = np.random.default_rng(_SEED)
+    nu = rng.uniform(0.5, 2.0, (mesh.n_elements, 3))
+    elements = np.arange(mesh.n_elements, dtype=np.int64)
+    checks = SubChecks()
+    for degree in (1, 2):
+        dofs = nedelec_dofs_3d(mesh, degree)
+        _, expected, _ = nedelec_blocks_3d(dofs, nu, None, elements)
+        tensor = np.zeros((mesh.n_elements, len(tetrahedron_rule(2 * degree).weights), 6))
+        tensor[..., :3] = nu[:, None, :]
+        blocks = nedelec_curl_tangent_blocks_3d(dofs, tensor, elements)
+        error = float(np.abs(blocks - expected).max()) / float(np.abs(expected).max())
+        checks.add_error(f'degree_{degree}', error, _EQUIVALENCE_RTOL)
+    return checks.result()
+
+
 CURVED_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_curved3d_equivalence',
@@ -170,5 +192,15 @@ CURVED_3D_SELFTEST_CASES = (
                     '457). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_ball_volume,
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='fem_nedelec_tangent_blocks',
+        label='FEM tetrahedra: full-tensor curl blocks with a diagonal tensor',
+        description='CPU: on the graded Kuhn box, nedelec_curl_tangent_blocks_3d (a symmetric tensor per rule point, '
+                    'the Newton tangent of magnetic_fields_transient_3d) with a diagonal tensor (random nu per element '
+                    'and axis) equals the curl blocks of nedelec_blocks_3d, Nedelec degree 1 and 2 (1e-12). error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_tangent_blocks,
         max_wall_time=60.0),
 )
