@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
+from ...core.damped_iteration import AndersonHistory
 from ...core.iteration_log import IterationStream, active_log
 from ...core.metric import CARTESIAN, window_metric
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
@@ -18,6 +19,7 @@ from .carrier_models import (BAND_EDGES, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPA
                              CarrierModels, CarrierStatistics, band_parameters, doping_mobility, impact_coefficients,
                              ionization_rate, saturation_factor, trap_tunneling_factor, trap_tunneling_field,
                              tunneling_field_factor)
+from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
@@ -33,6 +35,11 @@ _THERMIONIC_MIN_STEP = 1e-6       # |theta step| [V_T] above which a thermionic_
 # largest change of a face's mobility factor stays below the tolerance, at most this many times (then it raises)
 _SURFACE_MOBILITY_TOLERANCE = 1e-7
 _SURFACE_MOBILITY_RESOLVES = 40
+# lagged tunnelling terms re-solved in the same loop (Anderson-mixed, depth _LAGGED_MIXING_DEPTH): the Schottky face
+# factors until max |d ln factor| and the non-local band-to-band sources until max |d s| / max |s| settle below these
+_SCHOTTKY_FACTOR_TOLERANCE = 1e-7
+_NONLOCAL_SOURCE_TOLERANCE = 1e-6
+_LAGGED_MIXING_DEPTH = 3
 # secant predictor of a continuation step: carriers extrapolate in ln n (clipped: no overflow / underflow); Newton from
 # the prediction gets this share of the iteration limit before the step restarts from the last converged state
 _PREDICTOR_MAX_LOG_CHANGE = 200.0
@@ -193,6 +200,24 @@ class DriftDiffusionCore:
         # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
         self.thermionic_features = []
         self._thermionic = None
+        # schottky_contact: contact index -> (barrier height [eV], A*_n, A*_p, image force (0 / 1), tunnelling mass m* /
+        # m_0 (nan: none), tunnelling length [m]) (set_schottky); their held cells, the per-carrier thermionic base
+        # coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
+        # evaluator (nonlocal_tunneling.SchottkyBarriers) and the lagged ln factors (2, faces), kept across set_inputs
+        self.schottky_contacts = {}
+        self.schottky_cells = None
+        self._thermionic_base = None
+        self._schottky = None
+        self._schottky_offset = (0, 0)
+        self._schottky_log = None
+        # nonlocal_band_to_band_tunneling features (mask, axis, m_r / m_0, prefactor scale, max length [m]), their
+        # evaluator (nonlocal_tunneling.NonlocalBandToBand) and the lagged sources (N, 2) (scaled, area-integrated pair
+        # generation of the electron / hole rows), kept across set_inputs, zeroed on a cold start
+        self.nonlocal_tunneling_features = []
+        self._nonlocal = None
+        self._lagged_sources = None
+        self._mixing = {}                # lagged term name -> AndersonHistory of the current solve
+        self.runtime_warnings = []       # append-only run warnings (DriftDiffusionPhysics.runtime_warnings)
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -225,6 +250,7 @@ class DriftDiffusionCore:
         u_neutral, n_neutral, p_neutral = self.statistics.neutral()
         self.u_equilibrium = u_neutral
         self.n_equilibrium, self.p_equilibrium = n_neutral * self.scale, p_neutral * self.scale
+        self._schottky_equilibrium()
         # Newton carrier error floor (scaled): min(n_i, the neutral density), so a minority carrier far below n_i is
         # converged relative to its own level, not to n_i (0 off the semiconductor)
         self.carrier_error_floor = np.stack([np.minimum(self.n_intrinsic, self.n_equilibrium),
@@ -242,6 +268,7 @@ class DriftDiffusionCore:
         self._prepare_field_generation()
         self._prepare_trap_tunneling()
         self._prepare_thermionic()
+        self._prepare_nonlocal()
         # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
                               + (_TUNNELING_BLOCKS if self._tunneling is not None else ())
@@ -260,19 +287,54 @@ class DriftDiffusionCore:
     # --- solve ------------------------------------------------------------------
 
     def solve(self):
-        """Converge the state for the current inputs (_solve_state); with surface_mobility re-solve with the normal
-        field of each converged state until the mobility factors settle (RuntimeError after _SURFACE_MOBILITY_RESOLVES
-        re-solves)."""
+        """Converge the state for the current inputs (_solve_state); with lagged terms (surface_mobility first, then the
+        Schottky image-force / thermionic-field factors and the non-local band-to-band sources) re-solve with the terms
+        of each converged state until every term settles (_lagged_terms: its change over its tolerance < 1; RuntimeError
+        after _SURFACE_MOBILITY_RESOLVES re-solves)."""
         self._solve_state()
-        if self._surface is None:
+        terms = self._lagged_terms()
+        if not terms:
             return
+        self._mixing = {name: AndersonHistory(_LAGGED_MIXING_DEPTH) for name, _ in terms}
+        worst = math.inf
         for _ in range(_SURFACE_MOBILITY_RESOLVES):
-            if self._update_surface_mobility(self._state[:, 0]) < _SURFACE_MOBILITY_TOLERANCE:
+            changes = {name: update(self._state) for name, update in terms}   # every term updated
+            worst = max(changes.values())
+            if worst < 1.0:
                 return
             self._solve_state()
-        raise RuntimeError(f'{self.label()}: surface_mobility (Lombardi, normal field of the previous state) did not '
-                           f'settle within {_SURFACE_MOBILITY_RESOLVES} re-solves (factor change >= '
-                           f'{_SURFACE_MOBILITY_TOLERANCE:g})')
+        names = ', '.join(name for name, _ in terms)
+        raise RuntimeError(f'{self.label()}: the lagged terms ({names}, taken from the previous state) did not settle '
+                           f'within {_SURFACE_MOBILITY_RESOLVES} re-solves (largest change {worst:.3g} x its '
+                           'tolerance); for tunnelling try a smaller max_bias_step or a coarser path')
+
+    def _lagged_terms(self):
+        """(name, update(state) -> change / tolerance) of the lagged terms in solve order."""
+        terms = []
+        if self._surface is not None:
+            terms.append(('surface_mobility', lambda state: self._update_surface_mobility(state[:, 0])
+                          / _SURFACE_MOBILITY_TOLERANCE))
+        if self._schottky is not None and self._schottky.lagged:
+            terms.append(('schottky_contact', self._update_schottky))
+        if self._nonlocal is not None:
+            terms.append(('nonlocal_band_to_band_tunneling', self._update_nonlocal))
+        return terms
+
+    def _mixed(self, name, current, update, scale):
+        """current + the Anderson-mixed step of `update` (the term's history of this solve; plain when none)."""
+        history = self._mixing.get(name)
+        if history is None:
+            return current + update
+        return current + history.step(current, update, scale, 1.0)
+
+    def _reset_lagged(self):
+        """Cold start: the lagged tunnelling terms restart from zero sources and unit Schottky factors."""
+        if self._lagged_sources is not None:
+            self._lagged_sources = np.zeros_like(self._lagged_sources)
+        if self._schottky_log is not None:
+            self._schottky_log = np.zeros_like(self._schottky_log)
+            self._apply_schottky_factor()
+        self._mixing = {name: AndersonHistory(_LAGGED_MIXING_DEPTH) for name in self._mixing}
 
     def _solve_state(self):
         """Converge the state for the current inputs: continuation from the last converged state (applied voltages and
@@ -291,6 +353,7 @@ class DriftDiffusionCore:
             except ContinuationFailed:
                 pass   # restart from equilibrium below
         self.cold_starts += 1
+        self._reset_lagged()
         # a coupled factor kept by an earlier solve (a failed continuation, a doping change) goes first: the Poisson LU
         # never sits beside it (the estimates book it as a phase before the coupled one; the coupled re-plan takes the
         # kept cuDSS ordering)
@@ -604,6 +667,9 @@ class DriftDiffusionCore:
         trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
         if impact is not None or tunneling is not None or trap is not None:
             residual[:, 1:] += self._site_source(impact, tunneling, trap)[:, None]
+        if self._lagged_sources is not None:   # lagged non-local band-to-band tunnelling: no Jacobian term
+            residual[:, 1] -= self._lagged_sources[:, 0]
+            residual[:, 2] -= self._lagged_sources[:, 1]
         element = (None if self._element_field is None
                    else self._element_field_terms(u, n, p, terms, jacobian=jacobian))
         if element is not None:
@@ -944,39 +1010,210 @@ class DriftDiffusionCore:
         self.thermionic_features.append((np.asarray(mask, dtype=bool).copy(), *values))
 
     def _prepare_thermionic(self):
-        """Per carrier (faces, c) of thermionic_emission (None without the feature): faces between two free semiconductor
-        sites of the features whose band edge steps (|d theta| > _THERMIONIC_MIN_STEP: a heterointerface for that
-        carrier), c = v face_length with the Richardson velocity v = A* T^2 / (q N) of the barrier side (the higher band
-        edge for the carrier: smaller theta_n / theta_p, the carrier_models conventions). Faces touching a contact keep
-        Scharfetter-Gummel. ValueError off tensor meshes, without band_model band_edges or without any such face."""
-        self._thermionic = None
-        if not self.thermionic_features:
+        """Per carrier (faces, c) of thermionic_emission and the Schottky contact faces (None without either):
+        heterointerface faces between two free semiconductor sites of the features whose band edge steps (|d theta| >
+        _THERMIONIC_MIN_STEP: a heterointerface for that carrier), c = v face_length with the Richardson velocity v = A*
+        T^2 / (q N) of the barrier side (the higher band edge for the carrier: smaller theta_n / theta_p, the
+        carrier_models conventions); faces touching a contact keep Scharfetter-Gummel, except the Schottky faces
+        (_prepare_schottky) appended after them. ValueError off tensor meshes, without band_model band_edges or (for
+        thermionic_emission) without any heterointerface face."""
+        self._thermionic = self._thermionic_base = None
+        has_schottky = self.schottky_cells is not None and bool(np.any(self.schottky_cells))
+        if not (self.thermionic_features or has_schottky):
+            self._schottky = self._schottky_log = None
             return
         if not self.supports_interface_emission:
-            raise ValueError(f'{self.label()}: thermionic_emission runs on tensor meshes only (a face between two '
-                             'cell-centred materials)')
+            raise ValueError(f'{self.label()}: thermionic_emission and schottky_contact run on tensor meshes only (a '
+                             'face between two cell-centred materials)')
         if self.models.band_model != BAND_EDGES:
-            raise ValueError(f"{self.label()}: thermionic_emission needs band_model 'band_edges' (the band offsets and "
-                             'N_c / N_v of each material)')
-        richardson = np.zeros((2, self.n_cells))
-        for mask, richardson_n, richardson_p in self.thermionic_features:
-            richardson[:, mask] = np.array([[richardson_n], [richardson_p]])
+            raise ValueError(f"{self.label()}: thermionic_emission and schottky_contact need band_model 'band_edges' "
+                             '(the band offsets and N_c / N_v of each material)')
         lo, hi = self.face_lo, self.face_hi
         free = self.semiconductor & ~self.contact_cells
-        candidate = free[lo] & free[hi] & (richardson[0, lo] > 0.0) & (richardson[0, hi] > 0.0)
         temperature = self.vt * ELEMENTARY_CHARGE / K_B
+        parts = [(np.zeros(0, dtype=np.int64), np.zeros(0)), (np.zeros(0, dtype=np.int64), np.zeros(0))]
+        if self.thermionic_features:
+            richardson = np.zeros((2, self.n_cells))
+            for mask, richardson_n, richardson_p in self.thermionic_features:
+                richardson[:, mask] = np.array([[richardson_n], [richardson_p]])
+            candidate = free[lo] & free[hi] & (richardson[0, lo] > 0.0) & (richardson[0, hi] > 0.0)
+            for carrier, band, dos in ((0, self.statistics.band_n, self.bands['dos_n']),
+                                       (1, self.statistics.band_p, self.bands['dos_p'])):
+                step = band[hi] - band[lo]
+                faces = np.flatnonzero(candidate & (np.abs(step) > _THERMIONIC_MIN_STEP))
+                barrier = np.where(step[faces] < 0.0, hi[faces], lo[faces])
+                velocity = richardson[carrier, barrier] * temperature ** 2 / (ELEMENTARY_CHARGE * dos[barrier])
+                parts[carrier] = (faces, velocity * self.face_length[faces])
+            if not any(faces.size for faces, _ in parts):
+                raise ValueError(f'{self.label()}: thermionic_emission finds no heterointerface (a band edge step '
+                                 'between two free semiconductor cells of its selection, contacts excluded)')
+        if has_schottky:
+            self._thermionic_base = self._prepare_schottky(parts, free, temperature)
+        else:
+            self._thermionic_base = parts
+            self._schottky = self._schottky_log = None
+        self._apply_schottky_factor()
+
+    def set_schottky(self, index, barrier_height, richardson_n, richardson_p, image_force=False, tunneling_mass=None,
+                     tunneling_length=3e-8):
+        """Make contact `index` (add_contact) a Schottky contact: its held cells sit at the metal equilibrium of barrier
+        height Phi_B [eV] (E_c - E_F at the contact; holes E_g - Phi_B) and its faces to free cells carry thermionic
+        emission with Richardson constants A*_n, A*_p [A/(m^2 K^2)]; image_force: image-force barrier lowering;
+        tunneling_mass m* / m_0 (None: off): thermionic-field emission through the barrier along the face axis within
+        tunneling_length [m] (both lagged)."""
+        values = (float(barrier_height), float(richardson_n), float(richardson_p))
+        mass = math.nan if tunneling_mass is None else float(tunneling_mass)
+        length = float(tunneling_length)
+        if not (all(math.isfinite(value) and value > 0.0 for value in values)
+                and (tunneling_mass is None or (math.isfinite(mass) and mass > 0.0))
+                and math.isfinite(length) and length > 0.0):
+            raise ValueError(f'{self.label()}: schottky_contact needs a barrier height, Richardson constants, '
+                             f'tunnelling mass and length > 0, got {values}, {tunneling_mass!r}, {tunneling_length!r}')
+        if not 0 <= int(index) < len(self.contact_names):
+            raise ValueError(f'{self.label()}: schottky_contact index {index} is no contact')
+        self.schottky_contacts[int(index)] = (*values, float(bool(image_force)), mass, length)
+        self._inputs_ready = False
+
+    def _schottky_equilibrium(self):
+        """Hold the Schottky contact cells at the metal equilibrium of their barrier (u = -Phi_B / V_T - theta_n, n and
+        p of statistics.equilibrium there; _targets, pinning and the equilibrium start are then unchanged); sets
+        schottky_cells. ValueError without band_model band_edges or for Phi_B >= E_g."""
+        self.schottky_cells = np.zeros(self.n_cells, dtype=bool)
+        if not self.schottky_contacts:
+            return
+        if self.models.band_model != BAND_EDGES:
+            raise ValueError(f"{self.label()}: schottky_contact needs band_model 'band_edges' (the barrier height is "
+                             'measured from the conduction band edge)')
+        barrier = np.full(self.n_cells, np.nan)
+        for index, values in self.schottky_contacts.items():
+            barrier[self.contact_cells & (self.contact_index == index)] = values[0]
+        cells = np.isfinite(barrier)
+        gap = -self.vt * (self.statistics.band_n + self.statistics.band_p)
+        if np.any(barrier[cells] >= gap[cells]):
+            raise ValueError(f'{self.label()}: a schottky_contact barrier height must be below the band gap of its '
+                             'cells (the hole barrier is E_g - Phi_B)')
+        self.schottky_cells = cells
+        u = np.where(cells, -np.where(cells, barrier, 0.0) / self.vt - self.statistics.band_n, self.u_equilibrium)
+        electrons, holes, _, _ = self.statistics.equilibrium(u)
+        self.u_equilibrium = u
+        self.n_equilibrium = np.where(cells, electrons * self.scale, self.n_equilibrium)
+        self.p_equilibrium = np.where(cells, holes * self.scale, self.p_equilibrium)
+
+    def _prepare_schottky(self, parts, free, temperature):
+        """parts with the Schottky faces (one Schottky-held, one free semiconductor site) appended per carrier, c = A*
+        T^2 / (q N_c / N_v of the held cell) face_length (times the lagged factor, _apply_schottky_factor); sets the
+        factor evaluator and keeps the lagged ln factors when the faces did not change. ValueError without such a
+        face."""
+        held, lo, hi = self.schottky_cells, self.face_lo, self.face_hi
+        faces = np.flatnonzero((held[lo] & free[hi]) | (held[hi] & free[lo]))
+        if not faces.size:
+            raise ValueError(f'{self.label()}: schottky_contact holds no cell next to a free semiconductor cell')
+        held_site = np.where(held[lo[faces]], lo[faces], hi[faces])
+        free_site = np.where(held[lo[faces]], hi[faces], lo[faces])
+        table = np.full((len(self.contact_names), 6), np.nan)
+        for index, values in self.schottky_contacts.items():
+            table[index] = values
+        barrier, richardson_n, richardson_p, image, mass, length = table[self.contact_index[held_site]].T
+        self._schottky_offset = (parts[0][0].size, parts[1][0].size)
+        extended = []
+        for (hetero, coefficient), richardson, dos in ((parts[0], richardson_n, self.bands['dos_n']),
+                                                       (parts[1], richardson_p, self.bands['dos_p'])):
+            velocity = richardson * temperature ** 2 / (ELEMENTARY_CHARGE * dos[held_site])
+            extended.append((np.concatenate([hetero, faces]),
+                             np.concatenate([coefficient, velocity * self.face_length[faces]])))
+        previous = self._schottky
+        self._schottky = SchottkyBarriers(self, faces, held_site, free_site, barrier, image > 0.0, mass, length)
+        if (previous is None or self._schottky_log is None or not np.array_equal(previous.faces, faces)
+                or not self._schottky.lagged):
+            self._schottky_log = np.zeros((2, faces.size))
+        return extended
+
+    def _apply_schottky_factor(self):
+        """_thermionic = the base coefficients times exp(the lagged ln factor) on the Schottky faces."""
+        base = self._thermionic_base
+        if base is None:
+            self._thermionic = None
+            return
+        if self._schottky is None:
+            self._thermionic = tuple(base)
+            return
         parts = []
-        for carrier, band, dos in ((0, self.statistics.band_n, self.bands['dos_n']),
-                                   (1, self.statistics.band_p, self.bands['dos_p'])):
-            step = band[hi] - band[lo]
-            faces = np.flatnonzero(candidate & (np.abs(step) > _THERMIONIC_MIN_STEP))
-            barrier = np.where(step[faces] < 0.0, hi[faces], lo[faces])
-            velocity = richardson[carrier, barrier] * temperature ** 2 / (ELEMENTARY_CHARGE * dos[barrier])
-            parts.append((faces, velocity * self.face_length[faces]))
-        if not any(faces.size for faces, _ in parts):
-            raise ValueError(f'{self.label()}: thermionic_emission finds no heterointerface (a band edge step between two '
-                             'free semiconductor cells of its selection, contacts excluded)')
+        for carrier, (faces, coefficient) in enumerate(base):
+            factor = np.ones(faces.size)
+            factor[self._schottky_offset[carrier]:] = np.exp(self._schottky_log[carrier])
+            parts.append((faces, coefficient * factor))
         self._thermionic = tuple(parts)
+
+    def _update_schottky(self, state):
+        """Lagged Schottky factors of `state` (Anderson-mixed in ln factor); returns max |d ln factor| / tolerance."""
+        factor, warnings = self._schottky.factors(self, state)
+        for text in warnings:
+            if text not in self.runtime_warnings:
+                self.runtime_warnings.append(text)
+        current = self._schottky_log
+        update = np.log(factor) - current
+        change = float(np.max(np.abs(update))) if update.size else 0.0
+        self._schottky_log = self._mixed('schottky_contact', current, update, 1.0)
+        self._apply_schottky_factor()
+        return change / _SCHOTTKY_FACTOR_TOLERANCE
+
+    def set_nonlocal_tunneling(self, mask, axis, reduced_mass, prefactor_scale=1.0, max_length=2e-8):
+        """A nonlocal_band_to_band_tunneling feature on the flat window mask (a later feature takes shared start
+        cells): paths along grid axis 0 / 1 / 2, reduced mass m_r / m_0 > 0, prefactor scale s >= 0, path length
+        max_length [m] > 0 (lagged; tensor meshes, band_model band_edges)."""
+        values = (float(reduced_mass), float(prefactor_scale), float(max_length))
+        if not (int(axis) in (0, 1, 2) and all(math.isfinite(value) for value in values) and values[0] > 0.0
+                and values[1] >= 0.0 and values[2] > 0.0):
+            raise ValueError(f'{self.label()}: nonlocal_band_to_band_tunneling needs axis 0 / 1 / 2, m_r > 0, scale >= '
+                             f'0 and max_length > 0, got {axis!r}, {values}')
+        self.nonlocal_tunneling_features.append((np.asarray(mask, dtype=bool).copy(), int(axis), *values))
+        self._inputs_ready = False
+
+    def _prepare_nonlocal(self):
+        """The non-local band-to-band evaluator (None without the feature); keeps the lagged sources across set_inputs
+        (zeros when the site count changed). ValueError off tensor meshes, without band_model band_edges, or where local
+        band_to_band_tunneling shares a start cell."""
+        self._nonlocal = None
+        if not self.nonlocal_tunneling_features:
+            self._lagged_sources = None
+            return
+        if not self.supports_interface_emission:
+            raise ValueError(f'{self.label()}: nonlocal_band_to_band_tunneling runs on tensor meshes only (paths along '
+                             'a grid axis)')
+        if self.models.band_model != BAND_EDGES:
+            raise ValueError(f"{self.label()}: nonlocal_band_to_band_tunneling needs band_model 'band_edges' (E_c and "
+                             'E_v of each material)')
+        self._nonlocal = NonlocalBandToBand(self, self.nonlocal_tunneling_features)
+        for mask, *_ in self.tunneling_features:
+            if np.any(mask & self._nonlocal.start_cells):
+                raise ValueError(f'{self.label()}: band_to_band_tunneling and nonlocal_band_to_band_tunneling share '
+                                 'cells (the generation would count twice); select disjoint domains')
+        kept = self._lagged_sources
+        if kept is None or kept.shape != (self.n_cells, 2):
+            self._lagged_sources = np.zeros((self.n_cells, 2))
+
+    def _update_nonlocal(self, state):
+        """Lagged non-local band-to-band sources of `state` (Anderson-mixed); returns max |d s| / max |s| / tolerance
+        (|s| floored at 1e-3 of one cell's intrinsic thermal generation)."""
+        proposal = self._nonlocal.sources(self, state)
+        current = self._lagged_sources
+        update = proposal - current
+        thermal = np.where(self.semiconductor, self.cell_area * self.n_intrinsic
+                           / np.minimum(self.lifetime_n, self.lifetime_p), 0.0)
+        scale = max(float(np.max(np.abs(proposal))), 1e-3 * float(np.max(thermal)) / self.scale, 1e-300)
+        change = float(np.max(np.abs(update))) / scale
+        self._lagged_sources = self._mixed('nonlocal_band_to_band_tunneling', current, update, scale)
+        return change / _NONLOCAL_SOURCE_TOLERANCE
+
+    def nonlocal_tunneling_rates(self):
+        """(electron, hole) pair generation [1/(m^3 s)] per site of non-local band-to-band tunnelling evaluated on the
+        last state (not the lagged sources the solve applied); zeros without the feature."""
+        state = self._require_state()
+        if self._nonlocal is None:
+            return np.zeros(self.n_cells), np.zeros(self.n_cells)
+        sources = self._nonlocal.sources(self, state) * self.scale
+        area = np.where(self.cell_area > 0.0, self.cell_area, 1.0)
+        return sources[:, 0] / area, sources[:, 1] / area
 
     def _thermionic_override(self, n, p, d_n, d_p, flux_n, flux_p):
         """Write the thermionic-emission face terms into flux_n / flux_p (scaled or physical carriers alike: linear in
@@ -1209,13 +1446,16 @@ class DriftDiffusionCore:
 
     def field_generation(self):
         """Per-site net rate [1/(m^3 s)] of the last state from band-to-band tunnelling plus the trap-assisted
-        tunnelling excess over SRH minus impact ionisation (recombination positive), per control volume; zeros without
-        the features."""
+        tunnelling excess over SRH minus impact ionisation (recombination positive), per control volume, minus the mean
+        of the lagged non-local band-to-band electron and hole generation of the site; zeros without the features."""
         state = self._require_state()
         source = self._field_source(state[:, 0], state[:, 1], state[:, 2],
                                     self._carrier_terms(state[:, 1], state[:, 2]))
         area = np.where(self.cell_area > 0.0, self.cell_area, 1.0)
-        return np.zeros(self.n_cells) if source is None else source * self.scale / area
+        rate = np.zeros(self.n_cells) if source is None else source * self.scale / area
+        if self._lagged_sources is not None:
+            rate = rate - 0.5 * (self._lagged_sources[:, 0] + self._lagged_sources[:, 1]) * self.scale / area
+        return rate
 
     def _field_source(self, u, n, p, terms, fluxes=None):
         """Scaled per-site source (+ = recombination; area-integrated, as `area (R - G)` of the continuity rows) of the
@@ -1472,10 +1712,13 @@ class DriftDiffusionCore:
                                                   terms=self._carrier_terms(state[:, 1], state[:, 2]))
         volume_source = float(np.sum(self.cell_area[member] * (recombination[member] * self.scale
                                                                 - self.generation[member])))
+        lagged_n = lagged_p = 0.0   # non-local tunnelling electrons / holes placed in a held site (lagged sources)
+        if self._lagged_sources is not None:
+            lagged_n, lagged_p = (float(value) * self.scale for value in np.sum(self._lagged_sources[member], axis=0))
         electron = -ELEMENTARY_CHARGE * (float(np.sum(flux_n[out_of_lo])) - float(np.sum(flux_n[out_of_hi]))
-                                         + volume_source)
+                                         + volume_source - lagged_n)
         hole = ELEMENTARY_CHARGE * (float(np.sum(flux_p[out_of_lo])) - float(np.sum(flux_p[out_of_hi]))
-                                    + volume_source)
+                                    + volume_source - lagged_p)
         return electron, hole
 
     def contact_current_gross(self, index):
@@ -1493,9 +1736,23 @@ class DriftDiffusionCore:
         c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
         gross_n = np.abs(c_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
         gross_p = np.abs(c_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
+        if self._thermionic is not None:   # Schottky faces: the two thermionic flux directions
+            selected = np.flatnonzero(boundary)
+            for (faces, coefficient), gross, carriers, argument, sign in (
+                    (self._thermionic[0], gross_n, n, d_n, 1.0), (self._thermionic[1], gross_p, p, d_p, -1.0)):
+                position = np.full(boundary.size, -1)
+                position[faces] = np.arange(faces.size)
+                hit = position[selected] >= 0
+                face = faces[position[selected[hit]]]
+                a = sign * argument[face]
+                gross[hit] = np.abs(coefficient[position[face]]) * (
+                    carriers[self.face_lo[face]] * np.exp(np.minimum(a, 0.0))
+                    + carriers[self.face_hi[face]] * np.exp(np.minimum(-a, 0.0)))
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=terms)
         volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
                                                   + np.abs(self.generation[member])))
+        if self._lagged_sources is not None:
+            volume = volume + 0.5 * np.sum(np.abs(self._lagged_sources[member])) * self.scale
         return ELEMENTARY_CHARGE * float(np.sum(gross_n) + np.sum(gross_p) + 2.0 * volume)
 
     def gate_charge(self, index):
@@ -1639,6 +1896,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         length, width_lo, width_hi = self.face_length, self.face_width_lo, self.face_width_hi
         # eps0 eps_dc of each face's axis (eps_dc_xx / _yy / _zz) in both cells
         permittivity = EPS0 * np.stack([materials[name] for name in PERMITTIVITY_ARRAYS[:len(self.shape)]])
+        self.site_permittivity = permittivity   # (axes, cells) [F/m]: the tunnelling path profiles' face potentials
         eps_lo, eps_hi = permittivity[self.face_axis, lo], permittivity[self.face_axis, hi]
         gate_lo, gate_hi = self.gate_cells[lo], self.gate_cells[hi]
         # gates are ideal conductors: their potential sits on their faces (free half cell only), as potential terminals
@@ -1683,7 +1941,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
                                                   terms=self._carrier_terms(state[:, 1], state[:, 2]))
         free = self.semiconductor & ~self.contact_cells
         recombination = recombination * self.scale
-        if self._has_field_source():   # + tunnelling (band-to-band, trap-assisted excess) - impact ionisation (net)
+        # + tunnelling (band-to-band local and non-local, trap-assisted excess) - impact ionisation (net)
+        if self._has_field_source() or self._lagged_sources is not None:
             recombination = recombination + self.field_generation()
         outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
