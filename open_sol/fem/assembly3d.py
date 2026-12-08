@@ -609,6 +609,44 @@ def assemble_lagrange_gradient_load_3d(dofs, vector, elements=None, degree=None)
     return result
 
 
+def nedelec_curl_tangent_blocks_3d(dofs, tensor, elements, degree=None) -> np.ndarray:
+    """(m, n, n) float64 blocks int curl W_i . D curl W_j over straight `elements` (int (m,), affine maps only) for a
+    full symmetric physical tensor per rule point: tensor (m, q, 6) in _NEDELEC_PAIRS order (xx, yy, zz, xy, xz, yz) at
+    the tetrahedron_rule(degree) points (default 2 x the Nedelec degree, as nedelec_blocks_3d and rule_values_3d), e.g.
+    a Newton tangent nu I + (nu_d - nu) e e^T. Per point T = P^T D P |det J| w (P = J / det J), folded like
+    _mapped_blocks against _nedelec_point_products; a diagonal tensor gives nedelec_blocks_3d's curl blocks."""
+    if dofs.family != 'nedelec':
+        raise ValueError('nedelec_curl_tangent_blocks_3d needs a Nedelec dof map')
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64).reshape(-1)
+    if mesh.edge_midpoints is not None and mesh.curved_elements()[elements].any():
+        raise ValueError('nedelec_curl_tangent_blocks_3d: curved elements are not supported (affine maps only)')
+    rule_degree = 2 * dofs.order if degree is None else int(degree)
+    rule = tetrahedron_rule(rule_degree)
+    n_points = len(rule.weights)
+    tensor = np.asarray(tensor, dtype=np.float64)
+    if tensor.shape != (len(elements), n_points, 6):
+        raise ValueError(f'nedelec_curl_tangent_blocks_3d: tensor must be ({len(elements)}, {n_points}, 6), got '
+                         f'{tensor.shape}')
+    products = _nedelec_point_products(dofs.order, rule_degree, 'curl')   # (q 6, n n)
+    n_local = dofs.n_local
+    blocks = np.empty((len(elements), n_local, n_local))
+    start = 0
+    for chunk, geometry in element_chunks_3d(mesh, elements):
+        count = len(chunk)
+        maps = geometry.jacobian / geometry.determinant[:, None, None]       # (m, 3 c, 3 a)
+        part = tensor[start:start + count]
+        full = np.empty((count, n_points, 3, 3))                            # D_cd per point
+        full[..., _PAIR_FIRST, _PAIR_SECOND] = part
+        full[..., _PAIR_SECOND, _PAIR_FIRST] = part
+        mapped = np.einsum('mca,mqcd,mdb->mqab', maps, full, maps)           # T_ab = P_ca D_cd P_db
+        folded = mapped[..., _PAIR_FIRST, _PAIR_SECOND] * (np.abs(geometry.determinant)[:, None, None]
+                                                           * rule.weights[None, :, None])
+        blocks[start:start + count] = (folded.reshape(count, -1) @ products).reshape(count, n_local, n_local)
+        start += count
+    return blocks
+
+
 def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     """(values, derivatives, weights) of a field at the tetrahedron_rule(degree) points of `elements` (sorted, as the
     assemblers list them; callers chunk large meshes): Lagrange values (m, q) and gradients (m, q, 3), Nedelec vectors
