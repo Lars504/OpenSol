@@ -137,6 +137,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   regions, losses and materials re-assemble; Dirichlet / Robin-external values refresh the lift on the next solve and
   Neumann values are read every solve, so a fixed-dt transient factors once. Terms whose inputs repeat (KeptTerms,
   SlotSum, ReducedSplit) are reused, so a radiation or sigma(T) loop re-assembles only what moved, on one pattern.
+- `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
+  -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
+  nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the
   opposite). Object outlines = `BuildContext.boundary_edges`; a flux there is a line source feeding both sides (unlike
   tensor perimeter cells inside the object).

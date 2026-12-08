@@ -54,6 +54,15 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   after factorize. So it is host SuperLU only (nonsymmetric: no PCG, cuDSS / MUMPS / PARDISO ask for symmetric
   factors), every velocity change is a full re-assembly, and `balance_terms` (symmetric rows) would mis-book it:
   heat_balance is skipped. Advective form, as fluid_heat_convection: exact for uniform T, energy only to div u.
+- heat_fluid on triangles / tetrahedra (`solver_fluid_fem.py`: FEMConvectionMixin over FEMHeatPhysics[3D], P1 only):
+  edge-based exponential fitting (or upwind) per element edge, added through the system's `extra_operator` hook as a
+  host CSR re-built at every assembly (velocity or rho / cp change -> `operator_dirty`). Rows sum to 0, so it anchors
+  nothing; nodally exact for uniform u, constant k, no source and insulated faces parallel to u, on any mesh
+  (axisymmetric: centroid-r weights, exact for P1, so axial flow is exact too). Nonsymmetric: symmetric_known /
+  positive_definite False and host SuperLU ('scipy_splu') only. A flowing element with k = 0 along an edge raises.
+- The 'velocity' slot value (tensor and FEM) is ONE float32 array (n_axes + 1, *cells): the components, then the
+  flowing row (> 0.5 = fluid); one array so relaxed / Anderson stationary loops can mix it (`velocity_slot_parts`).
+  `velocity_axes` (2 / 3) is what fluid_heat_fluid_velocity checks against the flow.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).
