@@ -505,7 +505,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
-## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, definition_nonlinear_solid.py)
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_contact.py)
 - Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes, no 3D):
   one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
   properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
@@ -521,12 +521,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
 - The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
   solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
-- Contact (`RigidPlaneContact`): frictionless, rigid plane only (no deformable-deformable pairs), edges bound to the
-  solid map on the assembler's pattern as extra groups; augmented-Lagrangian multipliers are restored when an
-  increment fails. A body held only by contact fails the rigid-motion check at assembly (validation asks for a
-  support): hold the tangential direction (roller) and drive the normal one by displacement or contact motion.
-  Contact points are the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per
-  edge stalls the augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
+- Contact: `RigidPlaneContact` (feature rigid_contact: plane, disc or bore, moving) and `MortarContactPair`
+  (contact_pair: segment-to-segment mortar between two bodies of the physics, multipliers at slave nodes), both with
+  optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, blocks per group,
+  record), needs_rounds / round_update, save / restore, accept, refresh_candidates, table_row, curved). `_newton` never
+  looks inside a contact: a new contact kind implements the protocol. The features and their validation live in
+  definition_contact.py; `RigidPlaneContact` keeps its name and argument order (subclassed elsewhere).
+- A body held only by contact fails the rigid-motion check at assembly (validation asks for a support): hold the
+  tangential direction (roller) and drive the normal one by displacement or contact motion. Rigid contact points are
+  the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per edge stalls the
+  augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
+- Friction (Laursen-Simo, symmetrised): the bound mu pbar is frozen within a Newton solve and updated by the rounds
+  (`_increment`), so any friction runs rounds even with the penalty method; stick needs a bound > 0 (no tangential
+  spring off contact). Committed state (s_n / u_n, lambda_T) moves only in `accept`; save / restore wrap the rounds
+  of a failed increment. A stationary study ramps every load at once: sequenced loading (press, then shift) needs
+  time_dependent ramps.
+- Curved obstacles and pairs add p H_g / q H_s: the tangent is indefinite, `_assemble` sets
+  `linear_solver.positive_definite = False` (LDL^T). A new curved contact sets `curved = True`.
+- Pairs: the two bodies must not share nodes; touching bodies are drawn apart by a void clearance (elements of
+  youngs_modulus 0), which the mesher fills (a thin strip can get slivers or a fine boundary split there: the
+  slave-side edge lengths set eps_A, so the penalty patch test needs even slave edges). Candidates (contact_search,
+  facing threshold FACING) are refreshed at the start of every increment and the pattern rebuilt only then
+  (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups, dynamics recomputes M / C); a node moving more than
+  search margin / 2 within an increment raises ContactSearchStale, which `_newton` turns into a step cut, never a
+  mid-Newton rebuild. m_A and eps_A count only slave edges with a candidate (a side edge at a corner adds nothing).
+  MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance.
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
 
