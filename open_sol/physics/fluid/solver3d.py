@@ -530,12 +530,14 @@ class FluidPhysics3D(PhysicsSolver):
         permeability_x / _y / _z: a diagonal (anisotropic) permeability along the axes (a plain 0 takes the isotropic
         permeability for that axis). Guo-Zhao generalized lattice Boltzmann: the published velocity is the superficial
         (Darcy) velocity, the drag eps nu / K_a u_a + eps c_F / sqrt(K) |u| u_a (K = (K_x K_y K_z)^(1/3) in the
-        Forchheimer term) is implicit in the step; the Brinkman viscosity is the fluid's. Principal axes along x, y, z
-        only (no rotated tensor). Not with a turbulence closure, a viscosity model or a phase field."""
-        if self._local_relaxation or self._multiphase:
-            model = self._local_model_label if self._local_relaxation else f'multiphase {self.multiphase!r}'
-            raise ValueError(f"{self.type_label} '{self.name}': a porous medium takes no {model} (the porous step "
-                             'kernel has no local relaxation or phase field)')
+        Forchheimer term) is implicit in the step; the Brinkman viscosity is the fluid's (with les_smagorinsky /
+        mixing_length plus the eddy viscosity, the Darcy drag keeping the molecular one; with a viscosity model the
+        effective viscosity of the previous step in both). Principal axes along x, y, z only (no rotated tensor). Not
+        with k_epsilon (no porous k / eps source terms) or a phase field."""
+        if self._k_epsilon or self._multiphase:
+            model = "turbulence_model 'k_epsilon'" if self._k_epsilon else f'multiphase {self.multiphase!r}'
+            raise ValueError(f"{self.type_label} '{self.name}': a porous medium takes no {model} (k-epsilon has no "
+                             'porous k / eps source terms; the phase field no porous momentum)')
         xp = self.xp
         mask_window = self._window_mask(mask, 'porous medium')
         if self._porous_fields is None:

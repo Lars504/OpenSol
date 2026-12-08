@@ -125,7 +125,11 @@ and docstrings; settings: their help texts.
   refresh from (K_x, K_y, K_z, eps, c_F) (K = inf = open cell, so open and porous cells share one kernel; E uses the
   geometric-mean K); the implicit |u| takes `POROUS_NEWTON_PASSES` Newton passes from the closed form of the mean drag
   (exact at once when isotropic or without Forchheimer). Every kernel variant takes the `porous` argument (1-element placeholder
-  otherwise). No local relaxation or phase field with it (kernel factory, solver and validation all refuse). The
+  otherwise). With les_smagorinsky / mixing_length the eddy viscosity enters the lattice (Brinkman) stress only and
+  the Darcy drag keeps the molecular D; with a viscosity model the drag is scaled by nu_eff / nu_base of the previous
+  step's rate (`face_omega`; the rate of this step needs u). The closures' |Pi_neq| uses the Guo-Zhao 1/eps terms
+  (`non_equilibrium_moment(..., inv_eps, P)`). No k_epsilon (no porous k / eps sources) or phase field with it
+  (kernel factory, solver and validation all refuse). The
   pressure output is the lattice eps p; equilibrium starts (initial_velocity, dt rescale) ignore eps (a short
   transient). Open: a rotated (full) permeability tensor, a porous heat model.
 - Shared march rules: `solver.steady_march_steps` / `decay_per_check` / `march_steps_estimate` and the 2D march logic

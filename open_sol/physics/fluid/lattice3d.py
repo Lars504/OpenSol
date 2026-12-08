@@ -252,11 +252,12 @@ __device__ __noinline__ float face_link(const float* __restrict__ g_in, const fl
     return bounce + 6.f * weight * cu;
 }
 
-// non-equilibrium second moment with the Guo correction: Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2 = -2 tau S / 3
-// (rho0 = 1, c_s^2 = 1/3): P = (xx, yy, zz, xy, xz, yz)
+// non-equilibrium second moment with the Guo correction: Pi = sum c c g - dev/3 I - (u u - (a u + u a) / 2) / eps =
+// -2 tau S / 3 (rho0 = 1, c_s^2 = 1/3; inv_eps = 1 / porosity of the Guo-Zhao equilibrium and forcing, 1 outside
+// POROUS): P = (xx, yy, zz, xy, xz, yz)
 __device__ __forceinline__ void non_equilibrium_moment(const float* g, const float deviation, const float ux,
                                                        const float uy, const float uz, const float ax,
-                                                       const float ay, const float az, float* P)
+                                                       const float ay, const float az, const float inv_eps, float* P)
 {
     float pxx = 0.f, pyy = 0.f, pzz = 0.f, pxy = 0.f, pxz = 0.f, pyz = 0.f;
 #pragma unroll
@@ -269,12 +270,12 @@ __device__ __forceinline__ void non_equilibrium_moment(const float* g, const flo
         pyz += (float)(LINK_Y[q] * LINK_Z[q]) * g[q];
     }
     const float third = deviation / 3.f;
-    P[0] = pxx - third - ux * ux + ax * ux;
-    P[1] = pyy - third - uy * uy + ay * uy;
-    P[2] = pzz - third - uz * uz + az * uz;
-    P[3] = pxy - ux * uy + 0.5f * (ax * uy + ay * ux);
-    P[4] = pxz - ux * uz + 0.5f * (ax * uz + az * ux);
-    P[5] = pyz - uy * uz + 0.5f * (ay * uz + az * uy);
+    P[0] = pxx - third - inv_eps * ux * ux + inv_eps * ax * ux;
+    P[1] = pyy - third - inv_eps * uy * uy + inv_eps * ay * uy;
+    P[2] = pzz - third - inv_eps * uz * uz + inv_eps * az * uz;
+    P[3] = pxy - inv_eps * ux * uy + 0.5f * inv_eps * (ax * uy + ay * ux);
+    P[4] = pxz - inv_eps * ux * uz + 0.5f * inv_eps * (ax * uz + az * ux);
+    P[5] = pyz - inv_eps * uy * uz + 0.5f * inv_eps * (ay * uz + az * uy);
 }
 
 @WALL_LINK@
@@ -369,11 +370,19 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     // Forchheimer E = eps F / sqrt(K), lattice units; eps = 1, D = E = 0 outside porous regions): v = m + eps G / 2,
     // u_a = v_a / (b_a + c s), b_a = 1 + D_a / 2, c = E / 2, s = |u| (the drag implicit in u): s from the isotropic
     // closed form of the mean b, then POROUS_NEWTON Newton passes on s - |u(s)| (exact at once for isotropic D or E =
-    // 0); total force a_a = eps G_a - (D_a + E s) u_a, 1/eps in the second-order equilibrium and forcing terms
+    // 0); total force a_a = eps G_a - (D_a + E s) u_a, 1/eps in the second-order equilibrium and forcing terms.
+    // With a viscosity model the Darcy drag follows the effective viscosity of the previous step (D x nu_eff / nu_base,
+    // lagged one step: the rate of this step needs u); a turbulence closure's eddy viscosity acts in the Brinkman
+    // (lattice) stress only, the Darcy drag keeps the molecular viscosity.
     const float eps = porous[4 * n_cells + n];
-    const float drag_x = porous[n];
-    const float drag_y = porous[n_cells + n];
-    const float drag_z = porous[2 * n_cells + n];
+#if VISCOSITY_MODEL
+    const float drag_scale = (1.f / face_omega - 0.5f) / (1.f / wp - 0.5f);
+#else
+    const float drag_scale = 1.f;
+#endif
+    const float drag_x = drag_scale * porous[n];
+    const float drag_y = drag_scale * porous[n_cells + n];
+    const float drag_z = drag_scale * porous[2 * n_cells + n];
     const float bx = 1.f + 0.5f * drag_x;
     const float by = 1.f + 0.5f * drag_y;
     const float bz = 1.f + 0.5f * drag_z;
@@ -427,7 +436,7 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     const float uy0 = momentum_y + 0.5f * ay0;
     const float uz0 = momentum_z + 0.5f * az0;
     float P[6];
-    non_equilibrium_moment(g, deviation, ux0, uy0, uz0, ax0, ay0, az0, P);
+    non_equilibrium_moment(g, deviation, ux0, uy0, uz0, ax0, ay0, az0, 1.f, P);
     const float viscous = -(1.f - 0.5f * wp) * (1.f - density_ratio) / rho;
     const float vx = viscous * (P[0] * dphase_x + P[3] * dphase_y + P[4] * dphase_z);
     const float vy = viscous * (P[3] * dphase_x + P[1] * dphase_y + P[5] * dphase_z);
@@ -454,7 +463,7 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
     {
         // Q = |Pi| of the non-equilibrium second moment
         float P[6];
-        non_equilibrium_moment(g, deviation, ux, uy, uz, ax, ay, az, P);
+        non_equilibrium_moment(g, deviation, ux, uy, uz, ax, ay, az, inverse_porosity, P);
         const float pi_norm = sqrtf(P[0] * P[0] + P[1] * P[1] + P[2] * P[2]
                                     + 2.f * (P[3] * P[3] + P[4] * P[4] + P[5] * P[5]));
         float tau = 1.f / wp;
@@ -739,14 +748,16 @@ def _moments_host(gathered):
     return deviation, momentum
 
 
-def porous_macros_host(gathered, force, porous, shape):
+def porous_macros_host(gathered, force, porous, shape, drag_scale=None):
     """(deviation, velocity, total force, 1 / porosity) of the POROUS kernel branch (Guo-Zhao, diagonal permeability):
     v = m + eps G / 2, u_a = v_a / (b_a + c s) with s = |u| (closed form of the mean b, then POROUS_NEWTON_PASSES Newton
-    passes), a_a = eps G_a - (D_a + E s) u_a; porous = (D_x, D_y, D_z, E, eps) per cell."""
+    passes), a_a = eps G_a - (D_a + E s) u_a; porous = (D_x, D_y, D_z, E, eps) per cell; drag_scale: the viscosity
+    model's nu_eff / nu_base per cell (None = 1)."""
     deviation, momentum = _moments_host(gathered)
     porous = porous.reshape((N_POROUS_VALUES,) + tuple(shape))
     one, half, two = np.float32(1.0), np.float32(0.5), np.float32(2.0)
-    b = [one + half * porous[a] for a in _AXES]
+    drag = [porous[a] if drag_scale is None else drag_scale * porous[a] for a in _AXES]
+    b = [one + half * drag[a] for a in _AXES]
     half_inertial = half * porous[3]
     eps = porous[4]
     v = [momentum[a] + half * eps * force[a] for a in _AXES]
@@ -763,13 +774,14 @@ def porous_macros_host(gathered, force, porous, shape):
         speed = np.maximum(speed - (speed - u_norm) / slope, np.float32(0.0))
     velocity = tuple(v[a] / (b[a] + half_inertial * speed) for a in _AXES)
     inertial_drag = two * half_inertial * speed
-    total = tuple(eps * force[a] - (porous[a] + inertial_drag) * velocity[a] for a in _AXES)
+    total = tuple(eps * force[a] - (drag[a] + inertial_drag) * velocity[a] for a in _AXES)
     return deviation, velocity, total, one / eps
 
 
-def non_equilibrium_host(gathered, deviation, velocity, force):
-    """(xx, yy, zz, xy, xz, yz) of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - u u + (a u
-    + u a) / 2 (the kernel's non_equilibrium_moment)."""
+def non_equilibrium_host(gathered, deviation, velocity, force, inverse_porosity=np.float32(1.0)):
+    """(xx, yy, zz, xy, xz, yz) of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - (u u -
+    (a u + u a) / 2) / eps (the kernel's non_equilibrium_moment)."""
+    inv = inverse_porosity
     third = deviation / np.float32(3.0)
     half = np.float32(0.5)
     moments = []
@@ -777,16 +789,17 @@ def non_equilibrium_host(gathered, deviation, velocity, force):
         moment = sum(np.float32(DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b]) * gathered[q]
                      for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b])
         if a == b:
-            moment = moment - third - velocity[a] * velocity[a] + force[a] * velocity[a]
+            moment = moment - third - inv * velocity[a] * velocity[a] + inv * force[a] * velocity[a]
         else:
-            moment = moment - velocity[a] * velocity[b] + half * (force[a] * velocity[b] + force[b] * velocity[a])
+            moment = (moment - inv * velocity[a] * velocity[b]
+                      + half * inv * (force[a] * velocity[b] + force[b] * velocity[a]))
         moments.append(moment)
     return moments
 
 
-def strain_norm_host(gathered, deviation, velocity, force):
+def strain_norm_host(gathered, deviation, velocity, force, inverse_porosity=np.float32(1.0)):
     """Q = |Pi| of the non-equilibrium second moment (the kernel's LOCAL_RELAXATION block)."""
-    p = non_equilibrium_host(gathered, deviation, velocity, force)
+    p = non_equilibrium_host(gathered, deviation, velocity, force, inverse_porosity)
     return np.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
                    + np.float32(2.0) * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]))
 
@@ -936,15 +949,20 @@ def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0, bouzid
         force_values = _force_host(force, force_stride, shape)
         inverse_porosity = np.float32(1.0)
         if porous_media:
+            drag_scale = None
+            if viscosity_model:
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    drag_scale = ((np.float32(1.0) / effective - np.float32(0.5))
+                                  / (np.float32(1.0) / wp - np.float32(0.5)))
             deviation, velocity, force_values, inverse_porosity = porous_macros_host(gathered, force_values, porous,
-                                                                                     shape)
+                                                                                     shape, drag_scale)
         elif multiphase:
             deviation, velocity, force_values = multiphase_macros_host(
                 gathered, force_values, phase_raw, phase_derivatives.reshape((4,) + shape), rho, wp, model_params)
         else:
             deviation, velocity = _macros_host(gathered, force_values)
         if local:
-            pi_norm = strain_norm_host(gathered, deviation, velocity, force_values)
+            pi_norm = strain_norm_host(gathered, deviation, velocity, force_values, inverse_porosity)
             wp, wm = _local_rates_host(turbulence, viscosity_model, wp, effective, pi_norm,
                                        mixing_length_sq.reshape(shape) if turbulence in (2, 3) else None, model_params,
                                        clamped, fluid)
@@ -967,16 +985,19 @@ def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0
     model_params[0], 2 mixing length with the per-cell l^2, 3 k-epsilon with the per-cell lattice nu_t in the same
     argument) or a generalized Newtonian viscosity (0 Newtonian, 1 power
     law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D_x, D_y,
-    D_z, E, eps) of the porous argument), or a two-phase field (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of
-    the last two arguments, model_params[6:14]); porous media and multiphase take no local relaxation and not each
-    other. bouzidi 1: interpolated wall links of the wall_row / wall_fraction arguments (any variant; else they are
+    D_z, E, eps) of the porous argument; with Smagorinsky / mixing length (eddy viscosity in the Brinkman stress only)
+    or a viscosity model (Darcy drag x nu_eff / nu_base of the previous step), not k-epsilon), or a two-phase field
+    (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of the last two arguments,
+    model_params[6:14]; no local relaxation, no porous media). bouzidi 1: interpolated wall links of the wall_row / wall_fraction arguments (any variant; else they are
     never read). Built and registered on first use."""
     key = (int(turbulence), int(viscosity_model), int(bool(porous_media)), int(bool(multiphase)), int(bool(bouzidi)))
     if key[0] and key[1]:
         raise ValueError(f'a step kernel takes a turbulence closure or a viscosity model, not both: got {key}')
-    if (key[2] or key[3]) and (key[0] or key[1] or (key[2] and key[3])):
-        raise ValueError('a porous or multiphase step kernel takes no turbulence closure, viscosity model or the other '
-                         f'one: got {key}')
+    if key[3] and (key[0] or key[1] or key[2]):
+        raise ValueError('a multiphase step kernel takes no turbulence closure, viscosity model or porous media: got '
+                         f'{key}')
+    if key[2] and key[0] == 3:
+        raise ValueError(f'a porous step kernel takes no k-epsilon closure (no porous k / eps sources): got {key}')
     if key not in _STEP_KERNELS_3D:
         defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
                    f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n'

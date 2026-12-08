@@ -477,17 +477,18 @@ def _initial_turbulence_issues(vctx, physics_spec, settings_values, path):
 
 
 def _porous_issues(physics_spec, settings_values):
-    """A porous_medium feature takes no turbulence closure, viscosity model or phase field (the porous step kernel has
-    no local relaxation)."""
+    """A porous_medium feature takes no k_epsilon (no porous k / eps source terms) and no phase field; Smagorinsky /
+    mixing length (eddy viscosity in the Brinkman term) and the viscosity models (Darcy drag with the effective
+    viscosity) are allowed."""
     settings_values = settings_values or {}
-    models = [f"{name} '{settings_values.get(name)}'" for name, plain in
-              (('turbulence_model', 'none'), ('viscosity_model', 'newtonian'), ('multiphase', 'none'))
-              if settings_values.get(name, plain) != plain]
+    models = [f"{name} '{settings_values.get(name)}'" for name, refused in
+              (('turbulence_model', 'k_epsilon'), ('multiphase', 'phase_field'))
+              if settings_values.get(name) == refused]
     if not models:
         return []
     return [Issue('error', feature_path(physics_spec, feature),
-                  f"a porous medium takes no {' / '.join(models)} (the porous step kernel has no local relaxation or "
-                  'phase field)')
+                  f"a porous medium takes no {' / '.join(models)} (k-epsilon has no porous k / eps source terms; the "
+                  'phase field no porous momentum)')
             for feature in physics_spec.features if feature.enabled and feature.type == 'porous_medium']
 
 
@@ -993,7 +994,11 @@ POROUS_FEATURE_3D = FeatureType(
                 'porosity and body forces act as eps G. The velocity output is the superficial (Darcy) velocity; the '
                 'pressure output in a porous cell is the Guo-Zhao lattice pressure eps p (p = pore pressure), '
                 'continuous across the interface with open fluid. A later feature wins its cells; solid cells stay '
-                'solid. Not with a turbulence closure, a viscosity model or a phase field. A pressure face on porous '
+                'solid. With les_smagorinsky / mixing_length: the eddy viscosity adds to the Brinkman viscosity, the '
+                'Darcy drag keeps the molecular one (a macroscopic porous turbulence model is not built); with a '
+                'viscosity model (power law, Carreau, Bingham): mu_eff of the local shear rate in the Brinkman term '
+                'and the Darcy drag eps mu_eff / K u (the previous step\'s mu_eff). Not with k_epsilon (no porous '
+                'k / eps source terms) or a phase field. A pressure face on porous '
                 'cells prescribes eps p. Anisotropic: permeability_x / _y / _z give a diagonal tensor along the axes '
                 '(the implicit velocity takes four Newton passes on |u| when the Forchheimer term is on).',
     apply=_apply_porous_medium, validate=_validate_porous)
@@ -1060,8 +1065,11 @@ FLUID_FLOW_3D = PhysicsType(
                 'pressure faces with a density ratio; no VOF / level set, no phase change. Porous media (porous_medium '
                 'feature): '
                 'Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized model in the step kernel (implicit drag, '
-                'superficial velocity, mu_eff = mu, diagonal anisotropic permeability); no rotated permeability '
-                'tensor, no local thermal non-equilibrium.',
+                'superficial velocity, mu_eff = mu, diagonal anisotropic permeability); with les_smagorinsky / '
+                'mixing_length the eddy viscosity acts in the Brinkman term only (Darcy drag of the molecular '
+                'viscosity), with a viscosity model the Darcy drag and the Brinkman term take the effective viscosity '
+                '(lagged one step in the drag); not with k_epsilon (no porous k / eps sources) or a phase field; no '
+                'rotated permeability tensor, no local thermal non-equilibrium.',
     settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
