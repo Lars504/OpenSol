@@ -312,7 +312,7 @@ def _transient_ale_spec():
         parameters=[ParameterSpec('speed', ALE_LID_SPEED, 'lid speed [m/s]')],
         domain=DomainSpec(size_x=1.0, size_y=1.0),
         geometry=[GeometrySpec('centre', 'point', {'x': 0.5, 'y': 0.5})],
-        physics=[mesh, pde],   # the mesh first: the PDE steps on the displacement of the same tick
+        physics=[mesh, pde],
         couplings=[CouplingSpec('deform', 'moving_mesh_deformation', 'mesh', 'pde')],
         meshes=[MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=0.125)],
         solver_defaults=cpu_defaults(),
@@ -324,14 +324,16 @@ def _transient_ale_runs():
 
 
 def _check_transient_ale(results):
-    """The last PDE step (t_last - dt -> t_last) assembled on the mesh solved at its start (the end-of-run flush
-    re-solves the mesh at t_last, after it): compare u with the mesh sample at t_last - dt."""
+    """The last PDE step (t_last - dt -> t_last) assembled on the mesh solved at t_last - 2 dt: the quasi-static
+    mesh solves at the start of its tick and the runner applies couplings after every solver of the tick has
+    stepped, so the mesh of tick [t_last - 2 dt, t_last - dt] reaches the PDE for the next tick (the end-of-run
+    flush re-solves the mesh at t_last, after it): compare u with the mesh sample at t_last - 2 dt."""
     pde = results['ale'].result('pde', 'centre_u')
     mesh = results['ale'].result('mesh', 'centre_dy')
     if not len(pde['values']) or not len(mesh['values']):
         return scaled_worst_result({'samples': 1.0}, {'samples': 0.5})
     u = float(pde['values'][-1])
-    geometry_time = float(pde['t'][-1]) - ALE_DT
+    geometry_time = float(pde['t'][-1]) - 2.0 * ALE_DT
     index = min(range(len(mesh['t'])), key=lambda position: abs(float(mesh['t'][position]) - geometry_time))
     lift = float(mesh['values'][index])
     minimum_lift = 0.25 * ALE_LID_SPEED * ALE_DURATION   # half the final centre lift: the mesh did move
@@ -403,8 +405,10 @@ ALE_CASES = (
         description=(f'u_t - lap u = 0 on the unit square whose lid rises at {ALE_LID_SPEED:g} m/s (sides slip; '
                      f'BDF1, dt = {ALE_DT:g} s, {ALE_DURATION:g} s), u = y on bottom and lid (deformed y), u(0) = y: '
                      'the exact solution stays u = y, so the centre node (which moves) must read 0.5 + its mesh '
-                     'displacement. At fixed nodes u_t = w_y; the ALE term -d_a w . grad u (w the backward-difference '
-                     'mesh velocity) cancels it exactly, without it the values lag the lid. Absolute tolerance '
+                     'displacement on the geometry of the last step: the mesh solved two steps before the end (the '
+                     'mesh solves at the start of its tick, the coupling hands it on after the tick). At fixed nodes '
+                     'u_t = w_y; the ALE term -d_a w . grad u (w the backward-difference mesh velocity) cancels it '
+                     'exactly, without it the values stay near 0.5 and lag the lid. Absolute tolerance '
                      f'{ALE_TOLERANCE:g} (float32 probes), plus a check that the mesh moved.'),
         specs=_transient_ale_runs, check=_check_transient_ale),
 )

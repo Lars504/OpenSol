@@ -35,8 +35,10 @@ types (equation-based modelling): the equation, features and studies are in the 
 - ALE in transient runs: the nodal values move with the nodes, so the BDF rate is the rate at a moving node;
   `_update_mesh_velocity` takes w = (d - d_last) / dt_last from the displacements of the last two steps; `_assemble`
   interpolates w (P1) to the quadrature points and hands it to the `_domain_terms` hook (`convection`), which
-  replaces u_t by u_t - w . grad u in the d_a term (and its Jacobian, and the d_a slope). First order in time (the
-  coupling lags the geometry by a step); w = 0 at the first step (a jump before it re-maps the initial values). e_a
+  replaces u_t by u_t - w . grad u in the d_a term (and its Jacobian, and the d_a slope). First order in time: the
+  step to t_n assembles on the mesh solved at t_(n-2) (a quasi-static mesh solves at its tick's start, the runner
+  applies couplings after every solver of the tick has stepped), whatever the physics order; a check comparing with
+  the mesh probe reads that sample. w = 0 at the first step (a jump before it re-maps the initial values). e_a
   (Newmark) equations raise once the mesh moves. The mesh-velocity revision is part of `_jacobian_key` (a changed w
   changes the matrix with the geometry unchanged). The published `ut` stays the nodal (moving-node) rate.
 
