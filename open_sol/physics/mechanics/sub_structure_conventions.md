@@ -155,7 +155,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (acoustics sub file): set, solve_frequency_response takes (x, A x) from it instead of `_harmonic_solve` and keeps x
   as `_unpublished_solution`. Keep both additive; the monolithic solve lives in physics/acoustics. Its time-domain
   twin `transient_coupling` (None) makes step() delegate to `transient_coupling.solid_step(t, dt)`, which publishes
-  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes).
+  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes); before it step() calls
+  `_check_transient_coupling()` (section "Structural dynamics").
 - azimuthal_order m >= 1 (triangles) is driven by prescribed displacements or a physics drive only (cos(m phi) loads
   are refused); a support's F_x is sum R_r - sum R_phi at m = 1 (the net force along phi = 0), both components 0 at
   m >= 2; its W = sum R u_held takes every component. Triangles: record rows and the residual are solid-map rows, `held` /
@@ -456,6 +457,34 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
   a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
   drop the wrapper's static double count.
+
+## Structural dynamics (setting time_integration; `structural_dynamics.py`, `definition_dynamics.py`; FEM solids)
+- `DynamicSolid` is the FIRST base of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D. A mixin cannot override a
+  method the solver class defines itself, so each solver calls the hooks explicitly: `_init_dynamics(dynamics)` before
+  prepare, `_reset_dynamics()` at the end of prepare, `_dynamics_materials_changed`, `_reset_dynamic_state` in
+  reset_records, `_dynamic_counters` in work_counters, `_check_rate_field` in the field lookups, and in step()
+  `if self._dynamic_step(t, dt): return`. In step() any transient_coupling handover stays FIRST (it calls
+  `_check_transient_coupling()`, which refuses what its own Newmark step does not carry); `_dynamic_step` comes
+  after it. Per-solver hooks: `_refuse_dynamic_settings`, `_dynamic_held_index`, `_dynamic_nodal`, `_initial_dofs`,
+  `_initial_vector`, `_dynamic_depth` (2D thickness).
+- create passes `dynamics` (definition_dynamics.dynamics_settings) only in a time_dependent study the solid takes:
+  dt_limit is then time_step, and a background physics must keep an infinite dt_limit. `steps_in_time` follows the
+  setting; the runner's end flush step(t, inf) only records probes.
+- `LinearDynamics`: generalised-alpha form (`nonlinear_solid.time_parameters`; newmark = alpha_m = alpha_f = 0). One
+  linear correction per step from the held-value predictor; J_FF is factorised per step size (cached for one dt,
+  released and refactorised when dt changes). A material or held-set change rebuilds the operators (same layout or
+  RuntimeError). Reactions are the end-of-step residual on the held rows (`accept_solution(residual=)`).
+- Feature values of t: Params flagged `time_dependent` (definition_dynamics.timed). The applies route them through
+  `time_values` + `follow_time_loads` / `follow_time_held` (solver followers evaluated at the END of a dynamic step,
+  at t in a quasi-static one), never through BuildContext.follow_time (evaluated at the step start: wrong for an
+  implicit step). A value of t replaces the reused-sweep follower of that feature. Tensor meshes refuse them.
+- Refused (validation and runtime): mechanical_loss_factor (no causal time form), relaxation branches (internal
+  variables), piezoelectric, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own dynamics), mixed,
+  PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
+  bulk_viscosity enter as the Kelvin-Voigt V from `_unit_group_stiffness`.
+- Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution);
+  kinetic_energy_density stays the static / harmonic output (0 in a transient). Energies are `scalars()` (scalar
+  outputs, 2D x thickness).
 
 ## Geometric nonlinearity (tetrahedra, triangles)
 - The 'when_slow' held tangent factor (`TangentPolicy`) lives only inside one `_nonlinear_state` (reset there and

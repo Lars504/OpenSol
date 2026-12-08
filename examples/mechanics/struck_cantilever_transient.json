@@ -1,0 +1,59 @@
+{
+  "title": "Struck cantilever: structural dynamics with Newmark and Rayleigh damping (analytic energy balance)",
+  "description": "A plane-strain steel cantilever struck from rest, given a velocity profile v_y = V (x / L)^2, rings down under light Rayleigh damping (time_dependent study, time_integration newmark). The energy given by the strike is known in closed form, and the average-acceleration scheme keeps mechanical + dissipated energy equal to it exactly.\n\n### Model\n- A L x h cantilever (L = 10 mm, h = 1 mm; steel E = 200 GPa, nu = 0.3, rho = 7850 kg/m^3), plane strain, P2 triangles of h / 4.\n- Clamped at `x_lo` (fixed). Feature `strike` (initial_values on the whole beam): v_y = V (x / L)^2, V = 1 m/s, displacement 0.\n- Settings: time_integration newmark, time_step T1 / 40 of the Euler-Bernoulli first period, Rayleigh rayleigh_alpha = zeta w1, rayleigh_beta = zeta / w1 (zeta = 1 %: damping ratio zeta at w1, about 0.5 % from each term).\n- Probes `tip_u` (u_y) and `tip_v` (v_y) at the free end; 4 periods.\n\n### Analytic\n- Strike energy E0 = 1/2 rho V^2 int (x / L)^4 dA = rho V^2 L h / 10 per metre depth (P2 holds the profile and the consistent mass integrates it exactly).\n- Newmark (average acceleration) balances mechanical_energy + dissipated_energy = E0 to round-off (the dissipation summed by the midpoint rule).\n- Euler-Bernoulli first frequency f1 = 1.8751^2 / (2 pi) sqrt(E' h^2 / (12 rho)) / L^2, E' = E / (1 - nu^2): the tip probes ring at slightly below it (shear and the discrete period elongation (w dt / 2) / atan(w dt / 2) ~ 0.2 %), decaying as exp(-zeta w1 t).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_mech` | kinetic + strain energy at the end | below E0 (damped) |\n| `E_diss` | energy dissipated by the Rayleigh damping | E0 - E_mech |\n| `E_total` | their sum against the strike energy E0 | 1e-6 |",
+  "version": 1,
+  "parameters": [
+    {"name": "E_b", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "nu_b", "expression": 0.3, "description": "Poisson ratio"},
+    {"name": "rho_b", "expression": 7850, "description": "density [kg/m^3]"},
+    {"name": "L_b", "expression": "10*mm", "description": "cantilever length along x, clamped at x = 0 [m]"},
+    {"name": "h_b", "expression": "1*mm", "description": "cantilever depth along y [m]"},
+    {"name": "V_b", "expression": 1.0, "description": "strike velocity of the free end [m/s]"},
+    {"name": "zeta_b", "expression": 0.01, "description": "Rayleigh damping ratio at the first frequency"},
+    {"name": "h_mesh", "expression": "h_b/4", "description": "uniform triangle size [m]"},
+    {"name": "E_ps", "expression": "E_b/(1 - nu_b**2)", "description": "plane-strain modulus [Pa]"},
+    {"name": "f1_eb", "expression": "1.8751**2/(2*pi)*sqrt(E_ps*h_b**2/(12*rho_b))/L_b**2", "description": "Euler-Bernoulli first frequency [Hz]"},
+    {"name": "w1_eb", "expression": "2*pi*f1_eb", "description": "its angular frequency [rad/s]"},
+    {"name": "dt_b", "expression": "1/(40*f1_eb)", "description": "time step: 40 per first period [s]"},
+    {"name": "t_end", "expression": "4/f1_eb", "description": "duration: 4 first periods [s]"},
+    {"name": "E0_ref", "expression": "rho_b*V_b**2*L_b*h_b/10", "description": "strike energy per metre depth [J/m]"}
+  ],
+  "domain": {"size_x": "L_b", "size_y": "h_b"},
+  "geometry": [
+    {"name": "tip", "kind": "point", "params": {"x": "L_b", "y": "h_b/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"youngs_modulus": "E_b", "poisson_ratio": "nu_b", "rho": "rho_b"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic", "time_integration": "newmark", "time_step": "dt_b",
+                   "rayleigh_alpha": "zeta_b*w1_eb", "rayleigh_beta": "zeta_b/w1_eb",
+                   "initial_state": "initial_values"},
+      "features": [
+        {"name": "clamp", "type": "fixed", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "strike", "type": "initial_values", "selection": ["all"],
+         "params": {"u_x": null, "u_y": null, "v_x": null, "v_y": "V_b*(x/L_b)**2"}, "enabled": true},
+        {"name": "tip_u", "type": "solid_probe", "selection": ["tip"], "params": {"component": "u_y"}, "enabled": true},
+        {"name": "tip_v", "type": "solid_probe", "selection": ["tip"], "params": {"component": "v_y"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/8"},
+            "stored_fields": ["solid.u_y", "solid.v_y", "solid.v_abs", "solid.von_mises"], "sweep": null},
+  "derived_values": [
+    {"name": "E_mech", "expression": "solid_mechanical_energy", "selection": [], "operation": "expression"},
+    {"name": "E_diss", "expression": "solid_dissipated_energy", "selection": [], "operation": "expression"},
+    {"name": "E_total", "expression": "E_mech + E_diss", "selection": [], "operation": "expression",
+     "reference": "E0_ref", "tolerance": 1e-6}
+  ]
+}

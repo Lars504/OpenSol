@@ -324,7 +324,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Time t (simulated time, 0 outside a time_dependent study): state_dependent material properties and
   `Param.time_dependent` feature params (parameters and t only) may use it, re-evaluated before every step at its
   start time (implicit steps see a one-step lag). A feature param gets the flag only together with an incremental
-  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"); likewise
+  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"; the FEM solids' loads and
+  prescribed displacements use solver-side followers evaluated at the step END instead: mechanics sub file
+  "Structural dynamics"); likewise
   `Param.follows_parameters` needs a `BuildContext.follow_parameters` setter (an apply that skips it on some grid
   kind makes the sweep warn and build every value: `sweep_reuse.unfollowed_values`); followed values are
   range-checked per sweep value only in the setter (material values are, by their Param). `state_dependent` on a
