@@ -1,0 +1,79 @@
+{
+  "title": "MEMS parallel-plate actuator with the electrostatics physics: pull-in curve and capacitance on a moving mesh (analytic)",
+  "description": "The two-way coupled electrostatic actuator of `mems_parallel_plate_pull_in`, with the electrostatics physics in place of the coefficient form PDE: the field pulls an elastic plate, the plate closes the gap, the electrostatics is solved again on the deformed mesh and its electrode charge gives the capacitance of the closed-in gap.\n\n### Model\n- Plate (`plate`, H = `H_plate` thick, E = `E_plate`, nu = 0, `anchor`: clamped on top) over a gap `g_gap` (`gap`, eps_dc = `eps_r`) to an electrode at `V_bias` on the bottom face.\n- `es` (electrostatics on triangles): `electrode` holds `y_lo` at `V_bias`, `ground` holds the whole plate at 0 V (a terminal).\n- `mesh` (moving_mesh, Laplace): the plate domain follows the solid displacement (`follow_plate`), the sides slip, the bottom stays.\n- Couplings: `force` (electrostatic_solid_force: Maxwell stress E (D . n) - (E . D) n / 2 of the gap elements on the plate's bottom edges), `drive_mesh` (solid_moving_mesh), `deform` (moving_mesh_deformation: the electrostatics assembles on the deformed mesh).\n- The solid is listed first: the force needs its element set (known once it has assembled).\n- Stationary study: the fixed point of the three physics, swept over `V_frac` = V / V_pi.\n\n### Analytic\n- Spring per area k / A = E / H; V_pi = sqrt(8 k g^3 / (27 eps0 eps_r A)) = `V_pi` (51.7 V).\n- Stable branch: xi (1 - xi)^2 = (4 / 27) (V / V_pi)^2, xi = deflection / g, i.e. xi = (2/3) (1 - cos(acos(1 - 2 (V/V_pi)^2) / 3)), reaching 1/3 at pull-in.\n- Capacitance per depth of the deflected gap: C' = eps0 eps_r W / (g (1 - xi)).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `xi_tip` | tip deflection over the gap | ~1e-5 (uniform fields: exact on the mesh; float32 probe, fixed-point tolerance) |\n| `C_per_m` | electrode charge / voltage | ~1e-5 |\n\n### Notes\n- The fixed point slows near pull-in (loop gain 2 xi / (1 - xi) -> 1).\n- Above V_pi there is no equilibrium: the gap closes, the moving mesh inverts an element and the run stops with an error naming it.\n- The 3D twin of this loop (electrostatics + solid_mechanics_3d + moving_mesh on tetrahedra) is the self-test `ale_parallel_plate_actuator_3d`.",
+  "version": 1,
+  "parameters": [
+    {"name": "W_plate", "expression": "10*um", "description": "plate and gap width [m] (the sides slip: a laterally uniform problem)"},
+    {"name": "g_gap", "expression": "2*um", "description": "electrode gap at rest [m]"},
+    {"name": "H_plate", "expression": "10*um", "description": "plate thickness [m]"},
+    {"name": "E_plate", "expression": 1e5, "description": "Young's modulus of the plate [Pa] (a soft polymer: a low pull-in voltage)"},
+    {"name": "eps_r", "expression": 1.0, "description": "relative permittivity of the gap"},
+    {"name": "V_pi", "expression": "sqrt(8*(E_plate/H_plate)*g_gap**3/(27*eps0_const*eps_r))", "description": "analytic pull-in voltage [V]"},
+    {"name": "V_frac", "expression": 0.8, "description": "electrode voltage as a fraction of V_pi (swept)"},
+    {"name": "V_bias", "expression": "V_frac*V_pi", "description": "electrode voltage [V]"},
+    {"name": "xi_ref", "expression": "(2/3)*(1 - cos(acos(1 - 2*V_frac**2)/3))", "description": "analytic stable deflection / gap"},
+    {"name": "h_mesh", "expression": "0.5*um", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "W_plate", "size_y": "g_gap + H_plate"},
+  "geometry": [
+    {"name": "gap", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "W_plate", "y1": "g_gap"}},
+    {"name": "plate", "kind": "rectangle", "params": {"x0": 0.0, "y0": "g_gap", "x1": "W_plate", "y1": "g_gap + H_plate"}},
+    {"name": "tip", "kind": "point", "params": {"x": "W_plate/2", "y": "g_gap"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"youngs_modulus": 0.0, "eps_dc": "eps_r"}, "dispersion": null,
+     "selection": ["all"]},
+    {"name": "plate_material", "library": null, "properties": {"youngs_modulus": "E_plate", "poisson_ratio": 0.0},
+     "dispersion": null, "selection": ["plate"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {},
+      "features": [
+        {"name": "anchor", "type": "fixed", "selection": ["y_hi"], "params": {}, "enabled": true},
+        {"name": "tip_uy", "type": "solid_probe", "selection": ["tip"], "params": {"component": "u_y"}, "enabled": true}
+      ]
+    },
+    {
+      "name": "mesh",
+      "type": "moving_mesh",
+      "settings": {"smoothing": "laplace", "stiffening": false},
+      "features": [
+        {"name": "sides", "type": "mesh_slip", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "follow_plate", "type": "prescribed_deformation", "selection": ["plate"],
+         "params": {"dx": "coupled_x", "dy": "coupled_y"}, "enabled": true}
+      ]
+    },
+    {
+      "name": "es",
+      "type": "electrostatics",
+      "settings": {},
+      "features": [
+        {"name": "electrode", "type": "voltage", "selection": ["y_lo"], "params": {"voltage": "V_bias"},
+         "enabled": true},
+        {"name": "ground", "type": "terminal", "selection": ["plate"], "params": {"voltage": 0.0}, "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [
+    {"name": "force", "type": "electrostatic_solid_force", "source": "es", "target": "solid", "params": {},
+     "enabled": true},
+    {"name": "drive_mesh", "type": "solid_moving_mesh", "source": "solid", "target": "mesh", "params": {},
+     "enabled": true},
+    {"name": "deform", "type": "moving_mesh_deformation", "source": "mesh", "target": "es", "params": {},
+     "enabled": true}
+  ],
+  "meshes": [{"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {"max_iterations": 200, "tolerance": 1e-6}, "stored_fields": [],
+            "sweep": {"parameter": "V_frac", "values": [0.3, 0.6, 0.8, 0.9]}},
+  "derived_values": [
+    {"name": "xi_tip", "expression": "-values/g_gap", "selection": [], "operation": "last", "source": "solid.tip_uy",
+     "reference": "xi_ref", "tolerance": 1e-3},
+    {"name": "C_per_m", "expression": "charge/voltage", "operation": "last", "source": "es.electrode",
+     "reference": "eps0_const*eps_r*W_plate/(g_gap*(1 - xi_ref))", "tolerance": 1e-3}
+  ],
+  "analytic_curves": []
+}
