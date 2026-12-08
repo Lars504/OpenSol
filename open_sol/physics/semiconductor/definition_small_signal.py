@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import evaluates_to, frequency_sweep_counts, linear_solver_cudss
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
@@ -32,7 +32,7 @@ def _apply_admittance(ctx, solver, feature_spec, values, selection):
 def _admittance_result(session, solver, terminal, feature_spec, options):
     frequencies, admittance, name, drive, residual = solver.small_signal_admittance(terminal)
     omega = 2.0 * math.pi * frequencies
-    per_depth = '' if solver.axisymmetric else '/m'
+    per_depth = solver.current_unit[1:]   # '/m' per unit z length; '' whole ring (axisymmetric) or 3D
     series = {'G': admittance.real, 'C': admittance.imag / omega, 'Y_abs': np.abs(admittance),
               'Y_phase': np.angle(admittance) * _PHASE_DEGREES, 'Y_re': admittance.real, 'Y_im': admittance.imag}
     units = {'G': f'S{per_depth}', 'C': f'F{per_depth}', 'Y_abs': f'S{per_depth}', 'Y_phase': 'deg',
@@ -71,14 +71,15 @@ ADMITTANCE_FEATURE = FeatureType(
     description="frequency_response study. Result 'xy' versus frequency [Hz] of Y = I / V_ac: I the AC current into "
                 'the device through `terminal` (conduction + displacement), V_ac the ac_voltage of the one driven '
                 f"ohmic_contact / gate (exp(+j omega t)): series {', '.join(ADMITTANCE_SERIES)} (G = Re Y [S/m], C = "
-                'Im Y / omega [F/m], |Y|, phase [deg], Re / Im Y; S and F of the whole ring when axisymmetric; x 2 per '
+                'Im Y / omega [F/m], |Y|, phase [deg], Re / Im Y; S and F of the whole ring when axisymmetric and '
+                'of the device in 3D; x 2 per '
                 'model mirror plane the terminal reaches, as the DC results). A transadmittance (terminal != the '
                 'driven one) is the current into the device at that terminal: -Y of the self-admittance for a '
                 'two-terminal device. Extras: terminal, drive, G_last / C_last (the highest frequency), current_sum '
                 '(max |sum of every terminal current| / max |current|: Kirchhoff, ~1e-12). Low frequency: C = dQ / dV '
                 'of the DC solution (depletion and diffusion capacitance).',
     apply=_apply_admittance, result=_admittance_result, validate=_validate_admittance,
-    grids=(TENSOR_MESH, TRIANGLE_MESH))
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 
 def small_signal_issues(vctx, physics_spec, path, held_features):

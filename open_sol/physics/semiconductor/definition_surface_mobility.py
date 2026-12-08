@@ -1,6 +1,6 @@
 """Model-layer feature of the surface (inversion-layer) mobility of drift_diffusion: surface_mobility (Lombardi et al.
 1988 normal-field degradation, lagged normal field); imported by definition.py."""
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import FeatureType, Param
 
 SURFACE_MOBILITY_FEATURE_TYPE = 'surface_mobility'
@@ -47,9 +47,10 @@ SURFACE_MOBILITY_FEATURE = FeatureType(
                 'of an SG face): tensor meshes, the mean over the two cells of their gradient components along the '
                 'other axes, each cell gradient over its faces to semiconductor neighbours only (one-sided at an '
                 'oxide: the field inside the semiconductor); triangles, the mean over the semiconductor elements of '
-                'the edge of |E_K x t|. The normal field is lagged: each solve re-solves with the normal field of the '
+                'the edge of |E_K x t| (tetrahedra: |E_K - (E_K . t) t|). The normal field is lagged: each solve '
+                're-solves with the normal field of the '
                 'previous converged state until the factors change by less than 1e-7 (an error after 40 re-solves), '
                 'so the stationary state is self-consistent, but the Newton Jacobian and the small-signal AC '
                 'analysis hold the factors fixed (no d mu / d E_perp term: the AC response omits the mobility '
                 'modulation by the gate field). A first build starts from E = 0.',
-    apply=_apply_surface_mobility, grids=(TENSOR_MESH, TRIANGLE_MESH))
+    apply=_apply_surface_mobility, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))

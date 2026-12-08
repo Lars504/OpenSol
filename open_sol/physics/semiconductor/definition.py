@@ -6,7 +6,7 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, host_lu_bytes, phase_before_items, solver_items)
@@ -40,11 +40,13 @@ from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, s
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, OPTIONAL_SEMICONDUCTOR_SCHEMA,
                      SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA, DriftDiffusionPhysics, linear_size_issue)
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
+from .solver_tet import TetDriftDiffusionPhysics, tet_linear_size_issue
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
 _HELD_FEATURES = frozenset({'ohmic_contact', 'gate'})
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['drift_diffusion']: its outer faces are mirror planes
-_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # the type and every feature run on triangle meshes too (solver_fem.py)
+# the type and every feature run on triangle and tetrahedron meshes too (solver_fem.py, solver_tet.py)
+_ALL_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
 
 
 # ---- settings ----
@@ -398,21 +400,27 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
+    if mesh.kind == TETRAHEDRON_MESH:   # the same in 3D (the n^(4/3) host rule)
+        issue = tet_linear_size_issue(back_end, mesh.n_nodes)
+        return [] if issue is None else [Issue(issue[0], path, issue[1])]
     issue = linear_size_issue(back_end, *mesh.window_axis_cells)   # 3D: (wx, wy, wz)
     return [] if issue is None else [Issue(issue[0], path, issue[1])]
 
 
-def _three_d_issues(vctx, settings_values, path):
-    """Rules of a 3D model (DriftDiffusionSystem3D): a Cartesian tensor mesh (tetrahedra: refused by grids), geometry
-    planar."""
+def _three_d_issues(vctx, physics_spec, settings_values, path):
+    """Rules of a 3D model (DriftDiffusionSystem3D on a tensor mesh, TetDriftDiffusionSystem on tetrahedra): geometry
+    planar; on tetrahedra no EM coupling (its transforms take tensor grids and triangles only)."""
     issues = []
     if is_axisymmetric(settings_values):
         issues.append(Issue('error', path, "drift_diffusion in a 3D model is Cartesian: use geometry 'planar' (an "
                                            'axisymmetric (r, z) solve is a 2D model)'))
     mesh = vctx.mesh
-    if mesh is not None and mesh.kind != TENSOR_MESH:
-        issues.append(Issue('error', path, 'drift_diffusion in a 3D model runs on a tensor (rectangular-cell) mesh '
-                                           'only; tetrahedra are not supported yet'))
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
+        for coupling in vctx.spec.couplings:
+            if coupling.enabled and physics_spec.name in (coupling.source, coupling.target):
+                issues.append(Issue('error', ('coupling', coupling.name),
+                                    f"coupling '{coupling.name}' ({coupling.type}): drift_diffusion on tetrahedra has "
+                                    'no EM couplings yet; use a tensor mesh'))
     return issues
 
 
@@ -436,7 +444,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_interface_issues(physics_spec, settings_values, path))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     if vctx.spec.is_3d:
-        issues.extend(_three_d_issues(vctx, settings_values, path))
+        issues.extend(_three_d_issues(vctx, physics_spec, settings_values, path))
     elif is_axisymmetric(settings_values):
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, 'drift_diffusion'))
     return issues
@@ -450,7 +458,8 @@ def _carrier_models(values) -> CarrierModels:
 
 
 def _create(ctx, physics_spec, values):
-    physics_class = FEMDriftDiffusionPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else DriftDiffusionPhysics
+    physics_class = {TRIANGLE_MESH: FEMDriftDiffusionPhysics,
+                     TETRAHEDRON_MESH: TetDriftDiffusionPhysics}.get(ctx.domain.grid_kind, DriftDiffusionPhysics)
     physics = physics_class(ctx.domain, temperature=values['temperature'],
                             linear_solver=ctx.solvers(physics_spec.name)['linear'],
                             tolerance=values['tolerance'], max_newton_iterations=values['max_iterations'],
@@ -762,6 +771,41 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                              'factor_entries': entries})
 
 
+# Tetrahedron meshes (TetDriftDiffusionSystem): the triangle COO counts per mesh edge and node (~7 edges per node, the
+# 3D Kuhn split: 7 exactly); host LU the 3D n^(4/3) heuristic x the coupled block system (as the voxel rule, scaled by
+# the COO entries per node over the voxel CSR entries); element arrays ~2x the triangle ones (6 edges, 4 corners):
+# uncalibrated
+_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT = 84
+
+
+def _tetrahedron_memory_estimate(settings_values, mesh, context):
+    """TetDriftDiffusionPhysics: float32 per-element fields (with the z components) on the run backend; host Newton COO
+    arrays, float64 matrix and the 3D SuperLU heuristic of 3 unknowns per P1 node (cuDSS: _cudss_items, 3D), nodal and
+    element float64 arrays (uncalibrated)."""
+    nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
+    entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
+    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
+    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})
+    if element_field:   # element-based: _ELEMENT_FIELD_BLOCKS
+        entries += _ELEMENT_FIELD_COO_PER_EDGE * edges + _ELEMENT_FIELD_COO_PER_NODE * nodes
+    field_count = len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_3D_FIELD_INFOS)
+    items = [(f'element fields ({field_count} x float32)', field_count * FLOAT32_BYTES * elements)]
+    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT
+                   + element_field * 2 * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT)   # 4 x 4 x 3 local derivatives
+    inputs_item = ('nodal and element arrays (float64)',
+                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
+    unknowns = COMPONENTS * nodes
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
+                            {'unknowns': unknowns, 'coo_entries': entries, 'csr_entries': entries,
+                             'poisson_unknowns': nodes, 'poisson_entries': 2 * edges + nodes,
+                             'superlu_label': 'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated on '
+                                              'tetrahedra)',
+                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, 3) * entries
+                                               / (max(nodes, 1) * _base_csr_entries(3))),
+                             'factor_entries': entries})
+
+
 def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries) -> list:
     """Host items of the coupled Newton LU: SuperLU at its heuristic; a MUMPS / PARDISO back end (the kept factor per
     unknown count) that heuristic x host_direct.superlu_bytes_scale (real LU; float32 values when mixed; uncalibrated)
@@ -780,9 +824,12 @@ def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries)
 def _memory_estimate(settings_values, mesh, context):
     """Device: the float32 full-grid fields (+ the cusolver_qr operator); host: the Newton COO arrays, the float64
     sparse matrix, the SuperLU factor of 3 unknowns per window cell (scipy_splu) and the float64 state arrays; cuDSS:
-    _cudss_items instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate. With the solve method."""
+    _cudss_items instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate, tetrahedra:
+    _tetrahedron_memory_estimate. With the solve method."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
+    if mesh.kind == TETRAHEDRON_MESH:
+        return _tetrahedron_memory_estimate(settings_values, mesh, context)
     dimensions = _dimensions(context)
     window_cells = math.prod(mesh.window_axis_cells)   # 3D: voxels
     unknowns = COMPONENTS * window_cells
@@ -946,6 +993,8 @@ def _time_estimate(settings_values, mesh, context):
     meshes: not estimated yet."""
     if mesh.kind == TRIANGLE_MESH:
         return te.TimeEstimate(not_estimated=('drift_diffusion on a triangle mesh',))
+    if mesh.kind == TETRAHEDRON_MESH:
+        return te.TimeEstimate(not_estimated=('drift_diffusion on a tetrahedron mesh',))
     cells = float(context.window_cells())
     newton_limit = int(settings_values['max_iterations'])
     # a later sweep value continuing the previous value's converged state (TimeContext.continues_previous: a warm_start
@@ -995,6 +1044,16 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'become straight segments between nodes). Every setting works here, and every feature except '
                 'trap-assisted tunnelling and thermionic emission; the linear solver must be the direct solver on the '
                 'CPU or cuDSS on the GPU.', [])
+    if mesh_kind == TETRAHEDRON_MESH:
+        return ('Charge and current balance in small cells around the tetrahedron corners (each cell bounded by the '
+                'planes halfway along its edges, through the element circumcentres), with currents along every edge '
+                'that stay accurate across steep density changes (curved outlines become flat faces). The builtin '
+                'mesher (cubes split into six tetrahedra) is always admissible; swept prisms need a Delaunay '
+                'footprint per material; a gmsh mesh may have obtuse elements, which give negative edge '
+                'coefficients (a run warning) or a refused node. Every setting works here, and every feature except '
+                'trap-assisted tunnelling and thermionic emission; no EM couplings; permittivity anisotropic only '
+                'on axis-aligned edges; the linear solver must be the direct solver on the CPU or cuDSS on the GPU.',
+                [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
             'density changes.', [])
 
@@ -1002,8 +1061,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _DESCRIPTION = (
     'Stationary drift-diffusion per unit z length (or axisymmetric, setting geometry; in a 3D model on the voxels of '
-    'a tensor mesh, with x, y and z faces, eps_dc_zz, the extra outputs E_z, J_z, Jn_z, Jp_z and contact currents '
-    'in A / gate charges in C; no tetrahedra, no cusolver_qr), finite volumes on the '
+    'a tensor mesh or the nodes of a tetrahedron mesh, with x, y and z faces, eps_dc_zz, the extra outputs E_z, J_z, '
+    'Jn_z, Jp_z and contact currents in A / gate charges in C; no cusolver_qr), finite volumes on the '
     'physical window: Poisson -div(eps0 eps_dc grad psi) = q (p - n + N_D+ - N_A-) and continuity div J_n = q (R - '
     'G), div J_p = q (G - R) with Scharfetter-Gummel face currents (D = mu V_T; settings statistics boltzmann / '
     'fermi_dirac with the degeneracy factor in the drift term, incomplete_ionization, band_model intrinsic_density / '
@@ -1031,7 +1090,8 @@ _DESCRIPTION = (
     'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
     'in the Jacobian or the AC analysis), impact ionisation and local '
-    'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles, '
+    'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles and '
+    'tetrahedra, '
     'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, no non-local tunnelling, no '
     'impurity-band transition, '
     'no transient (time_dependent re-solves the steady state when an '
@@ -1041,7 +1101,13 @@ _DESCRIPTION = (
     'elements (a junction on element edges has mixed doping at its nodes); a contact holds every node of its '
     'semiconductor elements, a gate every node of its elements; V, N, P, phi_n / phi_p are nodal (linear across an '
     'insulator element next to the semiconductor), E and J per element; non-Delaunay edges (negative coefficient, '
-    'e.g. obtuse triangles at an interface) give one run warning. Linear solver: host SuperLU or cuDSS (cusolver_qr: '
+    'e.g. obtuse triangles at an interface) give one run warning. Tetrahedron meshes: the same box method with the '
+    'circumcentric (Voronoi) dual of each element (signed facet areas and node shares, x the element eps or '
+    'mobility); a node with dual volume <= 0, or with a semiconductor share <= 0 at a semiconductor element, is '
+    'refused, negative summed edge coefficients warn once; exact on the builtin Kuhn split (the tensor finite-volume '
+    'scheme), gmsh meshes may be obtuse; no trap-assisted tunnelling, thermionic emission, EM couplings or run-time '
+    'estimate; unequal eps_dc components only where every weighted edge is axis-aligned. Linear solver: host '
+    'SuperLU or cuDSS (cusolver_qr: '
     'tensor only); Automatic = cuDSS on the GPU backend with nvmath-python (a Jacobian cuDSS refuses switches the run '
     'to host SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement '
     'misses 1e-12; MUMPS / PARDISO (opt-in) keep the host SuperLU size limits and raise on a refusal.')
@@ -1111,7 +1177,7 @@ def _features():
                                 'temperature setting, replacing the material values (a later feature takes shared '
                                 'cells). The doping, not the carriers, is read: no Newton coupling. Combines with '
                                 'field_dependent_mobility (the low-field mu0 of the face).',
-                    apply=_apply_doping_mobility, grids=_BOTH_GRIDS),
+                    apply=_apply_doping_mobility, grids=_ALL_GRIDS),
         FeatureType('field_dependent_mobility', 'Field-dependent mobility', 'domain_condition', 'domain',
                     params=(Param('saturation_velocity_n', 'float', 1.07e5, label='Electron saturation velocity',
                                   unit='m/s', min=0.0, min_exclusive=True,
@@ -1138,7 +1204,7 @@ def _features():
                                 'bar saturates exactly; in Newton (exact Jacobian). The diffusion part scales with the '
                                 'same factor (D = mu V_T). A face with one site outside keeps mu0; triangles: a node '
                                 'saturates when all its semiconductor elements are selected (their mean v_sat, beta).',
-                    apply=_apply_field_mobility, grids=_BOTH_GRIDS),
+                    apply=_apply_field_mobility, grids=_ALL_GRIDS),
         SURFACE_MOBILITY_FEATURE,
         FeatureType('doping', 'Doping', 'domain_condition', 'domain',
                     params=(Param('donors', 'float', 0.0, label='Donor density', unit='1/m^3', min=0.0,
@@ -1157,7 +1223,7 @@ def _features():
                     description='Adds N_D and N_A to the doping of the selected cells (features add; fully ionised '
                                 'unless the setting incomplete_ionization; ignored in insulators). A step between features is an abrupt junction on cell edges '
                                 '(triangles: the nodes there take the mean of both sides).',
-                    apply=_apply_doping, grids=_BOTH_GRIDS),
+                    apply=_apply_doping, grids=_ALL_GRIDS),
         FeatureType('ohmic_contact', 'Ohmic contact', 'domain_condition', 'domain',
                     params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
                                   help='Applied voltage (Fermi level at -voltage in energy); follows reuse_build.',
@@ -1173,7 +1239,7 @@ def _features():
                                 '2 n_i); else the neutrality of the carrier models), at the cell centres '
                                 '(the drop starts at the outermost held centres). A later contact or gate takes shared '
                                 f'cells (validation warns). {_CONTACT_RESULT}',
-                    apply=_apply_contact, result=_contact_result, grids=_BOTH_GRIDS),
+                    apply=_apply_contact, result=_contact_result, grids=_ALL_GRIDS),
         FeatureType('gate', 'Gate', 'domain_condition', 'domain',
                     params=(Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
                                   help='Applied gate voltage; follows reuse_build.',
@@ -1200,7 +1266,7 @@ def _features():
                                 "Result 'table', one row [feature, voltage, charge] (units '', V, C/m; C when "
                                 'axisymmetric) and the extras voltage and charge: the free charge on the gate, its '
                                 'outward D flux; x 2 per mirror plane of the model its cells (nodes) reach.',
-                    apply=_apply_gate, result=_gate_result, grids=_BOTH_GRIDS),
+                    apply=_apply_gate, result=_gate_result, grids=_ALL_GRIDS),
         FeatureType('auger_recombination', 'Auger recombination', 'domain_condition', 'domain',
                     params=(Param('electron_coefficient', 'float', 2.8e-43, label='Electron Auger coefficient',
                                   unit='m^6/s', min=0.0,
@@ -1217,7 +1283,7 @@ def _features():
                                 'takes shared cells; unselected cells have none): R_Auger = (C_n N + C_p P) (N P - '
                                 'n_i^2) adds to the recombination. Constants per feature, no x, y (float32 subnormal, '
                                 'so no material property); triangles: a node takes the semiconductor-volume mean.',
-                    apply=_apply_auger, grids=_BOTH_GRIDS),
+                    apply=_apply_auger, grids=_ALL_GRIDS),
         FeatureType(_SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                     summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a device '
                             'that is the same on both sides of them needs to be drawn.',
@@ -1238,7 +1304,7 @@ def _features():
                                 'cylinder (no mirror image), polar domains, another '
                                 'physics with mirror bc settings (EM) that does not set the face symmetric / '
                                 'antisymmetric, parity_sectors (no odd drift-diffusion mirror feature).',
-                    validate=_validate_symmetry, grids=_BOTH_GRIDS),
+                    validate=_validate_symmetry, grids=_ALL_GRIDS),
         FeatureType('generation', 'Generation', 'domain_condition', 'domain',
                     params=(Param('rate', 'float', 1e27, label='Generation rate', unit='1/(m^3 s)', min=0.0,
                                   field_dependent=True,
@@ -1250,7 +1316,7 @@ def _features():
                             'to mimic absorbed light.',
                     description='Adds the rate to generation_ext on the selected cells (features and the coupled slot '
                                 'add); acts on free semiconductor cells only.',
-                    apply=_apply_generation, grids=_BOTH_GRIDS),
+                    apply=_apply_generation, grids=_ALL_GRIDS),
         IMPACT_FEATURE,
         TUNNELING_FEATURE,
         TRAP_TUNNELING_FEATURE,
@@ -1273,14 +1339,14 @@ DRIFT_DIFFUSION = PhysicsType(
             'currents, light-generated carriers. Can change the refractive index of a wave physics.',
     settings=_SETTINGS,
     features=_features(),
-    grids=_BOTH_GRIDS,   # triangles: FEMDriftDiffusionPhysics (solver_fem.py)
+    grids=_ALL_GRIDS,   # triangles: FEMDriftDiffusionPhysics (solver_fem.py); tetrahedra: solver_tet.py
     mesh_method=_mesh_method,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=SEMICONDUCTOR_SCHEMA,
     optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values()),   # E_z, J_z, Jn_z, Jp_z: 3D only
-    dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D (validate: _three_d_issues)
+    dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D, TetDriftDiffusionSystem on tetrahedra
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -1307,9 +1373,10 @@ def _selftest_cases():
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
+    from .selftests_tetrahedra import TETRAHEDRA_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
-            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES)
+            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES)
 
 
 def register(registry):
