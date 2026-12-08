@@ -44,8 +44,18 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   whose linear solver adds rows beside A_solve overrides it: heat_fluid's convection). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
   `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
   (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
-  next step's start), so heat_balance books the latent storage of the phase cells under losses. FEM renderers drop
-  `phase_indicator` (`renderer.FEM_FIELD_INFOS`).
+  next step's start), so heat_balance books the latent storage of the phase cells under losses.
+- Phase change on element meshes (`FEMHeatPhysics._solve_phase_change`, shared by triangles planar / axisymmetric and
+  tetrahedra; linear elements only, refused at validation and at add_phase_change): the enthalpy is per NODE, E_i =
+  C_i T + L_i alpha(T) with C_i / L_i the row sums of rho cp / rho L over the node's phase elements
+  (`row_sum_masses`), lumped on the diagonal (`assemble(lumped=, nodal_capacity=)`), consistent mass elsewhere. P2 row
+  sums are not positive, so never lump them. A node shared by two phase_change features needs equal T_pc / dT (one
+  alpha per node). Every Newton iteration re-assembles and refactorises (diagonal value scatter on a fixed pattern);
+  the step halving reads `system.reduced_residual` plus the alpha nonlinearity. T comes back per node from
+  `invert_phase_enthalpy` with cp = C_i, latent = L_i. `phase_indicator` is per element (mean of its nodal alpha).
+- Surface-to-surface on triangles / tetrahedra: validation (`_s2s_medium_issues`) judges the material preview (3D:
+  `_S2S_PREVIEW_CELLS_3D` z-layers) for a conducting medium / non-conducting owner; mesh_patches still raises at run
+  start (parts thinner than a preview pixel escape the check).
 - heat_fluid (`definition_fluid.py`, `solver_fluid.HeatFluidPhysics`): heat's features (noise and design excluded),
   validators and renderer on a HeatPhysics subclass; its settings reach the shared feature validators through
   `definition.settings_params` (resolving with heat's `_SETTINGS` would fail on 'stabilization'). The convection rows
