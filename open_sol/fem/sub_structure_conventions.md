@@ -218,6 +218,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   Points missed by the k-d tree passes (graded meshes: a large element's centroid lies far away) fall to a vectorised
   grid over the element boxes (built on first miss, at most BUCKET_ENTRY_CAP entries per element); a point on a face
   may land in either element.
+- Lagrange face operators (`assembly3d.assemble_face_mass_3d` / `_load_3d` / `_stiffness_3d`) evaluate the trace by
+  the face-local basis `_face_basis` on the face's ascending nodes, matched by `DofMap3D.face_local_dofs` (nodes, then
+  edges ab, ac, bc): any face operator, also one coupling two maps on one mesh (acoustics structure_coupling3d), uses
+  that pair, never element-local traces. The face stiffness (surface gradient) assumes affine faces (one metric per
+  face) and raises on degenerate ones.
 - `fem.assembly.congruence(T, A)` = T^T A T (a diagonal T scales A's pattern, explicit zeros kept): use it for
   electrode / dof maps instead of `T.T @ A @ T` (two SpGEMMs).
 - gmsh3d (header: fragmenting and clipping, size fields, composite / surface sizes, cylinder ramps, caches): its
