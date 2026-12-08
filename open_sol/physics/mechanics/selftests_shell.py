@@ -1,15 +1,18 @@
 """Self-tests of the shell type (definition_shell registers them): the flat shell against the plate type (the same
-MITC3 bending block: deflections and frequencies agree to round-off) and the Mindlin Navier series, the buckling load
-of a simply supported square plate in uniaxial compression (4 pi^2 D / a^2), the Scordelis-Lo roof (MacNeal-Harder
-reference 0.3024) and a pressurised open cylinder against the membrane solution u_r = p R^2 / (E h), N_hoop = p R.
-Flat facets with CST membranes converge at first order in the forces: the curved-shell tolerances are first estimates
-for the meshes given."""
+MITC3 bending block: deflections, frequencies and time histories agree to round-off) and the Mindlin Navier series,
+the buckling load of a simply supported square plate in uniaxial compression (4 pi^2 D / a^2), the Scordelis-Lo roof
+(MacNeal-Harder reference 0.3024) on the cylinder and as an explicit surface, the pinched hemisphere with a hole on
+the sphere (0.094), and pressurised open and closed (seam) cylinders against the membrane solution u_r = p R^2 / (E
+h), N_hoop = p R. Flat facets with CST membranes converge at first order in the forces: the curved-shell tolerances
+are first estimates for the meshes given."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             SelfTestCase)
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_plate import navier_mindlin_centre
@@ -30,9 +33,10 @@ _EDGE_LOAD = 1e3             # N / m of the buckling case
 _BUCKLING_TOLERANCE = 3e-2
 
 
-def _flat_spec(title, type_name, features, study):
-    """A square plate / flat shell a x a, aluminium, triangles a / _CELLS, a centre point, cpu backend."""
-    settings = {'thickness': _THIN, 'shear_correction': _KAPPA}
+def _flat_spec(title, type_name, features, study, settings=None):
+    """A square plate / flat shell a x a, aluminium, triangles a / _CELLS, a centre point, cpu backend; settings: extra
+    physics settings."""
+    settings = {'thickness': _THIN, 'shear_correction': _KAPPA, **(settings or {})}
     if type_name == _SHELL:
         settings['surface'] = 'flat'
     return ModelSpec(
@@ -222,6 +226,179 @@ def _check_tube(results_by_name):
     return scaled_worst_result(errors, tolerances, u_r=(measured_u, expected_u), N_hoop=(measured_n, expected_n))
 
 
+# ---- shell_flat_dynamics: the flat shell against the plate in time (the same bending block and mass: the histories
+# agree to round-off). A sine step pressure with generalized-alpha (rho_inf 0.8) and Rayleigh damping, and the free
+# vibration from the sine shape (initial values; shell theta_Y = beta_x, theta_X = -beta_y) with the total energy.
+_DT = 2.0 ** -12
+_DYNAMIC_STEPS = 48
+_AMPLITUDE = 1e-3
+_DYNAMIC_MATCH_TOLERANCE = 1e-6   # max |shell - plate| / max |plate| (float32 samples)
+
+
+def _sine(amplitude, first='sin', second='sin') -> str:
+    return f'{amplitude!r}*{first}(pi*x/{_SIDE!r})*{second}(pi*y/{_SIDE!r})'
+
+
+def _flat_dynamics_specs():
+    study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DYNAMIC_STEPS * _DT})
+    forced = {'time_integration': 'generalized_alpha', 'time_step': _DT, 'rho_infinity': 0.8,
+              'rayleigh_alpha': 5.0, 'rayleigh_beta': 1e-5}
+    free = {'time_integration': 'newmark', 'time_step': _DT}
+    load = FeatureSpec('load', 'pressure', ['all'], {'pressure': _sine(_PRESSURE), 'time_factor': 1.0})
+    energy = FeatureSpec('energy', 'energy_monitor', params={'quantity': 'total_energy'})
+    plate_probe = FeatureSpec('w_centre', 'plate_probe', ['centre'], {'component': 'w'})
+    shell_probe = FeatureSpec('w_centre', 'shell_probe', ['centre'], {'component': 'u_z'})
+    slope = _AMPLITUDE * math.pi / _SIDE
+    beta_x, beta_y = _sine(-slope, 'cos', 'sin'), _sine(-slope, 'sin', 'cos')
+    plate_start = FeatureSpec('start', 'initial_values', ['all'],
+                              {'w': _sine(_AMPLITUDE), 'rotation_x': beta_x, 'rotation_y': beta_y, 'velocity_w': 0.0,
+                               'velocity_rotation_x': 0.0, 'velocity_rotation_y': 0.0})
+    shell_start = FeatureSpec('start', 'initial_values', ['all'],
+                              {'u_x': 0.0, 'u_y': 0.0, 'u_z': _sine(_AMPLITUDE), 'theta_x': _sine(slope, 'sin', 'cos'),
+                               'theta_y': beta_x, 'theta_z': 0.0, 'v_x': 0.0, 'v_y': 0.0, 'v_z': 0.0, 'omega_x': 0.0,
+                               'omega_y': 0.0, 'omega_z': 0.0})
+    plate_support = FeatureSpec('edges', 'simply_supported', list(_FACES))
+    return {
+        'plate_forced': _flat_spec('plate, sine step pressure (generalized-alpha, Rayleigh)', _PLATE,
+                                   [plate_support, load, plate_probe], study, forced),
+        'shell_forced': _flat_spec('flat shell, sine step pressure (generalized-alpha, Rayleigh)', _SHELL,
+                                   [*_shell_simply_supported(), load, shell_probe], study, forced),
+        'plate_free': _flat_spec('plate, free vibration (Newmark)', _PLATE,
+                                 [plate_support, plate_start, plate_probe, energy], study, free),
+        'shell_free': _flat_spec('flat shell, free vibration (Newmark)', _SHELL,
+                                 [*_shell_simply_supported(), shell_start, shell_probe, energy], study, free)}
+
+
+def _history(results, name) -> np.ndarray:
+    values = np.asarray(results.result(_PHYSICS, name)['values'], dtype=np.float64)
+    if values.size != _DYNAMIC_STEPS:
+        raise ValueError(f'{name}: expected {_DYNAMIC_STEPS} samples (one per step), got {values.size}')
+    return values
+
+
+def _check_flat_dynamics(results_by_name):
+    errors = {}
+    for run, series in (('forced', 'w_centre'), ('free', 'w_centre'), ('free', 'energy')):
+        shell, plate = (_history(results_by_name[f'{kind}_{run}'], series) for kind in ('shell', 'plate'))
+        errors[f'{run} {series}'] = float(np.abs(shell - plate).max() / np.abs(plate).max())
+    return scaled_worst_result(errors, {name: _DYNAMIC_MATCH_TOLERANCE for name in errors})
+
+
+# ---- shell_pinched_hemisphere: the MacNeal-Harder hemisphere with an 18 deg polar hole, R = 10, h = 0.04, E = 6.825e7,
+# nu = 0.3, alternating radial point loads 2 at the equator 90 deg apart: the radial displacement under a load is
+# 0.094 (the hole-free version 0.0924). Quarter model on the sphere surface: x (longitude arc) in [0, pi R / 2], y
+# (latitude arc) in [0, 72 deg R]; symmetry planes X = 0 (x_lo) and Z = 0 (x_hi) carry half of each load (1 outward
+# along +Z at (0, 0), 1 inward along -X at (pi R / 2, 0)); u_Y held at one equator point (the free translation).
+# Bending dominated: CST membranes lock on coarse meshes, so the mesh is fine (128 cells per half circumference).
+_SPHERE_RADIUS, _SPHERE_THICKNESS = 10.0, 0.04
+_SPHERE_YOUNGS, _SPHERE_POISSON = float32_value(6.825e7), float32_value(0.3)
+_SPHERE_HOLE = math.radians(18.0)
+_SPHERE_FORCE = 1.0
+_SPHERE_REFERENCE = 0.094
+_SPHERE_DX = math.pi * _SPHERE_RADIUS / 128.0
+_SPHERE_TOLERANCE = 3e-2
+
+
+def _sphere_specs():
+    quarter = 0.5 * math.pi * _SPHERE_RADIUS
+    height = (0.5 * math.pi - _SPHERE_HOLE) * _SPHERE_RADIUS
+    features = [FeatureSpec('plane_x', 'symmetry', ['x_lo']), FeatureSpec('plane_z', 'symmetry', ['x_hi']),
+                FeatureSpec('hold_y', 'point_constraint', ['anchor'], {'u_y': True}),
+                FeatureSpec('pull', 'point_force', ['pull'], {'f_x': 0.0, 'f_y': 0.0, 'f_z': _SPHERE_FORCE}),
+                FeatureSpec('push', 'point_force', ['push'], {'f_x': -_SPHERE_FORCE, 'f_y': 0.0, 'f_z': 0.0}),
+                FeatureSpec('u_pull', 'shell_probe', ['pull'], {'component': 'u_z'}),
+                FeatureSpec('u_push', 'shell_probe', ['push'], {'component': 'u_x'})]
+    return {'hemisphere': ModelSpec(
+        title='Self-test: pinched hemisphere with an 18 deg hole (quarter)',
+        domain=DomainSpec(size_x=quarter, size_y=height),
+        geometry=[GeometrySpec('pull', 'point', {'x': 0.0, 'y': 0.0}),
+                  GeometrySpec('push', 'point', {'x': quarter, 'y': 0.0}),
+                  GeometrySpec('anchor', 'point', {'x': 0.5 * quarter, 'y': 0.0})],
+        materials=[MaterialSpec('shell', properties={'youngs_modulus': _SPHERE_YOUNGS,
+                                                     'poisson_ratio': _SPHERE_POISSON, 'rho': 1.0},
+                                selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, _SHELL, settings={'surface': 'sphere', 'radius': _SPHERE_RADIUS,
+                                                         'thickness': _SPHERE_THICKNESS, 'shear_correction': _KAPPA},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SPHERE_DX)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))}
+
+
+def _check_sphere(results_by_name):
+    results = results_by_name['hemisphere']
+    measured = {'pull u_Z': _probe_value(results, 'u_pull'), 'push -u_X': -_probe_value(results, 'u_push')}
+    errors = {name: abs(value / _SPHERE_REFERENCE - 1.0) for name, value in measured.items()}
+    return scaled_worst_result(errors, {name: _SPHERE_TOLERANCE for name in errors}, measured=measured,
+                               reference=_SPHERE_REFERENCE)
+
+
+# ---- shell_explicit_roof: the Scordelis-Lo roof again, now as the explicit surface Z = sqrt(R^2 - x^2) over the
+# projected quarter x in [0, R sin 40 deg] (central-difference slopes, facets stretched by up to 1 / cos 40 deg).
+_EXPLICIT_ROOF_DX = 0.5
+_EXPLICIT_ROOF_TOLERANCE = 5e-2
+
+
+def _explicit_roof_specs():
+    span, half = _ROOF_RADIUS * math.sin(_ROOF_ANGLE), 0.5 * _ROOF_LENGTH
+    spec = _roof_spec(_EXPLICIT_ROOF_DX)
+    physics = spec.physics[0]
+    settings = {**physics.settings, 'surface': 'explicit', 'surface_height': f'sqrt({_ROOF_RADIUS ** 2!r} - x**2)'}
+    return {'roof': replace(spec, title='Self-test: Scordelis-Lo roof as an explicit surface',
+                            domain=DomainSpec(size_x=span, size_y=half),
+                            geometry=[GeometrySpec('edge_mid', 'point', {'x': span, 'y': half})],
+                            physics=[replace(physics, settings=settings)])}
+
+
+def _check_explicit_roof(results_by_name):
+    measured = _probe_value(results_by_name['roof'], 'u_edge')
+    return scaled_worst_result({'u_edge': abs(measured / _ROOF_REFERENCE - 1.0)},
+                               {'u_edge': _EXPLICIT_ROOF_TOLERANCE}, measured=measured, reference=_ROOF_REFERENCE)
+
+
+# ---- shell_closed_cylinder_pressure: the open tube of shell_cylinder_pressure as a full turn with a closed seam (x
+# span 2 pi R, periodic mesh, x_hi tied to x_lo); half length with symmetry at y = 0; the free rigid motions held at
+# two points of the y = 0 ring (u_X at the crown x = 0, u_Z at x = pi R / 2: no reaction under the uniform pressure).
+def _closed_tube_specs():
+    turn = 2.0 * math.pi * _TUBE_RADIUS
+    quarter = 0.25 * turn
+    features = [FeatureSpec('base', 'symmetry', ['y_lo']),
+                FeatureSpec('hold_x', 'point_constraint', ['crown'], {'u_x': True}),
+                FeatureSpec('hold_z', 'point_constraint', ['side'], {'u_z': True}),
+                FeatureSpec('inside', 'pressure', ['all'], {'pressure': _TUBE_PRESSURE}),
+                FeatureSpec('u_r', 'shell_probe', ['mid'], {'component': 'u_normal'}),
+                FeatureSpec('u_seam', 'shell_probe', ['seam'], {'component': 'u_normal'}),
+                FeatureSpec('hoop', 'shell_probe', ['mid'], {'component': 'membrane_11'})]
+    return {'tube': ModelSpec(
+        title='Self-test: pressurised closed cylinder (closed seam)', domain=DomainSpec(size_x=turn,
+                                                                                         size_y=_TUBE_LENGTH),
+        geometry=[GeometrySpec('crown', 'point', {'x': 0.0, 'y': 0.0}),
+                  GeometrySpec('side', 'point', {'x': quarter, 'y': 0.0}),
+                  GeometrySpec('mid', 'point', {'x': 2.5 * quarter, 'y': 0.5 * _TUBE_LENGTH}),
+                  GeometrySpec('seam', 'point', {'x': turn, 'y': 0.5 * _TUBE_LENGTH})],
+        materials=[MaterialSpec('steel', properties={'youngs_modulus': _TUBE_YOUNGS, 'poisson_ratio': _TUBE_POISSON,
+                                                     'rho': 7850.0}, selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, _SHELL, settings={'surface': 'cylinder', 'radius': _TUBE_RADIUS,
+                                                         'closed_seam': True, 'thickness': _TUBE_THICKNESS,
+                                                         'shear_correction': _KAPPA},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_TUBE_DX)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))}
+
+
+def _check_closed_tube(results_by_name):
+    results = results_by_name['tube']
+    expected_u = _TUBE_PRESSURE * _TUBE_RADIUS ** 2 / (_TUBE_YOUNGS * _TUBE_THICKNESS)
+    expected_n = _TUBE_PRESSURE * _TUBE_RADIUS
+    measured_u, measured_n = _probe_value(results, 'u_r'), _probe_value(results, 'hoop')
+    seam_u = _probe_value(results, 'u_seam')
+    errors = {'u_r': abs(measured_u / expected_u - 1.0), 'u_r at the seam': abs(seam_u / expected_u - 1.0),
+              'N_hoop': abs(measured_n / expected_n - 1.0)}
+    tolerances = {'u_r': _TUBE_DISPLACEMENT_TOLERANCE, 'u_r at the seam': _TUBE_DISPLACEMENT_TOLERANCE,
+                  'N_hoop': _TUBE_FORCE_TOLERANCE}
+    return scaled_worst_result(errors, tolerances, u_r=(measured_u, expected_u), u_r_seam=seam_u,
+                               N_hoop=(measured_n, expected_n))
+
+
 SHELL_CASES = (
     SelfTestCase(
         name='shell_flat_plate',
@@ -262,4 +439,36 @@ SHELL_CASES = (
                      f'against p R^2 / (E h) within {_TUBE_DISPLACEMENT_TOLERANCE:g} and the hoop force against p R '
                      f'within {_TUBE_FORCE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_tube_specs, check=_check_tube),
+    SelfTestCase(
+        name='shell_flat_dynamics',
+        label='Shell: flat shell equals the plate in time (step pressure, free vibration, energy)',
+        description=('A simply supported flat shell against the plate type on the same mesh over 48 steps: a sine step '
+                     'pressure with generalized-alpha and Rayleigh damping, and the free vibration from the sine '
+                     'shape (initial values) with Newmark and the total energy monitor; the centre histories and '
+                     f'energies agree within {_DYNAMIC_MATCH_TOLERANCE:g} of their peak. measured = error in tolerance '
+                     'units, tolerance 1.'),
+        specs=_flat_dynamics_specs, check=_check_flat_dynamics),
+    SelfTestCase(
+        name='shell_pinched_hemisphere',
+        label='Shell: pinched hemisphere with an 18 deg hole (sphere surface, MacNeal-Harder)',
+        description=('A quarter of the MacNeal-Harder hemisphere on the sphere surface (128 cells per half '
+                     'circumference, symmetry planes X = 0 and Z = 0, u_Y held at one point): the radial '
+                     f'displacement under both loads against 0.094, within {_SPHERE_TOLERANCE:g}. measured = error in '
+                     'tolerance units, tolerance 1.'),
+        specs=_sphere_specs, check=_check_sphere),
+    SelfTestCase(
+        name='shell_explicit_roof',
+        label='Shell: Scordelis-Lo roof as an explicit surface Z = sqrt(R^2 - x^2)',
+        description=('The Scordelis-Lo quarter roof meshed on its plan view with the explicit surface (central-'
+                     f'difference slopes), dx = {_EXPLICIT_ROOF_DX:g} m: the free-edge midpoint deflection against '
+                     f'-0.3024 within {_EXPLICIT_ROOF_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+        specs=_explicit_roof_specs, check=_check_explicit_roof),
+    SelfTestCase(
+        name='shell_closed_cylinder_pressure',
+        label='Shell: pressurised closed cylinder (closed seam)',
+        description=('A full-turn cylinder (closed seam on a periodic mesh, R = 1 m, h = 1 cm, steel) under internal '
+                     'pressure: u_r = p R^2 / (E h) at a mid point and on the seam '
+                     f'({_TUBE_DISPLACEMENT_TOLERANCE:g}) and the hoop force p R ({_TUBE_FORCE_TOLERANCE:g}). '
+                     'measured = error in tolerance units, tolerance 1.'),
+        specs=_closed_tube_specs, check=_check_closed_tube),
 )

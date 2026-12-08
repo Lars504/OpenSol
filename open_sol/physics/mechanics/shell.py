@@ -1,11 +1,14 @@
 """Flat-facet Reissner-Mindlin shell (type shell, definition_shell.py): the 2D triangle mesh is the parameter domain
 (x, y) of a surface in 3D ('flat': X = x, Y = y, Z = 0; 'cylinder' of radius R about the Y axis: x the arc length,
-X = R sin(x / R), Y = y, Z = R cos(x / R), outward normal), every triangle the flat facet through its three mapped
-nodes. Six global dofs per node (u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z: right-hand rotations about the global
-axes); per facet a local frame, a CST membrane, MITC3 bending + transverse shear (plate.mitc3_blocks) and a drilling
-penalty, rotated to the global dofs. Stationary (pressure along the facet normal, global surface loads, edge loads,
-point forces), eigenfrequency (consistent mass) and linear_buckling (geometric stiffness of the membrane forces).
-Host numpy assembly, scipy sparse solves."""
+X = R sin(x / R), Y = y, Z = R cos(x / R); 'sphere' of radius R: x = R lambda, y = R beta (longitude and latitude
+arcs, pole on the Y axis), X = R cos(beta) sin(lambda), Y = R sin(beta), Z = R cos(beta) cos(lambda); 'explicit':
+X = x, Y = y, Z = f(x, y); outward / upward normals), every triangle the flat facet through its three mapped nodes. Six
+global dofs per node (u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z: right-hand rotations about the global axes); per facet
+a local frame, a CST membrane, MITC3 bending + transverse shear (plate.mitc3_blocks) and a drilling penalty, rotated to
+the global dofs. Stationary (pressure along the facet normal, global surface loads, edge loads, point forces),
+eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the membrane forces) and time_dependent
+(quasi_static, Newmark, generalised-alpha with Rayleigh damping: plate_shell_dynamics) studies. Host numpy assembly,
+scipy sparse solves."""
 # Facet frame: J = dX/dp of the facet (3 x 2) from its edges, e1 = J[:, 0] / |J[:, 0]| (the mesh x direction: hoop on
 # the cylinder), e3 = J[:, 0] x J[:, 1] / |...| (the surface normal for counterclockwise parameter triangles), e2 = e3 x
 # e1; R (rows e1, e2, e3) maps global vectors to local ones, translations and rotations alike. Local element dofs 6 k +
@@ -19,11 +22,19 @@ Host numpy assembly, scipy sparse solves."""
 # grad(u_c) dA summed over the three local translation components (an isotropic block, the same in global dofs).
 # Flat surface + pinned edges + theta_X held on x faces / theta_Y on y faces is exactly the plate's hard simple
 # support: the bending and membrane blocks decouple and the bending block is the plate's. Supports: fixed (6 dofs),
-# pinned (translations), constraint (chosen global dofs), symmetry on outer faces (u along the plane normal and the two
-# in-plane rotation components; the plane normal must be a global axis there). Not here: shells meshed in 3D
-# (tetrahedral models' sheets are planar zero-thickness EM conditions), doubly curved or general mapped surfaces, a
-# closed (periodic) cylinder seam, curved / higher-order (MITC6) elements, Allman membrane, geometric nonlinearity,
-# time dependence, layered shells, follower pressure.
+# pinned (translations), constraint (chosen global dofs, on edges or points), symmetry on outer faces (u along the
+# plane normal and the two in-plane rotation components; the plane normal must be a global axis there). Surfaces: the
+# node positions and the exact node frames (symmetry planes, u_normal) are analytic, except 'explicit', whose slopes
+# f_x, f_y are central differences of f at the nodes (step 1e-5 of the mesh's coordinate scale: ~1e-10 relative); the
+# sphere refuses its poles (|y| >= pi R / 2: the parameterisation degenerates there, model a polar cap with a hole or
+# as an explicit surface). Closed seam (cylinder, sphere, mesh x span 2 pi R, matching x_lo / x_hi nodes from the
+# periodic mesher): each x_hi node is tied to its x_lo partner (_node_map): element dofs, loads, supports and initial
+# values use the x_lo node, the x_hi node is held and its shown values copied (the geometry keeps the x_hi
+# positions, which coincide). Loads are callables of t evaluated at the end of each step (as the beam); dynamics:
+# plate_shell_dynamics.LinearDynamics on K and the consistent mass (initial values at the nodes, held dofs start at 0,
+# rest-start acceleration). Not here: shells meshed in 3D (tetrahedral models' sheets are planar zero-thickness EM
+# conditions), curved / higher-order (MITC6) elements, Allman membrane (the CST membrane locks in bending-dominated
+# curved shells: refine), geometric nonlinearity, layered shells, follower pressure.
 import math
 import time
 from dataclasses import dataclass
@@ -35,13 +46,20 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .plate import mitc3_blocks
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, energy_monitor, host_solve, host_superlu,
+                                   record_energy_monitors, restrict, time_callable)
+from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
-SURFACES = ('flat', 'cylinder')
+SURFACES = ('flat', 'cylinder', 'sphere', 'explicit')
+CLOSABLE_SURFACES = ('cylinder', 'sphere')   # closed_seam: x spans one turn 2 pi R
 SUPPORT_KINDS = ('fixed', 'pinned', 'symmetry', 'constraint')
+_SEAM_TOLERANCE = 1e-6    # closed seam: |x span / (2 pi R) - 1|
+_SLOPE_STEP = 1e-5        # explicit surface: central-difference step / the mesh's coordinate scale
 DOF_NAMES = ('u_x', 'u_y', 'u_z', 'theta_x', 'theta_y', 'theta_z')
 _MIDPOINTS = np.array([[0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]])   # barycentrics of the edge midpoints
 _P1_MASS = np.array([[2.0, 1.0, 1.0], [1.0, 2.0, 1.0], [1.0, 1.0, 2.0]]) / 12.0
@@ -66,7 +84,13 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('moment_12', 'Twisting moment M_12', unit='N', signed=True, cmap='RdBu_r'),
     FieldInfo('shear_1', 'Transverse shear force Q_1', unit='N/m', signed=True, cmap='RdBu_r'),
     FieldInfo('shear_2', 'Transverse shear force Q_2', unit='N/m', signed=True, cmap='RdBu_r'),
+    FieldInfo('velocity', 'Velocity magnitude', unit='m/s', signed=False, cmap='viridis'),
+    FieldInfo('v_x', 'Velocity v_X', unit='m/s', signed=True, cmap='RdBu_r'),
+    FieldInfo('v_y', 'Velocity v_Y', unit='m/s', signed=True, cmap='RdBu_r'),
+    FieldInfo('v_z', 'Velocity v_Z', unit='m/s', signed=True, cmap='RdBu_r'),
+    FieldInfo('v_normal', 'Normal velocity v . n', unit='m/s', signed=True, cmap='RdBu_r'),
 )}
+_VELOCITY = {'velocity': 'displacement', 'v_x': 'u_x', 'v_y': 'u_y', 'v_z': 'u_z', 'v_normal': 'u_normal'}
 _NODAL = {name: index for index, name in enumerate(DOF_NAMES)}
 
 
@@ -98,28 +122,68 @@ class ShellSupport:
     dofs: np.ndarray    # flat held dof indices
 
 
-def surface_points(surface, radius, points) -> np.ndarray:
-    """(n, 3) positions X(x, y) of parameter points (n, 2) on the surface (module header)."""
+def _height_values(height, x, y) -> np.ndarray:
+    """f(x, y) of the explicit surface as a finite float64 array shaped like x."""
+    if height is None:
+        raise ValueError("shell surface 'explicit' needs the height f(x, y)")
+    values = np.array(np.broadcast_to(np.asarray(height(x, y), dtype=np.float64), x.shape))
+    if not np.all(np.isfinite(values)):
+        raise ValueError("shell surface 'explicit': the height f(x, y) is not finite at every node")
+    return values
+
+
+def _height_slopes(height, points) -> tuple:
+    """(f_x, f_y) at parameter points (n, 2) by central differences (module header)."""
+    scale = float(np.abs(points).max()) if points.size else 0.0
+    step = _SLOPE_STEP * (scale if scale > 0.0 else 1.0)
+    x, y = points[:, 0], points[:, 1]
+    slope_x = (_height_values(height, x + step, y) - _height_values(height, x - step, y)) / (2.0 * step)
+    slope_y = (_height_values(height, x, y + step) - _height_values(height, x, y - step)) / (2.0 * step)
+    return slope_x, slope_y
+
+
+def surface_points(surface, radius, points, height=None) -> np.ndarray:
+    """(n, 3) positions X(x, y) of parameter points (n, 2) on the surface (module header); height: f(x, y) of
+    'explicit'."""
     x, y = points[:, 0], points[:, 1]
     if surface == 'flat':
         return np.stack([x, y, np.zeros_like(x)], axis=1)
     if surface == 'cylinder':
         phi = x / radius
         return np.stack([radius * np.sin(phi), y, radius * np.cos(phi)], axis=1)
+    if surface == 'sphere':
+        longitude, latitude = x / radius, y / radius
+        ring = radius * np.cos(latitude)
+        return np.stack([ring * np.sin(longitude), radius * np.sin(latitude), ring * np.cos(longitude)], axis=1)
+    if surface == 'explicit':
+        return np.stack([x, y, _height_values(height, x, y)], axis=1)
     raise ValueError(f"shell surface must be one of {', '.join(SURFACES)}, got {surface!r}")
 
 
-def surface_frames(surface, radius, points) -> tuple:
+def surface_frames(surface, radius, points, height=None) -> tuple:
     """(unit tangent along x, unit tangent along y, unit normal), each (n, 3), at parameter points (n, 2)."""
     n = len(points)
     along_y = np.tile([0.0, 1.0, 0.0], (n, 1))
     if surface == 'flat':
         return np.tile([1.0, 0.0, 0.0], (n, 1)), along_y, np.tile([0.0, 0.0, 1.0], (n, 1))
+    zero = np.zeros(n)
     if surface == 'cylinder':
         phi = points[:, 0] / radius
-        zero = np.zeros(n)
         return (np.stack([np.cos(phi), zero, -np.sin(phi)], axis=1), along_y,
                 np.stack([np.sin(phi), zero, np.cos(phi)], axis=1))
+    if surface == 'sphere':
+        longitude, latitude = points[:, 0] / radius, points[:, 1] / radius
+        sin_lon, cos_lon, sin_lat, cos_lat = np.sin(longitude), np.cos(longitude), np.sin(latitude), np.cos(latitude)
+        return (np.stack([cos_lon, zero, -sin_lon], axis=1),
+                np.stack([-sin_lat * sin_lon, cos_lat, -sin_lat * cos_lon], axis=1),
+                np.stack([cos_lat * sin_lon, sin_lat, cos_lat * cos_lon], axis=1))
+    if surface == 'explicit':
+        slope_x, slope_y = _height_slopes(height, points)
+        one = np.ones(n)
+        tangent_x = np.stack([one, zero, slope_x], axis=1)
+        tangent_y = np.stack([zero, one, slope_y], axis=1)
+        normal = np.stack([-slope_x, -slope_y, one], axis=1)
+        return tuple(vectors / np.linalg.norm(vectors, axis=1)[:, None] for vectors in (tangent_x, tangent_y, normal))
     raise ValueError(f"shell surface must be one of {', '.join(SURFACES)}, got {surface!r}")
 
 
@@ -134,21 +198,38 @@ class ShellPhysics(PhysicsSolver):
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
     def __init__(self, domain, surface='flat', radius=1.0, thickness=1e-3, shear_correction=5.0 / 6.0,
-                 drilling_factor=1e-3, target_frequency=0.0):
+                 drilling_factor=1e-3, target_frequency=0.0, height=None, closed_seam=False, stepping=False,
+                 time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0):
         if surface not in SURFACES:
             raise ValueError(f"shell: surface must be one of {', '.join(SURFACES)}, got {surface!r}")
         for label, value in (('radius', radius), ('thickness', thickness), ('shear_correction', shear_correction),
-                             ('drilling_factor', drilling_factor)):
+                             ('drilling_factor', drilling_factor), ('time_step', time_step)):
             if not (math.isfinite(float(value)) and float(value) > 0.0):
                 raise ValueError(f'shell: {label} must be finite and > 0, got {value!r}')
         if not (math.isfinite(float(target_frequency)) and float(target_frequency) >= 0.0):
             raise ValueError(f'shell: target_frequency must be finite and >= 0, got {target_frequency!r}')
+        if surface == 'explicit' and not callable(height):
+            raise ValueError("shell: surface 'explicit' needs the height f(x, y) as a callable")
+        if closed_seam and surface not in CLOSABLE_SURFACES:
+            raise ValueError(f"shell: closed_seam needs surface {' or '.join(CLOSABLE_SURFACES)}, got {surface!r}")
+        if time_integration not in TIME_INTEGRATIONS:
+            raise ValueError(f"shell: time_integration must be one of {', '.join(TIME_INTEGRATIONS)}, got "
+                             f'{time_integration!r}')
         self.surface = surface
         self.radius = float(radius)
+        self.height = height
+        self.closed_seam = bool(closed_seam)
         self.thickness = float(thickness)
         self.shear_correction = float(shear_correction)
         self.drilling_factor = float(drilling_factor)
         self.target_frequency = float(target_frequency)
+        self.stepping = bool(stepping)
+        self.time_integration = time_integration
+        self.dynamic = self.stepping and time_integration != 'quasi_static'
+        self.time_step = float(time_step)
+        # validates the scheme constants now; bound to K and M at every assembly
+        self.dynamics = (LinearDynamics('shell', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta)
+                         if self.dynamic else None)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add supports / loads right after create, before finalize
 
@@ -164,35 +245,76 @@ class ShellPhysics(PhysicsSolver):
         domain.materials.add_properties(self.material_schema)
         mesh = domain.mesh
         points = np.asarray(mesh.points, dtype=np.float64)
-        if self.surface == 'cylinder':
-            span = float(points[:, 0].max() - points[:, 0].min())
-            if span >= 2.0 * math.pi * self.radius:
-                raise ValueError(f'{self._label()}: the mesh spans {span:.6g} m along x, a full turn or more of the '
-                                 f'cylinder (2 pi R = {2.0 * math.pi * self.radius:.6g} m): a closed cylinder needs '
-                                 'a joined seam, which the shell does not make (model a sector with symmetry)')
         self.n_points = int(mesh.n_points)
         self.n_dofs = COMPONENTS * self.n_points
-        self._xyz = surface_points(self.surface, self.radius, points)
-        self._tangent_x, self._tangent_y, self._node_normals = surface_frames(self.surface, self.radius, points)
+        self._node_map, self._seam_nodes = self._seam(mesh, points)
+        if self.surface == 'sphere' and float(np.abs(points[:, 1]).max()) >= 0.5 * math.pi * self.radius * (1.0 - 1e-9):
+            raise ValueError(f'{self._label()}: the mesh reaches a pole of the sphere (|y| >= pi R / 2 = '
+                             f'{0.5 * math.pi * self.radius:.6g} m), where the parameterisation degenerates: leave a '
+                             "hole at the pole or model the cap as an 'explicit' surface")
+        self._xyz = surface_points(self.surface, self.radius, points, self.height)
+        self._tangent_x, self._tangent_y, self._node_normals = surface_frames(self.surface, self.radius, points,
+                                                                              self.height)
         self._window = np.asarray(to_host(domain.window_elements()), dtype=bool)
         self.held = np.zeros(self.n_dofs, dtype=bool)
         self.supports = []
-        self._pressures = []      # per-element arrays [Pa] along the facet normal
-        self._surface_loads = []  # per-element (n_elements, 3) global force per area [Pa]
-        self._edge_loads = []     # (node pairs (k, 2), global force per length (3,) [N/m])
-        self._point_forces = []   # (node, global force (3,) [N])
+        self._pressures = []      # (per-element array [Pa] along the facet normal, factor(t))
+        self._surface_loads = []  # (per-element (n_elements, 3) global force per area [Pa], factor(t))
+        self._edge_loads = []     # (node pairs (k, 2), three force-per-length callables of t [N/m])
+        self._point_forces = []   # (node, three force callables of t [N])
+        self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
         self.probes = []          # (FieldProbe, node)
+        self.energy_monitors = []
         self.eigen_solve = self.buckling_solve = None
         self.selected_resonance = self.selected_buckling_mode = None
-        self.n_static_solves = self.n_eigen_solves = self.n_buckling_solves = 0
+        self.time = 0.0
+        self.n_static_solves = self.n_eigen_solves = self.n_buckling_solves = self.n_time_steps = 0
+        self.n_static_factorizations = 0
         self._solved = False
         self._dirty = True
-        self._u = np.zeros(self.n_dofs)
-        self._shown = self._u
+        self._u = np.zeros(self.n_dofs)   # time state on the tied dofs (x_hi seam nodes 0)
+        self._v = np.zeros(self.n_dofs)
+        self._a = None                    # None: the next dynamic step starts from rest (M a0 = f0 - K u0 - C v0)
+        self._loads0 = None
         self._reaction = np.zeros(self.n_dofs)
+        self._static_factor = None
+        self._shown = self._u
+        self._shown_v = self._v
         self._outputs = None
         self._element_map = None
         self.elements = None
+
+    def _seam(self, mesh, points):
+        """(node map (n_points,) to the dof-owning node, x_hi seam nodes) of the closed seam (module header); the
+        identity and no nodes without it. Refuses a one-turn span without closed_seam and a closed seam whose x span
+        is not 2 pi R."""
+        identity = np.arange(self.n_points, dtype=np.int64)
+        if self.surface not in CLOSABLE_SURFACES:
+            return identity, np.zeros(0, dtype=np.int64)
+        turn = 2.0 * math.pi * self.radius
+        span = float(points[:, 0].max() - points[:, 0].min())
+        if not self.closed_seam:
+            if span >= turn * (1.0 - _SEAM_TOLERANCE):
+                raise ValueError(f'{self._label()}: the mesh spans {span:.6g} m along x, a full turn of the '
+                                 f'{self.surface} (2 pi R = {turn:.6g} m): set closed_seam to tie x_lo to x_hi, or '
+                                 'model a sector with symmetry')
+            return identity, np.zeros(0, dtype=np.int64)
+        if abs(span / turn - 1.0) > _SEAM_TOLERANCE:
+            raise ValueError(f'{self._label()}: closed_seam needs the mesh x span to be one turn 2 pi R = {turn:.6g} '
+                             f'm, got {span:.6g} m (domain size_x = 2 pi R)')
+        from ...fem.mesh import periodic_node_partners
+        partners = periodic_node_partners(mesh, 0)
+        seam = np.flatnonzero(partners >= 0)
+        identity[seam] = partners[seam]
+        return identity, seam
+
+    def _expand(self, full) -> np.ndarray:
+        """Copy of a vector over every dof with the x_hi seam nodes set to their x_lo partners' values."""
+        full = np.array(full, dtype=np.float64)
+        if self._seam_nodes.size:
+            nodes = full.reshape(-1, COMPONENTS)
+            nodes[self._seam_nodes] = nodes[self._node_map[self._seam_nodes]]
+        return full
 
     def finalize(self) -> None:
         self._assemble()
@@ -202,13 +324,32 @@ class ShellPhysics(PhysicsSolver):
             self._dirty = True
 
     def dt_limit(self) -> float:
-        return math.inf
+        return self.time_step if self.stepping else math.inf
 
     def state(self) -> dict:
         return {}
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        quasi_static_step(t, dt, self._dirty or not self._solved, self._static_solve, self._record_probes)
+        """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to
+        t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""
+        t = 0.0 if t is None else float(t)
+        if dt is None or not math.isfinite(dt) or not self.stepping:
+            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
+                              self._record_probes)
+            return
+        if not dt > 0.0:
+            raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
+        if self._dirty:
+            self._assemble()
+        end = t + float(dt)
+        if self.dynamic:
+            self._dynamic_step(t, end)
+        else:
+            self._static_solve(end)
+        self.time = end
+        self.n_time_steps += 1
+        self._solved = True
+        self._record_probes(end, False)
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
@@ -220,11 +361,42 @@ class ShellPhysics(PhysicsSolver):
         if self.selected_buckling_mode is not None:
             return (f'buckling mode {self.selected_buckling_mode}: '
                     f'{self.buckling_solve.modes[self.selected_buckling_mode - 1].text()}')
-        return None
+        return f't = {self.time:.6g} s' if self.stepping else None
 
     def work_counters(self) -> dict:
+        factorizations = self.n_static_factorizations + (self.dynamics.n_factorizations if self.dynamics else 0)
         return {'static_solves': self.n_static_solves, 'eigen_solves': self.n_eigen_solves,
-                'buckling_solves': self.n_buckling_solves}
+                'buckling_solves': self.n_buckling_solves, 'time_steps': self.n_time_steps,
+                'factorizations': factorizations}
+
+    def scalars(self) -> dict:
+        """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step);
+        {} before a solve."""
+        return self.energies() if self._solved else {}
+
+    def energies(self) -> dict:
+        if self.elements is None:
+            raise RuntimeError(f'{self._label()}: not assembled yet')
+        return state_energies(self.stiffness, self.mass, self._u, self._v)
+
+    def solution_state(self, materials=False) -> dict:
+        """SolutionStateSolver: host copies of the time state and the shown one."""
+        if not self._solved:
+            return {}
+        return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
+                'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
+                'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy()}
+
+    def restore_solution(self, state) -> None:
+        if not state:
+            return
+        self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
+        self._a = None if state['a'] is None else state['a'].copy()
+        self._loads0 = None if state['loads0'] is None else state['loads0'].copy()
+        self.time = state['time']
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._shown, self._shown_v = state['shown'].copy(), state['shown_v'].copy()
+        self._outputs = None
 
     # --- features --------------------------------------------------------------
 
@@ -240,9 +412,10 @@ class ShellPhysics(PhysicsSolver):
                              'X, Y or Z mirror planes are supported')
         return (axis, *(3 + other for other in range(3) if other != axis))
 
-    def add_support(self, name, kind, face_edges, outline_edges, components=None) -> ShellSupport:
+    def add_support(self, name, kind, face_edges, outline_edges, components=None, point_nodes=()) -> ShellSupport:
         """Hold dofs on the nodes of mesh edges: face_edges {face: edges} of outer faces, outline_edges object
-        outline / line edges; kind 'constraint' holds the global components (indices into DOF_NAMES) given."""
+        outline / line edges, point_nodes mesh nodes of point objects (not symmetry); kind 'constraint' holds the
+        global components (indices into DOF_NAMES) given. A closed seam's x_hi nodes hold their x_lo partners."""
         if kind not in SUPPORT_KINDS:
             raise ValueError(f"{self._label()}: support kind must be one of {', '.join(SUPPORT_KINDS)}, got {kind!r}")
         if kind == 'constraint':
@@ -265,14 +438,24 @@ class ShellPhysics(PhysicsSolver):
                 raise ValueError(f"{self._label()}: symmetry '{name}' acts on outer faces only")
             nodes = np.unique(edges[np.asarray(outline_edges, dtype=np.int64)].ravel())
             held.append((COMPONENTS * nodes[:, None] + np.asarray(components)[None, :]).ravel())
-        dofs = np.unique(np.concatenate(held)) if held else np.zeros(0, np.int64)
+        if len(point_nodes):
+            if kind == 'symmetry':
+                raise ValueError(f"{self._label()}: symmetry '{name}' acts on outer faces only")
+            nodes = np.unique(np.asarray(point_nodes, dtype=np.int64))
+            held.append((COMPONENTS * nodes[:, None] + np.asarray(components)[None, :]).ravel())
+        dofs = np.unique(self._fold(np.concatenate(held))) if held else np.zeros(0, np.int64)
         if not dofs.size:
-            raise ValueError(f"{self._label()}: support '{name}' selects no mesh edge")
+            raise ValueError(f"{self._label()}: support '{name}' selects no mesh edge or point")
         self.held[dofs] = True
         support = ShellSupport(name, dofs)
         self.supports.append(support)
         self._dirty = True
         return support
+
+    def _fold(self, dofs) -> np.ndarray:
+        """Flat dof indices moved to the dof-owning node of a closed seam (unchanged without one)."""
+        dofs = np.asarray(dofs, dtype=np.int64)
+        return COMPONENTS * self._node_map[dofs // COMPONENTS] + dofs % COMPONENTS
 
     def _element_values(self, values, columns, what):
         values = np.asarray(to_host(values), dtype=np.float64)
@@ -281,34 +464,63 @@ class ShellPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: the {what} must be finite, {columns} value(s) per mesh element')
         return values.reshape(n) if columns == 1 else values.reshape(n, columns)
 
-    def add_pressure(self, pressure) -> None:
-        """Pressure along the facet normal e3 [Pa] (outward on the cylinder, +Z flat): per-element array (0 off the
-        selection) or a number."""
+    def add_pressure(self, pressure, factor=None) -> None:
+        """Pressure along the facet normal e3 [Pa] (outward on the cylinder and sphere, upward explicit, +Z flat): a
+        per-element array (0 off the selection) or a number, times factor(t) (callable or number; None = 1)."""
         values = np.asarray(to_host(pressure), dtype=np.float64)
         values = values.reshape(-1) if values.ndim else np.full(self.domain.n_elements, float(values))
-        self._pressures.append(self._element_values(values, 1, 'pressure'))
+        self._pressures.append((self._element_values(values, 1, 'pressure'),
+                                time_callable(1.0 if factor is None else factor)))
         self._dirty = True
 
-    def add_surface_load(self, force_per_area) -> None:
-        """Global force per area [Pa] (n_elements, 3) (0 off the selection): self-weight, snow, ..."""
-        self._surface_loads.append(self._element_values(force_per_area, 3, 'surface load'))
+    def add_surface_load(self, force_per_area, factor=None) -> None:
+        """Global force per area [Pa] (n_elements, 3) (0 off the selection): self-weight, snow, ...; times factor(t)
+        (callable or number; None = 1)."""
+        self._surface_loads.append((self._element_values(force_per_area, 3, 'surface load'),
+                                    time_callable(1.0 if factor is None else factor)))
         self._dirty = True
+
+    def _force_functions(self, force, what):
+        functions = tuple(time_callable(value) for value in force)
+        if len(functions) != 3:
+            raise ValueError(f'{self._label()}: the {what} needs three global components, got {len(functions)}')
+        return functions
 
     def add_edge_load(self, edge_ids, force_per_length) -> None:
-        """Global force per length [N/m] (3,) on mesh edges (lengths measured on the mapped surface)."""
-        vector = np.asarray(force_per_length, dtype=np.float64).reshape(3)
+        """Global force per length [N/m] (three numbers or callables of t) on mesh edges (lengths measured on the
+        mapped surface)."""
         edge_ids = np.asarray(edge_ids, dtype=np.int64)
-        if not edge_ids.size or not np.all(np.isfinite(vector)):
-            raise ValueError(f'{self._label()}: an edge load needs mesh edges and a finite force per length')
-        self._edge_loads.append((self.domain.mesh.edges[edge_ids].astype(np.int64), vector))
+        if not edge_ids.size:
+            raise ValueError(f'{self._label()}: an edge load needs mesh edges')
+        self._edge_loads.append((self.domain.mesh.edges[edge_ids].astype(np.int64),
+                                 self._force_functions(force_per_length, 'edge load')))
         self._dirty = True
 
     def add_point_force(self, node, force) -> None:
-        vector = np.asarray(force, dtype=np.float64).reshape(3)
-        if not np.all(np.isfinite(vector)):
-            raise ValueError(f'{self._label()}: the point force must be finite')
-        self._point_forces.append((int(node), vector))
+        """Global force [N] (three numbers or callables of t) at a mesh node."""
+        self._point_forces.append((int(node), self._force_functions(force, 'point force')))
         self._dirty = True
+
+    def set_initial_values(self, nodes, displacement, velocity) -> None:
+        """Initial global (u, theta) and their rates (k, 6) at mesh nodes (k,) for the dynamic time integrations (held
+        dofs start at 0; closed seam: written to the x_lo partner); before the first step."""
+        nodes = self._node_map[np.asarray(nodes, dtype=np.int64).reshape(-1)]
+        if self.n_time_steps:
+            raise ValueError(f'{self._label()}: initial values must be set before the first time step')
+        for name, values in (('displacement', displacement), ('velocity', velocity)):
+            values = np.asarray(values, dtype=np.float64)
+            if values.shape != (nodes.size, COMPONENTS) or not np.all(np.isfinite(values)):
+                raise ValueError(f'{self._label()}: initial {name} must be finite, {COMPONENTS} values per node')
+        dofs = COMPONENTS * nodes[:, None] + np.arange(COMPONENTS)[None, :]
+        self._u[dofs] = displacement
+        self._v[dofs] = velocity
+        self._a = None
+
+    def add_energy_monitor(self, quantity) -> FieldProbe:
+        """Timeseries of one of ENERGY_QUANTITIES [J] per solve / time step."""
+        monitor = energy_monitor(quantity)
+        self.energy_monitors.append(monitor)
+        return monitor
 
     def add_probe(self, node, component) -> FieldProbe:
         if component not in FIELD_INFOS:
@@ -318,7 +530,8 @@ class ShellPhysics(PhysicsSolver):
         return probe
 
     def reaction(self, support) -> np.ndarray:
-        """Total force (F_X, F_Y, F_Z) [N] the support exerts on the shell in the last static solve."""
+        """Total force (F_X, F_Y, F_Z) [N] the support exerts on the shell in the last static solve or time step
+        (dynamics: inertia and damping included)."""
         if not self._solved:
             raise ValueError(f"support '{support.name}': not solved yet")
         force = np.zeros(3)
@@ -393,7 +606,8 @@ class ShellPhysics(PhysicsSolver):
                               rotation).reshape(m, 18, 18)
         self._rotation, self._membrane, self._membrane_modulus = rotation, membrane, membrane_modulus
         self._blocks, self._shear, self._area, self._gradients = blocks, shear, area, gradients
-        dofs = (COMPONENTS * corners[:, :, None] + np.arange(COMPONENTS)[None, None, :]).reshape(m, 18)
+        owners = self._node_map[corners]   # dof-owning nodes (closed seam: x_lo partners)
+        dofs = (COMPONENTS * owners[:, :, None] + np.arange(COMPONENTS)[None, None, :]).reshape(m, 18)
         self._element_dofs, self._corners = dofs, corners
         mass = np.zeros((m, 18, 18))
         surface = rho[self.elements] * thickness * area
@@ -406,29 +620,52 @@ class ShellPhysics(PhysicsSolver):
         shape = (self.n_dofs, self.n_dofs)
         self.stiffness = scipy.sparse.csr_matrix((stiffness.ravel(), (self._rows, self._columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (self._rows, self._columns)), shape=shape)
-        self._loads = self._load_vector(corners, area, e3)
+        self._load_terms = self._build_load_terms(owners, area, e3)
         used = np.zeros(self.n_points, dtype=bool)
-        used[corners.ravel()] = True
-        self._unused = np.repeat(~used, COMPONENTS)   # off-shell nodes: held at 0 (no element touches them)
+        used[owners.ravel()] = True
+        self._unused = np.repeat(~used, COMPONENTS)   # off-shell and x_hi seam nodes: held at 0 (no element dofs)
+        self._static_factor = None
+        if self.dynamics is not None:
+            if np.any(~(rho[self.elements] > 0.0)):
+                raise ValueError(f'{label}: dynamics ({self.time_integration}) needs rho > 0 on every shell element')
+            self.dynamics.label = label
+            self.dynamics.bind(self.stiffness, self.mass, self._free())
+        self._a = None   # a re-assembly restarts the dynamics from the current (u, v) at rest acceleration
         self._outputs = None
         self._dirty = False
 
-    def _load_vector(self, corners, area, normal):
-        loads = np.zeros(self.n_dofs)
-        translations = COMPONENTS * corners[:, :, None] + np.arange(3)[None, None, :]   # (m, 3 nodes, 3)
-        for pressure in self._pressures:
+    def _build_load_terms(self, owners, area, normal) -> list:
+        """(load vector (n_dofs,), factor(t)) per load and global component on the dof-owning nodes (no np.add.at:
+        scatter_local)."""
+        m = len(owners)
+        translations = (COMPONENTS * owners[:, :, None] + np.arange(3)[None, None, :]).reshape(m, 9)
+        terms = []
+        for pressure, factor in self._pressures:
             share = (pressure[self.elements] * area / 3.0)[:, None, None] * normal[:, None, :]
-            np.add.at(loads, translations, np.broadcast_to(share, translations.shape))
-        for force in self._surface_loads:
+            terms.append((scatter_local(self.n_dofs, translations, np.broadcast_to(share, (m, 3, 3)).reshape(m, 9)),
+                          factor))
+        for force, factor in self._surface_loads:
             share = (area / 3.0)[:, None, None] * force[self.elements][:, None, :]
-            np.add.at(loads, translations, np.broadcast_to(share, translations.shape))
-        for pairs, vector in self._edge_loads:
+            terms.append((scatter_local(self.n_dofs, translations, np.broadcast_to(share, (m, 3, 3)).reshape(m, 9)),
+                          factor))
+        for pairs, functions in self._edge_loads:
             length = np.linalg.norm(self._xyz[pairs[:, 1]] - self._xyz[pairs[:, 0]], axis=1)
-            share = 0.5 * length[:, None] * vector[None, :]
-            for end in (0, 1):
-                np.add.at(loads, COMPONENTS * pairs[:, end, None] + np.arange(3)[None, :], share)
-        for node, vector in self._point_forces:
-            loads[COMPONENTS * node:COMPONENTS * node + 3] += vector
+            ends = COMPONENTS * self._node_map[pairs]   # (k, 2) first dof of each end's owning node
+            for component, factor in enumerate(functions):
+                half = np.repeat(0.5 * length[:, None], 2, axis=1)
+                terms.append((scatter_local(self.n_dofs, ends + component, half), factor))
+        for node, functions in self._point_forces:
+            for component, factor in enumerate(functions):
+                unit = np.zeros(self.n_dofs)
+                unit[COMPONENTS * self._node_map[node] + component] = 1.0
+                terms.append((unit, factor))
+        return terms
+
+    def _external(self, t) -> np.ndarray:
+        """Load vector (n_dofs,) at time t."""
+        loads = np.zeros(self.n_dofs)
+        for vector, factor in self._load_terms:
+            loads += float(factor(t)) * vector
         return loads
 
     def _free(self):
@@ -436,23 +673,49 @@ class ShellPhysics(PhysicsSolver):
 
     # --- solves -------------------------------------------------------------------
 
-    def _static_solve(self):
-        import scipy.sparse.linalg
+    def _static_solve(self, t=0.0):
+        """K u = f(t) with the supports held (one kept factor of K_ff: quasi-static steps reuse it); reactions."""
         if self._dirty:
             self._assemble()
+        loads = self._external(t)
         free = self._free()
-        matrix = self.stiffness[free][:, free].tocsc()
+        if self._static_factor is None:
+            self._static_factor = host_superlu(restrict(self.stiffness, free), self._label(),
+                                               'shell system (hold the translations on a line and the rotation about '
+                                               'it, or three points not in a line)')
+            self.n_static_factorizations += 1
         solution = np.zeros(self.n_dofs)
-        solution[free] = scipy.sparse.linalg.spsolve(matrix, self._loads[free])
-        if not np.all(np.isfinite(solution)):
-            raise ValueError(f'{self._label()}: singular shell system: the supports leave a rigid motion (hold the '
-                             'translations on a line and the rotation about it, or three points not in a line)')
+        solution[free] = host_solve(self._static_factor, loads[free], self._label())
         self._u = solution
-        self._reaction = self.stiffness @ solution - self._loads
+        self._v = np.zeros(self.n_dofs)
+        self._a = None
+        self._reaction = self.stiffness @ solution - loads
         self.n_static_solves += 1
         self._solved = True
         self.selected_resonance = self.selected_buckling_mode = None
-        self._shown = solution
+        self._show(solution, self._v)
+
+    def _dynamic_step(self, start, end):
+        """One generalised-alpha / Newmark step [start, end] (plate_shell_dynamics); the first starts from the initial
+        values at rest acceleration (held dofs 0)."""
+        dynamics = self.dynamics
+        if self._a is None:
+            fixed = self.held | self._unused
+            self._u[fixed] = 0.0
+            self._v[fixed] = 0.0
+            self._loads0 = self._external(start)
+            self._a = dynamics.initial_acceleration(self._u, self._v, self._loads0)
+        loads1 = self._external(end)
+        u1, v1, a1 = dynamics.step(self._u, self._v, self._a, self._loads0, loads1, end - start)
+        self._u, self._v, self._a, self._loads0 = u1, v1, a1, loads1
+        self._reaction = dynamics.reaction(u1, v1, a1, loads1)
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(u1, v1)
+
+    def _show(self, displacement, velocity):
+        """Shown state (seam nodes expanded); velocity None (a mode shape) shows zero velocity."""
+        self._shown = self._expand(displacement)
+        self._shown_v = np.zeros(self.n_dofs) if velocity is None else self._expand(velocity)
         self._outputs = None
 
     def solve_eigenfrequencies(self, n_resonances):
@@ -481,7 +744,8 @@ class ShellPhysics(PhysicsSolver):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             omega = math.sqrt(float(values[index]))
-            resonances.append(ShellResonance(omega / (2.0 * math.pi), omega, self._peak_normalised(full)))
+            shape = self._peak_normalised(self._expand(full))
+            resonances.append(ShellResonance(omega / (2.0 * math.pi), omega, shape))
         self.eigen_solve = ShellEigenSolve(resonances, {
             'n_requested': count, 'n_free': int(free.size), 'target_frequency': self.target_frequency,
             'eigen_seconds': time.perf_counter() - started, 'warnings': []})
@@ -506,8 +770,7 @@ class ShellPhysics(PhysicsSolver):
         if self.eigen_solve is None or not 1 <= int(number) <= len(self.eigen_solve.resonances):
             raise ValueError(f'{self._label()}: no resonance {number}')
         self.selected_resonance = int(number)
-        self._shown = self.eigen_solve.resonances[number - 1].displacement
-        self._outputs = None
+        self._show(self.eigen_solve.resonances[number - 1].displacement, None)
 
     def _membrane_forces(self, displacement):
         """(m, 3) N_11, N_22, N_12 [N/m] of a global displacement over every dof."""
@@ -549,7 +812,7 @@ class ShellPhysics(PhysicsSolver):
         pencil = _scaled(-geometric[free][:, free].tocsr(), scale)
         if not np.any(pencil.data):
             raise ValueError(f'{self._label()}: no membrane force in the static state: apply an in-plane load')
-        factor = scipy.sparse.linalg.splu(stiffness)
+        factor = host_superlu(stiffness, self._label(), 'shell stiffness (the supports leave a rigid motion)')
         shape = stiffness.shape
         inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=factor.solve, dtype=np.float64)
         mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA')
@@ -560,7 +823,8 @@ class ShellPhysics(PhysicsSolver):
         for index in order:
             full = np.zeros(self.n_dofs)
             full[free] = scale * vectors[:, index]
-            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=self._peak_normalised(full)))
+            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]),
+                                      displacement=self._peak_normalised(self._expand(full))))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the shell is mostly in '
@@ -581,8 +845,7 @@ class ShellPhysics(PhysicsSolver):
         if self.buckling_solve is None or not 1 <= int(number) <= len(self.buckling_solve.modes):
             raise ValueError(f'{self._label()}: no buckling mode {number}')
         self.selected_buckling_mode = int(number)
-        self._shown = self.buckling_solve.modes[number - 1].displacement
-        self._outputs = None
+        self._show(self.buckling_solve.modes[number - 1].displacement, None)
 
     # --- outputs ------------------------------------------------------------------
 
@@ -610,6 +873,8 @@ class ShellPhysics(PhysicsSolver):
             shear = self._shear[:, None] * np.einsum('mqdi,mi->md', blocks.shear_strain, bending) / 3.0
             columns = {name: self._nodal(shown, name)[self._corners].mean(axis=1)
                        for name in ('displacement', 'u_normal', *DOF_NAMES)}
+            columns.update({name: self._nodal(self._shown_v, source)[self._corners].mean(axis=1)
+                            for name, source in _VELOCITY.items()})
             columns.update({'membrane_11': membrane[:, 0], 'membrane_22': membrane[:, 1],
                             'membrane_12': membrane[:, 2], 'moment_11': moments[:, 0], 'moment_22': moments[:, 1],
                             'moment_12': moments[:, 2], 'shear_1': shear[:, 0], 'shear_2': shear[:, 1]})
@@ -635,6 +900,8 @@ class ShellPhysics(PhysicsSolver):
         node."""
         if component in _NODAL or component in ('displacement', 'u_normal'):
             return float(self._nodal(self._shown, component)[node])
+        if component in _VELOCITY:
+            return float(self._nodal(self._shown_v, _VELOCITY[component])[node])
         touching = np.flatnonzero(np.any(self._corners == node, axis=1))
         if not touching.size:
             raise ValueError(f'{self._label()}: probe node {node} touches no shell element')
@@ -643,3 +910,5 @@ class ShellPhysics(PhysicsSolver):
     def _record_probes(self, t, replace_same_time):
         for probe, node in self.probes:
             probe.record_value(np.float32(self.value_at_node(node, probe.field_component)), t, replace_same_time)
+        if self.energy_monitors:
+            record_energy_monitors(self.energy_monitors, self.energies(), t, replace_same_time)
