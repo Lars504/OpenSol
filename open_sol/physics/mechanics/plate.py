@@ -35,8 +35,8 @@ from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, energy_monitor, host_solve,
+                                   host_superlu, record_energy_monitors, restrict, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
@@ -380,7 +380,7 @@ class MindlinPlatePhysics(PhysicsSolver):
     # --- assembly ----------------------------------------------------------------
 
     def _assemble(self):
-        """MITC3 stiffness, consistent mass and the load vector on the plate elements; rigid-motion check."""
+        """MITC3 stiffness, consistent mass and the load vector on the plate elements."""
         import scipy.sparse
         materials = self.domain.materials
         youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64).reshape(-1)
@@ -456,6 +456,26 @@ class MindlinPlatePhysics(PhysicsSolver):
     def _free(self):
         return np.flatnonzero(~(self.held | self._unused))
 
+    def _check_rigid_motions(self):
+        """ValueError naming a rigid motion (w = t_z + omega_x y - omega_y x, beta_x = omega_y, beta_y = -omega_x:
+        beta = -grad w) the supports leave free on a connected part (plate_shell_dynamics.check_rigid_motions; motion
+        coordinates (t_z, omega_x s, omega_y s)); the dynamics and eigen solves allow free bodies."""
+        def rows(relative, component):
+            motion = np.zeros((component.size, 3))
+            deflection = component == 0
+            motion[deflection] = np.stack([np.ones(int(deflection.sum())), relative[deflection, 1],
+                                           -relative[deflection, 0]], axis=1)
+            motion[component == 1, 2] = 1.0
+            motion[component == 2, 1] = -1.0
+            return motion
+
+        corners = self._element_dofs[:, ::COMPONENTS] // COMPONENTS
+        points = np.asarray(self.domain.mesh.points, dtype=np.float64)
+        positions = np.column_stack([points[:, 0], points[:, 1], np.zeros(len(points))])
+        check_rigid_motions(self._label(), positions, corners, self.held.reshape(-1, COMPONENTS), rows,
+                            np.eye(6)[[2, 3, 4]], 'w held on a line with the rotation about it, on two lines, or at '
+                            'three points not in a line')
+
     def _external(self, t) -> np.ndarray:
         """Load vector (n_dofs,) at time t."""
         loads = np.zeros(self.n_dofs)
@@ -472,6 +492,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         loads = self._external(t)
         free = self._free()
         if self._static_factor is None:
+            self._check_rigid_motions()
             self._static_factor = host_superlu(restrict(self.stiffness, free), self._label(),
                                                'plate stiffness (hold w on a line or at three points not in a line; '
                                                'a compressive prestress at or beyond buckling)')
@@ -566,6 +587,7 @@ class MindlinPlatePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: linear buckling needs an in-plane prestress (prestress_n_xx, _n_yy or '
                              '_n_xy != 0)')
         started = time.perf_counter()
+        self._check_rigid_motions()
         free = self._free()
         wanted = min(count, free.size - 1)
         stiffness = restrict(self._elastic, free)

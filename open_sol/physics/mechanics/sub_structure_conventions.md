@@ -619,6 +619,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   and a nodal moment there raises.
 - Mechanisms fail loudly in `_factor`: an unsupported connected part, a zero diagonal, or a pivot ratio below
   PIVOT_FLOOR (the inverse-iteration null vector names the nodes). Keep all three when changing the factorisation.
+  The factor is `plate_shell_dynamics.equilibrated_superlu` (shared with plate and shell; the floors differ).
 - member_load names drawn members (line names) or member groups (`add_members`: member / member_table feature names,
   `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
 - Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
@@ -639,6 +640,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`plate_shell_dynamics.host_superlu`,
   BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
   heuristics x 3. `_dirty` (features, materials) drops every kept factor.
+- Singular systems (plate and shell): SuperLU factors a K singular to round-off without complaint and the solve
+  returns an arbitrary null-space part, so every `host_superlu` (static, buckling, mass, effective dynamic matrix)
+  factors the equilibrated matrix (symmetric mode: unequilibrated, translation and rotation rows of other units
+  defeat the pivot test, and the fill is 2 - 3x) and refuses a smallest / largest pivot below PIVOT_FLOOR. That floor
+  is a backstop (the round-off pivot of a free motion grows with the mesh): the static and buckling solves first run
+  `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held dofs, naming the motion). The
+  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Validation
+  catches the common cases without a mesh: a shell with no hold on some translation (no symmetry face), a plate held
+  only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
 - Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
   `stiffness` for every study (eigenfrequencies and dynamics see it), while linear_buckling pencils the elastic
   `_elastic` against `_geometric`. No prestress = no buckling (validation error); transverse loads never enter.
@@ -673,10 +683,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   theta_3 would leave the three-colour checkerboard of a regular triangulation singular. alpha is small; a pure
   drilling mode in an eigen / buckling result means a support leaves theta_n free on a flat patch.
 - A closed seam removes the symmetry planes of a sector model: the in-plane rigid motions (two translations and the
-  rotation about the axis) need three tangential point holds (two only constrain two combinations). SuperLU does not
-  refuse the near-singular K that one free rigid motion leaves: the result carries an arbitrary rigid part. Thin
-  closed tubes (R / h = 100) on an unstructured mesh also pick up a few % of inextensional ring modes (n = 2, 3), which
-  a sector's symmetry planes suppress.
+  rotation about the axis) need three tangential point holds (two only constrain two combinations: the rigid-motion
+  check refuses the run, section Plate "Singular systems"). Thin closed tubes (R / h = 100) on an unstructured mesh
+  also pick up a few % of inextensional ring modes (n = 2, 3), which a sector's symmetry planes suppress.
 - Symmetry needs an axis-aligned mirror plane on every node of the face (else ValueError); 'constraint' holds any
   global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
   (`selftests_shell` compares them to 1e-6).

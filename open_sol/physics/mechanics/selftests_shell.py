@@ -2,9 +2,9 @@
 MITC3 bending block: deflections, frequencies and time histories agree to round-off) and the Mindlin Navier series,
 the buckling load of a simply supported square plate in uniaxial compression (4 pi^2 D / a^2), the Scordelis-Lo roof
 (MacNeal-Harder reference 0.3024) on the cylinder and as an explicit surface, the pinched hemisphere with a hole on
-the sphere (0.094), and pressurised open and closed (seam) cylinders against the membrane solution u_r = p R^2 / (E
-h), N_hoop = p R. Flat facets with CST membranes converge at first order in the forces: the curved-shell tolerances
-are first estimates for the meshes given."""
+the sphere (0.094), pressurised open and closed (seam) cylinders against the membrane solution u_r = p R^2 / (E h),
+N_hoop = p R, and the refusal of supports that leave a rigid motion free. Flat facets with CST membranes converge at
+first order in the forces: the curved-shell tolerances are first estimates for the meshes given."""
 import math
 from dataclasses import replace
 
@@ -13,7 +13,7 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              SelfTestCase)
-from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
+from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_plate import navier_mindlin_centre
 
@@ -359,12 +359,12 @@ def _check_explicit_roof(results_by_name):
 # span 2 pi R, periodic mesh, x_hi tied to x_lo); half length with symmetry at y = 0; the three in-plane rigid motions
 # (u_X, u_Z, rotation about Y) held by tangential dofs at three points of the y = 0 ring: u_X at the crown x = 0, u_Z
 # at x = pi R / 2 and u_X at the bottom x = pi R (no reaction under the uniform pressure). Two holds are not enough:
-# u_X + R w_Y = 0 at the crown and u_Z - R w_Y = 0 at the side leave one rigid motion free, which the near-singular
-# factorisation fills with round-off (u_r 0.3 to 2 times p R^2 / (E h) around the ring). h = 5 cm (R / h = 20), not
-# the open tube's 1 cm: the unstructured mesh leaves a small residual of the uniform expansion in the inextensional
-# ring modes (n = 2, 3: free of membrane strain, bending stiffness ~ (h / R)^2 of the membrane one), which a full
-# turn does not suppress by symmetry; at R / h = 100 they put +-4 % on u_r around the ring at any dx, at R / h = 20
-# under 0.7 % with dx = R / 12.
+# u_X + R w_Y = 0 at the crown and u_Z - R w_Y = 0 at the side leave one rigid motion free (refused:
+# shell_free_rigid_motion_refused; SuperLU alone filled it with round-off, u_r 0.3 to 2 times p R^2 / (E h) around the
+# ring). h = 5 cm (R / h = 20), not the open tube's 1 cm: the unstructured mesh leaves a small residual of the uniform
+# expansion in the inextensional ring modes (n = 2, 3: free of membrane strain, bending stiffness ~ (h / R)^2 of the
+# membrane one), which a full turn does not suppress by symmetry; at R / h = 100 they put +-4 % on u_r around the ring
+# at any dx, at R / h = 20 under 0.7 % with dx = R / 12.
 _CLOSED_TUBE_THICKNESS = 0.05
 _CLOSED_TUBE_DX = _TUBE_RADIUS / 12.0
 
@@ -410,6 +410,52 @@ def _check_closed_tube(results_by_name):
                   'N_hoop': _TUBE_FORCE_TOLERANCE}
     return scaled_worst_result(errors, tolerances, u_r=(measured_u, expected_u), u_r_seam=seam_u,
                                N_hoop=(measured_n, expected_n))
+
+
+# ---- shell_free_rigid_motion_refused: the closed tube without its bottom hold leaves the rotation about the axis
+# through (R, 0, R) (where the crown's and the side's tangent lines meet) free. SuperLU factors such a K without
+# complaint (smallest / largest pivot of the equilibrated factor 7e-11 here, against >= 1e-3 with the third hold), so
+# the run must stop: by the rigid-motion check, which names the motion, and with that check bypassed by the pivot
+# floor; a buckling model with no hold on u_Y is refused by the validation already.
+_FREE_MOTION_TEXT = 'free rigid-body motion'
+
+
+def _refusal(spec, bypass_rigid_check=False) -> str:
+    """Message of the BuildFailed / StudyFailed event of a run of spec ('' when it completes); bypass_rigid_check
+    leaves the refusal to the factorisation's pivot floor."""
+    from ...model.study import BuildFailed, RunControl, StudyFailed, run_study
+    from . import shell
+    messages = []
+
+    def emit(event):
+        if isinstance(event, (BuildFailed, StudyFailed)):
+            messages.append(event.message)
+    saved = shell.check_rigid_motions
+    if bypass_rigid_check:
+        shell.check_rigid_motions = lambda *args: None
+    try:
+        session = run_study(spec, emit, RunControl(live_results=False, keep_solutions=False))
+    finally:
+        shell.check_rigid_motions = saved
+    if session is not None:
+        session.close()
+    return messages[0] if messages else ''
+
+
+def _check_free_rigid_motion(results_by_name):
+    checks = SubChecks()
+    tube = _closed_tube_specs()['tube']
+    tube.physics[0].features = [feature for feature in tube.physics[0].features if feature.name != 'hold_x_bottom']
+    message = _refusal(tube)
+    checks.add('rigid-motion check names the free rotation',
+               _FREE_MOTION_TEXT in message and 'rotation about the axis along y' in message, message=message)
+    message = _refusal(tube, bypass_rigid_check=True)
+    checks.add('pivot floor refuses the factor', _FREE_MOTION_TEXT in message and 'pivot' in message, message=message)
+    buckling = _buckling_specs()['buckling']
+    buckling.physics[0].features = [feature for feature in buckling.physics[0].features if feature.name != 'roller_y']
+    message = _refusal(buckling)
+    checks.add('validation: no hold on u_Y', 'no support holds u_Y' in message, message=message)
+    return checks.result()
 
 
 SHELL_CASES = (
@@ -485,4 +531,13 @@ SHELL_CASES = (
                      f'({_TUBE_DISPLACEMENT_TOLERANCE:g}) and the hoop force p R ({_TUBE_FORCE_TOLERANCE:g}). '
                      'measured = error in tolerance units, tolerance 1.'),
         specs=_closed_tube_specs, check=_check_closed_tube),
+    SelfTestCase(
+        name='shell_free_rigid_motion_refused',
+        label='Shell: a support set that leaves a rigid motion free is refused',
+        description=('The closed cylinder of shell_closed_cylinder_pressure without its bottom hold (the rotation '
+                     'about an axis parallel to the cylinder left free) must stop with a free rigid-body motion error: '
+                     'by the rigid-motion check (naming the rotation) and, with that check bypassed, by the pivot '
+                     'floor of the equilibrated factor; the flat buckling model without its u_Y roller by the model '
+                     'validation. measured = failed sub-checks, tolerance 0.'),
+        specs=lambda: {}, check=_check_free_rigid_motion),
 )

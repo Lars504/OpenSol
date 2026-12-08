@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import FACES, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes
 from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside
@@ -168,13 +168,31 @@ _FEATURES = tuple(
 
 
 # ---- validation ----
+def _hinge_issues(path, holding, physics_spec) -> list:
+    """Error when the only holds are simply supported on one straight outer face: w on a line, the rotation about it
+    free (a symmetry face of the same axis holds that rotation: beta_x on x faces, beta_y on y faces)."""
+    faces = {face for feature in holding for face in feature.selection}
+    if any(feature.type == 'clamped' for feature in holding) or len(faces) != 1 or not faces <= set(FACES):
+        return []
+    face = next(iter(faces))
+    if any(feature.enabled and feature.type == 'symmetry' and any(name[0] == face[0] for name in feature.selection)
+           for feature in physics_spec.features):
+        return []
+    return [Issue('error', path, f'the only support is simply_supported on {face}: the plate can rotate about that '
+                                 'edge as a rigid body (a singular stiffness); clamp it or support a second edge or '
+                                 'line')]
+
+
 def _validate(vctx, physics_spec, settings_values):
     vctx = background_context(vctx, physics_spec)
     path = ('physics', physics_spec.name)
     issues = []
-    if not any(feature.enabled and feature.type in ('clamped', 'simply_supported')
-               for feature in physics_spec.features):
+    holding = [feature for feature in physics_spec.features
+               if feature.enabled and feature.type in ('clamped', 'simply_supported')]
+    if not holding:
         issues.append(Issue('error', path, 'no clamped or simply_supported edge: the plate can move as a rigid body'))
+    else:
+        issues.extend(_hinge_issues(path, holding, physics_spec))
     if vctx.study_type == LINEAR_BUCKLING_STUDY and not any(settings_values.get(name) for name in _PRESTRESS):
         issues.append(Issue('error', path, f'the {LINEAR_BUCKLING_STUDY} study of the plate scales its in-plane '
                                            'prestress: set prestress_n_xx, prestress_n_yy or prestress_n_xy (the '

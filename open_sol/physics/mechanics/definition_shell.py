@@ -311,9 +311,20 @@ def _validate(vctx, physics_spec, settings_values):
     vctx = background_context(vctx, physics_spec)
     path = ('physics', physics_spec.name)
     issues = []
-    if not any(feature.enabled and feature.type in _HOLDING for feature in physics_spec.features):
+    holding = [feature for feature in physics_spec.features if feature.enabled and feature.type in _HOLDING]
+    if not holding:
         issues.append(Issue('error', path, 'no fixed, pinned, constraint or symmetry edge: the shell can move as a '
                                            'rigid body'))
+    elif not any(feature.type == 'symmetry' for feature in holding):   # a symmetry face's held axis needs the mesh
+        held = set()
+        for feature in holding:
+            held.update(range(3) if feature.type in ('fixed', 'pinned') else
+                        (index for index, name in enumerate(DOF_NAMES[:3]) if feature.params.get(name)))
+        missing = [_DOF_LABELS[index] for index in range(3) if index not in held]
+        if missing:
+            issues.append(Issue('error', path, f"no support holds {' or '.join(missing)}: the shell can slide along "
+                                               f"{' and '.join(name[-1] for name in missing)} as a rigid body (a "
+                                               'singular stiffness); add a support or point constraint holding it'))
     surface = settings_values.get('surface')
     if settings_values.get('closed_seam'):
         if surface not in CLOSABLE_SURFACES:

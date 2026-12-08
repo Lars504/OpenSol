@@ -50,8 +50,8 @@ from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .plate import mitc3_blocks
-from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable)
+from .plate_shell_dynamics import (TIME_INTEGRATIONS, LinearDynamics, check_rigid_motions, energy_monitor, host_solve,
+                                   host_superlu, record_energy_monitors, restrict, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
@@ -671,6 +671,23 @@ class ShellPhysics(PhysicsSolver):
     def _free(self):
         return np.flatnonzero(~(self.held | self._unused))
 
+    def _check_rigid_motions(self):
+        """ValueError naming a rigid motion (u = t + omega x x, theta = omega) the supports leave free on a connected
+        part (plate_shell_dynamics.check_rigid_motions); the dynamics and eigen solves allow free bodies."""
+        def rows(relative, component):
+            motion = np.zeros((component.size, 6))
+            motion[np.arange(component.size), component] = 1.0
+            translation = component < 3
+            motion[translation, 3:] = np.cross(relative[translation], np.eye(3)[component[translation]])
+            return motion
+
+        check_rigid_motions(self._label(), self._xyz, self._element_dofs[:, ::COMPONENTS] // COMPONENTS,
+                            self.held.reshape(-1, COMPONENTS), rows, np.eye(6),
+                            'a closed seam leaves the two translations across the axis and the rotation about it to '
+                            'tangential holds at three points' if self.closed_seam else
+                            'the translations held on a line and the rotation about it, or at three points not in a '
+                            'line')
+
     # --- solves -------------------------------------------------------------------
 
     def _static_solve(self, t=0.0):
@@ -680,6 +697,7 @@ class ShellPhysics(PhysicsSolver):
         loads = self._external(t)
         free = self._free()
         if self._static_factor is None:
+            self._check_rigid_motions()
             self._static_factor = host_superlu(restrict(self.stiffness, free), self._label(),
                                                'shell system (hold the translations on a line and the rotation about '
                                                'it, or three points not in a line)')

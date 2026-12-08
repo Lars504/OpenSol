@@ -40,6 +40,7 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .plate_shell_dynamics import equilibrated_superlu, pivot_ratio
 
 MEMBER_KINDS = ('beam', 'truss')
 RELEASES = ('rigid', 'pinned')
@@ -894,8 +895,7 @@ class FramePhysics(PhysicsSolver):
         diagonal or a near-zero pivot)."""
         if key in self._factors:
             return self._factors[key]
-        from ...fem.line_fem import _equilibration, _scaled, restrict
-        from ...solvers.sparse_direct import _host_superlu
+        from ...fem.line_fem import restrict
         free = self._free_dofs
         if free.size == 0:
             raise ValueError(f'{self._label()}: every dof is held, nothing to solve')
@@ -904,18 +904,15 @@ class FramePhysics(PhysicsSolver):
         empty = np.flatnonzero(~(diagonal > 0.0))
         if empty.size:
             raise ValueError(self._mechanism_text(free[empty[:_MECHANISM_NODES]], 'has no stiffness'))
-        scale = _equilibration(block)
-        scaled = _scaled(block, scale).tocsc()
         try:
-            factor = _host_superlu(scaled)
+            factor = equilibrated_superlu(block)
         except RuntimeError as exc:   # exactly singular
             raise ValueError(f'{self._label()}: singular stiffness ({exc}): a mechanism the supports and joints do not '
                              'hold') from None
-        pivots = np.abs(factor.U.diagonal())
-        if not pivots.min() > PIVOT_FLOOR * pivots.max():
-            raise ValueError(self._mechanism_text(free[self._null_dofs(factor, scale)], 'moves freely'))
+        if not pivot_ratio(factor.lu) > PIVOT_FLOOR:
+            raise ValueError(self._mechanism_text(free[self._null_dofs(factor.lu, factor.scale)], 'moves freely'))
         self.n_factorizations += 1
-        self._factors[key] = (factor, scale)
+        self._factors[key] = (factor.lu, factor.scale)
         return self._factors[key]
 
     def _null_dofs(self, factor, scale) -> np.ndarray:

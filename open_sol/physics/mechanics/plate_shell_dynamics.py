@@ -1,7 +1,8 @@
 """Implicit linear structural dynamics of the host-assembled plate and shell types: generalised-alpha (Newmark average
 acceleration: alpha_m = alpha_f = 0) steps of M a + C v + K u = f(t) on the free dofs with Rayleigh damping C = alpha
 M + beta K, one host SuperLU factor of the effective matrix kept per step size, the rest-start acceleration, energies
-and end-of-step reactions."""
+and end-of-step reactions. Also the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
+refused below PIVOT_FLOOR) and the plate / shell rigid-motion check."""
 # The scheme is the beam's (beam.BeamPhysics._dynamic_step) with nonlinear_solid.time_parameters: unknown u1, a1 =
 # (u1 - u0 - dt v0) / (beta dt^2) - (1 / (2 beta) - 1) a0, v1 = v0 + dt ((1 - gamma) a0 + gamma a1), residual R(u1) =
 # M ((1 - am) a1 + am a0) + C ((1 - af) v1 + af v0) + K ((1 - af) u1 + af u0) - ((1 - af) f1 + af f0), linear in u1,
@@ -15,6 +16,11 @@ TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
 ENERGY_QUANTITIES = ('kinetic_energy', 'strain_energy', 'total_energy')
 _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
+# smallest / largest |U_ii| of an equilibrated (unit-diagonal) plate / shell factor below this: singular. Measured:
+# one free rigid motion of a closed tube 7e-11 (round-off, so it grows with the mesh: check_rigid_motions is the
+# primary test), several 1e-15 .. 7e-13; supported shells and plates >= 1e-3 at dx ~ 3 h, 9e-8 at dx = 300 h (the
+# pivots fall as (h / dx)^2: refused beyond dx ~ 3000 h). The frame keeps its own floor (frame.PIVOT_FLOOR).
+PIVOT_FLOOR = 1e-9
 
 
 def time_callable(value):
@@ -27,28 +33,108 @@ def time_callable(value):
     return lambda t: number
 
 
-def host_superlu(matrix, label, what):
-    """scipy SuperLU of a host sparse matrix, every BLAS pool held at sparse_direct.SUPERLU_BLAS_THREADS
-    (structure_conventions: threaded BLAS slows SuperLU); ValueError naming `what` for an exactly singular one."""
-    import scipy.sparse.linalg
+class HostFactor:
+    """SuperLU of the symmetrically equilibrated S A S (S = 1 / sqrt|a_ii|, line_fem._equilibration): solve(b) = S
+    (S A S)^-1 S b through sparse_direct.superlu_solve; lu and scale for callers working in the scaled space."""
+    __slots__ = ('lu', 'scale')
 
-    from ...solvers.host_direct import limited_blas_threads
-    from ...solvers.sparse_direct import SUPERLU_BLAS_THREADS
+    def __init__(self, lu, scale):
+        self.lu, self.scale = lu, scale
+
+    def solve(self, rhs) -> np.ndarray:
+        from ...solvers.sparse_direct import superlu_solve
+        return self.scale * superlu_solve(self.lu, self.scale * rhs)
+
+
+def equilibrated_superlu(matrix) -> HostFactor:
+    """HostFactor of a symmetric host sparse matrix by sparse_direct._host_superlu (symmetric mode, MMD on A^T + A,
+    BLAS-limited): unequilibrated, SuperLU's pivot test compares translation rows with rotation rows (other units). A
+    zero diagonal keeps scale 1; scipy's RuntimeError on an exactly singular factor passes through."""
+    from ...fem.line_fem import _equilibration, _scaled
+    from ...solvers.sparse_direct import _host_superlu
+    scale = _equilibration(matrix)
+    return HostFactor(_host_superlu(_scaled(matrix, scale).tocsc()), scale)
+
+
+def pivot_ratio(lu) -> float:
+    """Smallest / largest |U_ii| of a scipy SuperLU (one U copy, ~10 % of the factorisation time): tiny on an
+    equilibrated factor when the matrix is singular to round-off (a free rigid motion or a mechanism)."""
+    pivots = np.abs(lu.U.diagonal())
+    largest = float(pivots.max()) if pivots.size else 0.0
+    return float(pivots.min()) / largest if largest > 0.0 else 0.0
+
+
+def host_superlu(matrix, label, what) -> HostFactor:
+    """Checked HostFactor (equilibrated_superlu) of a host sparse matrix; ValueError naming `what` for a zero diagonal,
+    an exactly singular factor or a pivot ratio below PIVOT_FLOOR (SuperLU returns an arbitrary null-space part for a
+    singular-to-round-off matrix instead of refusing it)."""
+    empty = int(np.count_nonzero(~(np.abs(matrix.diagonal()) > 0.0)))
+    if empty:
+        raise ValueError(f'{label}: singular {what}: {empty} free dof(s) have a zero diagonal')
     try:
-        with limited_blas_threads(SUPERLU_BLAS_THREADS):   # after the scipy import: the pool lookup sees _superlu
-            return scipy.sparse.linalg.splu(matrix.tocsc())
+        factor = equilibrated_superlu(matrix)
     except RuntimeError as exc:   # 'Factor is exactly singular'
-        raise ValueError(f'{label}: singular {what} ({exc}): the supports leave a rigid motion or a '
-                         'mechanism') from None
+        raise ValueError(f'{label}: singular {what} ({exc}): a free rigid-body motion or a mechanism; add supports or '
+                         'point constraints') from None
+    ratio = pivot_ratio(factor.lu)
+    if not ratio > PIVOT_FLOOR:
+        raise ValueError(f'{label}: singular {what}: the smallest / largest pivot of the equilibrated factor is '
+                         f'{ratio:.1e} (< {PIVOT_FLOOR:g}): a free rigid-body motion or a mechanism; add supports or '
+                         'point constraints')
+    return factor
 
 
 def host_solve(factor, rhs, label):
-    """factor.solve(rhs) through sparse_direct.superlu_solve; ValueError on a non-finite solution."""
-    from ...solvers.sparse_direct import superlu_solve
-    solution = superlu_solve(factor, np.ascontiguousarray(rhs, dtype=np.float64))
+    """HostFactor.solve(rhs); ValueError on a non-finite solution."""
+    solution = factor.solve(np.ascontiguousarray(rhs, dtype=np.float64))
     if not np.all(np.isfinite(solution)):
         raise ValueError(f'{label}: non-finite solution (a near-singular system: check the supports)')
     return solution
+
+
+def check_rigid_motions(label, positions, corners, held, motion_rows, embedding, remedy) -> None:
+    """ValueError when a connected part (elements joined through their dof-owning nodes corners (m, 3)) has held dofs
+    that leave a rigid motion free: the k x k Gram matrix of motion_rows(relative, component) -> (n, k) (the held dofs'
+    rows in the motion coordinates, relative = (x - c) / s about the held nodes' centroid c and rms radius s) has an
+    eigenvalue below system3d.RIGID_RANK_TOLERANCE x its largest (as ElasticFEMSystem3D). positions (n_nodes, 3) [m],
+    held (n_nodes, n_components) bool; embedding (k, 6) maps the motion coordinates to (t, omega s) for
+    system3d.rigid_motion_text. Catches what the pivot floor may miss on a large mesh, and names the motion."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    from .system3d import RIGID_RANK_TOLERANCE, rigid_motion_text
+    n_nodes = positions.shape[0]
+    first = np.repeat(corners[:, 0], corners.shape[1])
+    graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, corners.ravel())), shape=(n_nodes, n_nodes))
+    _, labels = connected_components(graph, directed=False)
+    active = np.unique(corners)
+    region_of = labels[active]
+    order = np.argsort(region_of, kind='stable')
+    regions = np.split(active[order], np.flatnonzero(np.diff(region_of[order])) + 1)
+    extent = float(np.max(np.ptp(positions[active], axis=0))) or 1.0
+    for members in regions:
+        node, component = np.nonzero(held[members])
+        node = members[node]
+        if node.size == 0:
+            reason = 'has no support'
+        else:
+            centroid = positions[node].mean(axis=0)
+            relative = positions[node] - centroid
+            scale = float(np.sqrt(np.mean(np.sum(relative ** 2, axis=1)))) or 1.0
+            rows = motion_rows(relative / scale, component)
+            eigenvalues, eigenvectors = np.linalg.eigh(rows.T @ rows)
+            threshold = RIGID_RANK_TOLERANCE * eigenvalues[-1]
+            if eigenvalues[0] > threshold:
+                continue
+            null_basis = eigenvectors[:, eigenvalues <= threshold]
+            reason = (f'has supports that leave {null_basis.shape[1]} rigid motion(s) free, e.g. '
+                      + rigid_motion_text(embedding.T @ null_basis, centroid, scale, extent))
+        low, high = positions[members].min(axis=0), positions[members].max(axis=0)
+        where = ', '.join(f'{axis} {low[index]:.4g} .. {high[index]:.4g} m' for index, axis in enumerate('XYZ'))
+        part = ('the structure' if len(regions) == 1 else
+                f'the part at {where} (one of {len(regions)} unconnected parts)')
+        raise ValueError(f'{label}: free rigid-body motion, so the stiffness is singular: {part} {reason}. Add '
+                         f'supports or point constraints ({remedy})')
 
 
 def restrict(matrix, free):
