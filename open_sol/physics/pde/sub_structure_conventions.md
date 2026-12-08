@@ -32,3 +32,10 @@ DeformedMesh). The moving mesh that deforms it: physics/ale.
 - A moving mesh (`set_mesh_displacement`) replaces the mesh view: the chunk geometry cache is keyed by the view
   object, so a new displacement is a new DeformedMesh (never mutate one in place). Fields render on the reference
   mesh (the dof maps keep the base mesh).
+- ALE in transient runs: the nodal values move with the nodes, so the BDF rate is the rate at a moving node;
+  `_update_mesh_velocity` takes w = (d - d_last) / dt_last from the displacements of the last two steps and
+  `_assemble` replaces u_t by u_t - w . grad u in the d_a term (and its Jacobian, and the d_a slope). First order in
+  time (the coupling lags the geometry by a step); w = 0 at the first step (a jump before it re-maps the initial
+  values). e_a (Newmark) equations raise once the mesh moves. The mesh-velocity revision is part of
+  `_jacobian_key` (a changed w changes the matrix with the geometry unchanged). The published `ut` stays the nodal
+  (moving-node) rate.

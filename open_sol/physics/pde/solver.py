@@ -141,6 +141,9 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         self.view = self.mesh           # mesh view of the current geometry (DeformedMesh when moved)
         self.displacement = None        # host (n_points, d) mesh displacement or None
         self._geometry_revision = 0
+        self._step_displacement = None  # host (n_points, d) displacement the last transient step assembled on
+        self._mesh_velocity = None      # host (n_points, d) ALE mesh velocity of the current transient step, or None
+        self._mesh_velocity_revision = 0
         self.time = 0.0
         self.n_solves = 0
         self.counters = {'newton_iterations': 0, 'jacobian_assemblies': 0, 'residual_assemblies': 0,
@@ -503,6 +506,13 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         data = space.pattern.zeros() if jacobian else None
         scales = self._scales() if derivatives else {}
         first, second = rate_factors
+        # ALE (a mesh moving during a transient run): u_t at a fixed point = u_t at a fixed node - w . grad u, w the
+        # nodal mesh velocity (P1 at the quadrature points); only the d_a term takes it (e_a refuses mesh motion)
+        mesh_velocity = self._mesh_velocity if rates is not None else None
+        if mesh_velocity is not None:
+            cells = self.mesh.tets if self.tetrahedral else self.mesh.triangles
+            reference = space.reference_points
+            p1_basis = np.concatenate([1.0 - reference.sum(axis=1, keepdims=True), reference], axis=1)   # (q, d + 1)
         for index, chunk in enumerate(space.chunks):
             geometry = space.geometry(view, index)
             m, q = geometry.weights.shape
@@ -517,6 +527,8 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
                 for axis, gradient_name in enumerate(gradient_names(name, dimension)):
                     namespace[gradient_name] = gradients[:, :, variable, axis]
             elements = space.elements[chunk]
+            convection = None if mesh_velocity is None else np.einsum('qn,mnd->mqd', p1_basis,
+                                                                      mesh_velocity[cells[elements]])   # (m, q, d)
             for slot in COUPLED_SLOTS:
                 namespace[slot] = self.coupled[slot][elements][:, None]
             flux = np.zeros((m, q, count, dimension))
@@ -543,20 +555,25 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
                 flux[rows, :, k, :] = (np.einsum('rqab,rqb->rqa', terms['C'], grad_k) + terms['alpha'] * value_k[..., None]
                                        - terms['gamma'])
                 s = np.einsum('rqa,rqa->rq', terms['beta'], grad_k) + terms['a'] * value_k - terms['f']
+                rate_k = None if u_t is None else u_t[rows, :, k]
+                if convection is not None:   # ALE: the rate at a fixed point (d_a terms only)
+                    rate_k = rate_k - np.einsum('rqa,rqa->rq', convection[rows], grad_k)
                 if u_t is not None:
-                    s = s + terms['d_a'] * u_t[rows, :, k] + terms['e_a'] * u_tt[rows, :, k]
+                    s = s + terms['d_a'] * rate_k + terms['e_a'] * u_tt[rows, :, k]
                 source[rows, :, k] = s
                 if not jacobian:
                     continue
                 dflux_dgradient[rows, :, k, k] = terms['C']
                 dflux_dvalue[rows, :, k, k] = terms['alpha']
                 dsource_dgradient[rows, :, k, k] = terms['beta']
+                if convection is not None:
+                    d_a = np.broadcast_to(terms['d_a'], (len(rows), q))
+                    dsource_dgradient[rows, :, k, k] -= d_a[..., None] * convection[rows]
                 dsource_dvalue[rows, :, k, k] = terms['a'] + terms['d_a'] * first[k] + terms['e_a'] * second[k]
                 for coefficient, per_name in slopes.items():
                     for solution_name, slope in per_name.items():
                         variable, axis = self.solution_names[solution_name]
-                        flux_term, source_term = _slope_terms(coefficient, slope, grad_k, value_k,
-                                                              None if u_t is None else u_t[rows, :, k],
+                        flux_term, source_term = _slope_terms(coefficient, slope, grad_k, value_k, rate_k,
                                                               None if u_tt is None else u_tt[rows, :, k], dimension,
                                                               coefficients)
                         if axis < 0:
@@ -653,9 +670,9 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
 
     # --- internals: solves ---------------------------------------------------------
     def _jacobian_key(self, rate_factors):
-        """Inputs of a linear problem's Jacobian: geometry, rate factors, t / coupled revision when coefficients of
-        the matrix read them."""
-        return (self._geometry_revision, tuple(rate_factors[0]), tuple(rate_factors[1]),
+        """Inputs of a linear problem's Jacobian: geometry, mesh velocity, rate factors, t / coupled revision when
+        coefficients of the matrix read them."""
+        return (self._geometry_revision, self._mesh_velocity_revision, tuple(rate_factors[0]), tuple(rate_factors[1]),
                 self.time if self._matrix_time else None, self._coupled_revision if self._matrix_coupled else None)
 
     def _newton(self, t, rate_function) -> int:
@@ -711,6 +728,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         on second-order ones (initial acceleration from the equation at the first step)."""
         orders = self._unknown_order
         first_mask, second_mask = orders == 1, orders == 2
+        self._update_mesh_velocity(t, second_mask)
         old = self.values.copy()
         if second_mask.any() and self.acceleration is None:
             self.acceleration = self._initial_acceleration(t, second_mask)
@@ -752,6 +770,31 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         self.counters['time_steps'] += 1
         self._dirty = False
         self._publish()
+
+    def _update_mesh_velocity(self, t, second_mask) -> None:
+        """ALE mesh velocity of this transient step: w = (d - d_last) / dt_last per node, d the displacement this step
+        assembles on and d_last the one of the previous step (backward difference: first order in time, and the
+        geometry lags the mesh by the coupling's step); None at the first step and while the mesh stands still. The
+        Newmark (e_a) fields take no ALE term: a moving mesh with one is refused."""
+        current = self.displacement
+        last = self._step_displacement
+        velocity = None
+        if self._last_dt is not None and (current is not None or last is not None):
+            if current is None:
+                change = -last
+            elif last is None:
+                change = current
+            else:
+                change = current - last
+            if change.any():
+                velocity = change / self._last_dt
+        self._step_displacement = current   # never mutated: set_mesh_displacement stores a new copy
+        if velocity is not None and second_mask.any():
+            raise RuntimeError(f'{self.label}: the mesh moves at t = {t:.6g} s but an equation has e_a (second order '
+                               'in time): the moving-mesh (ALE) velocity term is implemented for d_a equations only')
+        if velocity is not None or self._mesh_velocity is not None:
+            self._mesh_velocity_revision += 1
+        self._mesh_velocity = velocity
 
     def _initial_acceleration(self, t, second_mask) -> np.ndarray:
         """a_0 of the second-order fields: M a_0 = -R(u_0, u_t = v_0, u_tt = 0) on their free unknowns (0 on fixed
