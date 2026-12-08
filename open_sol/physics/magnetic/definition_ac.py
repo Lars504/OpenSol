@@ -26,6 +26,7 @@ from ..circuit_feature import circuit_port_count, external_circuit_feature, vali
 from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
                                harmonic_direct_method, host_ldlt_factor_items)
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
+from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
                                         _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, _apply_current_source,
                                         validate_magnetic_common)
@@ -114,7 +115,8 @@ _SCALARS_HELP = (
     'time-averaged ohmic loss, the integral of q_eddy = sigma_dc |E|^2 / 2 over the conducting cells (stranded coils '
     'excluded); magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
-    'coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result.')
+    'coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; ' + CORE_LOSS_SCALARS_HELP
+    + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
     '(mu0 (mu_dc - j mu_dc_loss)), phasors exp(+j omega t) of peak amplitude; planar A_z or axisymmetric psi = r A_phi '
@@ -123,7 +125,9 @@ _PHYSICS_DESCRIPTION = (
     'insulation. No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: one complex host SuperLU '
     'factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries GMRES preconditioned '
     'with the old factor. A time-dependent study re-solves only when a material, a source or a held value changed. '
-    'Fields are edge-extended into an EM PML ring. Triangle mesh: complex elements (setting discretization) for planar '
+    'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B, '
+    'field q_core). No nonlinear (saturating) time-harmonic path: mu_dc is linear. Fields are edge-extended into an EM '
+    'PML ring. Triangle mesh: complex elements (setting discretization) for planar '
     'A_z or axisymmetric A_phi (not psi), same features, scalars and results; state fields per element (A at the '
     'centroid, element means of B and the densities; plots show A, B on the nodes); a solid conductor touching the '
     'axis is a run error (v / r singular). There Automatic is a double cuDSS LDL^T on the gpu backend with '
@@ -507,12 +511,12 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature."""
+    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <feature>_loss per core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
-    return tuple(names)
+    return tuple(names + core_loss_scalar_names(physics_spec))
 
 
 # ---- type ----
@@ -582,6 +586,9 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
     external_circuit_feature(('coil',), (TRIANGLE_MESH,)),   # MagneticACFEMPhysics only (its circuit_ports)
+    core_loss_feature(_BOTH_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
+                      'time averages; planar per m of length in W/m, axisymmetric whole rings in W; unfolded over the '
+                      'model mirror planes'),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())
@@ -635,7 +642,8 @@ def _selftest_cases():
     """The magnetic_fields_ac SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_ac_fem import AC_FEM_SELFTEST_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
-    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES
+    from .selftests_core_loss import CORE_LOSS_AC_CASES
+    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES
 
 
 def register(registry):

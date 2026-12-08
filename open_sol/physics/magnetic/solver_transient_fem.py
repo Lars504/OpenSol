@@ -10,8 +10,11 @@ from a voltage drive or a bordered row holding its net current). Permanent magne
 element (P1: B constant per element): B, H, J_z, the eddy loss density and the
 cumulative int H . dB (hysteresis plus stored energy; over a closed cycle the hysteresis loss); A_z nodal.
 Rotating machines: one moving band (moving_band.MovingBand), an air annulus left out of the FEM and coupled
-analytically between the rotor (meshed in its own frame, turning at the prescribed speed) and the stator; torque from
-the band solution. Rotor fields, probes and loops are in the rotor frame (the displayed rotor does not turn)."""
+analytically between the rotor (meshed in its own frame, turning at the prescribed speed or by its equation of motion,
+solved inside each step: _solve_motion) and the stator; torque from the band solution. Rotor fields, probes and loops
+are in the rotor frame (the displayed rotor does not turn). Energy bookkeeping per accepted step (exact for the
+backward-Euler step, _finish_step): input = stored magnetic + rotor work + hysteresis + eddy + algorithmic dissipation.
+Core losses (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti over windows of the element B(t)."""
 import math
 from dataclasses import dataclass, field
 
@@ -30,16 +33,24 @@ from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
+from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, TRANSIENT_OPERATOR_ARRAYS
 from .moving_band import MovingBand
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
-TRANSIENT_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'q_eddy', 'w_hyst')
+TRANSIENT_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'q_eddy', 'w_hyst', 'q_core')
 TRANSIENT_PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')
 WAVEFORMS = ('constant', 'sine')
 MIN_TANGENT_FRACTION = 1e-6     # dH/dB floor of the Newton tangent / nu0 (a vanishing slope would make K singular)
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
+# cumulative energies [J] of the bookkeeping (scalars; energy_balance_error is derived from them)
+ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
+                'numerical_dissipation')
+
+
+def _rest_energies() -> dict:
+    return {name: 0.0 for name in ENERGY_NAMES}
 
 
 def waveform_value(waveform, amplitude, frequency, phase, time) -> float:
@@ -190,14 +201,19 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self.n_steps = 0
         self._newton_iterations = 0
         self._linear_dirty = True
-        self._operator_key = None    # (dt,) of the kept linear operator
+        self._operator_key = None    # (dt, theta) of the kept linear operator
+        self._fem_operator = None    # (dt, K + M / dt of the FEM elements) of a model without hysteresis
         self._operator_revision = 0
         self._matrix_free = None
         self._ja = None
         self._hysteretic = np.zeros(0, dtype=np.int64)   # window positions of the hysteretic elements
         self._remanent = None        # (w, 2) nu B_r of the FEM elements, None without a remanence
         self._step_context = None    # (dt, A at the step start) during a step (circuit ports)
-        self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
+        self._energies = _rest_energies()
+        self._band_energy = 0.0      # E_band(A, theta) [J] of the last accepted step (0 at rest)
+        self._core_losses = CoreLossSet(mesh.n_elements, self._label())
+        self._core_time = None       # TimeDomainCoreLoss over the core-loss elements (built with the linear data)
+        self._core_positions = np.zeros(0, dtype=np.int64)   # their positions among the FEM elements
         self._element_values = {name: np.zeros(mesh.n_elements) for name in TRANSIENT_FIELD_NAMES}
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in TRANSIENT_FIELD_NAMES}
         self._loss_energy = np.zeros(mesh.n_elements)   # J/m^3 per element since the last take_loss_power
@@ -248,7 +264,10 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self.values = np.zeros(self.dofs.n_dofs)
         self.time = 0.0
         self.n_steps = 0
-        self._energies = {'hysteresis_energy': 0.0, 'eddy_energy': 0.0, 'eddy_loss': 0.0}
+        self._energies = _rest_energies()
+        self._band_energy = 0.0
+        if self._core_time is not None:
+            self._core_time.reset(np.zeros((self._core_positions.size, 2)))
         self._loss_energy[...] = 0.0
         self._loss_time = 0.0
         self._last_H[...] = 0.0
@@ -322,12 +341,19 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """hysteresis_energy [J] (cumulative int H . dB over the hysteretic elements, x thickness), eddy_energy [J]
-        (cumulative), eddy_loss [W] (last step), per coil <coil>_current / _voltage / _flux_linkage, per solid
-        conductor <conductor>_current / _voltage, a moving band's <band>_torque [N m] and <band>_angle [deg]; {} before
-        a step."""
+        (cumulative), eddy_loss [W] (last step), the bookkeeping input_energy, magnetic_energy, numerical_dissipation
+        and energy_balance_error [J] (_finish_step), per coil <coil>_current / _voltage / _flux_linkage, per solid
+        conductor <conductor>_current / _voltage, a moving band's <band>_torque [N m], _angle [deg], _speed [rpm],
+        _mechanical_work [J] (dynamic also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss
+        <feature>_loss [W]; {} before a step."""
         if self.n_steps == 0:
             return {}
         values = dict(self._energies)
+        rotor_work = 0.0 if self.band is None else self.band.mechanical_work
+        values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - rotor_work
+                                          - values['hysteresis_energy'] - values['eddy_energy']
+                                          - values['numerical_dissipation'])
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.voltage,
                            f'{coil.name}_flux_linkage': coil.flux_linkage})
@@ -335,12 +361,19 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             values.update({f'{conductor.name}_current': conductor.current,
                            f'{conductor.name}_voltage': conductor.voltage})
         if self.band is not None:
-            values.update({f'{self.band.name}_torque': self.band.torque,
-                           f'{self.band.name}_angle': self.band.angles[-1]})
+            band = self.band
+            values.update({f'{band.name}_torque': band.torque, f'{band.name}_angle': band.angles[-1],
+                           f'{band.name}_speed': band.speeds[-1], f'{band.name}_mechanical_work': band.mechanical_work})
+            if band.dynamic:
+                values.update({f'{band.name}_kinetic_energy': band.kinetic_energy,
+                               f'{band.name}_friction_energy': band.friction_energy,
+                               f'{band.name}_load_energy': band.load_energy})
         return values
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
+        if self.band is not None and self.band.dynamic:
+            counters['motion_iterations'] = self.band.motion_iterations
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
@@ -443,16 +476,18 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         return recorder
 
     def add_moving_band(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0,
-                        harmonics=0) -> MovingBand:
+                        harmonics=0, **motion) -> MovingBand:
         """The rotating machine's air gap: window elements whose centroid lies between r_inner and r_outer about
         centre (an air annulus whose two circles are mesh lines: draw circle objects of those radii) leave the FEM and
         couple rotor (inside) and stator (outside) analytically; the rotor turns at speed_rpm from initial_angle
-        [deg]. One band per physics, before the first step."""
+        [deg], or (motion='dynamic', inertia, damping, load, angle_tolerance, max_iterations: MovingBand) by its
+        equation of motion from that speed and angle. One band per physics (several bands: refused), before the first
+        step."""
         if self.band is not None:
             raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
         if self.n_steps:
             raise ValueError(f'{self._label()}: a moving band must exist before the first step')
-        band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics)
+        band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics, **motion)
         radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
         inside = self.window & (radius > band.r_inner) & (radius < band.r_outer)
         if not inside.any():
@@ -462,6 +497,20 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._set_active(self.window & ~inside)
         self._linear_dirty = True
         return band
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters with a period) on the masked window elements: windows of
+        the element B(t) give q_core and the region totals [W] (x thickness); before the first step, not in a moving
+        band (checked at the build)."""
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: core_loss features must exist before the first step')
+        if parameters.period is None:
+            raise ValueError(f"{self._label()}: core_loss '{name}' needs a period > 0 s in the time domain")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        region = self._core_losses.add(name, elements, parameters)
+        self._core_time = None
+        self._linear_dirty = True
+        return region
 
     def fem_field(self, component) -> tuple:
         """(DofMap, host values): A_z nodal, the rest per element."""
@@ -481,7 +530,10 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                  'ja_state': None if self._ja is None else self._ja.state,
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
                            for coil in self.coils],
-                 'band': None if self.band is None else self.band.torque,
+                 'band': None if self.band is None else self.band.state(),
+                 'band_energy': self._band_energy,
+                 'core_time': None if self._core_time is None else self._core_time.state(),
+                 'core_totals': [dict(region.totals) for region in self._core_losses.regions],
                  'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'conductors': [(conductor.current, conductor.voltage, conductor.gradient)
                                 for conductor in self.conductors],
@@ -508,7 +560,14 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             conductor.current, conductor.voltage, conductor.gradient = values
         self._element_gradient = state['element_gradient'].copy()
         if self.band is not None:
-            self.band.torque = state['band']
+            self.band.restore(state['band'])
+        self._band_energy = state['band_energy']
+        if (state['core_time'] is None) != (self._core_time is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their core-loss windows')
+        if self._core_time is not None:
+            self._core_time.restore(state['core_time'])
+        for region, totals in zip(self._core_losses.regions, state['core_totals']):
+            region.totals = dict(totals)
         for name in TRANSIENT_FIELD_NAMES:
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
         if 'materials' in state:
@@ -591,6 +650,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                 self._remanent = self._nu * remanence
         if self.band is not None:
             self._bind_band(winding, names)
+        self._bind_core_losses()
         coefficient = np.zeros(self.window.size)
         coefficient[self.elements] = self._sigma_eddy
         self._mass = assemble_mass(self.dofs, coefficient, elements=self.active).tocsr()
@@ -616,7 +676,22 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             coil.resistance = stranded_resistance(coil.turns, coil.fill_factor, area,
                                                   self._area[positions] * self.thickness, sigma[positions])
         self._operator_key = None
+        self._fem_operator = None
         self._linear_dirty = False
+
+    def _bind_core_losses(self) -> None:
+        """The window accumulator of the core-loss elements (kept across rebuilds: a material change keeps the
+        windows); every region must lie on FEM elements (not in the moving band)."""
+        core = self._core_losses
+        if not core or self._core_time is not None:
+            return
+        items = core.items
+        outside = ~self.active[items]
+        if outside.any():
+            raise ValueError(f'{self._label()}: {int(outside.sum())} core_loss elements lie in the moving band annulus '
+                             '(air, left out of the FEM)')
+        self._core_positions = np.searchsorted(self.elements, items)
+        self._core_time = TimeDomainCoreLoss(core, items)
 
     def _bind_conductors(self, winding) -> None:
         """Coupling vectors int sigma phi and conductances of the solid conductors (sigma constant per element, so
@@ -709,9 +784,14 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
     def _operator(self, tangent, dt, theta):
         """Assemble K(tangent) + M_sigma / dt on the FEM elements plus the band block at rotor angle theta, its free
         block for the factor; new revision."""
-        coefficient = np.zeros((self.window.size, 2))
-        coefficient[self.elements] = tangent[:, ::-1]   # int nu_y dA/dx dphi/dx + nu_x dA/dy dphi/dy
-        operator = assemble_stiffness(self.dofs, coefficient, elements=self.active) + self._mass / dt
+        if self._ja is None and self._fem_operator is not None and self._fem_operator[0] == dt:
+            operator = self._fem_operator[1]   # linear FEM part kept: a turning band changes only its own block
+        else:
+            coefficient = np.zeros((self.window.size, 2))
+            coefficient[self.elements] = tangent[:, ::-1]   # int nu_y dA/dx dphi/dx + nu_x dA/dy dphi/dy
+            operator = (assemble_stiffness(self.dofs, coefficient, elements=self.active) + self._mass / dt).tocsr()
+            if self._ja is None:
+                self._fem_operator = (dt, operator)
         if self.band is not None:
             self._band_full = self.band.matrix(theta, self.dofs.n_dofs)
             operator = operator + self._band_full
@@ -768,15 +848,38 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             self._element_gradient[conductor.mask[self.elements]] = gradient
 
     def _advance(self, time, dt):
-        """Newton loop of one backward-Euler step; commit hysteresis and circuit states, publish."""
+        """One backward-Euler step: the field's Newton loop at the prescribed rotor angle, or inside the angle loop of a
+        dynamic rotor (_solve_motion); commit hysteresis, circuit and rotor states, publish."""
         if self._linear_dirty:
             self._build_linear()
         start = self.values.copy()
-        values = start.copy()
+        if self.n_steps == 0:   # B and H at rest (H = -nu B_r in magnets): the trapezoid energies start from them
+            self._last_B, self._last_H = self._constitutive(start)[:2]
+            if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
+                self._core_time.reset(self._last_B[self._core_positions])
         load = self._prescribed_load(time)
         self._step_context = (dt, start)
+        band = self.band
+        if band is not None and band.dynamic:
+            values, border, theta = self._solve_motion(time, dt, start, load)
+            speed = (theta - band.theta) / dt
+        else:
+            theta = None if band is None else band.angle(time)
+            speed = None if band is None else band.omega
+            values, border = self._solve_field(time, dt, start, load, theta, start)
+        B, H, _, trial = self._constitutive(values)
+        if trial is not None:
+            self._ja.accept(trial)
+        if self.circuit is not None:
+            self.circuit.commit()
+        self._set_conductors(values, start, time, dt, border)
+        self._finish_step(values, start, B, H, time, dt, theta, speed)
+
+    def _solve_field(self, time, dt, start, load, theta, guess) -> tuple:
+        """(nodal A, border w of the current-driven conductors) of the step to `time` with the band at rotor angle
+        theta: Newton on the hysteretic elements from `guess` (a linear model: one solve, exact from any guess)."""
+        values = guess.copy()
         hysteretic = self._ja is not None
-        theta = None if self.band is None else self.band.angle(time)
         converged = False
         for iteration in range(1, self.max_iterations + 1):
             self._newton_iterations += 1
@@ -809,31 +912,83 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
                                f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller '
                                'time_step or raise nonlinear_max_iterations')
-        B, H, _, trial = self._constitutive(values)
-        if trial is not None:
-            self._ja.accept(trial)
-        if self.circuit is not None:
-            self.circuit.commit()
-        self._set_conductors(values, start, time, dt, border)
-        self._finish_step(values, start, B, H, time, dt)
+        return values, border
 
-    def _finish_step(self, values, start, B, H, time, dt):
-        """Energies, coil values, element fields, B-H loops of an accepted step."""
+    def _solve_motion(self, time, dt, start, load) -> tuple:
+        """(A, border, theta_n+1) of a dynamic rotor's step: the field (implicit in A, every electrical time constant
+        included) and backward-Euler mechanics J (omega - omega_n) / dt = T_em(A, theta) - T_load - b omega, theta =
+        theta_n + dt omega, coupled by a secant iteration on the scalar angle residual r(theta) = theta_n + dt
+        omega(T_em(theta)) - theta (first a fixed-point step from the predictor theta_n + dt omega_n). Each iterate
+        solves the field at its angle, so the accepted state is consistent (field at theta_n+1, speed = (theta_n+1 -
+        theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while dt^2
+        |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the secant
+        converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. Non-convergence
+        raises."""
+        band = self.band
+        theta_n = band.theta
+        theta = theta_n + dt * band.speed
+        values = start
+        previous = None
+        for _ in range(band.max_iterations):
+            band.motion_iterations += 1
+            values, border = self._solve_field(time, dt, start, load, theta, values)
+            torque = band.torque_of(values, theta, self.thickness)
+            residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
+            if abs(residual) <= band.angle_tolerance:
+                return values, border, theta
+            slope = 0.0
+            if previous is not None and theta != previous[0]:
+                slope = (residual - previous[1]) / (theta - previous[0])
+            proposal = theta - residual / slope if slope else theta + residual   # secant, else a fixed-point step
+            previous = (theta, residual)
+            theta = proposal
+        raise RuntimeError(f"{self._label()}: the rotor angle of moving band '{band.name}' at t = {time:.6g} s did not "
+                           f'converge in {band.max_iterations} field solves (last residual {residual:.3g} rad above '
+                           f'angle_tolerance {band.angle_tolerance:.3g}); use a smaller time_step or a larger '
+                           'angle_tolerance')
+
+    def _finish_step(self, values, start, B, H, time, dt, theta, speed):
+        """Energies, coil values, element fields, B-H loops, rotor and core-loss windows of an accepted step.
+        Bookkeeping (exact for the backward-Euler step up to the solve residual): input = sum I dlambda + applied-field
+        load . dA + V I dt of the solid conductors equals the right-point field work sum H_n+1 . dB dV + dA . K_band
+        A_n+1 + eddy dt, split into the trapezoid work (stored energy of the linear elements, hysteresis_energy of the
+        hysteretic ones), the band energy change at the new angle, the rotor work at frozen flux E_band(A_n, theta_n) -
+        E_band(A_n, theta_n+1) and the algorithmic dissipation (1/2) dH . dB dV + (1/2) dA . K_band dA."""
         rate = (values - start) / dt
+        change = values - start
+        supplied = dt * sum(conductor.voltage * conductor.current for conductor in self.conductors)
+        for boundary in self.boundaries:
+            supplied += self.thickness * boundary.factor(time) * float(boundary.load @ change)
         eddy = float(rate @ (self._mass @ rate))   # int sigma (-dA/dt + u)^2 dA per metre
         for conductor in self.conductors:
             eddy += conductor.gradient * (conductor.conductance * conductor.gradient
                                           - 2.0 * float(conductor.coupling @ rate))
-        work =0.5 * np.einsum('wc,wc->w', H + self._last_H, B - self._last_B) * self._area
+        work = 0.5 * np.einsum('wc,wc->w', H + self._last_H, B - self._last_B) * self._area
         positions = self._hysteretic
-        self._energies['hysteresis_energy'] += self.thickness * float(work[positions].sum())
+        hysteresis_work = float(work[positions].sum())
+        dissipation = 0.5 * float(np.einsum('wc,wc,w->', H - self._last_H, B - self._last_B, self._area))
+        stored_change = float(work.sum()) - hysteresis_work
+        if self.band is not None:
+            band_matrix = self._band_full
+            band_energy = 0.5 * self.thickness * float(values @ (band_matrix @ values))
+            frozen = 0.5 * self.thickness * float(start @ (band_matrix @ start))
+            self.band.mechanical_work += self._band_energy - frozen
+            stored_change += (band_energy - self._band_energy) / self.thickness
+            dissipation += 0.5 * float(change @ (band_matrix @ change))
+            self._band_energy = band_energy
+        self._energies['hysteresis_energy'] += self.thickness * hysteresis_work
+        self._energies['magnetic_energy'] += self.thickness * stored_change
+        self._energies['numerical_dissipation'] += self.thickness * dissipation
         self._energies['eddy_energy'] += self.thickness * eddy * dt
         self._energies['eddy_loss'] = self.thickness * eddy
         for coil in self.coils:
             current = coil.prescribed(time) if coil.drive == 'current' else float(np.real(coil.circuit_current))
             linkage = self.thickness * float(coil.load @ values)
-            coil.voltage = coil.resistance * current + (linkage - self.thickness * float(coil.load @ start)) / dt
+            linkage_change = linkage - self.thickness * float(coil.load @ start)
+            coil.voltage = coil.resistance * current + linkage_change / dt
             coil.current, coil.flux_linkage = current, linkage
+            supplied += current * linkage_change
+        self._energies['input_energy'] += supplied
         fields = self._element_values
         count = self.window.size
         elements = self.elements
@@ -864,9 +1019,15 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         hysteretic = elements[positions]
         self._loss_energy[hysteretic] += work[positions] / self._area[positions]
         self._loss_time += dt
+        if self._core_time is not None:
+            core_positions = self._core_positions
+            self._core_time.accept(B[core_positions], self._last_B[core_positions], dt,
+                                   self._area[core_positions] * self.thickness)
+            q_core = np.zeros(count)
+            q_core[elements[core_positions]] = self._core_time.total_density
+            fields['q_core'] = q_core
         if self.band is not None:
-            theta = self.band.angle(time)
-            self.band.record(time, theta, self.band.torque_of(values, theta, self.thickness))
+            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.thickness))
             inside = self._band_elements
             flux_x, flux_y = self.band.flux_at(self.domain.host_centroids(clamp_to_physical=False)[inside], values,
                                                theta)

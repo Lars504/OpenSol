@@ -263,7 +263,33 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   re-meshed or moved, so rotor fields, probes, loops and B / H components are in the rotor frame. Both circles must be
   mesh lines (draw circle objects of the band radii) and no element may straddle them (checked at build). Harmonics
   stay <= half the nodes of the coarser circle (aliasing). The torque is the exact -dE_band/dtheta of the discrete
-  system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step.
+  system (= Maxwell stress = Arkkio for the Laplace band). A turning band changes the operator every step; a model
+  without hysteresis keeps the FEM part K + M / dt (`_fem_operator`) and adds only the new band block. Several bands
+  (several rotors) are refused: `add_moving_band` raises on a second one and validation errors.
+- Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
+  theta_n + dt w, coupled by `_solve_motion`: a secant on the scalar r(theta) = theta_n + dt w(T_em(theta)) - theta,
+  each iterate a full field solve (`_solve_field`, the Newton loop) at that angle, first a fixed-point step from
+  theta_n + dt w_n. Do not replace it by the plain fixed point: it diverges once dt^2 k / J > 1 (stiff magnetic
+  spring) or dt c / J > 1 (eddy damping c). The accepted speed is (theta_n+1 - theta_n) / dt, so field, torque and
+  angle agree to angle_tolerance; non-convergence raises. `MovingBand.speed_after` solves the scalar speed equation
+  (secant; nonlinear loads in w are fine). The band state (theta, speed, bookkeeping) is in solution_state.
+- Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / numerical_dissipation /
+  energy_balance_error, band _mechanical_work): exact for the backward-Euler step up to the solve residual, because
+  dA . R(A_n+1) = 0 splits into trapezoid work + (1/2) dH . dB and the band term dA . K_b(theta_n+1) A_n+1 into the
+  band energy change + the frozen-flux rotor work E_b(A_n, theta_n) - E_b(A_n, theta_n+1) + (1/2) dA . K_b dA. Keep
+  it exact when adding terms: B / H at rest (magnets: H = -nu B_r) seed `_last_B` / `_last_H` before the first step,
+  `_band_full` must be the block of the ACCEPTED angle when `_finish_step` runs, and a time-dependent held A (not
+  present: held dofs are 0) would break it. The mechanical side (kinetic + friction + load energy) is NOT exactly
+  the rotor work: backward Euler damps the swing by (1/2) J dw^2 per step and T(theta_n+1) dtheta differs from the
+  frozen-flux work by O(dt).
+- Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
+  <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
+  ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
+  or cell centres (tensor), totals x window_mirror_factor (2D) and rings; the transient type keeps windows per element
+  (`TimeDomainCoreLoss`): sums of |dB/dt|^p dt per step and 16 projection extremes for dB_pp (refined by a parabola),
+  closed every `period` of accumulated step time; q_core holds the last closed window (0 before the first). Elements
+  in the moving band are refused. Overlapping core_loss selections raise. Densities from the region parameters only:
+  a core with sigma_dc or Jiles-Atherton also has that loss resolved, so the heat coupling would count it twice.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - `nedelec_common3d.NedelecMagnetics3D` holds the Nedelec helpers (space, faces, probes, material arrays, coil load,
@@ -299,4 +325,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
   (`selftests_fem.py`) use the CONTINUOUS closed forms (P2 holds piecewise-quadratic A exactly). No tensor
   flux-driven saturation case; Anderson deep saturation is the example `bh_curve_table_core.json`.
+- `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
+  (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
+  checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
+  0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
+  where the P1 band traces (~1e-2) would dominate.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

@@ -19,6 +19,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres, face_power
 from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)
+from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
 from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS
 from .mirror_totals import tensor_touched_faces
@@ -140,6 +141,7 @@ class MagneticACPhysics(MagneticPhysics):
         domain.materials.add_properties(self.material_schema)
         system = self.system
         system.prepare(domain)
+        self._core_losses = CoreLossSet(system.n_window, f"magnetic_fields_ac '{self.name}'")
         nx, ny = domain.grid.nx, domain.grid.ny
         if self.fields is None or (self.fields.nx, self.fields.ny) != (nx, ny):
             self.fields = MagneticFieldsAC2D(nx, ny, xp=self.xp)
@@ -221,6 +223,7 @@ class MagneticACPhysics(MagneticPhysics):
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
     def work_counters(self) -> dict:
@@ -268,6 +271,14 @@ class MagneticACPhysics(MagneticPhysics):
         self._host_dirty = True   # stranded cells lose their eddy currents, solid ones add a circuit row
         self._source_dirty = True
         return coil
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters) on the masked window cells: its density joins q_core and
+        its totals (x window_mirror_factor, whole rings axisymmetric) the scalars at every solve."""
+        window_mask = np.array(to_host(self.system.window_mask(mask, f"core_loss '{name}'")), dtype=bool)
+        region = self._core_losses.add(name, window_mask, parameters)
+        self._source_dirty = True   # a solve publishes q_core
+        return region
 
     def coil_results(self, coil: ACCoilRegion) -> dict:
         """Complex current and loop voltage (stranded: R I + j omega flux linkage, R from the coil cells' sigma_dc and
@@ -463,6 +474,7 @@ class MagneticACPhysics(MagneticPhysics):
         J_total = (to_host(self._source_window) + to_host(self._applied_source_window)
                    + 1j * to_host(self._applied_imag_window) + J_conduction)
         B_x2, B_y2 = np.abs(B_x) ** 2, np.abs(B_y) ** 2
+        q_core = self._core_density(B_x, B_y)
         potential = unknown / host.radius
         values = {'A_re': potential.real, 'A_im': potential.imag, 'A_abs': np.abs(potential),
                   'B_x_re': B_x.real, 'B_x_im': B_x.imag, 'B_y_re': B_y.real, 'B_y_im': B_y.imag,
@@ -471,7 +483,7 @@ class MagneticACPhysics(MagneticPhysics):
                   'J_total_re': J_total.real, 'J_total_im': J_total.imag, 'J_total_abs': np.abs(J_total),
                   'q_eddy': self._q_eddy,
                   'q_magnetic': 0.5 * self.omega * (host.nu_xx.imag * B_x2 + host.nu_yy.imag * B_y2),
-                  'w_mag': 0.25 * (host.nu_xx.real * B_x2 + host.nu_yy.real * B_y2)}
+                  'w_mag': 0.25 * (host.nu_xx.real * B_x2 + host.nu_yy.real * B_y2), 'q_core': q_core}
         window = system.window
         xp = self.xp
         for name, array in values.items():
@@ -479,6 +491,20 @@ class MagneticACPhysics(MagneticPhysics):
         self._extend_into_pml()
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
+
+    def _core_density(self, B_x, B_y) -> np.ndarray:
+        """Window q_core [W/m^3] of the core_loss regions at the cell B phasors (window arrays) and their totals."""
+        q_core = np.zeros(B_x.shape)
+        core = self._core_losses
+        if not core:
+            return q_core
+        items = core.items
+        peak = peak_flux_density((B_x.reshape(-1)[items], B_y.reshape(-1)[items]))
+        parts = core.harmonic_densities(core.parameter_arrays(items), peak, self.frequency)
+        volume = self._cell_volume().reshape(-1)[items]
+        core.set_totals(items, [part * volume for part in parts], self.window_mirror_factor)
+        q_core.reshape(-1)[items] = sum(parts)
+        return q_core
 
     def _indicator_flux(self):
         """error_indicator's flux: the complex host face fluxes of the last phasor solve (|jump|^2 per face)."""
