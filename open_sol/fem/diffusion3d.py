@@ -18,7 +18,7 @@ from .assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_
                          assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
                          element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
-                        FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, active_dofs, direct_factor_item,
+                        FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, direct_factor_item,
                         fem_system_estimate, host_direct_name, lagrange_entries_per_dof, robin_anchoring,
                         robin_assembled)
 from .dofs3d import lagrange_dofs_3d
@@ -39,7 +39,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                  remedy_text='', require_anchors=True):
         super().__init__(mesh, order, linear_solver, backend, label, unknown_name, anchor_text, remedy_text,
                          require_anchors)
-        self.full = lagrange_dofs_3d(mesh, self.order)        # state / display numbering
+        self.full = lagrange_dofs_3d(mesh, self.order)        # state / display numbering (on the current geometry)
+        self.reference_full = self.full                       # the same numbering on the reference mesh
+        self.geometry = mesh                                  # mesh view the assembly integrates on (set_geometry)
         self.element_map = lagrange_dofs_3d(mesh, 0)          # P0 fields
         self.values = np.zeros(self.full.n_dofs)
         self.window_elements = mesh.window_elements()
@@ -54,6 +56,20 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
 
     def _full_ids(self, ids) -> np.ndarray:
         return ids   # the system numbering is the full-mesh one
+
+    def set_geometry(self, view) -> None:
+        """Mesh view the next assembly integrates on: `mesh` itself or a fem.coefficient_pde.DeformedMesh of it (a
+        moving mesh): `full` becomes the (topologically identical) Lagrange map on the view, so every assembly, flux
+        and element integral reads the deformed geometry; the kept terms are dropped. Window faces, the PML shell
+        locations and `element_map` stay on the reference mesh (fields render there)."""
+        if view is self.geometry:
+            return
+        if view is not self.mesh and getattr(view, 'base', None) is not self.mesh:
+            raise ValueError(f'{self.label()}: set_geometry needs this mesh or a DeformedMesh of it')
+        self.geometry = view
+        self.full = self.reference_full if view is self.mesh else lagrange_dofs_3d(view, self.order)
+        self._terms = KeptTerms()
+        self.operator_dirty = True
 
     # ---- conditions and sources ----
     def add_surface_condition(self, faces, condition) -> int:
@@ -251,7 +267,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
     def _extend_into_shell(self) -> None:
         """PML shell dofs = the field at their position clamped just inside the window (the tensor edge extension)."""
         if self._shell is None:
-            self._shell = shell_dof_locations(self.full)
+            self._shell = shell_dof_locations(self.reference_full)
         ids, elements, reference = self._shell
         if ids.size:
             values, _ = evaluate_lagrange_3d(self.full, self.values, elements, reference, gradients=False)

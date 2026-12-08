@@ -155,6 +155,9 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
             if len(positions):
                 self.form_sets.append((name, positions, terms))
         self._jacobian_parts = {_part(key) for _, _, terms in self.form_sets for key in terms.derivatives}
+        # ALE: a rate u_t_l read on a moving mesh is u_t_l - w . grad u_l, so its derivative feeds a gradient part
+        self._ale_parts = {('flux_gradient' if key[1] >= 0 else 'source_gradient')
+                           for _, _, terms in self.form_sets for key in terms.derivatives if key[4] == 'ut'}
 
     def _checked(self, terms, available, allowed_text, name) -> None:
         try:
@@ -265,27 +268,36 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
         return {}   # exact derivatives: no finite-difference scales
 
     # --- assembly hooks ------------------------------------------------------
-    def _rate_namespace(self, namespace, u_t, u_tt) -> None:
-        """Add ut / utt (m, q) of every variable (0.0 without rates)."""
+    def _rate_namespace(self, namespace, u_t, u_tt, gradients=None, convection=None) -> None:
+        """Add ut / utt (m, q) of every variable (0.0 without rates); with the ALE mesh velocity `convection` (m, q,
+        d) ut is the rate at a fixed point u_t - w . grad u (gradients (m, q, N, d))."""
         for index, (first, second) in enumerate(zip(time_derivative_names(self.n_variables),
                                                      second_rate_names(self.n_variables))):
-            namespace[first] = 0.0 if u_t is None else u_t[:, :, index]
+            if u_t is None:
+                namespace[first] = 0.0
+            elif convection is None:
+                namespace[first] = u_t[:, :, index]
+            else:
+                namespace[first] = u_t[:, :, index] - np.einsum('mqa,mqa->mq', convection, gradients[:, :, index, :])
             namespace[second] = 0.0 if u_tt is None else u_tt[:, :, index]
 
     def _domain_terms(self, chunk, namespace, values, gradients, u_t, u_tt, rate_factors, scales, jacobian,
-                      derivatives) -> tuple:
+                      derivatives, convection=None) -> tuple:
         """The form sets' F_k, S_k and (jacobian) their exact derivatives, d/du_l of a rate term taken through the
-        rate factors (du_t/du, du_tt/du per field)."""
+        rate factors (du_t/du, du_tt/du per field); convection: the ALE mesh velocity (m, q, d) or None (the base
+        class hook)."""
         count = self.n_variables
         factors = (np.ones(count), np.asarray(rate_factors[0], dtype=np.float64),
                    np.asarray(rate_factors[1], dtype=np.float64))
-        self._rate_namespace(namespace, u_t, u_tt)
-        return self._form_arrays(chunk, namespace, values.shape[:2], factors, True, jacobian)
+        self._rate_namespace(namespace, u_t, u_tt, gradients, convection if u_t is not None else None)
+        return self._form_arrays(chunk, namespace, values.shape[:2], factors, True, jacobian,
+                                 convection if u_t is not None else None)
 
-    def _form_arrays(self, chunk, namespace, shape, factors, residual, jacobian) -> tuple:
+    def _form_arrays(self, chunk, namespace, shape, factors, residual, jacobian, convection=None) -> tuple:
         """(flux, source, dflux_dvalue, dflux_dgradient, dsource_dvalue, dsource_dgradient) of one chunk: residual
         terms when `residual`, derivative terms weighted by factors[kind][l] (zero factors skipped) when
-        `jacobian`; Jacobian arrays no derivative feeds stay None."""
+        `jacobian`; Jacobian arrays no derivative feeds stay None. convection (m, q, d): the ALE mesh velocity w of
+        a moving mesh (ut read as u_t - w . grad u: a d/d(ut_l) slope also adds -slope w to d/d(grad u_l))."""
         m, q = shape
         count, dimension = self.n_variables, self.dimension
         flux = np.zeros((m, q, count, dimension)) if residual else None
@@ -295,7 +307,8 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
             shapes = {'flux_value': (m, q, count, count, dimension),
                       'flux_gradient': (m, q, count, count, dimension, dimension),
                       'source_value': (m, q, count, count), 'source_gradient': (m, q, count, count, dimension)}
-            arrays = {part: np.zeros(shapes[part]) for part in self._jacobian_parts}
+            parts = self._jacobian_parts | (self._ale_parts if convection is not None else set())
+            arrays = {part: np.zeros(shapes[part]) for part in parts}
         start, stop = int(chunk[0]), int(chunk[-1]) + 1
         for name, positions, terms in self.form_sets:
             low, high = np.searchsorted(positions, (start, stop))
@@ -318,9 +331,17 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
             for key, expression in terms.derivatives.items():
                 k, a, l, b, kind = key
                 factor = float(factors[_KIND_INDEX[kind]][l])
-                if factor == 0.0:
+                ale = convection is not None and kind == 'ut'
+                if factor == 0.0 and not ale:
                     continue
                 slope = evaluate(expression, local, local_shape, label)
+                if ale:   # d(u_t - w . grad u)_l / d(grad u_l) = -w
+                    if a >= 0:
+                        arrays['flux_gradient'][rows, :, k, l, a, :] -= slope[..., None] * convection[rows]
+                    else:
+                        arrays['source_gradient'][rows, :, k, l, :] -= slope[..., None] * convection[rows]
+                    if factor == 0.0:
+                        continue
                 if factor != 1.0:
                     slope = factor * slope
                 part = _part(key)

@@ -800,6 +800,16 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if self.prestressed:   # as add_edge_traction
             self._prestress = None
 
+    @property
+    def solid_elements(self):
+        """Read-only host bool (n_elements,) of the elements with stiffness in the last assembly (void elements False;
+        as SolidMechanicsFEMPhysics3D.solid_elements); None before the first assembly."""
+        if self._solid is None:
+            return None
+        solid = np.array(self._solid, dtype=bool)
+        solid.flags.writeable = False
+        return solid
+
     def add_node_probe(self, node: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field or energy density at mesh node `node` (its nodal value) whenever step records
         probes."""

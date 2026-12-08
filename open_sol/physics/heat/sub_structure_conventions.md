@@ -12,6 +12,8 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (a change to steps, state, sources, radiation or T0 handling goes there, for both). Rules all three follow (time
   settings, radiation check / linearisation / warning, anchor texts) are module functions and constants of
   `solver.py`. Apply callbacks branch on `ctx.domain.grid_kind`.
+- Moving mesh (moving_mesh_deformation): the FEM solvers re-assemble on the deformed view; transient heat has no
+  mesh-velocity term, so `FEMHeatMixin._before_mesh_motion` refuses a displacement change after the first step.
 - Heat balance (`HeatPhysics.conservation_records`, summary.json conservation heat_balance; tensor meshes only):
   `DiffusionSystem.balance_terms` sums the free rows of the last solve by its terms (source, boundary / held inflow,
   losses, stored rate) from the assembly; it assumes the assembled rows sum to the losses + capacity + face

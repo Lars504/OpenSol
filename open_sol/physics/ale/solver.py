@@ -1,17 +1,18 @@
-"""MovingMeshPhysics: the moving_mesh solver (ALE mesh displacement) on a triangle mesh. The nodal P1 displacement d
-of the window elements smooths prescribed motion into the rest of the mesh:
+"""MovingMeshPhysics: the moving_mesh solver (ALE mesh displacement) on a triangle (2D) or tetrahedron (3D) mesh. The
+nodal P1 displacement d of the window elements smooths prescribed motion into the rest of the mesh:
 
     laplace:        -div(w grad d_k) = 0 per component k
-    pseudo_elastic: -div(w sigma(d)) = 0, sigma of a plane-strain solid with E = 1 and poisson_ratio
+    pseudo_elastic: -div(w sigma(d)) = 0, sigma of a linear solid with E = 1 and poisson_ratio (2D: plane strain)
 
-with w = (mean element area / element area) when stiffening (small elements deform less), else 1. Constraints, later
-features winning per unknown: the window's outer boundary (and every node of a PML-ring element) fixed at 0 by default,
-prescribed_deformation domains (every node of the selected elements), prescribed_mesh_displacement boundaries, and
-mesh_slip outer faces (the normal component fixed at 0, the tangential one released from the default hold). Prescribed values are expressions of parameters, x, y
-(reference node position), t and coupled_x / coupled_y (the coupled displacement at the node, written by a coupling
-such as solid_moving_mesh). The operator is linear and built on the reference mesh, so one factor serves every solve
-(only the fixed values change). Consumers (moving_mesh_deformation) read nodal_displacement(); every solve checks the
-deformed elements and raises on an inverted one (e.g. a gap closed past pull-in)."""
+with w = (mean element measure / element measure) when stiffening (small elements deform less), else 1. Constraints,
+later features winning per unknown: the window's outer boundary (and every node of a PML-ring / shell element) fixed
+at 0 by default, prescribed_deformation domains (every node of the selected elements), prescribed_mesh_displacement
+boundaries, and mesh_slip outer faces (the normal component fixed at 0, the tangential ones released from the default
+hold). Prescribed values are expressions of parameters, x, y (z) (reference node position), t and coupled_x /
+coupled_y (/ coupled_z) (the coupled displacement at the node, written by a coupling such as solid_moving_mesh). The
+operator is linear and built on the reference mesh, so one factor serves every solve (only the fixed values change).
+Consumers (moving_mesh_deformation) read nodal_displacement(); every solve checks the deformed elements and raises on
+an inverted one (e.g. a gap closed past pull-in)."""
 import math
 
 import numpy as np
@@ -21,13 +22,15 @@ from ...core.constants import DTYPE
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.dofs import lagrange_dofs
+from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.mesh import one_sided
+from ...fem.mesh3d import span_adjugate
 from ...fem.renderer import FEMFieldRenderer
+from ...fem.renderer3d import LagrangeSampleRenderer
 from ...model.expressions import compile_expression
-from .fields import COUPLED_NAMES, ELEMENT_FIELDS, FIELD_INFOS, NODAL_FIELDS, RENDERER_NAME
+from .fields import COMPONENT_NAMES, RENDERER_NAME, field_infos, vocabulary
 
 SMOOTHINGS = ('laplace', 'pseudo_elastic')
-COMPONENTS = 2
 _BOUNDARY_OWNER = 0   # constraint owner index of the default fixed outer boundary
 
 
@@ -40,22 +43,37 @@ def _evaluate(expression, namespace, size, label) -> np.ndarray:
     return values
 
 
-def _triangle_gradients(points, triangles):
-    """(signed doubled areas (m,), barycentric gradients (m, 3, 2)) of triangles on node positions points."""
-    corners = points[triangles]
-    d1 = corners[:, 1] - corners[:, 0]
-    d2 = corners[:, 2] - corners[:, 0]
-    det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+def simplex_determinants(points, cells) -> np.ndarray:
+    """Signed det of the corner spans (x_k - x_0) of triangles (2 x area) or tetrahedra (6 x volume) (m,)."""
+    corners = points[cells]
+    spans = corners[:, 1:, :] - corners[:, :1, :]
+    if cells.shape[1] == 3:
+        return spans[:, 0, 0] * spans[:, 1, 1] - spans[:, 0, 1] * spans[:, 1, 0]
+    return np.einsum('mi,mi->m', spans[:, 0], np.cross(spans[:, 1], spans[:, 2]))
+
+
+def simplex_gradients(points, cells) -> tuple:
+    """(signed determinants (m,), barycentric gradients (m, d + 1, d)) of triangles / tetrahedra (closed forms)."""
+    corners = points[cells]
+    spans = corners[:, 1:, :] - corners[:, :1, :]                  # rows x_k - x_0
+    if cells.shape[1] == 3:
+        det = spans[:, 0, 0] * spans[:, 1, 1] - spans[:, 0, 1] * spans[:, 1, 0]
+        if not (det != 0.0).all():
+            raise ValueError('moving_mesh: the mesh has degenerate (zero-area) triangles')
+        d1, d2 = spans[:, 0], spans[:, 1]
+        g1 = np.stack([d2[:, 1], -d2[:, 0]], axis=1) / det[:, None]
+        g2 = np.stack([-d1[:, 1], d1[:, 0]], axis=1) / det[:, None]
+        return det, np.stack([-(g1 + g2), g1, g2], axis=1)
+    det, adjugate = span_adjugate(spans)   # spans @ adjugate = det I: grad xi_k = column k of adjugate / det
     if not (det != 0.0).all():
-        raise ValueError('moving_mesh: the mesh has degenerate (zero-area) triangles')
-    g1 = np.stack([d2[:, 1], -d2[:, 0]], axis=1) / det[:, None]
-    g2 = np.stack([-d1[:, 1], d1[:, 0]], axis=1) / det[:, None]
-    return det, np.stack([-(g1 + g2), g1, g2], axis=1)
+        raise ValueError('moving_mesh: the mesh has degenerate (zero-volume) tetrahedra')
+    gradients = np.swapaxes(adjugate, 1, 2) / det[:, None, None]  # (m, 3, 3): row k = grad xi_(k+1)
+    return det, np.concatenate([-gradients.sum(axis=1, keepdims=True), gradients], axis=1)
 
 
 class MovingMeshPhysics(PhysicsSolver):
-    """Mesh displacement of a fem.domain.TriangleDomain; features add constraints and probes before finalize, which
-    assembles the smoothing operator and factorises its free block once."""
+    """Mesh displacement of a fem.domain.TriangleDomain or fem.domain3d.TetrahedronDomain; features add constraints
+    and probes before finalize, which assembles the smoothing operator and factorises its free block once."""
 
     name = 'moving_mesh'
 
@@ -67,23 +85,29 @@ class MovingMeshPhysics(PhysicsSolver):
             raise ValueError(f'moving_mesh: poisson_ratio must lie in (-1, 0.5), got {poisson_ratio}')
         if linear_solver is None:
             raise ValueError("moving_mesh: a 'linear' sparse_direct solver runtime is required")
-        if hasattr(domain.mesh, 'tets'):
-            raise ValueError('moving_mesh: triangle meshes only (tetrahedra are not implemented)')
         self.domain = domain
-        self.mesh = domain.mesh
+        self.mesh = mesh = domain.mesh
         self.xp = domain.xp
+        self.tetrahedral = hasattr(mesh, 'tets')
+        self.dimension = 3 if self.tetrahedral else 2
+        self.cells = np.asarray(mesh.tets if self.tetrahedral else mesh.triangles, dtype=np.int64)
+        self.facets = np.asarray(mesh.faces if self.tetrahedral else mesh.edges, dtype=np.int64)
+        self.facet_elements = mesh.face_elements if self.tetrahedral else mesh.edge_elements
+        self.nodal_fields, self.element_fields, self.coupled_names = vocabulary(self.dimension)
+        self.ratio_field = self.element_fields[0]
+        self.field_infos = field_infos(self.dimension)
         self.smoothing = smoothing
         self.poisson_ratio = float(poisson_ratio)
         self.stiffening = bool(stiffening)
         self.parameters = dict(parameters or {})
         self.linear_solver = linear_solver
         self.material_schema = {}
-        n_points = self.mesh.n_points
-        self.coupled = np.zeros((n_points, COMPONENTS))   # coupled displacement per node (set_coupled_displacement)
-        self.displacement = np.zeros((n_points, COMPONENTS))
-        self._constraint_inputs = []   # (name, 'domain' | 'boundary' | 'slip', host mask / edges / (edges, component),
-        #                                dx text, dy text)
-        self.probes = []               # (FieldProbe, field name, node)
+        n_points = mesh.n_points
+        self.coupled = np.zeros((n_points, self.dimension))   # coupled displacement per node (set_coupled_displacement)
+        self.displacement = np.zeros((n_points, self.dimension))
+        self._constraint_inputs = []   # (name, 'domain' | 'boundary' | 'slip', host mask / facets / (facets, component),
+        #                                expression texts per component)
+        self.probes = []               # (FieldProbe, field name, nodes (k,), weights (k,))
         self.fields = {}
         self.time = 0.0
         self.n_solves = 0
@@ -100,48 +124,48 @@ class MovingMeshPhysics(PhysicsSolver):
         """Constraint owners per unknown, the smoothing operator on the window elements, its free-block factor."""
         if self._finalized:
             return
-        mesh = self.mesh
+        mesh, dimension = self.mesh, self.dimension
         n_points = mesh.n_points
         window = np.asarray(to_host(self.domain.window_elements()), dtype=bool)
         if not window.any():
             raise ValueError(f'{self.label}: no window element')
         self.window = window
-        owner = np.full(COMPONENTS * n_points, -1, dtype=np.int64)
-        # default: the window outline, every node of a ring element and nodes of no window element held at 0; a
-        # mesh_slip face's edges do not hold its tangential component (a node on another fixed face still does)
-        outline = np.flatnonzero(one_sided(mesh.edge_elements, window))
+        owner = np.full(dimension * n_points, -1, dtype=np.int64)
+        # default: the window outline, every node of a ring / shell element and nodes of no window element held at 0;
+        # a mesh_slip face's facets do not hold its tangential components (a node on another fixed face still does)
+        outline = np.flatnonzero(one_sided(self.facet_elements, window))
         used = np.zeros(n_points, dtype=bool)
-        used[mesh.triangles[window].ravel()] = True
+        used[self.cells[window].ravel()] = True
         ring_or_unused = ~used
-        ring_or_unused[mesh.triangles[~window].ravel()] = True
-        slip_edges = [[], []]   # per tangential (freed) component
-        for _, kind, where, _, _ in self._constraint_inputs:
+        ring_or_unused[self.cells[~window].ravel()] = True
+        slip_facets = [[] for _ in range(dimension)]   # per tangential (freed) component
+        for _, kind, where, _ in self._constraint_inputs:
             if kind == 'slip':
-                edges, normal_component = where
-                slip_edges[1 - normal_component].append(edges)
-        for component in range(COMPONENTS):
-            holding = (np.setdiff1d(outline, np.concatenate(slip_edges[component])) if slip_edges[component]
+                facets, normal_component = where
+                for component in range(dimension):
+                    if component != normal_component:
+                        slip_facets[component].append(facets)
+        for component in range(dimension):
+            holding = (np.setdiff1d(outline, np.concatenate(slip_facets[component])) if slip_facets[component]
                        else outline)
             held = ring_or_unused.copy()
-            held[mesh.edges[holding].ravel()] = True
-            owner[COMPONENTS * np.flatnonzero(held) + component] = _BOUNDARY_OWNER
-        self.constraints = [('outer boundary', None, None, None)]   # (name, unknowns, dx, dy expressions)
-        for name, kind, where, dx_text, dy_text in self._constraint_inputs:
+            held[self.facets[holding].ravel()] = True
+            owner[dimension * np.flatnonzero(held) + component] = _BOUNDARY_OWNER
+        self.constraints = [('outer boundary', None, None)]   # (name, unknowns, expressions per component)
+        for name, kind, where, texts in self._constraint_inputs:
             index = len(self.constraints)
             if kind == 'domain':
-                nodes = np.unique(mesh.triangles[np.flatnonzero(where & window)].ravel())
-                unknowns = self._unknowns(nodes)
+                unknowns = self._unknowns(np.unique(self.cells[np.flatnonzero(where & window)].ravel()))
             elif kind == 'boundary':
-                unknowns = self._unknowns(np.unique(mesh.edges[where].ravel()))
+                unknowns = self._unknowns(np.unique(self.facets[where].ravel()))
             else:   # slip: one component of the face's nodes
-                edges, component = where
-                unknowns = COMPONENTS * np.unique(mesh.edges[edges].ravel()) + component
+                facets, component = where
+                unknowns = dimension * np.unique(self.facets[facets].ravel()) + component
             if not len(unknowns):
                 raise ValueError(f"{self.label}: constraint '{name}' selects no mesh node")
             owner[unknowns] = index
-            expressions = (None, None) if kind == 'slip' else (compile_expression(dx_text),
-                                                                 compile_expression(dy_text))
-            self.constraints.append((name, unknowns, *expressions))
+            expressions = None if kind == 'slip' else tuple(compile_expression(text) for text in texts)
+            self.constraints.append((name, unknowns, expressions))
         self.owner = owner
         fixed = owner >= 0
         if fixed.all():
@@ -149,16 +173,17 @@ class MovingMeshPhysics(PhysicsSolver):
         self.fixed = np.flatnonzero(fixed)
         self.free = np.flatnonzero(~fixed)
         names = set()
-        for _, _, dx, dy in self.constraints[1:]:
-            for expression in (dx, dy):
-                if expression is not None:
-                    names |= expression.names
+        for _, _, expressions in self.constraints[1:]:
+            for expression in expressions or ():
+                names |= expression.names
         self._time_dependent = 't' in names
-        self._reads_coupled = bool(names & set(COUPLED_NAMES))
+        self._reads_coupled = bool(names & set(self.coupled_names))
         self._assemble_and_factor()
-        self.reference_det, _ = _triangle_gradients(mesh.points, mesh.triangles[window])
-        self._p1 = lagrange_dofs(mesh, 1)
-        self._p0 = lagrange_dofs(mesh, 0)
+        self.reference_det = simplex_determinants(mesh.points, self.cells[window])
+        if self.tetrahedral:
+            self._nodal_map, self._element_map = lagrange_dofs_3d(mesh, 1), lagrange_dofs_3d(mesh, 0)
+        else:
+            self._nodal_map, self._element_map = lagrange_dofs(mesh, 1), lagrange_dofs(mesh, 0)
         self._finalized = True
         self._publish(np.ones(int(window.sum())))
 
@@ -180,15 +205,20 @@ class MovingMeshPhysics(PhysicsSolver):
 
     def field_dofs(self, name):
         """P0 DofMap of a state field (every one is per element)."""
-        if name not in FIELD_INFOS:
+        if name not in self.field_infos:
             raise ValueError(f"{self.label} has no state field '{name}'")
-        return self._p0
+        return self._element_map
 
     def scalars(self) -> dict:
         return {}
 
     def renderer(self):
-        return FEMFieldRenderer(self, RENDERER_NAME, FIELD_INFOS, lambda: f'solve {self.n_solves}')
+        def label():
+            return f'solve {self.n_solves}'
+
+        if self.tetrahedral:
+            return LagrangeSampleRenderer(self, RENDERER_NAME, self.field_infos, label)
+        return FEMFieldRenderer(self, RENDERER_NAME, self.field_infos, label)
 
     @property
     def label(self) -> str:
@@ -202,44 +232,70 @@ class MovingMeshPhysics(PhysicsSolver):
         return dict(self.counters)
 
     # --- features ----------------------------------------------------------
-    def add_prescribed_domain(self, name, mask, dx, dy) -> None:
-        """Every node of the masked elements moves by (dx, dy) (expressions)."""
+    def _texts(self, dx, dy, dz) -> tuple:
+        """Expression texts per component; a 2D mesh refuses a dz other than '0'."""
+        if not self.tetrahedral:
+            if str(dz).strip() not in ('', '0'):
+                raise ValueError(f'{self.label}: dz = {dz!r} on a triangle mesh (2D has no z displacement)')
+            return str(dx), str(dy)
+        return str(dx), str(dy), str(dz)
+
+    def add_prescribed_domain(self, name, mask, dx, dy, dz='0') -> None:
+        """Every node of the masked elements moves by (dx, dy[, dz]) (expressions)."""
         self._check_open()
         mask = np.asarray(to_host(mask), dtype=bool).reshape(-1)
         if mask.shape != (self.mesh.n_elements,):
             raise ValueError(f'{self.label}: element mask of {mask.size} values, expected {self.mesh.n_elements}')
-        self._constraint_inputs.append((name, 'domain', mask, str(dx), str(dy)))
+        self._constraint_inputs.append((name, 'domain', mask, self._texts(dx, dy, dz)))
 
-    def add_prescribed_boundary(self, name, edges, dx, dy) -> None:
-        """The nodes of mesh edges move by (dx, dy) (expressions)."""
+    def add_prescribed_boundary(self, name, facets, dx, dy, dz='0') -> None:
+        """The nodes of mesh facets (triangles: edges, tetrahedra: faces) move by (dx, dy[, dz]) (expressions)."""
         self._check_open()
-        self._constraint_inputs.append((name, 'boundary', np.asarray(edges, dtype=np.int64), str(dx), str(dy)))
+        self._constraint_inputs.append((name, 'boundary', np.asarray(facets, dtype=np.int64),
+                                        self._texts(dx, dy, dz)))
 
-    def add_slip(self, name, edges, component) -> None:
-        """Hold component `component` (0 = x, 1 = y: the normal of an outer face) of the edges' nodes at 0; the
-        tangential one is solved (an earlier constraint on it stays)."""
+    def add_slip(self, name, facets, component) -> None:
+        """Hold component `component` (0 = x, 1 = y, 2 = z: the normal of an outer face) of the facets' nodes at 0;
+        the tangential ones are solved (an earlier constraint on them stays)."""
         self._check_open()
-        if component not in (0, 1):
-            raise ValueError(f'{self.label}: slip component must be 0 or 1, got {component}')
-        self._constraint_inputs.append((name, 'slip', (np.asarray(edges, dtype=np.int64), int(component)), '', ''))
+        if component not in range(self.dimension):
+            raise ValueError(f'{self.label}: slip component must be 0..{self.dimension - 1}, got {component}')
+        self._constraint_inputs.append((name, 'slip', (np.asarray(facets, dtype=np.int64), int(component)), ()))
 
     def add_probe_node(self, field, node) -> FieldProbe:
-        """Record a nodal field (NODAL_FIELDS) at a mesh node."""
-        if field not in NODAL_FIELDS:
-            raise ValueError(f"{self.label}: probe field must be one of {', '.join(NODAL_FIELDS)}, got {field!r}")
+        """Record a nodal field (triangles: NODAL_FIELDS) at a mesh node."""
         node = int(node)
         if not 0 <= node < self.mesh.n_points:
             raise ValueError(f'{self.label}: probe node {node} is not a mesh node')
-        probe = FieldProbe(node, 0, field)
-        self.probes.append((probe, field, node))
+        return self._add_probe(field, np.array([node]), np.ones(1), node)
+
+    def add_probe_at(self, field, point) -> FieldProbe:
+        """Record a nodal field (tetrahedra: NODAL_FIELDS_3D) at (x, y, z) [m]: P1 interpolation in its element."""
+        if not self.tetrahedral:
+            raise ValueError(f'{self.label}: add_probe_at needs a tetrahedron mesh (triangles: add_probe_node)')
+        elements, reference = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
+        element = int(elements[0])
+        if element < 0:
+            raise ValueError(f'{self.label}: probe at {tuple(point)} m lies outside the mesh')
+        xi = np.asarray(reference[0], dtype=np.float64)
+        weights = np.concatenate([[1.0 - xi.sum()], xi])
+        return self._add_probe(field, self.cells[element], weights, element)
+
+    def _add_probe(self, field, nodes, weights, location) -> FieldProbe:
+        if field not in self.nodal_fields:
+            raise ValueError(f"{self.label}: probe field must be one of {', '.join(self.nodal_fields)}, got {field!r}")
+        probe = FieldProbe(int(location), 0, field)
+        self.probes.append((probe, field, np.asarray(nodes, dtype=np.int64), np.asarray(weights, dtype=np.float64)))
         return probe
 
     # --- coupling hooks ------------------------------------------------------
-    def set_coupled_displacement(self, u_x, u_y) -> None:
-        """Coupled nodal displacement (n_points,) per component [m] (coupled_x / coupled_y of the expressions); a
+    def set_coupled_displacement(self, *components) -> None:
+        """Coupled nodal displacement (n_points,) per component [m] (coupled_x / _y (/ _z) of the expressions); a
         change marks the mesh for a re-solve when an expression reads them."""
-        values = np.stack([np.asarray(to_host(u_x), dtype=np.float64).reshape(-1),
-                           np.asarray(to_host(u_y), dtype=np.float64).reshape(-1)], axis=1)
+        if len(components) != self.dimension:
+            raise ValueError(f'{self.label}: {len(components)} coupled displacement components, expected '
+                             f'{self.dimension}')
+        values = np.stack([np.asarray(to_host(value), dtype=np.float64).reshape(-1) for value in components], axis=1)
         if values.shape != self.coupled.shape:
             raise ValueError(f'{self.label}: coupled displacement of {values.shape[0]} nodes, expected '
                              f'{self.coupled.shape[0]}')
@@ -251,7 +307,7 @@ class MovingMeshPhysics(PhysicsSolver):
                 self._dirty = True
 
     def nodal_displacement(self) -> np.ndarray:
-        """Host float64 (n_points, 2) mesh displacement of the last solve (zeros before the first)."""
+        """Host float64 (n_points, d) mesh displacement of the last solve (zeros before the first)."""
         return self.displacement
 
     # --- internals ---------------------------------------------------------
@@ -259,38 +315,37 @@ class MovingMeshPhysics(PhysicsSolver):
         if self._finalized:
             raise RuntimeError(f'{self.label}: feature added after finalize')
 
-    @staticmethod
-    def _unknowns(nodes) -> np.ndarray:
+    def _unknowns(self, nodes) -> np.ndarray:
         nodes = np.asarray(nodes, dtype=np.int64)
-        return (COMPONENTS * nodes[:, None] + np.arange(COMPONENTS)[None, :]).ravel()
+        return (self.dimension * nodes[:, None] + np.arange(self.dimension)[None, :]).ravel()
 
     def _assemble_and_factor(self) -> None:
-        """Smoothing operator (2 n_points square, interleaved x / y) on the window elements; factor of its free
+        """Smoothing operator (d n_points square, interleaved components) on the window elements; factor of its free
         block, kept with the free-fixed coupling block."""
         from scipy.sparse import coo_matrix
 
-        mesh = self.mesh
-        triangles = mesh.triangles[np.flatnonzero(self.window)].astype(np.int64)
-        det, gradients = _triangle_gradients(mesh.points, triangles)
-        area = 0.5 * np.abs(det)
-        weight = area * (area.mean() / area if self.stiffening else 1.0)
-        identity = np.eye(COMPONENTS)
+        mesh, dimension = self.mesh, self.dimension
+        cells = self.cells[np.flatnonzero(self.window)]
+        det, gradients = simplex_gradients(mesh.points, cells)
+        measure = np.abs(det) / (2.0 if dimension == 2 else 6.0)
+        weight = measure * (measure.mean() / measure if self.stiffening else 1.0)
+        identity = np.eye(dimension)
         dots = np.einsum('mak,mbk->mab', gradients, gradients)
         if self.smoothing == 'laplace':
             blocks = np.einsum('mab,ij->maibj', dots, identity)
-        else:   # plane-strain solid, E = 1
+        else:   # linear solid with E = 1 (2D: plane strain)
             nu = self.poisson_ratio
             lame = nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
             shear = 0.5 / (1.0 + nu)
             blocks = (lame * np.einsum('mai,mbj->maibj', gradients, gradients)
                       + shear * np.einsum('maj,mbi->maibj', gradients, gradients)
                       + shear * np.einsum('mab,ij->maibj', dots, identity))
-        size = 3 * COMPONENTS
-        blocks = (weight[:, None, None] * blocks.reshape(len(triangles), size, size))
-        local = (COMPONENTS * triangles[:, :, None] + np.arange(COMPONENTS)[None, None, :]).reshape(-1, size)
+        size = cells.shape[1] * dimension
+        blocks = weight[:, None, None] * blocks.reshape(len(cells), size, size)
+        local = (dimension * cells[:, :, None] + np.arange(dimension)[None, None, :]).reshape(-1, size)
         rows = np.repeat(local, size, axis=1).ravel()
         cols = np.tile(local, (1, size)).ravel()
-        n = COMPONENTS * mesh.n_points
+        n = dimension * mesh.n_points
         matrix = coo_matrix((blocks.ravel(), (rows, cols)), shape=(n, n)).tocsr()
         free_rows = matrix[self.free]
         self._coupling_block = free_rows[:, self.fixed].tocsr()
@@ -304,22 +359,25 @@ class MovingMeshPhysics(PhysicsSolver):
 
     def _fixed_values(self, t) -> np.ndarray:
         """Values of the fixed unknowns (self.fixed order) at time t."""
-        values = np.zeros(COMPONENTS * self.mesh.n_points)
+        dimension = self.dimension
+        values = np.zeros(dimension * self.mesh.n_points)
         points = self.mesh.points
-        for index, (name, unknowns, dx, dy) in enumerate(self.constraints):
-            if index == _BOUNDARY_OWNER or dx is None:
+        for index, (name, unknowns, expressions) in enumerate(self.constraints):
+            if index == _BOUNDARY_OWNER or expressions is None:
                 continue
             owned = unknowns[self.owner[unknowns] == index]
-            for component, expression in enumerate((dx, dy)):
-                chosen = owned[owned % COMPONENTS == component]
+            for component, expression in enumerate(expressions):
+                chosen = owned[owned % dimension == component]
                 if not len(chosen):
                     continue
-                nodes = chosen // COMPONENTS
+                nodes = chosen // dimension
                 namespace = dict(self.parameters)
-                namespace.update(x=points[nodes, 0], y=points[nodes, 1], t=float(t),
-                                 coupled_x=self.coupled[nodes, 0], coupled_y=self.coupled[nodes, 1])
+                namespace['t'] = float(t)
+                for axis in range(dimension):
+                    namespace[COMPONENT_NAMES[axis]] = points[nodes, axis]
+                    namespace[self.coupled_names[axis]] = self.coupled[nodes, axis]
                 values[chosen] = _evaluate(expression, namespace, len(chosen),
-                                           f"{self.label} constraint '{name}' d{'xy'[component]}")
+                                           f"{self.label} constraint '{name}' d{COMPONENT_NAMES[component]}")
         return values[self.fixed]
 
     def _solve(self, t) -> None:
@@ -329,62 +387,66 @@ class MovingMeshPhysics(PhysicsSolver):
         self.counters['linear_solves'] += 1
         if not np.isfinite(solved).all():
             raise RuntimeError(f'{self.label}: the smoothing solve gave non-finite values')
-        flat = np.zeros(COMPONENTS * self.mesh.n_points)
+        flat = np.zeros(self.dimension * self.mesh.n_points)
         flat[self.fixed] = fixed_values
         flat[self.free] = solved
-        displacement = flat.reshape(-1, COMPONENTS)
-        ratio = self._area_ratio(displacement)
+        displacement = flat.reshape(-1, self.dimension)
+        ratio = self._measure_ratio(displacement)
         self.displacement = displacement
         self.time = t
         self.n_solves += 1
         self._dirty = False
         self._publish(ratio)
 
-    def _area_ratio(self, displacement) -> np.ndarray:
-        """Deformed / reference area of every window element; RuntimeError when one is inverted or collapsed."""
-        triangles = self.mesh.triangles[self.window]
-        corners = (self.mesh.points + displacement)[triangles]
-        d1 = corners[:, 1] - corners[:, 0]
-        d2 = corners[:, 2] - corners[:, 0]
-        ratio = (d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) / self.reference_det
+    def _measure_ratio(self, displacement) -> np.ndarray:
+        """Deformed / reference area (volume) of every window element; RuntimeError when one is inverted or
+        collapsed."""
+        cells = self.cells[self.window]
+        ratio = simplex_determinants(self.mesh.points + displacement, cells) / self.reference_det
         bad = ratio <= 0.0
         if bad.any():
             worst = int(np.argmin(ratio))
-            centre = self.mesh.points[triangles[worst]].mean(axis=0)
+            centre = self.mesh.points[cells[worst]].mean(axis=0)
+            where = ', '.join(f'{COMPONENT_NAMES[axis]} = {centre[axis]:.4g} m' for axis in range(self.dimension))
             raise RuntimeError(f'{self.label}: {int(bad.sum())} element(s) inverted by the mesh displacement (smallest '
-                               f'area ratio {ratio[worst]:.3g} near x = {centre[0]:.4g} m, y = {centre[1]:.4g} m): the '
-                               'prescribed motion is too large for this mesh (a closing gap: past pull-in, the '
-                               'structure has no equilibrium)')
+                               f'{self.ratio_field} {ratio[worst]:.3g} near {where}): the prescribed motion is too '
+                               'large for this mesh (a closing gap: past pull-in, the structure has no equilibrium)')
         return ratio
 
     def _publish(self, ratio) -> None:
-        """Per-element state: element means of the nodal displacement, its magnitude and the area ratio."""
-        n_elements = self.mesh.n_elements
-        triangles = self.mesh.triangles
-        means = self.displacement[triangles].mean(axis=1)                       # (n_elements, 2)
-        magnitude = np.linalg.norm(self.displacement, axis=1)[triangles].mean(axis=1)
-        full_ratio = np.ones(n_elements)
+        """Per-element state: element means of the nodal displacement components, its magnitude and the measure
+        ratio."""
+        cells = self.cells
+        means = self.displacement[cells].mean(axis=1)                          # (n_elements, d)
+        magnitude = np.linalg.norm(self.displacement, axis=1)[cells].mean(axis=1)
+        full_ratio = np.ones(self.mesh.n_elements)
         full_ratio[self.window] = ratio
         xp = self.xp
-        self.fields = {'mesh_displacement_x': xp.asarray(means[:, 0], dtype=DTYPE),
-                       'mesh_displacement_y': xp.asarray(means[:, 1], dtype=DTYPE),
-                       'mesh_displacement': xp.asarray(magnitude, dtype=DTYPE),
-                       'area_ratio': xp.asarray(full_ratio, dtype=DTYPE)}
+        fields = {f'mesh_displacement_{COMPONENT_NAMES[axis]}': xp.asarray(means[:, axis], dtype=DTYPE)
+                  for axis in range(self.dimension)}
+        fields['mesh_displacement'] = xp.asarray(magnitude, dtype=DTYPE)
+        fields[self.ratio_field] = xp.asarray(full_ratio, dtype=DTYPE)
+        self.fields = fields
         self._ratio = full_ratio
 
     def _nodal(self, field) -> np.ndarray:
         if field == 'mesh_displacement':
             return np.linalg.norm(self.displacement, axis=1)
-        return self.displacement[:, NODAL_FIELDS.index(field)]
+        return self.displacement[:, COMPONENT_NAMES.index(field[-1])]
 
     def fem_field(self, component) -> tuple:
-        """(DofMap, host coefficients): the displacement fields nodal P1, area_ratio per element."""
-        if component in NODAL_FIELDS:
-            return self._p1, self._nodal(component)[self._p1.global_ids]
-        if component in ELEMENT_FIELDS:
-            return self._p0, self._ratio.copy()
+        """(DofMap, host coefficients): the displacement fields nodal P1, the measure ratio per element (the P1 map's
+        dofs are the nodes in order on both mesh kinds)."""
+        if component in self.nodal_fields:
+            if self.tetrahedral:
+                return self._nodal_map, self._nodal(component)
+            return self._nodal_map, self._nodal(component)[self._nodal_map.global_ids]
+        if component in self.element_fields:
+            return self._element_map, self._ratio.copy()
         raise KeyError(f"{self.label} has no field '{component}'")
 
+    lagrange_field = fem_field   # tetrahedra (fem.renderer3d.LagrangeSampleRenderer)
+
     def _record_probes(self, time, replace_same_time=False) -> None:
-        for probe, field, node in self.probes:
-            probe.record_value(np.float32(self._nodal(field)[node]), time, replace_same_time)
+        for probe, field, nodes, weights in self.probes:
+            probe.record_value(np.float32(self._nodal(field)[nodes] @ weights), time, replace_same_time)

@@ -400,9 +400,12 @@ _COMMON_DESCRIPTION = (
     'eigenfrequency study: K x = lambda M x nearest eigen_shift, M from the second time-derivative terms (lambda = '
     'omega^2) or else the first ones (refused with both kinds, a variable without one, or a weak constraint). '
     'Fields: u (nodal) and per element ux, uy (uz) and ut, likewise v and w, plus the coupled slots coupled_1..3 '
-    "(readable in the expressions; written by a coupling such as field_transfer). Not here: Picard iterations, "
-    'gradients or normals in boundary expressions, global (integral) constraints, mixed time derivatives (uxt), the '
-    'moving_mesh couplings (coefficient_form_pde only), tensor (rectangular-cell) meshes.')
+    "(readable in the expressions; written by a coupling such as field_transfer). A moving_mesh coupling "
+    '(moving_mesh_deformation) re-assembles it on the deformed mesh (ALE: in a transient run every ut a domain term '
+    'reads is the rate at a fixed point ut - w . grad u, w the mesh velocity, first order in time; utt terms and '
+    'boundary terms reading a rate refuse a moving mesh). Not here: Picard iterations, gradients or normals in '
+    'boundary expressions, global (integral) constraints, mixed time derivatives (uxt), tensor (rectangular-cell) '
+    'meshes.')
 
 GENERAL_FORM_PDE = PhysicsType(
     name=GENERAL_TYPE_NAME,

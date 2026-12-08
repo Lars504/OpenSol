@@ -338,7 +338,9 @@ _DESCRIPTION = (
     'at the current state. Fields: u (nodal) and per element ux, uy (uz) and ut, likewise v and w, plus the coupled '
     'slots; they serve as state fields of couplings and expressions of other physics (field_transfer source_field '
     "'u', material expressions '<physics>_u'). A moving_mesh coupling (moving_mesh_deformation) re-assembles it on "
-    'the deformed mesh (ALE); the fields render on the reference mesh. Tensor (rectangular-cell) meshes are not '
+    'the deformed mesh (ALE; transient d_a equations add the mesh-velocity convection -d_a w . grad u, first order in '
+    'time; e_a equations refuse a moving mesh); the fields render on the reference mesh and ut is the rate at the '
+    'moving nodes. Tensor (rectangular-cell) meshes are not '
     'supported: use a triangles / tetrahedra mesh.')
 
 

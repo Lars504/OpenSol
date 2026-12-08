@@ -32,11 +32,18 @@ types (equation-based modelling): the equation, features and studies are in the 
 - A moving mesh (`set_mesh_displacement`) replaces the mesh view: the chunk geometry cache is keyed by the view
   object, so a new displacement is a new DeformedMesh (never mutate one in place). Fields render on the reference
   mesh (the dof maps keep the base mesh).
+- ALE in transient runs: the nodal values move with the nodes, so the BDF rate is the rate at a moving node;
+  `_update_mesh_velocity` takes w = (d - d_last) / dt_last from the displacements of the last two steps; `_assemble`
+  interpolates w (P1) to the quadrature points and hands it to the `_domain_terms` hook (`convection`), which
+  replaces u_t by u_t - w . grad u in the d_a term (and its Jacobian, and the d_a slope). First order in time (the
+  coupling lags the geometry by a step); w = 0 at the first step (a jump before it re-maps the initial values). e_a
+  (Newmark) equations raise once the mesh moves. The mesh-velocity revision is part of `_jacobian_key` (a changed w
+  changes the matrix with the geometry unchanged). The published `ut` stays the nodal (moving-node) rate.
 
 ## general_form_pde / weak_form_pde (forms.py, form_solver.py, definition_forms.py)
 - FormPDEPhysics subclasses the coefficient solver and overrides only its hooks (`_covered_elements`,
   `_compile_domain`, `_compile_boundaries`, `_free_unknowns`, `_classify`, `_domain_terms`, `_assemble_fluxes`,
-  `_assemble_mass`): a change to a base hook's signature or call order breaks both form types. `type_name` /
+  `_assemble_mass`, `_update_mesh_velocity`): a change to a base hook's signature or call order breaks both form types. `type_name` /
   `renderer_name` are class attributes the messages and the renderer read.
 - Residual convention (shared with the base): R_k,i = int F_k . grad(phi_i) + S_k phi_i - boundary int G_k phi_i. A
   weak expression (0 = int W) maps to F_k,a = -dW/d test(u_k,a), S_k = -dW/d test(u_k), G_k = +dW_b/d test(u_k);
@@ -58,3 +65,7 @@ types (equation-based modelling): the equation, features and studies are in the 
 - `definition._settings` resolves the settings by the physics type in the registry, so the validators shared with
   the coefficient type read the form types' settings (no nonlinear_method) correctly; the shared FeatureTypes
   (dirichlet, initial_values, pde_probe, eigenvalue_table) are the coefficient type's objects.
+- ALE in the form types: `_domain_terms` reads ut as u_t - w . grad u in the namespace (`_rate_namespace`) and adds
+  -dterm/dut_l w to the gradient Jacobian part (`_ale_parts`, allocated only while the mesh moves); utt terms raise
+  (base `_update_mesh_velocity`), and so does a weak_boundary term reading a rate (traces have no gradient;
+  definitions_ale validation refuses it up front for a transient weak_form_pde target).

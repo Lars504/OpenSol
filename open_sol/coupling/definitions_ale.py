@@ -1,27 +1,46 @@
-"""Coupling types of the moving mesh (physics/ale): solid_moving_mesh (solid_mechanics -> moving_mesh: the solid
-displacement drives the mesh), moving_mesh_deformation (moving_mesh -> coefficient_form_pde: the PDE assembles on the
-deformed mesh) and pde_solid_electrostatic_force (coefficient_form_pde -> solid_mechanics: the Maxwell stress of an
-electric potential loads the solid's surface). Together they close the MEMS electrostatic actuation loop (the
-stationary study's fixed point). Each term calls a hook of its target (physics.ale.coupling) instead of writing a
-source slot; writes() names a pseudo slot per hook so the one-writer rule still holds. Discovered and registered by
-definitions.register."""
-from ..core.constants import TRIANGLE_MESH
+"""Coupling types of the moving mesh (physics/ale): solid_moving_mesh (solid_mechanics / solid_mechanics_3d ->
+moving_mesh: the solid displacement drives the mesh), moving_mesh_deformation (moving_mesh -> coefficient_form_pde,
+general_form_pde, weak_form_pde, electrostatics, electric_currents or heat: the target assembles on the deformed
+mesh), pde_solid_electrostatic_force
+(coefficient_form_pde -> solid_mechanics: the Maxwell stress of an electric potential loads the solid's surface) and
+electrostatic_solid_force (electrostatics -> solid_mechanics / solid_mechanics_3d: the same with the electrostatics
+physics and its permittivity). Together they close the MEMS electrostatic actuation loop (the stationary study's
+fixed point). Each term calls a hook of its target (physics.ale.coupling) instead of writing a source slot; writes()
+names a pseudo slot per hook so the one-writer rule still holds. Discovered and registered by definitions.register."""
+import re
+
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
-from ..physics.ale.coupling import MaxwellStressTraction, MeshDeformationTransfer, SolidDisplacementTransfer
+from ..physics.ale.coupling import (ElectrostaticForceTraction, MaxwellStressTraction, MeshDeformationTransfer,
+                                    SolidDisplacementTransfer)
 from .coupling_term import CouplingTerm
 from .index_terms import after_source_step, physics_and_type
 
 SOLID_TYPE_NAME = 'solid_mechanics'          # = physics.mechanics SOLID_TYPE_NAME (not imported)
+SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'    # = physics.mechanics SOLID_3D_TYPE_NAME (not imported)
 MESH_TYPE_NAME = 'moving_mesh'               # = physics.ale.definition.TYPE_NAME (not imported)
 PDE_TYPE_NAME = 'coefficient_form_pde'       # = physics.pde.definition.TYPE_NAME (not imported)
+ELECTROSTATICS_TYPE_NAME = 'electrostatics'  # = physics.potential.definition.ELECTROSTATICS_TYPE_NAME
+CURRENTS_TYPE_NAME = 'electric_currents'     # = physics.potential.definition.CURRENTS_TYPE_NAME
+HEAT_TYPE_NAME = 'heat'                      # = physics.heat.definition.PHYSICS_TYPE_NAME
+GENERAL_PDE_TYPE_NAME = 'general_form_pde'   # = physics.pde.definition_forms.GENERAL_TYPE_NAME
+WEAK_PDE_TYPE_NAME = 'weak_form_pde'         # = physics.pde.definition_forms.WEAK_TYPE_NAME
+SOLID_TYPES = (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME)
+DEFORMED_TYPES = (PDE_TYPE_NAME, GENERAL_PDE_TYPE_NAME, WEAK_PDE_TYPE_NAME, ELECTROSTATICS_TYPE_NAME,
+                  CURRENTS_TYPE_NAME, HEAT_TYPE_NAME)   # set_mesh_displacement
+_WEAK_BOUNDARY_FEATURE = 'weak_boundary'     # = physics.pde.definition_forms._BOUNDARY_FEATURE
+_RATE_NAME = re.compile(r'\b[uvw]t\b')       # first rates ut, vt, wt (= physics.pde time_derivative_names)
 SOLID_MESH_COUPLING = 'solid_moving_mesh'
 DEFORMATION_COUPLING = 'moving_mesh_deformation'
 FORCE_COUPLING = 'pde_solid_electrostatic_force'
+ELECTROSTATIC_FORCE_COUPLING = 'electrostatic_solid_force'
 _HOOK_SLOTS = {SOLID_MESH_COUPLING: 'coupled_displacement', DEFORMATION_COUPLING: 'mesh_displacement',
-               FORCE_COUPLING: 'coupled_traction'}   # pseudo slots of the writer rule (hook inputs, not source slots)
+               FORCE_COUPLING: 'coupled_traction',
+               ELECTROSTATIC_FORCE_COUPLING: 'coupled_traction'}   # pseudo slots of the writer rule (hook inputs)
 _PDE_VARIABLES = ('u', 'v', 'w')                     # = physics.pde.coefficients.VARIABLE_NAMES
 _QUASI_STATIC_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)
+_ELEMENT_MESHES = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 
 
 def _term(ctx, coupling_spec, every, source_field, transform):
@@ -44,19 +63,32 @@ def _create_force(ctx, coupling_spec, values, every):
                  MaxwellStressTraction(coupling_spec.name, values['relative_permittivity'], variable))
 
 
+def _create_electrostatic_force(ctx, coupling_spec, values, every):
+    return _term(ctx, coupling_spec, every, 'V', ElectrostaticForceTraction(coupling_spec.name))
+
+
 def _writes(vctx, coupling_spec):
     return {_HOOK_SLOTS[coupling_spec.type]: ''}
 
 
 # ---- validation (CPU only) ----
-def _mesh_issues(vctx, path, physics_specs):
-    """Errors for a partner off a triangle mesh."""
+def _mesh_issues(vctx, path, physics_specs, kinds=_ELEMENT_MESHES):
+    """Errors for a partner off the mesh kinds (default: triangles or tetrahedra) or on another mesh kind than the
+    first partner."""
     issues = []
+    seen = None
+    text = ' or '.join(f'{kind}' for kind in kinds)
     for physics_spec in physics_specs:
         mesh_spec = vctx.spec.find_mesh(physics_spec)
-        if mesh_spec is not None and mesh_spec.kind != TRIANGLE_MESH:
-            issues.append(Issue('error', path, f"physics '{physics_spec.name}' must run on a triangle mesh (the moving "
-                                               f"mesh couplings are 2D triangles only), not a {mesh_spec.kind} mesh"))
+        if mesh_spec is None:
+            continue
+        if mesh_spec.kind not in kinds:
+            issues.append(Issue('error', path, f"physics '{physics_spec.name}' must run on a {text} mesh for this "
+                                               f'moving-mesh coupling, not a {mesh_spec.kind} mesh'))
+        elif seen is not None and mesh_spec.kind != seen:
+            issues.append(Issue('error', path, f"physics '{physics_spec.name}' is on a {mesh_spec.kind} mesh, its "
+                                               f'partner on a {seen} mesh: the moving-mesh couplings share one mesh'))
+        seen = seen or mesh_spec.kind
     return issues
 
 
@@ -74,31 +106,54 @@ def _partners(vctx, coupling_spec):
 
 
 def _validate_solid_mesh(vctx, coupling_spec, values):
-    """Triangle meshes, quasi-static study; a warning when no moving_mesh constraint reads coupled_x / coupled_y."""
+    """Triangle / tetrahedron mesh, quasi-static study; a warning when no moving_mesh constraint reads the coupled
+    displacement."""
     path = ('coupling', coupling_spec.name)
     issues = _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
     mesh_spec, _ = physics_and_type(vctx, coupling_spec.target)
     if mesh_spec is not None:
-        reads = any(feature.enabled and feature.type == 'prescribed_deformation'
-                    and any(name in str(feature.params.get(key, 'coupled_x' if key == 'dx' else 'coupled_y'))
-                            for key in ('dx', 'dy') for name in ('coupled_x', 'coupled_y'))
+        defaults = {'dx': 'coupled_x', 'dy': 'coupled_y', 'dz': 'coupled_z'}
+        names = ('coupled_x', 'coupled_y', 'coupled_z')
+        reads = any(feature.enabled and feature.type in ('prescribed_deformation', 'prescribed_mesh_displacement')
+                    and any(name in str(feature.params.get(key, defaults[key] if feature.type ==
+                                                           'prescribed_deformation' else '0'))
+                            for key in defaults for name in names)
                     for feature in mesh_spec.features)
         if not reads:
             issues.append(Issue('warning', path, f"no enabled prescribed_deformation of '{mesh_spec.name}' uses "
-                                                 'coupled_x / coupled_y: the solid displacement moves nothing (add one '
-                                                 'on the solid domains)'))
+                                                 'coupled_x / coupled_y / coupled_z: the solid displacement moves '
+                                                 'nothing (add one on the solid domains)'))
     return issues
 
 
 def _validate_deformation(vctx, coupling_spec, values):
+    """Shared triangle / tetrahedron mesh, quasi-static study; an electrostatics / electric_currents / heat target
+    is on its FEM solver there (tensor meshes have no set_mesh_displacement)."""
     path = ('coupling', coupling_spec.name)
-    return _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
+    issues = _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
+    target, _ = physics_and_type(vctx, coupling_spec.target)
+    if target is not None and target.type == HEAT_TYPE_NAME and vctx.study_type == TIME_DEPENDENT_STUDY:
+        issues.append(Issue('warning', path, f"transient heat '{target.name}' has no mesh-velocity (ALE) term: a "
+                                             'mesh that moves after its first step stops the run (use '
+                                             'coefficient_form_pde with d_a = rho cp, c = k for a transient field on '
+                                             'a moving mesh)'))
+    if target is not None and target.type == WEAK_PDE_TYPE_NAME and vctx.study_type == TIME_DEPENDENT_STUDY:
+        readers = [feature.name for feature in target.features
+                   if feature.enabled and feature.type == _WEAK_BOUNDARY_FEATURE
+                   and _RATE_NAME.search(str(feature.params.get('weak', '')))]
+        if readers:
+            issues.append(Issue('warning', path, f"weak_boundary '{readers[0]}' of '{target.name}' reads a time "
+                                                 'derivative, which has no mesh-velocity (ALE) term on a boundary: a '
+                                                 'mesh that moves after the first step stops the run (move the rate '
+                                                 'term into a weak_contribution)'))
+    return issues
 
 
 def _validate_force(vctx, coupling_spec, values):
     """Triangle meshes, quasi-static study, the variable within the PDE's n_variables."""
     path = ('coupling', coupling_spec.name)
-    issues = _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
+    issues = (_mesh_issues(vctx, path, _partners(vctx, coupling_spec), (TRIANGLE_MESH,))
+              + _study_issues(vctx, path))
     pde_spec, pde_type = physics_and_type(vctx, coupling_spec.source)
     if pde_spec is not None:
         settings = vctx.values(pde_type.settings, pde_spec.settings) or {}
@@ -107,30 +162,61 @@ def _validate_force(vctx, coupling_spec, values):
             issues.append(Issue('error', path, f"variable '{values['variable']}' but '{pde_spec.name}' has "
                                                f'n_variables = {n_variables}'))
     solid_spec, solid_type = physics_and_type(vctx, coupling_spec.target)
-    if solid_spec is not None and is_axisymmetric(vctx.values(solid_type.settings, solid_spec.settings) or {}):
+    if solid_spec is not None and solid_spec.type != SOLID_TYPE_NAME:
+        issues.append(Issue('error', path, f"target '{solid_spec.name}' must be a {SOLID_TYPE_NAME} (triangles)"))
+    elif solid_spec is not None and is_axisymmetric(vctx.values(solid_type.settings, solid_spec.settings) or {}):
         issues.append(Issue('error', path, f"solid '{solid_spec.name}' is axisymmetric: the planar PDE's force is per "
                                            'unit depth (use a planar solid)'))
     return issues
 
 
+def _validate_electrostatic_force(vctx, coupling_spec, values):
+    """Shared triangle / tetrahedron mesh, quasi-static study, planar partners, and the solid listed before the
+    electrostatics (its solid element mask exists once it assembled: the solid steps first in each sweep)."""
+    path = ('coupling', coupling_spec.name)
+    issues = _mesh_issues(vctx, path, _partners(vctx, coupling_spec)) + _study_issues(vctx, path)
+    source, source_type = physics_and_type(vctx, coupling_spec.source)
+    target, target_type = physics_and_type(vctx, coupling_spec.target)
+    for spec, physics_type in ((source, source_type), (target, target_type)):
+        if spec is not None and is_axisymmetric(vctx.values(physics_type.settings, spec.settings) or {}):
+            issues.append(Issue('error', path, f"physics '{spec.name}' is axisymmetric: the electrostatic force "
+                                               'coupling is planar (2D per unit depth) or 3D'))
+    if source is not None and target is not None:
+        names = [physics.name for physics in vctx.spec.physics]
+        if names.index(target.name) > names.index(source.name):
+            issues.append(Issue('error', path, f"list solid '{target.name}' before electrostatics '{source.name}' "
+                                               '(the force needs the solid element set, known once the solid has '
+                                               'assembled: the physics step in list order)'))
+    return issues
+
+
 # ---- types ----
 SOLID_MOVING_MESH = CouplingType(
-    SOLID_MESH_COUPLING, 'Structure drives mesh (solid mechanics -> moving mesh)', SOLID_TYPE_NAME, MESH_TYPE_NAME,
-    summary='Moves the mesh with a deforming solid: the solid displacement becomes coupled_x / coupled_y of the moving '
-            'mesh, followed by its prescribed_deformation domains (their default).',
-    description='Each transfer writes the solid nodal displacement u_x / u_y (0 off the solid) at every mesh node as '
-                'coupled_x / coupled_y of the moving mesh (expressions of its prescribed_deformation and '
-                'prescribed_mesh_displacement features; warning when none reads them). Both physics share one triangle '
-                'mesh; stationary (fixed point) or time_dependent (quasi-static) studies.',
+    SOLID_MESH_COUPLING, 'Structure drives mesh (solid mechanics -> moving mesh)', SOLID_TYPES, MESH_TYPE_NAME,
+    summary='Moves the mesh with a deforming solid: the solid displacement becomes coupled_x / coupled_y (/ coupled_z) '
+            'of the moving mesh, followed by its prescribed_deformation domains (their default).',
+    description='Each transfer writes the solid nodal displacement u_x / u_y (/ u_z) (0 off the solid) at every mesh '
+                'node as coupled_x / coupled_y (/ coupled_z) of the moving mesh (expressions of its '
+                'prescribed_deformation and prescribed_mesh_displacement features; warning when none reads them). '
+                'solid_mechanics on triangles or solid_mechanics_3d on tetrahedra; both physics share one mesh; '
+                'stationary (fixed point) or time_dependent (quasi-static) studies.',
     create=_create_solid_mesh, validate=_validate_solid_mesh, writes=_writes)
 
 MOVING_MESH_DEFORMATION = CouplingType(
-    DEFORMATION_COUPLING, 'Deformed geometry (moving mesh -> coefficient form PDE)', MESH_TYPE_NAME, PDE_TYPE_NAME,
-    summary='Solves a coefficient form PDE on the deformed mesh of a moving mesh physics.',
-    description='Each transfer hands the moving mesh displacement to the PDE (set_mesh_displacement): its next solve '
-                'assembles on the displaced nodes (P2 edge nodes at the mean of their ends), Dirichlet values and '
-                'coefficients see the deformed x, y. The time derivatives are taken at fixed mesh nodes (no ALE '
-                'mesh-velocity term). Both physics share one triangle mesh.',
+    DEFORMATION_COUPLING, 'Deformed geometry (moving mesh -> PDE, electrostatics, currents, heat)', MESH_TYPE_NAME,
+    DEFORMED_TYPES,
+    summary='Solves a coefficient / general / weak form PDE, electrostatics, electric currents or heat on the deformed '
+            'mesh of a moving mesh physics.',
+    description='Each transfer hands the moving mesh displacement to the target (set_mesh_displacement): its next '
+                'solve assembles on the displaced nodes (P2 edge nodes at the mean of their ends); fields stay on the '
+                'reference mesh numbering (nodal values move with the nodes). coefficient_form_pde: Dirichlet values '
+                'and coefficients see the deformed x, y (z); a transient d_a equation takes the ALE convection '
+                '-d_a w . grad u with w the backward-difference mesh velocity of its last two steps (first order in '
+                'time, the geometry lags by one coupling step); e_a equations refuse a moving mesh. general_form_pde / '
+                'weak_form_pde: likewise, every ut read by a domain term is the rate at a fixed point ut - w . grad u '
+                '(utt terms and weak_boundary terms reading a rate refuse a moving mesh). electrostatics / '
+                'electric_currents / heat (FEM on triangles or tetrahedra): quasi-static re-assembly; transient heat '
+                'refuses mesh motion after its first step. Both physics share one mesh.',
     create=_create_deformation, validate=_validate_deformation, writes=_writes)
 
 PDE_SOLID_ELECTROSTATIC_FORCE = CouplingType(
@@ -151,8 +237,26 @@ PDE_SOLID_ELECTROSTATIC_FORCE = CouplingType(
                 '(solid.set_coupled_traction, added to the static load). Use with solid_moving_mesh and '
                 'moving_mesh_deformation for the two-way coupled problem (stationary: Picard fixed point of the three '
                 'physics, which has no solution past pull-in: the gap closes and the mesh inverts, an error). The PDE '
-                'must not cover the solid; edges facing void elements load nothing.',
+                'must not cover the solid; edges facing void elements load nothing. Triangles only (3D: '
+                'electrostatic_solid_force).',
     create=_create_force, validate=_validate_force, writes=_writes)
+
+ELECTROSTATIC_SOLID_FORCE = CouplingType(
+    ELECTROSTATIC_FORCE_COUPLING, 'Electrostatic force (electrostatics -> solid mechanics)', ELECTROSTATICS_TYPE_NAME,
+    SOLID_TYPES,
+    summary='Pulls a solid with the electrostatic (Maxwell stress) force of the electrostatics field around it (MEMS '
+            'actuation), in 2D or 3D.',
+    description='Every edge (triangles) or face (tetrahedra) between a solid element (stiffness in the last solid '
+                'assembly, window only) and an element the electrostatics solves outside the solid gets the Maxwell '
+                'stress traction t = E (D . n) - (E . D) n / 2, D = eps0 eps_dc E, E = -grad V from the field-side '
+                'element on the current (deformed) geometry, n out of the solid; each facet carries its exact total '
+                'force as a uniform traction on its reference length / area (solid.set_coupled_traction, added to the '
+                'static load). The permittivity is the electrostatics material (eps_dc) of the field-side element; '
+                'the medium around the solid must be solved (eps_dc > 0) and stiffness-free. With solid_moving_mesh '
+                'and moving_mesh_deformation (target: the electrostatics) it closes the MEMS loop; stationary: Picard '
+                'fixed point, which has no solution past pull-in (the gap closes and the mesh inverts, an error). '
+                'List the solid before the electrostatics. Planar or 3D (no axisymmetric partner).',
+    create=_create_electrostatic_force, validate=_validate_electrostatic_force, writes=_writes)
 
 
 def _selftest_cases():
@@ -162,14 +266,17 @@ def _selftest_cases():
 
 
 def register(registry, physics):
-    """The three couplings among those of moving_mesh, coefficient_form_pde and solid_mechanics that are registered,
-    and the selftest loader when all three types are."""
+    """The couplings among those of moving_mesh, the deformed-mesh consumers and the solids that are registered, and
+    the selftest loader when moving_mesh, coefficient_form_pde, solid_mechanics, solid_mechanics_3d and
+    electrostatics all are."""
     names = physics.names
-    if {SOLID_TYPE_NAME, MESH_TYPE_NAME} <= names:
+    if MESH_TYPE_NAME in names and names & set(SOLID_TYPES):
         registry.register_coupling(SOLID_MOVING_MESH)
-    if {MESH_TYPE_NAME, PDE_TYPE_NAME} <= names:
+    if MESH_TYPE_NAME in names and names & set(DEFORMED_TYPES):
         registry.register_coupling(MOVING_MESH_DEFORMATION)
     if {PDE_TYPE_NAME, SOLID_TYPE_NAME} <= names:
         registry.register_coupling(PDE_SOLID_ELECTROSTATIC_FORCE)
-    if {SOLID_TYPE_NAME, MESH_TYPE_NAME, PDE_TYPE_NAME} <= names:
+    if ELECTROSTATICS_TYPE_NAME in names and names & set(SOLID_TYPES):
+        registry.register_coupling(ELECTROSTATIC_SOLID_FORCE)
+    if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, MESH_TYPE_NAME, PDE_TYPE_NAME, ELECTROSTATICS_TYPE_NAME} <= names:
         registry.register_selftests(_selftest_cases)
