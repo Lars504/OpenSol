@@ -43,6 +43,9 @@ _SETTINGS = (
 
 _NAMES_TEXT = ('parameters, x, y (z) (reference position), t, coupled_x, coupled_y (coupled_z) (the coupled '
                'displacement; z names in 3D only)')
+# dz texts a 2D model accepts: 0, or prescribed_deformation's default coupled_z (no 2D coupling writes a z
+# displacement, so it is 0 there too); the applies hand the solver '0' for each
+_PLANAR_DZ = ('', '0', COUPLED_NAMES_3D[2])
 
 
 def _displacement_params(default_x, default_y, default_z, what):
@@ -53,7 +56,8 @@ def _displacement_params(default_x, default_y, default_z, what):
                   help=f'y displacement of {what}: expression of {_NAMES_TEXT}.',
                   tip='Displacement along y; may use x, y, t, coupled_y and parameters.'),
             Param('dz', 'str', default_z, label='Displacement z', unit='m',
-                  help=f'z displacement of {what} (3D models only; must stay 0 in 2D): expression of {_NAMES_TEXT}.',
+                  help=f'z displacement of {what} (3D models only; in 2D it must stay 0 or coupled_z, which is 0 '
+                       f'there): expression of {_NAMES_TEXT}.',
                   tip='Displacement along z in a 3D model; may use x, y, z, t, coupled_z and parameters.'))
 
 
@@ -61,9 +65,17 @@ def _three_d(ctx) -> bool:
     return ctx.domain.grid_kind == TETRAHEDRON_MESH
 
 
+def _dz(ctx, values) -> str:
+    """dz for the solver: as given in 3D; in 2D a _PLANAR_DZ text becomes '0' (any other is passed on: the solver
+    refuses it)."""
+    if _three_d(ctx) or str(values['dz']).strip() not in _PLANAR_DZ:
+        return values['dz']
+    return '0'
+
+
 def _apply_domain(ctx, solver, feature_spec, values, selection):
     solver.add_prescribed_domain(feature_spec.name, ctx.domain_mask(selection.entities), values['dx'], values['dy'],
-                                 values['dz'])
+                                 _dz(ctx, values))
 
 
 def _boundary_facets(ctx, selection):
@@ -78,7 +90,7 @@ def _boundary_facets(ctx, selection):
 
 def _apply_boundary(ctx, solver, feature_spec, values, selection):
     solver.add_prescribed_boundary(feature_spec.name, _boundary_facets(ctx, selection), values['dx'], values['dy'],
-                                   values['dz'])
+                                   _dz(ctx, values))
 
 
 def _apply_slip(ctx, solver, feature_spec, values, selection):
@@ -106,7 +118,7 @@ def _probe_result(session, solver, probe, feature_spec, options):
 
 # ---- validation (CPU only) ----
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
-    """Expression names per dimension; dz stays 0 in 2D."""
+    """Expression names per dimension; dz stays 0 (or the default coupled_z, also 0) in 2D."""
     three_d = vctx.spec.dimensions == 3
     allowed = set(vctx.parameters) | {'x', 'y', 't'} | set(COUPLED_NAMES_3D if three_d else COUPLED_NAMES)
     if three_d:
@@ -118,7 +130,7 @@ def _validate_displacement(vctx, physics_spec, feature_spec, values):
             compile_expression(str(values[name])).check_names(allowed, f'a mesh displacement may use {_NAMES_TEXT}')
         except ExpressionError as error:
             issues.append(Issue('error', path, f'{name}: {error_message(error)}'))
-    if not three_d and str(values['dz']).strip() not in ('', '0'):
+    if not three_d and str(values['dz']).strip() not in _PLANAR_DZ:
         issues.append(Issue('error', path, f"dz = {values['dz']!r}: a 2D model has no z displacement (set it to 0)"))
     return issues
 

@@ -271,7 +271,7 @@ class ElectrostaticForceTraction:
             weights, normals, gradients = _tetrahedron_face_field(system, facets, elements)
         else:
             weights, normals, gradients = _triangle_edge_field(system, facets, elements)
-        outward = -normals                                         # out of the solid = into the field element
+        outward = normals          # the helpers' normals point into the field element = out of the solid
         electric = -gradients                                      # (k, q, d)
         flux = np.einsum('kab,kqb->kqa', np.asarray(tensor)[elements], electric)
         normal_flux = np.einsum('kqd,kqd->kq', flux, outward)
