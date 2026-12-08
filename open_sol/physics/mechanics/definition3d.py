@@ -35,6 +35,9 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNK
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
+from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
+                                 follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
+                                 steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -76,6 +79,7 @@ from .multigrid3d import (CHEBYSHEV_DEGREE, POWER_ITERATIONS, block_cycle_bytes,
 from .pml3d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, PMLPadding
 from .renderer3d import SolidRenderer3D
 from .squeeze_film import GAP_SIDES, VENT_CHOICES
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
 from .selftests_3d import HEATED_CHIP_STRESS_DESCRIPTION, HEATED_CHIP_STRESS_LABEL, heated_chip_stress_3d_spec
 from .selftests_bloch3d import BAND_DIAGRAM_3D_DESCRIPTION, BAND_DIAGRAM_3D_LABEL, solid_bloch_band_diagram_3d_spec
 from .viscoelastic import MIXED
@@ -140,6 +144,9 @@ _FUSED_UPDATE_FLOPS_PER_DOF = 10
 _FUSED_DIRECTION_FLOPS_PER_DOF = 3
 _PROBE_FIELDS = OUTPUT_ARRAYS_3D + ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D
 _TETRAHEDRA_ONLY_FIELDS = ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D   # the tensor state() has none
+# probe quantities: the fields above and the rates of a dynamic solid (tetrahedra)
+_PROBE_INFOS = {**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D}
+_PROBE_CHOICES = _PROBE_FIELDS + DYNAMIC_FIELDS_3D
 _COMPLEX_BYTES = 16
 _INT64_BYTES = 8
 # = piezo.ELECTRODE_CONNECTIONS + (piezo.RESISTIVE_LOAD,) (piezo imports cupy)
@@ -303,11 +310,18 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x / u_y / u_z (None = free) on the selected outer faces (tetrahedra: and object interface faces);
-    the held values follow a reused sweep build."""
+    the held values follow a reused sweep build, values of t the time steps (tetrahedra)."""
+    values, functions = time_values(ctx, values, _DISPLACEMENTS)
     held = union_masks(_hold_selection(ctx, solver, selection, u_x=values['u_x'], u_y=values['u_y'],
                                        u_z=values['u_z']))
-    follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, [held])
+
+
+def _follow_held(ctx, solver, feature_spec, values, functions, held):
+    """Values of t: the FEM solid re-sets them per step (definition_dynamics); else the reused-sweep follower."""
+    if not follow_time_held(solver, functions, _DISPLACEMENTS, held, f"feature '{feature_spec.name}'"):
+        follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
 
 
 def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
@@ -317,10 +331,11 @@ def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
 
 def _apply_prescribed_displacement_domain(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x / u_y / u_z (None = free) on every corner node of the selected cells (tetrahedra: every dof of the
-    selected elements); the held values follow a reused sweep build."""
+    selected elements); the held values follow a reused sweep build, values of t the time steps (tetrahedra)."""
+    values, functions = time_values(ctx, values, _DISPLACEMENTS)
     held = solver.hold_cells(ctx.domain_mask(selection.entities), u_x=values['u_x'], u_y=values['u_y'],
                              u_z=values['u_z'])
-    follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, [held])
 
 
@@ -334,8 +349,10 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
             solver.add_face_traction(face, t_x, t_y, t_z)
         if object_faces is not None:
             solver.add_surface_traction(object_faces, t_x, t_y, t_z)
+    values, functions = time_values(ctx, values, _TRACTIONS)   # values of t: the FEM solid re-sets them per step
     add_traction(*(values[name] for name in _TRACTIONS))
-    follow_load(ctx, solver, feature_spec, values, _TRACTIONS, add_traction)
+    if not follow_time_loads(solver, functions, _TRACTIONS, values, add_traction, f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, _TRACTIONS, add_traction)
     return None
 
 
@@ -354,7 +371,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 def _probe_result(session, solver, probe, feature_spec, options):
     from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
-    return probe_result(probe, unit=SolidRenderer3D.field_infos[probe.field_component].unit)
+    return probe_result(probe, unit=_PROBE_INFOS[probe.field_component].unit)
 
 
 def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
@@ -960,6 +977,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
                                            'only (the rectangular-cell solid has no frequency response)')
                       for name in HARMONIC_IMAG_FIELDS_3D + PRESSURE_FIELDS_3D
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
+    issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     return issues
 
 
@@ -1024,7 +1042,8 @@ def _create_solid_3d(ctx, physics_spec, values):
                                           nonlinear_tolerance=values['nonlinear_tolerance'],
                                           nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                           tangent_update=values['tangent_update'],
-                                          formulation=values['formulation'])
+                                          formulation=values['formulation'],
+                                          dynamics=dynamics_settings(ctx, physics_spec, values))
     from .solver3d import SolidMechanics3DPhysics   # lazy: the solver imports cupy
     return SolidMechanics3DPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                    eigen_solver=ctx.solvers(physics_spec.name).get('eigen'))
@@ -2244,7 +2263,8 @@ _FEATURES = (
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
-                params=following(tuple(displacement_param(f'u_{axis}', axis) for axis in _AXES)), result_kind='table',
+                params=timed(following(tuple(displacement_param(f'u_{axis}', axis) for axis in _AXES))),
+                result_kind='table',
                 summary='Moves the selected domain faces by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x, u_y and / or u_z; an empty component stays free (all empty: validation '
                             'error). A later support on the same component sets its value (warning). '
@@ -2258,10 +2278,10 @@ _FEATURES = (
                             f'stiffness. {_SUPPORT_RESULT_REF}',
                 apply=_apply_fixed_domain, result=_support_result, memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('prescribed_displacement_domain', 'Prescribed displacement (domain)', 'domain_condition', 'domain',
-                params=following(tuple(replace(displacement_param(f'u_{axis}', axis),
-                                               tip=f'Displacement along {axis} the selected domains are held at; empty '
-                                                   'leaves this direction free.')
-                                       for axis in _AXES)),
+                params=timed(following(tuple(replace(displacement_param(f'u_{axis}', axis),
+                                                     tip=f'Displacement along {axis} the selected domains are held '
+                                                         'at; empty leaves this direction free.')
+                                             for axis in _AXES))),
                 result_kind='table',
                 summary='Holds chosen displacement components of the selected domains, for example the in-plane '
                         'motion of a film while it may still deflect.',
@@ -2275,7 +2295,7 @@ _FEATURES = (
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
-                params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
+                params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
                               tip='Force per area along x on the face; on the x_hi face a negative value pushes into '
                                   'the domain.'),
@@ -2285,7 +2305,7 @@ _FEATURES = (
                         Param('t_z', 'float', -1e6, label='Traction z', unit='Pa',
                               help='Along +z (a pressure p on z_hi: t_z = -p). Typical 1e5-1e8.',
                               tip='Force per area along z on the face; on the top face a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.'))),
+                                  '\n\nTypical 0.1 to 100 MPa.')))),
                 summary='Applies a force per area on the selected domain faces.',
                 description='Traction (t_x, t_y, t_z) in model axes (not the face normal) on outer faces as consistent '
                             'nodal forces [N]; on tetrahedra also on domain objects (their interface faces: between two '
@@ -2293,15 +2313,15 @@ _FEATURES = (
                             'held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
-                params=following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3', field_dependent=True,
-                              help='Along +x (may use z too).',
+                params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',
+                              field_dependent=True, help='Along +x (may use z too).',
                               tip='Force per volume along x, for example from an acceleration.'),
                         Param('f_y', 'float', 0.0, label='Body force y', unit='N/m^3', field_dependent=True,
                               help='Along +y (may use z too).',
                               tip='Force per volume along y.'),
                         Param('f_z', 'float', -2.16e4, label='Body force z', unit='N/m^3', field_dependent=True,
                               help='Along +z (may use z too); gravity along -z is -rho g (silica -2.16e4).',
-                              tip='Force per volume along z; gravity is minus density times 9.81.'))),
+                              tip='Force per volume along z; gravity is minus density times 9.81.')))),
                 summary='Applies a force per volume throughout the selected domains, such as gravity.',
                 description='Body force density on the selected cells as consistent nodal forces (tetrahedra: f per '
                             'element at its centroid); void cells drop it. Several add; the coupled slots body_force_x '
@@ -2318,11 +2338,11 @@ _FEATURES = (
                 apply=apply_temperature_change, grids=_GRIDS),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity',
-                              choices=_PROBE_FIELDS,
-                              choice_labels=tuple((name, SolidRenderer3D.field_infos[name].label)
-                                                  for name in _PROBE_FIELDS),
+                              choices=_PROBE_CHOICES,
+                              choice_labels=tuple((name, _PROBE_INFOS[name].label) for name in _PROBE_CHOICES),
                               help='Sampled field (its unit); electric_* (0 without piezoelectric) and *_energy_density '
-                                   'on tetrahedra only.',
+                                   'on tetrahedra only, the velocity v_* and acceleration a_* of time_integration '
+                                   'newmark / generalized_alpha only.',
                               tip='Quantity recorded at the point.'),),
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records a displacement, strain or stress at a point after every solve.',
@@ -2358,9 +2378,10 @@ _FEATURES = (
                 grids=(TETRAHEDRON_MESH,)),
     replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
     replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor optics (optomechanics_fem)
+    initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
 )
 
-_FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values())
+_FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values()) + tuple(DYNAMIC_FIELD_INFOS_3D.values())
 # state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0): not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if info.name not in _TETRAHEDRA_ONLY_FIELDS and not info.requires_study)
@@ -2411,8 +2432,11 @@ SOLID_MECHANICS_3D = PhysicsType(
                 f'{_BAND_TEMPLATE}), pml_<face>, squeeze_film_damping, thermoelastic_damping, mode_shapes, '
                 'frequency_probe, complex support reactions, the electric and energy-density outputs (0 on the tensor '
                 'mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the physics it reads); '
-                'time_dependent quasi-static (re-solves when a material, support, load or coupled input changed; no '
-                'inertia); eigenfrequency: K u = omega^2 M u (consistent mass of rho, needed in every solid cell; '
+                'time_dependent quasi-static by default (re-solves when a material, support, load or coupled input '
+                'changed; no inertia), on tetrahedra structural dynamics with time_integration newmark / '
+                'generalized_alpha (inertia, Rayleigh and viscous damping, initial_values, loads and prescribed '
+                'displacements of t; see time_integration); eigenfrequency: K u = omega^2 M u (consistent mass of '
+                'rho, needed in every solid cell; '
                 'supports held at 0, loads and thermal strain ignored without stress_stiffening), one snapshot per '
                 'mode labelled "resonance k: f = <Hz> Hz", shape scaled to a peak node |u| of 1 m (no thermal part, no '
                 'support reactions), listed by resonance_table; frequency_response: (K (1 + j eta) - omega^2 M) u = f '
@@ -2426,7 +2450,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                 '(piezoelectric and periodic axes off). The strain-optic and optical-force couplings are 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
-              *_pml_params()),
+              *_pml_params(), *DYNAMICS_PARAMS),
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + STIFFNESS_TENSOR_PROPERTIES_3D
                          + PIEZO_MATERIAL_PROPERTIES_3D + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
@@ -2454,8 +2478,12 @@ SOLID_MECHANICS_3D = PhysicsType(
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,
-    memory_estimate=with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
-    time_estimate=with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3),
+    memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
+                                         TETRAHEDRON_MESH, 3),
+    time_estimate=with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
+    steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
+    scalar_outputs=scalar_outputs,
+    scalar_outputs_help=SCALARS_HELP,
     grids=_GRIDS,
     mesh_method=_mesh_method,
     # modal.MultiShiftModes on tetrahedra; validate refuses targets / band on a tensor mesh and band for piezoelectric
@@ -2468,6 +2496,7 @@ def _selftest_cases():
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
+    from .selftests_dynamics import DYNAMICS_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
@@ -2488,7 +2517,7 @@ def _selftest_cases():
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
-            + BUCKLING_3D_CASES)
+            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D)
 
 
 def register(registry):

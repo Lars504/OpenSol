@@ -507,12 +507,19 @@ def union_masks(masks):
 
 def apply_body_force(ctx, solver, feature_spec, values, selection, names):
     """Body force of the components `names` (f_x, f_y (, f_z)) on the selected cells; uniform values follow a reused
-    sweep build (element meshes: on a host copy of the element mask)."""
+    sweep build (element meshes: on a host copy of the element mask), values of time t the FEM solid's time steps
+    (definition_dynamics.follow_time_loads; then no sweep follower)."""
     from ...core.backend import to_host   # lazy: definitions never load the backend at import
+    from .definition_dynamics import follow_time_loads, time_values
+    values, functions = time_values(ctx, values, names)   # values of t: the FEM solid re-sets them per step
     mask = ctx.domain_mask(selection.entities)
     solver.add_body_force(mask, *(ctx.eval_field(values[name], mask=mask) for name in names))
     kept_mask = to_host(mask) if ctx.domain.grid_kind in FREE_MESH_KINDS else mask
-    follow_load(ctx, solver, feature_spec, values, names, lambda *changes: solver.add_body_force(kept_mask, *changes))
+
+    def add_change(*changes):
+        solver.add_body_force(kept_mask, *changes)
+    if not follow_time_loads(solver, functions, names, values, add_change, f"body_force '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, names, add_change)
     return None
 
 

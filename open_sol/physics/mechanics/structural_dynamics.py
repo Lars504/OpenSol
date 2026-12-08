@@ -13,8 +13,8 @@ the 'linear' sparse_direct runtime (factorize_host, real symmetric), one back su
 host CSR products per step. Held dofs follow the Newmark kinematics of their prescribed values (at rest at the start);
 the start acceleration solves M_FF a0 = (f0 - K u0 - C v0)_F (one transient factor of M_FF, skipped at rest).
 Reactions: the end-of-step residual M a1 + C v1 + K u1 - f1 on the held rows. Energies: kinetic 1/2 v^T M v, strain
-1/2 u^T K u (with held displacements: of the whole field), dissipated sum dt v_mid^T C v_mid (the trapezoidal rule:
-exact for newmark, which conserves kinetic + strain energy exactly when undamped and unloaded).
+1/2 u^T K u (with held displacements: of the whole field), dissipated sum dt v_mid^T C v_mid (the midpoint rule:
+newmark keeps mechanical + dissipated energy exactly when unloaded with supports at rest).
 
 DynamicSolid: the mixin of both FEM solvers (first base, before FEMSolidCommon): settings, time followers of the
 feature values (time functions evaluated at the END of each dynamic step, implicit; at t in a quasi-static step),
