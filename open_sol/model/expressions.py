@@ -323,8 +323,8 @@ def _copied_node(node):
 
 
 def _checked_tree(source, make_tree, extra_arity):
-    """(ast.Expression, free names, constant names, function names) of make_tree() after the whitelist walk (_check_node,
-    in place); syntax and size failures as ExpressionError naming `source`."""
+    """(ast.Expression, free names, constant names, function names) of make_tree() after the whitelist walk
+    (_check_node, in place); syntax and size failures as ExpressionError naming `source`."""
     free_names, constant_names, function_names = set(), set(), set()
     try:
         tree = make_tree()
