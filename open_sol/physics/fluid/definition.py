@@ -878,8 +878,9 @@ LAMINAR_FLOW = PhysicsType(
                 'otherwise; valid at lattice Mach < 0.2 and laminar Reynolds numbers. A steady solve needs ~ L^2 '
                 'lattice steps (L = longest window axis in cells; a 500-cell axis ~1e6), each one GPU kernel (cpu '
                 'backend: the numba twin when installed, else the far slower numpy twin; half_storage GPU only). '
-                'pressure is gauge pressure. Heat: fluid_heat_convection; buoyancy is a field_transfer of heat T into '
-                'body_force_y.',
+                'pressure is gauge pressure. Heat: fluid_heat_convection (a lagged source into heat) or '
+                'fluid_heat_fluid_velocity (the implicit convection of heat_fluid); Boussinesq buoyancy of heat / '
+                'heat_fluid T: heat_flow_buoyancy into body_force_x / _y.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
