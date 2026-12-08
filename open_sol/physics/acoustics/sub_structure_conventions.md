@@ -270,9 +270,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   axisymmetric piezo; acousto-optic moving-boundary term, anti-plane (yz / xz) index change, xy on EM types without
   eps_xy, out-of-plane strain of thermoelastic stress; library fluid sound speeds (water / air: set sound_speed). Piezo
   kernels and the volume scatter have cpu twins but no cpu-vs-gpu parity case.
-- pressure_acoustics: full linearised Navier-Stokes (thermoviscous acoustics with p, u, T unknowns),
-  eigenfrequency study, m > 0, Bloch / periodic faces, interior
-  zero-thickness rigid sheets (need doubled dofs).
+- pressure_acoustics: eigenfrequency study, m > 0, Bloch / periodic faces, interior zero-thickness rigid sheets
+  (need doubled dofs). The full linearised Navier-Stokes (p, v, T unknowns) is the separate thermoviscous_acoustics
+  type (its own open items below), not a pressure_acoustics feature.
 - pressure_acoustics_transient: a time-domain PML or sponge (only rho c impedance absorbs; refused on both meshes),
   explicit P2 on tetrahedra (needs mass-lumped P2 + bubble), symmetry /
   antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
