@@ -177,7 +177,9 @@ def nonlinear_weak_text(c=NONLINEAR_C, source=NONLINEAR_SOURCE) -> str:
 
 
 def _agree_runs():
-    sides = [_walls('0', ['x_lo'], 'left'), _walls('1', ['x_hi'], 'right'), *_probes()]
+    # start at the linear interpolant of the wall values: from u = 0 the jump at x_hi (|grad u| = 1 / h in the last
+    # elements) holds Newton in its cubic phase (residual / 3.4 per step) for 9 of 13 iterations
+    sides = [_walls('0', ['x_lo'], 'left'), _walls('1', ['x_hi'], 'right'), _start('x'), *_probes()]
     settings = {'max_iterations': 30, 'tolerance': 1e-10}
     coefficient = [FeatureSpec('coefficients_1', 'coefficients', ['all'],
                                {'equation': 1, 'c': NONLINEAR_C, 'f': NONLINEAR_SOURCE}), *sides]
@@ -345,7 +347,8 @@ SELFTEST_CASES = (
         name='pde_forms_agree_nonlinear',
         label='PDE forms: one nonlinear problem in coefficient, general and weak form',
         description=('-div((1 + |grad u|^2) grad u) = -2 - 24 x^2 on the unit square, u = 0 on x_lo, 1 on x_hi, y '
-                     'faces insulated, start u = 0: the exact u = x^2 is the P2 solution (h = 1/8). coefficient: c = '
+                     'faces insulated, start u = x (the linear interpolant of the wall values; Newton then converges '
+                     'quadratically in 6 iterations): the exact u = x^2 is the P2 solution (h = 1/8). coefficient: c = '
                      '1 + ux^2 + uy^2 (finite-difference Newton); general: flux -(1 + ux^2 + uy^2) grad u, source; '
                      'weak: the same as a weak expression (exact symbolic Jacobian). Each against 0.25 / 0.09 at the '
                      f'probes and pairwise, tolerance {AGREE_TOLERANCE:g}; the symbolic runs take at most '
