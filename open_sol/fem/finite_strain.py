@@ -47,6 +47,7 @@ class FiniteStrainAssembler:
             offset += gradients.shape[0] * gradients.shape[1]
         self.n_points = offset
         self.n_groups = len(self.groups)
+        self._free = None if free is None else np.array(free, dtype=bool)
         self.pattern = FixedPatternCsr(self.n_vector, [group[5] for group in self.groups] + list(extra_groups),
                                        free=free)
 
@@ -145,6 +146,12 @@ class FiniteStrainAssembler:
             share = weights / weights.sum(axis=1, keepdims=True)
             result[self.dofs.elements[positions]] = np.einsum('mq,mq...->m...', share, local)
         return result
+
+    def set_extra_groups(self, extra_groups) -> None:
+        """Rebuild only the pattern with other extra groups (contact candidates changed); the point data stay. Data
+        arrays of the old pattern (mass, damping) are invalid afterwards: the caller recomputes them."""
+        self.pattern = FixedPatternCsr(self.n_vector, [group[5] for group in self.groups] + list(extra_groups),
+                                       free=self._free)
 
     def add_blocks(self, data, extra_index, blocks) -> None:
         """data += blocks (k, r, r) of extra group `extra_index` (constructor extra_groups order)."""

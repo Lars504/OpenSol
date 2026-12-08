@@ -155,10 +155,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (acoustics sub file): set, solve_frequency_response takes (x, A x) from it instead of `_harmonic_solve` and keeps x
   as `_unpublished_solution`. Keep both additive; the monolithic solve lives in physics/acoustics. Its time-domain
   twin `transient_coupling` (None) makes step() delegate to `transient_coupling.solid_step(t, dt)`, which publishes
-  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes). Tetrahedra carry the
-  same four hooks (acoustics structure_coupling3d; piezoelectric solids refuse `harmonic_parts()`); a coupled frequency
-  keeps x in `_unpublished_solution` there too. A structural-dynamics stepper added to the 3D solid must leave step()'s
-  `transient_coupling` delegation first.
+  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes); before it step() calls
+  `_check_transient_coupling()` (section "Structural dynamics"). Tetrahedra carry the same four hooks (acoustics
+  structure_coupling3d; piezoelectric solids refuse `harmonic_parts()`); a coupled frequency keeps x in
+  `_unpublished_solution` there too, and the 3D step() has the same order (handover with the check, then
+  `_dynamic_step`). The acoustics coupling validation refuses the dynamics settings that check refuses, so a model
+  fails at check time, not at the first step.
 - azimuthal_order m >= 1 (triangles) is driven by prescribed displacements or a physics drive only (cos(m phi) loads
   are refused); a support's F_x is sum R_r - sum R_phi at m = 1 (the net force along phi = 0), both components 0 at
   m >= 2; its W = sum R u_held takes every component. Triangles: record rows and the residual are solid-map rows, `held` /
@@ -460,6 +462,34 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
   drop the wrapper's static double count.
 
+## Structural dynamics (setting time_integration; `structural_dynamics.py`, `definition_dynamics.py`; FEM solids)
+- `DynamicSolid` is the FIRST base of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D. A mixin cannot override a
+  method the solver class defines itself, so each solver calls the hooks explicitly: `_init_dynamics(dynamics)` before
+  prepare, `_reset_dynamics()` at the end of prepare, `_dynamics_materials_changed`, `_reset_dynamic_state` in
+  reset_records, `_dynamic_counters` in work_counters, `_check_rate_field` in the field lookups, and in step()
+  `if self._dynamic_step(t, dt): return`. In step() any transient_coupling handover stays FIRST (it calls
+  `_check_transient_coupling()`, which refuses what its own Newmark step does not carry); `_dynamic_step` comes
+  after it. Per-solver hooks: `_refuse_dynamic_settings`, `_dynamic_held_index`, `_dynamic_nodal`, `_initial_dofs`,
+  `_initial_vector`, `_dynamic_depth` (2D thickness).
+- create passes `dynamics` (definition_dynamics.dynamics_settings) only in a time_dependent study the solid takes:
+  dt_limit is then time_step, and a background physics must keep an infinite dt_limit. `steps_in_time` follows the
+  setting; the runner's end flush step(t, inf) only records probes.
+- `LinearDynamics`: generalised-alpha form (`nonlinear_solid.time_parameters`; newmark = alpha_m = alpha_f = 0). One
+  linear correction per step from the held-value predictor; J_FF is factorised per step size (cached for one dt,
+  released and refactorised when dt changes). A material or held-set change rebuilds the operators (same layout or
+  RuntimeError). Reactions are the end-of-step residual on the held rows (`accept_solution(residual=)`).
+- Feature values of t: Params flagged `time_dependent` (definition_dynamics.timed). The applies route them through
+  `time_values` + `follow_time_loads` / `follow_time_held` (solver followers evaluated at the END of a dynamic step,
+  at t in a quasi-static one), never through BuildContext.follow_time (evaluated at the step start: wrong for an
+  implicit step). A value of t replaces the reused-sweep follower of that feature. Tensor meshes refuse them.
+- Refused (validation and runtime): mechanical_loss_factor (no causal time form), relaxation branches (internal
+  variables), piezoelectric, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own dynamics), mixed,
+  PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
+  bulk_viscosity enter as the Kelvin-Voigt V from `_unit_group_stiffness`.
+- Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution);
+  kinetic_energy_density stays the static / harmonic output (0 in a transient). Energies are `scalars()` (scalar
+  outputs, 2D x thickness).
+
 ## Geometric nonlinearity (tetrahedra, triangles)
 - The 'when_slow' held tangent factor (`TangentPolicy`) lives only inside one `_nonlinear_state` (reset there and
   before a cold ramp): any other factorisation on the 'linear' runtime replaces it, so never reuse it across solves.
@@ -479,8 +509,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
-## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, definition_nonlinear_solid.py)
-- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes, no 3D):
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_contact.py)
+- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
+  the type nonlinear_solid_3d, last bullets):
   one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
   properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
   total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
@@ -495,14 +526,53 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
 - The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
   solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
-- Contact (`RigidPlaneContact`): frictionless, rigid plane only (no deformable-deformable pairs), edges bound to the
-  solid map on the assembler's pattern as extra groups; augmented-Lagrangian multipliers are restored when an
-  increment fails. A body held only by contact fails the rigid-motion check at assembly (validation asks for a
-  support): hold the tangential direction (roller) and drive the normal one by displacement or contact motion.
-  Contact points are the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per
-  edge stalls the augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
+- Contact: `RigidPlaneContact` (feature rigid_contact: plane, disc or bore, moving) and `MortarContactPair`
+  (contact_pair: segment-to-segment mortar between two bodies of the physics, multipliers at slave nodes), both with
+  optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, blocks per group,
+  record), needs_rounds / round_update, save / restore, accept, refresh_candidates, table_row, curved). `_newton` never
+  looks inside a contact: a new contact kind implements the protocol. The features and their validation live in
+  definition_contact.py; `RigidPlaneContact` keeps its name and argument order (subclassed elsewhere).
+- A body held only by contact fails the rigid-motion check at assembly (validation asks for a support): hold the
+  tangential direction (roller) and drive the normal one by displacement or contact motion. Rigid contact points are
+  the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per edge stalls the
+  augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
+- Friction (Laursen-Simo, symmetrised): the bound mu pbar is frozen within a Newton solve and updated by the rounds
+  (`_increment`), so any friction runs rounds even with the penalty method; stick needs a bound > 0 (no tangential
+  spring off contact). Committed state (s_n / u_n, lambda_T) moves only in `accept`; save / restore wrap the rounds
+  of a failed increment. A stationary study ramps every load at once: sequenced loading (press, then shift) needs
+  time_dependent ramps.
+- Curved obstacles and pairs add p H_g / q H_s: the tangent is indefinite, `_assemble` sets
+  `linear_solver.positive_definite = False` (LDL^T). A new curved contact sets `curved = True`.
+- Pairs: the two bodies must not share nodes; touching bodies are drawn apart by a void clearance (elements of
+  youngs_modulus 0), which the mesher fills (a thin strip can get slivers or a fine boundary split there: the
+  slave-side edge lengths set eps_A, so the penalty patch test needs even slave edges). Candidates (contact_search,
+  facing threshold FACING) are refreshed at the start of every increment and the pattern rebuilt only then
+  (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups, dynamics recomputes M / C); a node moving more than
+  search margin / 2 within an increment raises ContactSearchStale, which `_newton` turns into a step cut, never a
+  mid-Newton rebuild. m_A and eps_A count only slave edges with a candidate (a side edge at a corner adds nothing).
+  MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance.
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
+- 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
+  definition_nonlinear_solid.register): a subclass of the 2D physics on tetrahedra (fem.finite_strain3d). Only
+  `_assemble`, features, outputs and probes are 3D; `_newton`, `_march`, `_increment`, `_dynamic_increment` and
+  `_commit` are the 2D ones (edit them dimension-free: loads are (unit vector, factor) pairs, `system.components`,
+  the layout of F from its columns). The material models take full 9-row F there (`constitutive` picks the layout).
+- 3D state, holds and outputs live on the FULL-mesh map (ElasticFEMSystem3D: no solid map); dofs of no solid element
+  are neither free nor loaded (tractions keep only faces beside a solid element; a traction on none raises). The
+  system subclass turns a failed tangent factorisation into a step cut and reuses the factor of the constant
+  linear-elastic Jacobian (no contact) while dt is unchanged (module header): a new state-dependent term in the
+  Jacobian of linear_elastic must disable that reuse. No mean dilatation / F-bar: P1 locks for J2, creep and nearly
+  incompressible hyperelasticity (validation warns). Curved (P2 geometry) meshes are refused.
+- 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
+  consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
+  pressure, so the P2 corner / edge split never reads as an oscillation.
+- 3D contact is the 2D contact protocol (`RigidPlaneContact3D` only rebinds on faces and writes its own row; extra
+  groups are its scalar `local` dofs, block 3, not `groups`): planes are dimension-free, but friction, disc / bore and
+  contact pairs are 2D only (plane_kernel has no tangent s in 3D; RigidPlaneContact refuses a 3D normal with them,
+  `add_contact_pair` raises, the 3D rigid_contact feature has no such params). Lifting friction to 3D needs a 2D
+  tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
+  assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
 
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
@@ -519,8 +589,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
   `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
 - Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
-  `nonlinear_solid.time_parameters`. Not built: frames (several members, joints), 3D beams with torsion, interior
-  supports, prescribed displacements.
+  `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
+  torsion and interior supports: type frame below).
+
+## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
+- The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
+  mesh only supplies (E, nu, rho) at each element midpoint cell and the window the fields are rasterised on (a cell
+  several members cross shows the last one). Element formulas, local axes, signs and section-force formulas: module
+  header. Host numpy / scipy on every backend.
+- Topology (`_build_topology`): member ends and every support / load / probe point within NODE_TOLERANCE x frame size
+  are one node; a node inside another member splits it (T joints, interior supports); crossing members are NOT joined.
+  Points find their node by `id(position)` of the tuple stored at add time (`_node_of`): keep passing the same tuple.
+- Releases are static condensation per element (`condensation`: T_c and the recovery W); a new element matrix or load
+  goes through it (K, M, K_G and the load vectors), or a pinned end carries moment. Nodes whose every element end is
+  rotation-free (truss ends; pinned ends in 2D) get their rotations held (`_auto_held`): those rows are not reactions
+  and a nodal moment there raises.
+- Mechanisms fail loudly in `_factor`: an unsupported connected part, a zero diagonal, or a pivot ratio below
+  PIVOT_FLOOR (the inverse-iteration null vector names the nodes). Keep all three when changing the factorisation.
+- member_load names drawn members (line names) or member groups (`add_members`: member / member_table feature names,
+  `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
+- Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
+  straight member) to a peak rotation of 1 rad (`_translation_normalised`).
+- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss) are what
+  `viz/frame_figure.py` draws (Hermite curves, node rotations even at released ends); change both together.
+- Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
+  P-delta (geometrically nonlinear) statics, member loads other than uniform (point loads go on a point node).
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
@@ -530,16 +623,36 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
   object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
   rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
-- Host scipy (spsolve / eigsh shift-invert), no solver roles; the estimates use the 2D SuperLU heuristics x 3.
+- Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`plate_shell_dynamics.host_superlu`,
+  BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
+  heuristics x 3. `_dirty` (features, materials) drops every kept factor.
+- Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
+  `stiffness` for every study (eigenfrequencies and dynamics see it), while linear_buckling pencils the elastic
+  `_elastic` against `_geometric`. No prestress = no buckling (validation error); transverse loads never enter.
+- Plate and shell dynamics share `plate_shell_dynamics.LinearDynamics` (the beam's Newmark / generalised-alpha scheme
+  and `nonlinear_solid.time_parameters` on sparse host operators: free-dof blocks, one effective-matrix factor per
+  dt, at most two kept) and `definition_structural_dynamics.py` (time settings, time functions, initial_values,
+  energy_monitor, energy scalars, mass validation, estimate items): change a setting name there and both types move.
+  The beam keeps its own banded `_dynamic_step` (same formulas). The state (u, v, a) is separate from the shown
+  vector; a re-assembly restarts the acceleration from M a = f - K u - C v; held dofs start at 0 whatever the
+  initial values say; reactions include inertia and damping. Not `structural_dynamics.py` (the FEM solids' dynamics,
+  its own `LinearDynamics` on the 'linear' solver role): the two schemes share only `nonlinear_solid.time_parameters`.
 - Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
   either eigen-solve record (frequency, omega, info target_frequency) changes both.
 
 ## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
-- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', or
-  a cylinder about Y with x the arc length); there is no 3D surface mesh. A new surface needs both functions, an
-  orthogonal parametrisation (the symmetry plane normal is taken as the tangent across the face) and counterclockwise
-  parameter triangles mapping to the outward normal. Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM
-  conditions, not shell meshes.
+- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', a
+  cylinder about Y with x the arc length, a sphere with x, y the longitude / latitude arcs, or 'explicit' Z = f(x, y)
+  with central-difference slopes); there is no 3D surface mesh. A new surface needs both functions and
+  counterclockwise parameter triangles mapping to the outward normal; the symmetry plane normal is the tangent across
+  the face, so a symmetry face needs a parametrisation orthogonal there (explicit: zero slope across it). The sphere
+  parametrisation degenerates at its poles (|y| = pi R / 2, refused): caps go through a hole or 'explicit'.
+  Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM conditions, not shell meshes.
+- Closed seam (cylinder, sphere; setting closed_seam -> domain_requirements periodic x): `_node_map` sends each x_hi
+  node to its x_lo partner (`fem.mesh.periodic_node_partners`). Element dofs, loads, supports, point constraints and
+  initial values use the partner (`_fold`); geometry and outputs keep the original corners; the x_hi nodes have no
+  element dofs (held via `_unused`) and get their partner's values only in the shown vectors (`_expand`). State
+  vectors (u, v, a) stay unexpanded: K and M have zero x_hi rows, so energies and reactions are unaffected.
 - Six global dofs per node, element blocks built in the facet frame and rotated (T^T K T, R rows e1 e2 e3); e1
   follows the mesh x direction, so N_11 / M_11 are hoop quantities on the cylinder. Mass and K_sigma are isotropic in
   the three components and are written straight in global dofs: a non-isotropic term must be rotated like K.
@@ -550,7 +663,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
   (`selftests_shell` compares them to 1e-6).
 - Fields are drawn on the unrolled parameter mesh (FEMFieldRenderer, P0 per element); u_normal uses the exact surface
-  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (splu of the scaled K, 'LA'), not the 'eigen' runtime.
+  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (host_superlu of the scaled K, 'LA'), not the 'eigen'
+  runtime. Time dependence, loads as callables of t and the shown / state split: as the plate (section Plate).
+- Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
+  of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).

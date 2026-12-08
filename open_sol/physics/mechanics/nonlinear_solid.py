@@ -1,8 +1,9 @@
 """Nonlinear 2D solid on triangle meshes (type nonlinear_solid, definition_nonlinear_solid.py): vector Lagrange P1 / P2,
 planar plane strain or axisymmetric (r, z), one material model per physics (constitutive.py: linear elastic,
 compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinematic hardening, Norton / Garofalo creep),
-total-Lagrangian Newton on one fixed tangent pattern (fem.finite_strain) with recursive step halving, frictionless
-contact with rigid planes (contact.py), and time integration: quasi-static (history and creep advance with t) or
+total-Lagrangian Newton on one fixed tangent pattern (fem.finite_strain) with recursive step halving, contact with rigid
+planes and circles (contact.py) and between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and
+time integration: quasi-static (history and creep advance with t) or
 implicit dynamics with the consistent mass and Rayleigh damping by Newmark (average acceleration) or generalised-alpha
 (Chung-Hulbert, rho_infinity). Host numpy assembly; tangents factorised by the 'linear' sparse_direct runtime through
 system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
@@ -16,6 +17,10 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # step (held dofs start at rest). Convergence: |R_f| <= tolerance x max(|f_int|, |f_ext|, |f_c|, |inertia|) over all
 # dofs (reactions give the scale of displacement-driven loads). Reactions: the end-of-step residual at the held dofs
 # (inertia and damping included).
+# Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
+# any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
+# candidate set rebuilds the pattern, and the dynamic mass / damping data with it, never mid-Newton); a stale search
+# inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
 import math
 from types import SimpleNamespace
 
@@ -31,7 +36,8 @@ from ...fem.elasticity import COMPONENTS, assemble_edge_traction
 from ...fem.finite_strain import FiniteStrainAssembler
 from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
-from .contact import RigidPlaneContact
+from .contact import ContactSearchStale, RigidPlaneContact
+from .contact_pair import MortarContactPair
 from .system_fem import ElasticFEMSystem
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
@@ -95,7 +101,7 @@ class _NotConverged(Exception):
 class NonlinearSolidPhysics(PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_body_force (per reference volume), add_contact
-    (RigidPlaneContact), add_node_probe; reaction(region) of a SupportRegion. material_parameters: the model's own
+    (RigidPlaneContact), add_contact_pair (MortarContactPair), add_node_probe; reaction(region) of a SupportRegion. material_parameters: the model's own
     constants (constitutive.Parameters names, plain numbers)."""
 
     material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
@@ -295,10 +301,23 @@ class NonlinearSolidPhysics(PhysicsSolver):
                                   *(value if callable(value) else _constant(value) for value in (f_x, f_y))))
         self._dirty = True
 
-    def add_contact(self, name, edges, point, normal, motion, penalty_factor, method) -> RigidPlaneContact:
-        """A rigid plane through `point` with outward normal `normal` (towards the solid), moved by motion(t) -> (dx,
-        dy) [m], against the solid's mesh edges (contact.RigidPlaneContact)."""
-        contact = RigidPlaneContact(name, edges, point, normal, motion, penalty_factor, method)
+    def add_contact(self, name, edges, point, normal, motion, penalty_factor, method, friction=0.0,
+                    tangential_factor=1.0, shape='plane', radius=None) -> RigidPlaneContact:
+        """A rigid plane through `point` with outward normal `normal` (towards the solid), or a disc / bore of
+        `radius` centred at `point`, moved by motion(t) -> (dx, dy) [m], against the solid's mesh edges, Coulomb
+        friction coefficient `friction` (contact.RigidPlaneContact)."""
+        contact = RigidPlaneContact(name, edges, point, normal, motion, penalty_factor, method, friction=friction,
+                                    tangential_factor=tangential_factor, shape=shape, radius=radius)
+        self.contacts.append(contact)
+        self._dirty = True
+        return contact
+
+    def add_contact_pair(self, name, slave_edges, master_edges, penalty_factor, method, friction=0.0,
+                         tangential_factor=1.0, search_distance=None) -> MortarContactPair:
+        """Mortar contact of the solid's slave mesh edges against its master mesh edges (two bodies of this physics,
+        apart by a void clearance; contact_pair.MortarContactPair)."""
+        contact = MortarContactPair(name, slave_edges, master_edges, penalty_factor, method, friction=friction,
+                                    tangential_factor=tangential_factor, search_distance=search_distance)
         self.contacts.append(contact)
         self._dirty = True
         return contact
@@ -324,12 +343,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
         return self.system.reaction(region.dof_mask)
 
     def contact_table(self, contact) -> dict:
-        """Result table of a rigid_contact feature (contact.CONTACT_TABLE_COLUMNS)."""
+        """Result table of a rigid_contact / contact_pair feature (contact.CONTACT_TABLE_COLUMNS)."""
         from .contact import CONTACT_TABLE_COLUMNS
         row = contact.table_row()
         unit = self.force_unit
         return {'kind': 'table', 'columns': list(CONTACT_TABLE_COLUMNS),
-                'units': ['', unit, unit, unit, 'm', 'Pa', 'm'], 'rows': [row],
+                'units': ['', unit, unit, unit, 'm', 'Pa', 'm', unit, 'm'], 'rows': [row],
                 **dict(zip(CONTACT_TABLE_COLUMNS[1:], row[1:]))}
 
     # --- assembly ----------------------------------------------------------------
@@ -358,8 +377,9 @@ class NonlinearSolidPhysics(PhysicsSolver):
         dofs = system.dofs
         for contact in self.contacts:
             contact.bind(dofs, system.full_dofs, system.n_global, self.axisymmetric, float(youngs[solid].max()))
-        assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free,
-                                          extra_groups=[contact.group_dofs for contact in self.contacts])
+        # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
+        system.linear_solver.positive_definite = not any(contact.curved for contact in self.contacts)
+        assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free, extra_groups=self._contact_groups())
         self._assembler = assembler
         elements = assembler.point_elements()
         self._parameters = constitutive.Parameters(youngs_modulus=youngs[elements], poisson_ratio=poisson[elements],
@@ -372,42 +392,66 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._a = None
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
-        self._loads = [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric),
-                        assemble_edge_traction(dofs, edges, 0.0, 1.0, axisymmetric=self.axisymmetric), t_x, t_y)
-                       for edges, t_x, t_y in self._tractions]
+        self._loads = []   # (unit load vector, its factor t -> float): _external
+        for edges, t_x, t_y in self._tractions:
+            self._loads += [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric), t_x),
+                            (assemble_edge_traction(dofs, edges, 0.0, 1.0, axisymmetric=self.axisymmetric), t_y)]
         zero = np.zeros(self.domain.n_elements)
         for mask, f_x, f_y in self._body_forces:
             unit = mask.astype(np.float64)
-            self._loads.append((assembler.body_force(unit, zero), assembler.body_force(zero, unit), f_x, f_y))
-        self._mass = self._damping = None
+            self._loads += [(assembler.body_force(unit, zero), f_x), (assembler.body_force(zero, unit), f_y)]
+        self._mass = self._damping = self._density = None
         if self.dynamic:
             rho = np.asarray(to_host(materials.rho), dtype=np.float64)
             if np.any(rho[solid] <= 0.0):
                 raise ValueError(f'{self._label()}: dynamics ({self.time_integration}) needs rho > 0 on every solid '
                                  'element')
-            mass_data = assembler.mass_data(np.where(solid, rho, 0.0))
-            damping_data = None
-            alpha, beta = self.rayleigh
-            if alpha > 0.0 or beta > 0.0:
-                damping_data = alpha * mass_data
-                if beta > 0.0:
-                    damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
-            self._mass = (mass_data, assembler.pattern.full(mass_data))
-            self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
+            self._density = np.where(solid, rho, 0.0)   # kept: a contact pattern rebuild recomputes mass and damping
+            self._dynamic_matrices()
         self._internal0 = self._contact0 = self._external0 = None
         self._outputs = None
         self._dirty = False
 
+    def _contact_groups(self) -> list:
+        """Extra pattern groups of every contact, in contact order (_newton adds their blocks in the same order)."""
+        return [group for contact in self.contacts for group in contact.groups]
+
+    def _dynamic_matrices(self) -> None:
+        """Mass and Rayleigh damping (pattern data, host CSR) on the assembler's current pattern."""
+        assembler = self._assembler
+        mass_data = assembler.mass_data(self._density)
+        damping_data = None
+        alpha, beta = self.rayleigh
+        if alpha > 0.0 or beta > 0.0:
+            damping_data = alpha * mass_data
+            if beta > 0.0:
+                damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
+        self._mass = (mass_data, assembler.pattern.full(mass_data))
+        self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
+
+    def _refresh_contacts(self, predicted) -> None:
+        """Contact candidate search at the start of an increment (predicted displacement); a changed candidate set
+        rebuilds the tangent pattern and, with dynamics, the mass and damping data on it."""
+        changed = False
+        for contact in self.contacts:
+            changed = contact.refresh_candidates(predicted) or changed
+        if changed:
+            self._assembler.set_extra_groups(self._contact_groups())
+            if self._density is not None:
+                self._dynamic_matrices()
+
     def _reference_moduli(self) -> np.ndarray:
-        """(n_points, 5, 5) tangent of the material model at the reference state (F = I, initial history)."""
-        identity = np.tile(np.array([1.0, 0.0, 0.0, 1.0, 1.0]), (self._assembler.n_points, 1))
+        """(n_points, k, k) tangent of the material model at the reference state (F = I in the layout of the assembler's
+        deformation rows, initial history)."""
+        identity = constitutive.identity(self._deformation.shape[1], self._assembler.n_points)
         return constitutive.evaluate(self.material_model, identity, self._parameters, self._history, 0.0)[1]
 
     def _external(self, t, scale=1.0) -> np.ndarray:
-        """Flat external load vector [N/m or N] of every traction and body force at time t (x scale)."""
+        """Flat external load vector [N/m or N] of every traction and body force at time t (x scale): _loads holds (unit
+        load vector, factor t -> float) per load component."""
         load = np.zeros(self._assembler.n_vector)
-        for unit_x, unit_y, value_x, value_y in self._loads:
-            load += (scale * value_x(t)) * unit_x + (scale * value_y(t)) * unit_y
+        for unit, value in self._loads:
+            load += (scale * value(t)) * unit
         return load
 
     def _set_held(self, t, scale=1.0) -> None:
@@ -453,20 +497,29 @@ class NonlinearSolidPhysics(PhysicsSolver):
     def _load_increment(self, t, scale):
         """Stationary increment to load factor `scale` (creep inactive)."""
         self._set_held(t, scale)
-        self._increment(self._with_held(self._u), t, self._external(t, scale), 0.0, None, scale)
+        predicted = self._with_held(self._u)
+        self._refresh_contacts(predicted)
+        self._increment(predicted, t, self._external(t, scale), 0.0, None, scale)
 
     def _quasi_static_increment(self, start, end):
         """Quasi-static increment [start, end]: loads and holds at end, history (creep) over end - start."""
         self._set_held(end)
-        self._increment(self._with_held(self._u), end, self._external(end), end - start, None, 1.0)
+        predicted = self._with_held(self._u)
+        self._refresh_contacts(predicted)
+        self._increment(predicted, end, self._external(end), end - start, None, 1.0)
 
     def _dynamic_increment(self, start, end):
         """Generalised-alpha / Newmark step [start, end] (module header)."""
         dt = end - start
         if self._a is None:
+            self._set_held(start)
+            self._refresh_contacts(self._with_held(self._u))
             self._initial_state(start)
         alpha_m, alpha_f, gamma, beta = self._alpha_m, self._alpha_f, self._gamma, self._beta
         u0, v0, a0 = self._u, self._v, self._a
+        self._set_held(end)
+        predicted = self._with_held(u0 + dt * v0 + 0.5 * dt * dt * a0)
+        self._refresh_contacts(predicted)   # before the pattern data below
         mass_data, mass = self._mass
         damping_data, damping = self._damping if self._damping is not None else (None, None)
         committed = alpha_f * (self._internal0 - self._contact0 - self._external0)
@@ -486,10 +539,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 end_forces = end_forces + damping @ velocity
             return inertia + committed, acceleration, velocity, end_forces
 
-        self._set_held(end)
         external = self._external(end)
         dynamic = SimpleNamespace(terms=terms, base_data=base)
-        predicted = self._with_held(u0 + dt * v0 + 0.5 * dt * dt * a0)
         self._increment(predicted, end, external, dt, dynamic, 1.0)
 
     def _initial_state(self, t0):
@@ -503,7 +554,10 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._internal0 = assembler.force(first)
         self._contact0 = np.zeros(assembler.n_vector)
         for contact in self.contacts:
-            self._contact0 += contact.evaluate(self._u, t0, assembler.n_vector)[0]
+            try:
+                self._contact0 += contact.evaluate(self._u, t0, assembler.n_vector)[0]
+            except ContactSearchStale as exc:   # held values at t0 far from the last search: cut the first step
+                raise _NotConverged(str(exc)) from None
         self._external0 = self._external(t0)
         rhs = self._external0 - self._internal0 + self._contact0
         if self._damping is not None:
@@ -514,31 +568,31 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._a = acceleration
 
     def _increment(self, displacement, t, external, history_dt, dynamic, motion_scale):
-        """One increment: Newton (augmented-Lagrangian contacts: Uzawa rounds of Newton solves) and the commit; the
-        contacts' multipliers are restored when it fails (_NotConverged)."""
-        augmented = [contact for contact in self.contacts if contact.augmented]
-        saved = [contact.multipliers.copy() for contact in self.contacts]
+        """One increment: Newton (contacts that need rounds: augmented-Lagrangian Uzawa updates and frozen friction
+        bounds, one Newton solve per round) and the commit; the contacts' multipliers and bounds are restored when it
+        fails (_NotConverged)."""
+        rounds = any(contact.needs_rounds for contact in self.contacts)
+        saved = [contact.save() for contact in self.contacts]
         try:
-            for _ in range(self.contact_iterations if augmented else 1):
+            for _ in range(self.contact_iterations if rounds else 1):
                 solution = self._newton(displacement, t, external, history_dt, dynamic, motion_scale)
-                if not augmented:
+                if not rounds:
                     break
                 self.n_contact_rounds += 1
                 change = 0.0
-                for contact, (_, gap, pressure) in zip(self.contacts, solution.contacts):
-                    if contact.augmented:
-                        change = max(change, contact.multiplier_change(pressure))
-                        contact.multipliers = pressure.copy()
+                for contact, record in zip(self.contacts, solution.contacts):
+                    if contact.needs_rounds:
+                        change = max(change, contact.round_update(record))
                 if change <= self.contact_tolerance:
                     break
                 displacement = solution.u
             else:
-                raise RuntimeError(f'{self._label()}: the augmented-Lagrangian contact pressures still change by '
+                raise RuntimeError(f'{self._label()}: the contact pressures / friction tractions still change by '
                                    f'{change:.3g} (relative) after {self.contact_iterations} rounds; raise '
                                    'contact_iterations or the penalty_factor')
         except _NotConverged:
-            for contact, multipliers in zip(self.contacts, saved):
-                contact.multipliers = multipliers
+            for contact, state in zip(self.contacts, saved):
+                contact.restore(state)
             raise
         self._commit(solution, external, dynamic)
 
@@ -562,10 +616,13 @@ class NonlinearSolidPhysics(PhysicsSolver):
             contact_force = np.zeros(assembler.n_vector)
             contacts, blocks = [], []
             for contact in self.contacts:
-                force, contact_blocks, gap, pressure = contact.evaluate(u, t, assembler.n_vector, motion_scale)
+                try:
+                    force, contact_blocks, record = contact.evaluate(u, t, assembler.n_vector, motion_scale)
+                except ContactSearchStale as exc:
+                    raise _NotConverged(str(exc)) from None
                 contact_force += force
-                contacts.append((force, gap, pressure))
-                blocks.append(contact_blocks)
+                contacts.append(record)
+                blocks.extend(contact_blocks)   # one entry per extra group, in _contact_groups order
             balance = internal - contact_force - external
             residual = weight * balance
             scale = max(np.linalg.norm(internal), np.linalg.norm(external), np.linalg.norm(contact_force))
@@ -603,12 +660,13 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._history = self._shown_history = solution.trial if solution.trial else self._history
         self._cauchy = solution.cauchy
         self._deformation = solution.deformation
-        for contact, (force, gap, pressure) in zip(self.contacts, solution.contacts):
-            contact.accept(gap, pressure, force)
+        for contact, record in zip(self.contacts, solution.contacts):
+            contact.accept(record)
         if dynamic is not None:
             self._v, self._a = solution.velocity, solution.acceleration
             self._internal0, self._contact0, self._external0 = solution.internal, solution.contact_force, external
-        self.system.accept_solution(solution.u.reshape(-1, COMPONENTS), external, residual=solution.reactions)
+        self.system.accept_solution(solution.u.reshape(-1, self.system.components), external,
+                                    residual=solution.reactions)
         self.n_increments += 1
         self._outputs = None
 

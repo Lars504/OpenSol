@@ -1,8 +1,9 @@
-"""Material models of the nonlinear solid (nonlinear_solid.py), vectorised over quadrature points on the host (numpy):
-the reduced deformation gradient F = (F_xx, F_xy, F_yx, F_yy, F_zz) of the 2D solid (planar plane strain: F_zz = 1;
-axisymmetric (r, z): F_zz = 1 + u_r / R, the hoop stretch) -> the first Piola-Kirchhoff stress in the same five
-components and its consistent tangent A_ab = dP_a / dF_b (5 x 5), plus the trial history the caller commits after a
-converged step.
+"""Material models of the nonlinear solid (nonlinear_solid.py, nonlinear_solid3d.py), vectorised over quadrature points
+on the host (numpy): the deformation gradient in one of two layouts, the reduced F = (F_xx, F_xy, F_yx, F_yy, F_zz) of
+the 2D solid (planar plane strain: F_zz = 1; axisymmetric (r, z): F_zz = 1 + u_r / R, the hoop stretch) or the full F
+of the 3D solid (9 rows, F_iJ at 3 i + J) -> the first Piola-Kirchhoff stress in the same components and its consistent
+tangent A_ab = dP_a / dF_b (5 x 5 / 9 x 9), plus the trial history the caller commits after a converged step. The
+layout is chosen by the number of columns of F.
 
 Models: linear_elastic (small strain, P = sigma(eps)), neo_hookean (compressible, P = mu (F - F^-T) + lambda ln J
 F^-T), mooney_rivlin (decoupled, W = C10 (I1b - 3) + C01 (I2b - 3) + kappa / 2 (J - 1)^2), j2_plasticity (small
@@ -24,21 +25,51 @@ import math
 import numpy as np
 
 REDUCED = 5   # F_xx, F_xy, F_yx, F_yy, F_zz
+FULL = 9      # F_iJ at 3 i + J (3D)
 PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 2))
+FULL_PAIRS = tuple((i, j) for i in range(3) for j in range(3))
 MODELS = ('linear_elastic', 'neo_hookean', 'mooney_rivlin', 'j2_plasticity', 'norton_creep', 'garofalo_creep')
 HYPERELASTIC = ('neo_hookean', 'mooney_rivlin')
 CREEP = ('norton_creep', 'garofalo_creep')
 SMALL_STRAIN = ('linear_elastic', 'j2_plasticity') + CREEP
 COMPLEX_STEP = 1e-30
+COMPLEX_STEP_POINTS = 65_536   # points per slice of the 3D complex-step tangent (9 complex evaluations per slice)
 CREEP_TOLERANCE = 1e-12      # relative residual of the scalar creep Newton (on the increment)
 CREEP_MAX_ITERATIONS = 60
-_IDENTITY = np.array([1.0, 0.0, 0.0, 1.0, 1.0])
-# 1 (x) 1 and I_dev at the five pairs
-_DELTA = np.array([1.0 if i == j else 0.0 for i, j in PAIRS])
-_ONE_ONE = np.outer(_DELTA, _DELTA)
-_SYMMETRIC_IDENTITY = np.array([[0.5 * ((i == k) * (j == l) + (i == l) * (j == k)) for k, l in PAIRS]
-                                for i, j in PAIRS])
-_DEVIATORIC = _SYMMETRIC_IDENTITY - _ONE_ONE / 3.0
+
+
+class _Layout:
+    """Index pairs of one F layout, the identity row (F = I), 1 (x) 1 and I_dev = I_sym - 1 (x) 1 / 3 at the pairs."""
+
+    def __init__(self, pairs):
+        self.pairs = pairs
+        self.size = len(pairs)
+        self.identity = np.array([1.0 if i == j else 0.0 for i, j in pairs])
+        self.identity.flags.writeable = False
+        self.one_one = np.outer(self.identity, self.identity)
+        symmetric = np.array([[0.5 * ((i == k) * (j == l) + (i == l) * (j == k)) for k, l in pairs] for i, j in pairs])
+        self.deviatoric = symmetric - self.one_one / 3.0
+        self.rows = np.array([i for i, _ in pairs])
+        self.columns = np.array([j for _, j in pairs])
+
+
+_LAYOUTS = {REDUCED: _Layout(PAIRS), FULL: _Layout(FULL_PAIRS)}
+
+
+def _layout(deformation) -> _Layout:
+    """The layout of F rows (N, 5) or (N, 9); ValueError for any other shape."""
+    layout = _LAYOUTS.get(np.shape(deformation)[1]) if np.ndim(deformation) == 2 else None
+    if layout is None:
+        raise ValueError(f'deformation gradients must be (N, {REDUCED}) or (N, {FULL}) rows, got shape '
+                         f'{np.shape(deformation)}')
+    return layout
+
+
+def identity(size, count) -> np.ndarray:
+    """(count, size) rows of F = I in the layout of `size` columns (REDUCED or FULL)."""
+    if size not in _LAYOUTS:
+        raise ValueError(f'identity: the layout size must be {REDUCED} or {FULL}, got {size!r}')
+    return np.tile(_LAYOUTS[size].identity, (int(count), 1))
 
 
 def lame(youngs_modulus, poisson_ratio) -> tuple:
@@ -49,7 +80,13 @@ def lame(youngs_modulus, poisson_ratio) -> tuple:
 
 
 def small_strain(deformation) -> np.ndarray:
-    """(N, 3, 3) eps = sym(F - I) of reduced F (N, 5) (eps_zz = F_zz - 1, no xz / yz parts)."""
+    """(N, 3, 3) eps = sym(F - I) of F rows: reduced (N, 5) (eps_zz = F_zz - 1, no xz / yz parts) or full (N, 9)."""
+    if _layout(deformation).size == FULL:
+        gradient = deformation.reshape(-1, 3, 3)
+        strain = 0.5 * (gradient + np.swapaxes(gradient, 1, 2))
+        for axis in range(3):
+            strain[:, axis, axis] -= 1.0
+        return strain
     strain = np.zeros((len(deformation), 3, 3))
     strain[:, 0, 0] = deformation[:, 0] - 1.0
     strain[:, 1, 1] = deformation[:, 3] - 1.0
@@ -58,9 +95,9 @@ def small_strain(deformation) -> np.ndarray:
     return strain
 
 
-def _pairs(tensor) -> np.ndarray:
-    """(N, 5) entries of (N, 3, 3) tensors at PAIRS."""
-    return np.stack([tensor[:, i, j] for i, j in PAIRS], axis=1)
+def _pairs(tensor, layout) -> np.ndarray:
+    """(N, 5 | 9) entries of (N, 3, 3) tensors at the layout's pairs."""
+    return tensor[:, layout.rows, layout.columns]
 
 
 def _deviator(tensor) -> np.ndarray:
@@ -72,10 +109,10 @@ def _norm(tensor) -> np.ndarray:
     return np.sqrt(np.einsum('nij,nij->n', tensor, tensor))
 
 
-def _elastic_tangent(bulk, shear, count) -> np.ndarray:
-    """(N, 5, 5) C = K 1 (x) 1 + 2 G I_dev at the pairs."""
-    return (np.broadcast_to(bulk, count)[:, None, None] * _ONE_ONE
-            + 2.0 * np.broadcast_to(shear, count)[:, None, None] * _DEVIATORIC)
+def _elastic_tangent(bulk, shear, count, layout) -> np.ndarray:
+    """(N, k, k) C = K 1 (x) 1 + 2 G I_dev at the layout's pairs."""
+    return (np.broadcast_to(bulk, count)[:, None, None] * layout.one_one
+            + 2.0 * np.broadcast_to(shear, count)[:, None, None] * layout.deviatoric)
 
 
 class Parameters:
@@ -99,10 +136,15 @@ def initial_history(model, count) -> dict:
 
 
 def evaluate(model, deformation, parameters, history, time_step) -> tuple:
-    """(P (N, 5), A (N, 5, 5), trial history, Cauchy stress (N, 3, 3)) of `model` at reduced F (N, 5) from the
-    committed history; time_step [s] (creep: 0 = no creep, the elastic response)."""
+    """(P (N, k), A (N, k, k), trial history, Cauchy stress (N, 3, 3)) of `model` at F rows (N, k), k = 5 (reduced
+    2D) or 9 (full 3D), from the committed history; time_step [s] (creep: 0 = no creep, the elastic response)."""
     if model not in MODELS:
         raise ValueError(f"material model must be one of {', '.join(MODELS)}, got {model!r}")
+    layout = _layout(deformation)
+    if model in HYPERELASTIC and layout.size == FULL:
+        stress_function = _neo_hookean_3d if model == 'neo_hookean' else _mooney_rivlin_3d
+        first, tangent = _complex_step_3d(stress_function, deformation, parameters)
+        return first, tangent, {}, _cauchy_3d(deformation, first)
     if model in HYPERELASTIC:
         stress_function = _neo_hookean if model == 'neo_hookean' else _mooney_rivlin
         first, tangent = _complex_step(stress_function, deformation, parameters)
@@ -112,10 +154,10 @@ def evaluate(model, deformation, parameters, history, time_step) -> tuple:
     if model == 'linear_elastic':
         stress = (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]
                   * np.eye(3) + 2.0 * np.broadcast_to(shear, len(strain))[:, None, None] * _deviator(strain))
-        return _pairs(stress), _elastic_tangent(bulk, shear, len(strain)), {}, stress
+        return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(strain), layout), {}, stress
     if model == 'j2_plasticity':
-        return _j2_return(strain, bulk, shear, parameters, history)
-    return _creep_return(model, strain, bulk, shear, parameters, history, time_step)
+        return _j2_return(strain, bulk, shear, parameters, history, layout)
+    return _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout)
 
 
 def _small_strain_moduli(model, parameters) -> tuple:
@@ -213,8 +255,115 @@ def _cauchy(deformation, first) -> np.ndarray:
     return stress
 
 
+# ---- hyperelastic models, full 3D F (9 columns F_iJ at 3 i + J; written-out cofactors, complex-safe) ----
+def _cofactor_3d(f) -> tuple:
+    """(cof F as 9 columns at 3 i + J (dJ / dF_iJ; F^-T = cof / J), J = det F) of full F rows (N, 9)."""
+    f00, f01, f02, f10, f11, f12, f20, f21, f22 = (f[:, index] for index in range(9))
+    cofactor = [f11 * f22 - f12 * f21, f12 * f20 - f10 * f22, f10 * f21 - f11 * f20,
+                f02 * f21 - f01 * f22, f00 * f22 - f02 * f20, f01 * f20 - f00 * f21,
+                f01 * f12 - f02 * f11, f02 * f10 - f00 * f12, f00 * f11 - f01 * f10]
+    return cofactor, f00 * cofactor[0] + f01 * cofactor[1] + f02 * cofactor[2]
+
+
+def _neo_hookean_3d(deformation, parameters):
+    """P = mu (F - F^-T) + lambda ln J F^-T (N, 9) of the compressible neo-Hookean solid (mu = G, lambda = K -
+    2 G / 3)."""
+    bulk, shear = lame(parameters.youngs_modulus, parameters.poisson_ratio)
+    lam = bulk - 2.0 * shear / 3.0
+    cofactor, volume = _cofactor_3d(deformation)
+    if np.any(np.real(volume) <= 0.0):
+        raise FloatingPointError('neo_hookean: J <= 0 (an element inverted); use more load steps or a finer mesh')
+    inverse_t = np.stack(cofactor, axis=1) / volume[:, None]
+    return (np.asarray(shear)[..., None] * (deformation - inverse_t)
+            + (np.asarray(lam)[..., None] * np.log(volume)[:, None]) * inverse_t)
+
+
+def _mooney_rivlin_3d(deformation, parameters):
+    """P = F S (N, 9) of the decoupled Mooney-Rivlin solid: S = 2 c10 J^-2/3 (I - I1 / 3 C^-1) + 2 c01 J^-4/3 (I1 I - C
+    - 2 / 3 I2 C^-1) + kappa (J - 1) J C^-1 (I1, I2 of C = F^T F)."""
+    c10, c01, kappa = (np.asarray(value) for value in (parameters.c10, parameters.c01, parameters.bulk_modulus))
+    f = deformation
+    _, volume = _cofactor_3d(f)
+    if np.any(np.real(volume) <= 0.0):
+        raise FloatingPointError('mooney_rivlin: J <= 0 (an element inverted); use more load steps or a finer mesh')
+
+    def right(row, column):   # C_IJ = sum_k F_kI F_kJ
+        return sum(f[:, 3 * k + row] * f[:, 3 * k + column] for k in range(3))
+    c00, c11, c22, c01_, c02, c12 = right(0, 0), right(1, 1), right(2, 2), right(0, 1), right(0, 2), right(1, 2)
+    first_invariant = c00 + c11 + c22
+    square_trace = c00 * c00 + c11 * c11 + c22 * c22 + 2.0 * (c01_ * c01_ + c02 * c02 + c12 * c12)
+    second_invariant = 0.5 * (first_invariant * first_invariant - square_trace)
+    determinant = volume * volume   # det C = J^2
+    inverse = {(0, 0): (c11 * c22 - c12 * c12) / determinant, (1, 1): (c00 * c22 - c02 * c02) / determinant,
+               (2, 2): (c00 * c11 - c01_ * c01_) / determinant, (0, 1): (c02 * c12 - c01_ * c22) / determinant,
+               (0, 2): (c01_ * c12 - c02 * c11) / determinant, (1, 2): (c01_ * c02 - c00 * c12) / determinant}
+    right_values = {(0, 0): c00, (1, 1): c11, (2, 2): c22, (0, 1): c01_, (0, 2): c02, (1, 2): c12}
+    first_scale = 2.0 * c10 * volume ** (-2.0 / 3.0)
+    second_scale = 2.0 * c01 * volume ** (-4.0 / 3.0)
+    volume_scale = kappa * (volume - 1.0) * volume
+    second = {}
+    for key, inverse_value in inverse.items():
+        identity_part = 1.0 if key[0] == key[1] else 0.0
+        second[key] = (first_scale * (identity_part - first_invariant / 3.0 * inverse_value)
+                       + second_scale * (first_invariant * identity_part - right_values[key]
+                                         - 2.0 / 3.0 * second_invariant * inverse_value)
+                       + volume_scale * inverse_value)
+
+    def s(row, column):
+        return second[(row, column) if row <= column else (column, row)]
+    return np.stack([sum(f[:, 3 * i + k] * s(k, j) for k in range(3)) for i in range(3) for j in range(3)], axis=1)
+
+
+def _sliced(parameters, rows, count):
+    """Parameters with every per-point array (count,) cut to rows (numbers kept)."""
+    return Parameters(**{name: (value[rows] if np.ndim(value) and np.shape(value)[0] == count else value)
+                         for name, value in vars(parameters).items()})
+
+
+def _complex_step_3d(stress_function, deformation, parameters) -> tuple:
+    """(P (N, 9), A (N, 9, 9)) with A[:, a, b] = Im P(F + i h e_b)_a / h, over point slices of COMPLEX_STEP_POINTS."""
+    count = len(deformation)
+    first = np.empty((count, FULL))
+    tangent = np.empty((count, FULL, FULL))
+    for start in range(0, count, COMPLEX_STEP_POINTS):
+        rows = slice(start, min(start + COMPLEX_STEP_POINTS, count))
+        local = _sliced(parameters, rows, count)
+        values = deformation[rows]
+        first[rows] = np.real(stress_function(values, local))
+        perturbed = values.astype(np.complex128)
+        for column in range(FULL):
+            perturbed[:, column] += 1j * COMPLEX_STEP
+            tangent[rows, :, column] = np.imag(stress_function(perturbed, local)) / COMPLEX_STEP
+            perturbed[:, column] = values[:, column]
+    return first, tangent
+
+
+def _cauchy_3d(deformation, first) -> np.ndarray:
+    """(N, 3, 3) sigma = P F^T / J of full P and F rows (written out)."""
+    _, volume = _cofactor_3d(deformation)
+    stress = np.empty((len(deformation), 3, 3))
+    for i in range(3):
+        for j in range(i, 3):
+            value = sum(first[:, 3 * i + k] * deformation[:, 3 * j + k] for k in range(3)) / volume
+            stress[:, i, j] = value
+            stress[:, j, i] = value
+    return stress
+
+
+def green_lagrange_3d(deformation) -> np.ndarray:
+    """(N, 3, 3) E = (F^T F - I) / 2 of full F rows (written out)."""
+    strain = np.empty((len(deformation), 3, 3))
+    for row in range(3):
+        for column in range(row, 3):
+            value = 0.5 * (sum(deformation[:, 3 * k + row] * deformation[:, 3 * k + column] for k in range(3))
+                           - (1.0 if row == column else 0.0))
+            strain[:, row, column] = value
+            strain[:, column, row] = value
+    return strain
+
+
 # ---- J2 plasticity (small strain) ----
-def _j2_return(strain, bulk, shear, parameters, history) -> tuple:
+def _j2_return(strain, bulk, shear, parameters, history, layout) -> tuple:
     count = len(strain)
     bulk = np.broadcast_to(np.asarray(bulk, dtype=np.float64), count)
     shear = np.broadcast_to(np.asarray(shear, dtype=np.float64), count)
@@ -243,10 +392,10 @@ def _j2_return(strain, bulk, shear, parameters, history) -> tuple:
              'back_stress': back + (2.0 / 3.0 * kinematic * increment)[:, None, None] * direction}
     theta = np.where(yielding, 1.0 - 2.0 * shear * increment / safe_norm, 1.0)
     theta_bar = np.where(yielding, 1.0 / (1.0 + hardening / (3.0 * shear)) - (1.0 - theta), 0.0)
-    direction_pairs = _pairs(direction)
-    tangent = (bulk[:, None, None] * _ONE_ONE + (2.0 * shear * theta)[:, None, None] * _DEVIATORIC
+    direction_pairs = _pairs(direction, layout)
+    tangent = (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
                - (2.0 * shear * theta_bar)[:, None, None] * direction_pairs[:, :, None] * direction_pairs[:, None, :])
-    return _pairs(stress), tangent, trial, stress
+    return _pairs(stress, layout), tangent, trial, stress
 
 
 # ---- creep (small strain, backward Euler) ----
@@ -266,7 +415,7 @@ def creep_rate(model, stress, parameters) -> tuple:
     return coefficient * base ** exponent, coefficient * exponent * power * growth * scale
 
 
-def _creep_return(model, strain, bulk, shear, parameters, history, time_step) -> tuple:
+def _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout) -> tuple:
     count = len(strain)
     bulk = np.broadcast_to(np.asarray(bulk, dtype=np.float64), count)
     shear = np.broadcast_to(np.asarray(shear, dtype=np.float64), count)
@@ -313,10 +462,10 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step) ->
     trial = {'creep_strain': creep + increment[:, None, None] * flow,
              'equivalent_creep_strain': equivalent + increment}
     extra = np.where(active, 3.0 * shear * (increment / safe_stress - slope_term), 0.0)
-    direction_pairs = _pairs(direction)
-    tangent = (bulk[:, None, None] * _ONE_ONE + (2.0 * shear * theta)[:, None, None] * _DEVIATORIC
+    direction_pairs = _pairs(direction, layout)
+    tangent = (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
                + (2.0 * shear * extra)[:, None, None] * direction_pairs[:, :, None] * direction_pairs[:, None, :])
-    return _pairs(stress), tangent, trial, stress
+    return _pairs(stress, layout), tangent, trial, stress
 
 
 def _restricted(value, mask, count):

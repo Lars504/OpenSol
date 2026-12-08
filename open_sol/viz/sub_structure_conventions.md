@@ -4,7 +4,10 @@ Sub file of the root `structure_conventions.md` (read that first). What each mod
 its docstring / block comment; this file keeps the rules that span files. GUI-side rules (PlotStyle sharing, Export
 plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui sub file.
 
-## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure)
+## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure, frame_figure)
+
+- A table result carrying extras `figure: 'frame'` (frame_shape) saves as frame_figure's line drawing, not as a table
+  (`save_result_figure` branches on it first); its extras are the frame type's (mechanics sub file, Frame).
 
 - Every figure is a pyplot-free `matplotlib.figure.Figure` (`_new_figure` in visualization / result_plots): no backend
   switch, nothing in pyplot's registry, nothing to close. The Visualizer holds its Simulation weakly: never give it a

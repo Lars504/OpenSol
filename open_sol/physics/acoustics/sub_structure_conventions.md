@@ -177,6 +177,11 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - The solid's loads and prescribed displacements are amplitudes x the feature's signal; without solid_drive they must be
   zero (raise). Refused (raise at build): mechanical loss factor, viscoelastic terms, complex operators (PML), the mixed
   u-p formulation, column maps. The acoustic_energy_balance is skipped (`_balance_broken`), the scheme must be newmark.
+- A solid with structural dynamics settings: its step() hands over to the coupling first and
+  `DynamicSolid._check_transient_coupling` raises on what the coupled Newmark step does not carry (generalized_alpha,
+  Rayleigh damping, static_equilibrium start, initial_values, values of t); `_validate_structure_coupling` reports
+  the same through mechanics `definition_dynamics.transient_coupling_refusals` (keep the two lists in step). A
+  newmark / quasi_static solid is stepped by the coupling alone.
 - reset_records resets the coupling (rebuilt at the next step from the acoustics' initial condition; the solid starts
   at rest). A GUI snapshot restore does not restore the coupled solid state.
 

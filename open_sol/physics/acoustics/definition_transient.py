@@ -244,6 +244,17 @@ def _validate_structure_coupling(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                             'structure_coupling steps the monolithic fluid-solid system with Newmark: set scheme '
                             'newmark'))
+    solid = next((spec for spec in vctx.spec.physics if spec.name == values['solid_physics']), None)
+    if solid is not None and solid.type in ('solid_mechanics', 'solid_mechanics_3d'):
+        # the solid's step hands over to the coupling, whose Newmark step refuses at run time what it does not carry
+        # (DynamicSolid._check_transient_coupling): report it here
+        from ..mechanics.definition_dynamics import transient_coupling_refusals
+        refused = transient_coupling_refusals(vctx, solid)
+        if refused:
+            issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                                f"structure_coupling steps '{solid.name}' with the fluid (Newmark, undamped, from "
+                                f"rest, its own drive signal) and does not take {', '.join(refused)}: remove them "
+                                'from the solid'))
     return issues
 
 

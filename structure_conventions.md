@@ -324,7 +324,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Time t (simulated time, 0 outside a time_dependent study): state_dependent material properties and
   `Param.time_dependent` feature params (parameters and t only) may use it, re-evaluated before every step at its
   start time (implicit steps see a one-step lag). A feature param gets the flag only together with an incremental
-  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"); likewise
+  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"; the FEM solids' loads and
+  prescribed displacements use solver-side followers evaluated at the step END instead: mechanics sub file
+  "Structural dynamics"); likewise
   `Param.follows_parameters` needs a `BuildContext.follow_parameters` setter (an apply that skips it on some grid
   kind makes the sweep warn and build every value: `sweep_reuse.unfollowed_values`); followed values are
   range-checked per sweep value only in the setter (material values are, by their Param). `state_dependent` on a
@@ -570,8 +572,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), linear buckling, nonlinear_solid (material models, dynamics, rigid contact), beam (1D), plate
-  (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping, mechanical bath (quantum
+  tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material models, dynamics, contact), beam (1D),
+  frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping,
+  mechanical bath (quantum
   features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
   self-tests.
@@ -618,7 +621,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,
   element meshes, solver fits, snapshots, GUI texts, colours, polar domains, 3D views, mesh form, solve flow window.
 - `open_sol/viz/`: matplotlib figures (visualization (open: BOR annotations), result_plots, curve_figure,
-  scene_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
+  scene_figure, frame_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
   overlay, key bindings).
 - `experiments/`: paper experiments (`<paper><year>/`, run_all), link to `build_experiments_guide.md` (layout, time
   estimates, cuDSS, model gotchas).
