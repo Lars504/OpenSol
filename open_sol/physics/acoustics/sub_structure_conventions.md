@@ -109,8 +109,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   region spanning n materials costs n terms.
 - Reduced sweeps refuse losses (validation and `plan_frequency_response`): the coefficients are not polynomial in
   omega. The displayed v_* of a narrow region is the cross-section mean j grad p / (omega rho_eff).
-- The boundary layer is triangles only (2D tangential derivative: `fem.assembly.assemble_edge_stiffness`, exact central
-  difference along the edge); tetrahedra need a face surface-gradient assembly first.
+- The boundary layer's tangential Laplacian is the physics hook `_wall_stiffness` / `_wall_mass` (the base raises):
+  triangles `fem.assembly.assemble_edge_stiffness` (exact central difference along the edge), tetrahedra
+  `fem.assembly3d.assemble_face_stiffness_3d` (surface gradient by the inverse face metric, one per affine face).
 
 ## pressure_acoustics_transient (`solver_transient_fem.py`, `definition_transient.py`, `signals.py`)
 - A separate type, not a time_dependent mode of pressure_acoustics: its solver must not satisfy the frequency-response
@@ -126,7 +127,14 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - reset_records restarts from the initial condition at t = 0 (a reused sweep build must not continue the previous
   wave). A material change mid-run rebuilds and carries the state on the full numbering; the balance is then skipped.
 - Explicit: P1 only (row-sum lumping of P2 gives non-positive vertex masses); the Gershgorin dt is conservative (an
-  equilateral mesh reaches ~0.7 h / c x courant). The time estimate guesses dt as 0.7 h_min / c_max (uncalibrated).
+  equilateral mesh reaches ~0.7 h / c x courant). The time estimate guesses dt as 0.7 (triangles) / 0.35 (Kuhn
+  tetrahedra) x h_min / c_max (`_EXPLICIT_CFL_SHAPE`, uncalibrated).
+- Tetrahedra (`solver_transient_fem3d.py`): `PressureAcousticsTransientPhysics3D` subclasses the 2D class and only
+  overrides the mesh hooks listed in the solver_transient_fem header (dof maps, window, K / M assembly, face entities
+  and their mass / load, centroid basis and gradients, point location). Anything added to the 2D class that touches
+  edges, `lagrange_values` or `mesh.pml_faces` directly must go through a hook, or 3D breaks silently. No time-domain
+  PML or sponge on either mesh (refused: a PML in time needs auxiliary fields); axisymmetric is 2D only. v_z is the
+  only 3D-only field (`THREE_D_ONLY_FIELDS`).
 
 ## pressure_acoustics structure_coupling (`structure_coupling.py`, `definition_coupling.py`)
 - Two-way acoustic-structure interaction is a pressure_acoustics feature, not a coupling type: the two physics share no
@@ -142,9 +150,17 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - The selected domains become rigid obstacles of the fluid (and count as such in the material warning); an element
   both fluid (rho, sound_speed) and stiff outside the selection raises. The factor runs on the acoustics' 'linear'
   runtime (factorize_host symmetric with |diag|^-1/2 equilibration) and is dropped in publish_frequency_response.
-- Estimates are bounded: the time estimate books the monolithic factor (3 x the full-mesh scalar dofs) in place of the
-  fluid's, the feature books its host factor and copies; the solid still books its own factorisations (not made when
-  coupled).
+- Estimates are bounded: the time estimate books the monolithic factor (3 x (2D) / 4 x (3D) the full-mesh scalar
+  dofs) in place of the fluid's, the feature books its host factor and copies; the solid still books its own
+  factorisations (not made when coupled).
+- Tetrahedra (`structure_coupling3d.py`): the mixin `TetrahedronInterface` replaces `_checked_solid` (a
+  solid_mechanics_3d on the same mesh; piezoelectric, elastic PML and Bloch axes refused) and `_interface_matrix`
+  (interface = mesh faces between a member and an active fluid element, the face-local P1 / P2 trace of both sides
+  from the one full-mesh numbering, rows 3 d + c); it comes first in the MRO of `StructureCoupling3D` /
+  `TransientStructureCoupling3D`, everything else is the 2D code with w = 1. `n_interface_edges` counts faces there.
+  The 3D solid's hooks mirror solver_fem: `harmonic_coupling` / `transient_coupling` class attributes,
+  `harmonic_parts()`, `show_dynamic_state()`; a coupled frequency keeps its solution in `_unpublished_solution` (the
+  solid's HarmonicSystem never saw it).
 
 ## pressure_acoustics_transient structure_coupling (`structure_coupling_transient.py`, `definition_transient.py`)
 - The time-domain twin of the feature above: same name, same params (`definition_coupling.SOLID_PHYSICS_PARAMS`) and
@@ -207,13 +223,14 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   axisymmetric piezo; acousto-optic moving-boundary term, anti-plane (yz / xz) index change, xy on EM types without
   eps_xy, out-of-plane strain of thermoelastic stress; library fluid sound speeds (water / air: set sound_speed). Piezo
   kernels and the volume scatter have cpu twins but no cpu-vs-gpu parity case.
-- pressure_acoustics: full linearised Navier-Stokes (thermoviscous acoustics with p, u, T unknowns), the boundary
-  layer on tetrahedra, eigenfrequency study, m > 0, Bloch / periodic faces, interior
+- pressure_acoustics: full linearised Navier-Stokes (thermoviscous acoustics with p, u, T unknowns),
+  eigenfrequency study, m > 0, Bloch / periodic faces, interior
   zero-thickness rigid sheets (need doubled dofs).
-- pressure_acoustics_transient: tetrahedra, a time-domain PML (only rho c impedance absorbs), symmetry /
+- pressure_acoustics_transient: a time-domain PML or sponge (only rho c impedance absorbs; refused on both meshes),
+  explicit P2 on tetrahedra (needs mass-lumped P2 + bubble), symmetry /
   antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
   fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
-- structure_coupling: tetrahedra / solid_mechanics_3d, several solids or couplings per physics, m >= 1, the mixed u-p
+- structure_coupling: a piezoelectric solid_mechanics_3d, several solids or couplings per physics, m >= 1, the mixed u-p
   solid, reduced sweeps of the monolithic pencil, a coupled power- / energy-balance conservation record, a calibrated
   estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh
   or loss), a solid initial state, a staggered (partitioned) variant, restoring the coupled state from a snapshot.

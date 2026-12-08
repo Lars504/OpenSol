@@ -1,13 +1,14 @@
 """Self-tests of the pressure_acoustics thermoviscous losses (narrow_region, thermoviscous_boundary_layer,
 fluid_attenuation): a closed duct driven by a held pressure against p0 cos(k_eff (L - x)) / cos(k_eff L) with k_eff from
 closed forms coded here independently of physics/acoustics/thermoviscous.py (Stinson slit / tube, the double series of
-the rectangle, the boundary-layer wide-slit limit, Stokes-Kirchhoff attenuation)."""
+the rectangle, the boundary-layer wide-slit limit, Stokes-Kirchhoff attenuation); the boundary layer again on
+tetrahedra (a slit and a square duct: Kirchhoff's wide-duct limit with the perimeter / area ratio)."""
 import cmath
 import math
 
 import numpy as np
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error
 from ...model.spec import (DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec,
@@ -65,13 +66,14 @@ def _narrow_wavenumber(shape):
     return omega * cmath.sqrt(rho_eff / modulus)
 
 
-def _layer_wavenumber():
-    """Boundary-layer slit of gap _WIDTH: k^2 (1 + 2 (gamma - 1) / (h lambda_t)) / (1 - 2 / (h lambda_v))."""
+def _layer_wavenumber(ratio=2.0 / _WIDTH):
+    """Boundary-layer duct of perimeter / area `ratio` (the slit of gap _WIDTH: 2 / h): k^2 (1 + (gamma - 1) ratio /
+    lambda_t) / (1 - ratio / lambda_v) (Kirchhoff's wide-duct limit)."""
     omega = _omega()
     lambda_v = (1.0 + 1j) / math.sqrt(2.0 * _MU / (omega * _RHO))
     lambda_t = (1.0 + 1j) / math.sqrt(2.0 * _KAPPA / (omega * _RHO * _CP))
     k = omega / _C
-    return k * cmath.sqrt((1.0 + 2.0 * (_GAMMA - 1.0) / (_WIDTH * lambda_t)) / (1.0 - 2.0 / (_WIDTH * lambda_v)))
+    return k * cmath.sqrt((1.0 + (_GAMMA - 1.0) * ratio / lambda_t) / (1.0 - ratio / lambda_v))
 
 
 def _attenuation_wavenumber():
@@ -145,9 +147,60 @@ _DESCRIPTION = (
     f'{_ATTENUATION_VISCOSITY:g} Pa s (kappa 0, mu_B 0): k = omega / sqrt(c^2 + j omega (4/3) mu / rho). '
     'measured = error = the worst run in tolerance units, tolerance 1.')
 
+# ---- pressure_acoustics_thermoviscous_duct_3d: thermoviscous_boundary_layer on tetrahedra, the duct _LENGTH x _WIDTH
+# x _WIDTH (two P2 cells across): walls y_lo / y_hi (the slit: the 2D reference, z sound hard) or all four (a square
+# duct, perimeter / area 4 / W; the corner terms of order (delta / W)^2 are outside the wide-duct model and the FEM
+# alike); the tangential surface gradient on the wall faces carries the viscous term ----
+_WALLS_3D = {'slit': ['y_lo', 'y_hi'], 'square': ['y_lo', 'y_hi', 'z_lo', 'z_hi']}
+_RATIO_3D = {'slit': 2.0 / _WIDTH, 'square': 4.0 / _WIDTH}
+_TOLERANCE_3D = 3e-3    # relative to max |p| (the 2D runs' bound, plus the coarser tetrahedra across the duct)
+
+
+def _spec_3d(run):
+    middle = 0.5 * _WIDTH
+    geometry, probes = _probes([(x, middle, middle) for x in _PROBE_X])
+    features = [FeatureSpec('drive', 'prescribed_pressure', ['x_lo'], {'pressure': _P0}),
+                FeatureSpec('loss', 'thermoviscous_boundary_layer', list(_WALLS_3D[run]), {})] + probes
+    return ModelSpec(
+        title=f'Self-test: thermoviscous boundary-layer duct on tetrahedra ({run})',
+        domain=DomainSpec(size_x=_LENGTH, size_y=_WIDTH, size_z=_WIDTH), geometry=geometry,
+        materials=[MaterialSpec('air', properties={'rho': _RHO, 'sound_speed': _C}, selection=['all'])],
+        physics=[PhysicsSpec(PHYSICS, TYPE_NAME, settings={'discretization': 'quadratic'}, features=features)],
+        meshes=[MeshSpec(name='fluid', kind=TETRAHEDRON_MESH, mode='uniform', dx=_ELEMENT, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [_FREQUENCY]},
+                        stored_fields=[f'{PHYSICS}.p_abs']))
+
+
+def _check_3d(results_by_name):
+    errors, tolerances, details = {}, {}, {}
+    positions = np.array(_PROBE_X)
+    for run, results in results_by_name.items():
+        k = _layer_wavenumber(_RATIO_3D[run])
+        expected = _P0 * np.cos(k * (_LENGTH - positions)) / np.cos(k * _LENGTH)
+        measured = _probe_values(results, len(positions))
+        errors[run] = max_relative_error(measured, expected)
+        tolerances[run] = _TOLERANCE_3D
+        details[run] = {'k_eff': [k.real, k.imag], 'measured_abs': np.abs(measured).tolist(),
+                        'expected_abs': np.abs(expected).tolist()}
+    return _graded(errors, tolerances, details)
+
+
+_DESCRIPTION_3D = (
+    f'frequency_response at {_FREQUENCY:g} Hz of air (as pressure_acoustics_thermoviscous_duct) in a {_LENGTH:g} m '
+    f'duct of {_WIDTH:g} x {_WIDTH:g} m on builtin tetrahedra (P2 at {_ELEMENT:g} m), p0 = {_P0:g} Pa held on x_lo, '
+    'x_hi sound hard, thermoviscous_boundary_layer on y_lo / y_hi (slit) or on all four side walls (square): p = p0 '
+    'cos(k_eff (L - x)) / cos(k_eff L) with the Kirchhoff wide-duct k_eff^2 = k^2 (1 + (gamma - 1) (P / A) / lambda_t) '
+    '/ (1 - (P / A) / lambda_v), P / A = 2 / W (slit, the 2D reference) or 4 / W (square), at x = 0.02 .. 0.18 m '
+    f'within {_TOLERANCE_3D:g} of the peak. measured = error = the worst run in tolerance units, tolerance 1.')
+
 THERMOVISCOUS_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_thermoviscous_duct',
         label='Pressure acoustics: thermoviscous narrow ducts, boundary layer and attenuation vs closed forms',
         description=_DESCRIPTION, specs=_specs, check=_check),
+    SelfTestCase(
+        name='pressure_acoustics_thermoviscous_duct_3d',
+        label='Pressure acoustics on tetrahedra: thermoviscous boundary layer in a slit and a square duct',
+        description=_DESCRIPTION_3D, specs=lambda: {run: _spec_3d(run) for run in _WALLS_3D}, check=_check_3d),
 )

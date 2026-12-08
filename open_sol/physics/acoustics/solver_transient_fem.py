@@ -3,7 +3,9 @@ equation of a fluid by real Lagrange P1 / P2 (planar or axisymmetric (r, z)), st
 average-acceleration scheme (unconditionally stable, no numerical damping) or the explicit central difference on the
 lumped P1 mass (CFL-limited); time-signal sources (signals.Signal), impedance walls as a damping matrix, rigid
 obstacles, held pressures, an initial pressure field, point pressure probes and an exact discrete energy balance. Host
-numpy / scipy compute; the per-element state on the Domain's xp, published on read."""
+numpy / scipy compute; the per-element state on the Domain's xp, published on read. The mesh-kind specifics (dof maps,
+assembly, boundary entities, point location, centroid reads) are methods that solver_transient_fem3d overrides for
+tetrahedra."""
 # Equation: (1 / (rho c^2)) p_tt - div(grad p / rho) = q_t (q volume source rate per volume; a point source Q(t)
 # delta: the load dQ/dt phi_i(x0); axisymmetric / 2 pi: the per-radian weak form of fem.harmonic.RING_ANGLE).
 # Semi-discrete M p'' + C p' + K p = f: M = int phi phi / (rho c^2), K = int grad phi . grad phi / rho (x r
@@ -52,6 +54,7 @@ NEWMARK_BETA, NEWMARK_GAMMA = 0.25, 0.5   # average acceleration: unconditionall
 STEP_RTOL = 1e-12          # relative difference of two step sizes that still counts as the factorised one
 SUBSTEP_RTOL = 1e-9        # a step up to this much over the scheme's own runs as one step
 STATE_NAMES = ('p',)       # per-element centroid pressure (D12)
+THREE_D_ONLY_FIELDS = ('v_z',)
 
 
 def _velocity_info(name, label):
@@ -64,6 +67,7 @@ FIELD_INFOS = {
     'v_abs': FieldInfo('v_abs', 'Particle velocity magnitude', unit='m/s', cmap='viridis'),
     'v_x': _velocity_info('v_x', 'Particle velocity x (axisymmetric: r)'),
     'v_y': _velocity_info('v_y', 'Particle velocity y (axisymmetric: z)'),
+    'v_z': _velocity_info('v_z', 'Particle velocity z (3D)'),
     'rho': FieldInfo('rho', 'Density', unit='kg/m^3', cmap='cividis'),
     'sound_speed': FieldInfo('sound_speed', 'Sound speed', unit='m/s', cmap='cividis'),
 }
@@ -127,6 +131,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
 
     def __init__(self, domain, order=1, linear_solver=None, *, axisymmetric=False, scheme='newmark',
                  time_step=1e-5, courant=0.9):
+        if axisymmetric and self.dimensions != 2:
+            raise ValueError(f'{self.type_label}: a 3D model has no axisymmetric geometry (it is solved in full)')
         if order not in (1, 2):
             raise ValueError(f'{self.type_label}: element order must be 1 (linear) or 2 (quadratic), got {order!r}')
         if scheme not in SCHEMES:
@@ -163,13 +169,12 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self.xp = domain.xp
         self.mesh = domain.mesh
         domain.materials.add_properties(self.material_schema)
-        self.full = lagrange_dofs(self.mesh, self.order, geometry_order=self.geometry_order)
-        self.element_map = lagrange_dofs(self.mesh, 0, geometry_order=self.geometry_order)
+        self.full, self.element_map = self._dof_maps()
         self.fields = {name: self.xp.zeros(self.mesh.n_elements, dtype=DTYPE) for name in STATE_NAMES}
         self.boundaries = []
         self.obstacle = np.zeros(self.mesh.n_elements, dtype=bool)
-        self.point_sources = []          # (point (2,), Signal of the volume flow rate Q(t))
-        self.initial_pressures = []      # (element mask, number or f(points (n, 2)) -> (n,))
+        self.point_sources = []          # (point (dimensions,), Signal of the volume flow rate Q(t))
+        self.initial_pressures = []      # (element mask, number or f(points (n, dimensions)) -> (n,))
         self.probes = []                 # (FieldProbe, point, element)
         self.structure_coupling = None   # structure_coupling_transient.TransientStructureCoupling (steps both)
         self._built = False
@@ -200,7 +205,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Assemble the operators and set the initial state at t = 0 (fails on fluid elements without rho / c)."""
         self._build()
         self._initialize(0.0)
-        parts = [f'P{self.order} triangles, {self._n_active:,} active dofs ({self._held.size:,} held)']
+        parts = [f"P{self.order} {'tetrahedra' if self.dimensions == 3 else 'triangles'}, {self._n_active:,} active "
+                 f'dofs ({self._held.size:,} held)']
         if self.scheme == 'explicit':
             parts.append(f'explicit central difference, CFL dt {self.explicit_time_step:.4g} s (courant '
                          f'{self.courant:g}), stepping by {self.dt_limit():.4g} s')
@@ -329,11 +335,11 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     def add_point_source(self, point, signal) -> None:
         """Volume source of flow rate Q(t) = signal [m^3/s; planar m^2/s per metre; axisymmetric the whole ring] at a
         point [m] (in a fluid element: checked at the build)."""
-        self.point_sources.append((np.asarray(point, dtype=np.float64).reshape(2), signal))
+        self.point_sources.append((np.asarray(point, dtype=np.float64).reshape(self.dimensions), signal))
         self._dirty = True
 
     def add_initial_pressure(self, mask, value) -> None:
-        """p(t = 0) [Pa] on the dofs of the masked elements: a number or f(points (n, 2)) -> (n,) at the dof points
+        """p(t = 0) [Pa] on the dofs of the masked elements: a number or f(points (n, d)) -> (n,) at the dof points
         (later features win shared dofs; p_t(0) = 0)."""
         self.initial_pressures.append((self._element_mask(mask, 'initial pressure'), value))
         self._dirty = True
@@ -341,7 +347,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     def add_pressure_probe(self, point) -> FieldProbe:
         """Record p at a point [m] (its element's Lagrange interpolant; 0 in a rigid obstacle) at t = 0 and after every
         sub-step."""
-        point = np.asarray(point, dtype=np.float64).reshape(2)
+        point = np.asarray(point, dtype=np.float64).reshape(self.dimensions)
         element, _ = self._locate(point)
         probe = FieldProbe(len(self.probes), 0, 'p')
         self.probes.append((probe, point, element))
@@ -361,10 +367,9 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         the lumped operators and the CFL step; timed into assembly_seconds."""
         started = time.perf_counter()
         self._release_factors()
-        mesh = self.mesh
         materials = self.domain.materials
         rho, speed = _host(materials.rho), _host(materials.sound_speed)
-        window = mesh.pml_faces == 0
+        window = self._window_elements()
         fluid = np.isfinite(rho) & np.isfinite(speed) & (rho > 0.0) & (speed > 0.0)
         active = window & ~self.obstacle
         if not active.any():
@@ -386,9 +391,9 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         position = np.full(full.n_dofs, -1, dtype=np.int64)
         position[ids] = np.arange(ids.size)
         self._ids, self._position, self._n_active = ids, position, int(ids.size)
-        stiffness = assemble_stiffness(full, a, axisymmetric=self._axisymmetric, elements=active).tocsr()[ids][:, ids]
-        stiffness = stiffness.tocsr()
-        mass = assemble_mass(full, m, axisymmetric=self._axisymmetric, elements=active).tocsr()[ids][:, ids].tocsr()
+        stiffness_full, mass_full = self._assemble_operators(a, m, active)
+        stiffness = stiffness_full.tocsr()[ids][:, ids].tocsr()
+        mass = mass_full.tocsr()[ids][:, ids].tocsr()
         held_group, groups, damping_full, loads = self._apply_boundaries(position)
         for point, signal in self.point_sources:
             loads.append(self._point_load(point, signal, position))
@@ -418,8 +423,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
 
     def _apply_boundaries(self, position) -> tuple:
         """(held group per active dof (-1 free), held signals per group, C (full numbering) or None, loads) of the
-        boundaries in feature order: outer faces on their window edges (the last feature per face only), object
-        edges as given."""
+        boundaries in feature order: outer faces on their window entities (edges / faces; the last feature per face
+        only), object entities as given."""
         n_active = self._n_active
         held_group = np.full(n_active, -1, dtype=np.int64)
         groups, loads = [], []
@@ -430,36 +435,36 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
             if isinstance(boundary.target, str):
                 if last_on_face[boundary.target] != index:
                     continue
-                edges = window_face_edges(self.mesh, boundary.target)
+                edges = self._window_face_entities(boundary.target)
             else:
                 edges = boundary.target
             if not len(edges) or boundary.kind == 'hard':
                 continue
             if boundary.kind in ('soft', 'pressure'):
-                dofs = position[self.full.edge_dofs(edges)]
+                dofs = position[self._entity_dofs(edges)]
                 dofs = dofs[dofs >= 0]
                 held_group[dofs] = len(groups)
                 groups.append(boundary.signal if boundary.kind == 'pressure' else None)
             elif boundary.kind == 'impedance':
-                term = assemble_edge_mass(self.full, edges, self._impedance_damping(edges, boundary.impedance),
-                                          axisymmetric=self._axisymmetric)
+                term = self._entity_mass(edges, self._impedance_damping(edges, boundary.impedance))
                 damping = term if damping is None else damping + term
             else:   # motion: int phi a_in ds; a given velocity enters by its derivative
-                vector = assemble_edge_load(self.full, edges, 1.0, degree=self.order + 2 + int(self._axisymmetric),
-                                            axisymmetric=self._axisymmetric)
+                vector = self._entity_load(edges)
                 loads.append(self._compact_load(vector, position, boundary.signal,
                                                 1 if boundary.quantity == 'velocity' else 0))
         return held_group, groups, damping, loads
 
     def _impedance_damping(self, edges, impedance):
-        """1 / Z: a number for a given impedance, else per mesh edge 1 / (rho c) of its adjacent fluid element."""
+        """1 / Z: a number for a given impedance, else per mesh entity (edge / face) 1 / (rho c) of its adjacent fluid
+        element."""
         if impedance is not None:
             return 1.0 / float(impedance)
-        pairs = self.mesh.edge_elements[np.asarray(edges, dtype=np.int64)]
+        edges = np.asarray(edges, dtype=np.int64)
+        pairs = self._entity_pairs(edges)
         first, second = pairs[:, 0], pairs[:, 1]
         second_active = (second >= 0) & self._active[np.maximum(second, 0)]
         element = np.where(self._active[first], first, np.where(second_active, second, -1))
-        damping = np.zeros(self.mesh.n_edges)
+        damping = np.zeros(self._n_entities())
         touching = element >= 0
         damping[edges[touching]] = 1.0 / self._impedance_z[element[touching]]
         return damping
@@ -477,9 +482,66 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         if not self._active[element]:
             raise ValueError(f'{self._label()}: point source at {tuple(float(item) for item in point)} m lies outside '
                              'the fluid (in a rigid obstacle or a non-fluid element)')
-        basis = lagrange_basis(self.order, reference[None, :])[0][0]
+        basis = self._basis_at(reference)
         return _Load(position[self.full.element_dofs[element]], np.asarray(basis, dtype=np.float64) / self._ring(),
                      signal, 1)
+
+    # --- mesh-kind hooks (triangles here; solver_transient_fem3d: tetrahedra) ------------------------------------
+    def _dof_maps(self) -> tuple:
+        """(Lagrange map of the order, P0 element map) over the whole mesh."""
+        return (lagrange_dofs(self.mesh, self.order, geometry_order=self.geometry_order),
+                lagrange_dofs(self.mesh, 0, geometry_order=self.geometry_order))
+
+    def _window_elements(self) -> np.ndarray:
+        """Bool per element: inside the physical window (not a PML ring element)."""
+        return self.mesh.pml_faces == 0
+
+    def _assemble_operators(self, a, m, active) -> tuple:
+        """Full-numbering (K, M) of int a grad phi . grad phi and int m phi phi over the active elements (x r
+        axisymmetric)."""
+        return (assemble_stiffness(self.full, a, axisymmetric=self._axisymmetric, elements=active),
+                assemble_mass(self.full, m, axisymmetric=self._axisymmetric, elements=active))
+
+    def _window_face_entities(self, face) -> np.ndarray:
+        """Mesh edges of the window side of an outer face."""
+        return window_face_edges(self.mesh, face)
+
+    def _entity_dofs(self, entities) -> np.ndarray:
+        """Full-numbering dofs with a trace on the mesh edges."""
+        return self.full.edge_dofs(entities)
+
+    def _entity_mass(self, entities, coefficient):
+        """Full-numbering CSR of int c phi phi ds over mesh edges (c a number or per mesh edge)."""
+        return assemble_edge_mass(self.full, entities, coefficient, axisymmetric=self._axisymmetric)
+
+    def _entity_load(self, entities) -> np.ndarray:
+        """Full-numbering int phi ds over mesh edges."""
+        return assemble_edge_load(self.full, entities, 1.0, degree=self.order + 2 + int(self._axisymmetric),
+                                  axisymmetric=self._axisymmetric)
+
+    def _entity_pairs(self, entities) -> np.ndarray:
+        """(k, 2) elements on either side of mesh edges (-1: none)."""
+        return self.mesh.edge_elements[np.asarray(entities, dtype=np.int64)]
+
+    def _n_entities(self) -> int:
+        return int(self.mesh.n_edges)
+
+    def _basis_at(self, reference) -> np.ndarray:
+        """(n_local,) Lagrange basis of the order at one reference point."""
+        return lagrange_values(self.order, np.asarray(reference, dtype=np.float64)[None, :])[0]
+
+    def _centroid_basis(self) -> np.ndarray:
+        return lagrange_basis(self.order, np.array([[1.0 / 3.0, 1.0 / 3.0]]))[0][0]
+
+    def _centroid_gradients(self, coefficients) -> np.ndarray:
+        """(n_elements, 2) gradients of a full-numbering field at the element centroids (NaN-free)."""
+        count = self.mesh.n_elements
+        location = Location(np.arange(count, dtype=np.int64), np.full((count, 2), 1.0 / 3.0))
+        _, gradients = evaluate(self.full, coefficients, location=location, gradient=True)
+        return np.nan_to_num(gradients)
+
+    def _energy_unit(self) -> str:
+        return 'J per radian' if self._axisymmetric else 'J per metre of depth'
 
     def _locate(self, point) -> tuple:
         location = locator(self.mesh, self.geometry_order).locate(np.asarray(point, dtype=np.float64).reshape(1, 2))
@@ -498,7 +560,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
                 continue
             _, reference = self._locate(point)
             positions[index] = self._position[self.full.element_dofs[element]]
-            weights[index] = lagrange_values(self.order, reference[None, None, :])[0, 0]
+            weights[index] = self._basis_at(reference)
         self._probe_positions, self._probe_weights = positions, weights
 
     def _initial_values(self, ids) -> np.ndarray:
@@ -742,19 +804,17 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """The per-element centroid p of the current state into the state field (once per state)."""
         if self._published_revision == self._state_revision or not self._built:
             return
-        basis = lagrange_basis(self.order, np.array([[1.0 / 3.0, 1.0 / 3.0]]))[0][0]
+        basis = self._centroid_basis()
         centroid = np.where(self._active, self._pressure_full()[self.full.element_dofs] @ basis, 0.0)
         self.xp.copyto(self.fields['p'], self.xp.asarray(centroid, dtype=DTYPE))
         self._published_revision = self._state_revision
 
     def _element_velocity(self) -> np.ndarray:
-        """(n_elements, 2) v = -(1 / rho) grad int p dt at the element centroids (0 off the fluid)."""
+        """(n_elements, dimensions) v = -(1 / rho) grad int p dt at the element centroids (0 off the fluid)."""
         if self._velocity_cache is None:
-            count = self.mesh.n_elements
-            location = Location(np.arange(count, dtype=np.int64), np.full((count, 2), 1.0 / 3.0))
-            _, gradients = evaluate(self.full, self._to_full(self._integral), location=location, gradient=True)
+            gradients = self._centroid_gradients(self._to_full(self._integral))
             scale = np.where(self._active, -1.0 / np.where(self._active, self._rho, 1.0), 0.0)
-            self._velocity_cache = np.nan_to_num(gradients) * scale[:, None]
+            self._velocity_cache = gradients * scale[:, None]
         return self._velocity_cache
 
     def fem_field(self, component) -> tuple:
@@ -764,19 +824,25 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
                 return self.full, np.zeros(self.full.n_dofs)
             values = self._pressure_full()
             return self.full, values if component == 'p' else np.abs(values)
-        if component in ('v_abs', 'v_x', 'v_y'):
+        axes = 'xyz'[:self.dimensions]
+        if component == 'v_abs' or (component.startswith('v_') and component[2:] in axes):
             if not self._built:
                 return self.element_map, np.zeros(self.mesh.n_elements)
             velocity = self._element_velocity()
             if component == 'v_abs':
                 return self.element_map, np.sqrt(np.sum(velocity * velocity, axis=1))
-            return self.element_map, velocity[:, 'xy'.index(component[2])]
+            return self.element_map, velocity[:, axes.index(component[2])]
         if component in self.material_schema:
             return self.element_map, _host(getattr(self.domain.materials, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
 
+    def _field_infos(self) -> dict:
+        """The display FieldInfos of this instance (v_z in 3D only)."""
+        return {name: info for name, info in FIELD_INFOS.items()
+                if self.dimensions == 3 or name not in THREE_D_ONLY_FIELDS}
+
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, FIELD_INFOS, self._time_label)
+        return FEMFieldRenderer(self, self.name, self._field_infos(), self._time_label)
 
     def _time_label(self) -> str:
         return f't = {self.time:.6g} s, step {self.n_steps}'
@@ -843,7 +909,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
                     abs(self._dissipated))
         if not gross > 0.0:
             return [{'check': 'acoustic_energy_balance', 'skipped': 'no acoustic energy entered the model'}]
-        unit = 'J per radian' if self._axisymmetric else 'J per metre of depth'
+        unit = self._energy_unit()
         return [{'check': 'acoustic_energy_balance', 'residual': abs(imbalance) / gross,
                  'label': f'{self.scheme} steps', 'terms': {
                      'energy_start': self._energy_start, 'energy_now': energy, 'load_work': self._work_loads,

@@ -1198,7 +1198,7 @@ def _time_estimate(settings_values, mesh, context):
     pencil_route = cudss or host_direct_back_end(context.solvers) is not None
     complex_factor = _pencil_terms(settings_values, context, three_d)[1] or not pencil_route
     unknowns, stored = float(dofs), float(entries)
-    if coupled(context) and not three_d:   # structure_coupling: one complex monolithic factor (bounded) instead
+    if coupled(context):   # structure_coupling: one complex monolithic factor (bounded) instead
         (unknowns, stored), complex_factor = coupled_size(mesh, order), True
     linear = context.solver_work('linear', unknowns=unknowns, nnz=stored,
                                  value_bytes=COMPLEX128_BYTES if complex_factor else FLOAT64_BYTES,
@@ -1332,7 +1332,7 @@ _FEATURES = (
                             '(selftest pressure_acoustics_thermoviscous_duct).'),
     FeatureType('thermoviscous_boundary_layer', 'Thermoviscous boundary layer impedance', 'boundary_condition',
                 'boundary', params=_FLUID_PARAMS, apply=_apply_boundary_layer, validate=_validate_losses,
-                grids=(TRIANGLE_MESH,),
+                grids=_GRIDS,
                 summary='Adds the viscous and thermal losses of the thin layer at rigid walls, where the fluid sticks '
                         'and keeps the wall temperature, without meshing that layer.',
                 description='Boundary-layer impedance of a rigid isothermal wall (Pierce; Berggren 2018): the normal '
@@ -1342,8 +1342,10 @@ _FEATURES = (
                             'omega^2 int (gamma - 1) q p / (rho c^2 lambda_t) ds on the selected outer faces (window '
                             'side) and object outlines, rho / c of the adjacent fluid element. Valid while the layer '
                             'thickness is small against the duct width and wall curvature radius; it adds to any other '
-                            'condition on the wall (keep it on sound-hard walls). Triangles (planar and axisymmetric) '
-                            'only.'),
+                            'condition on the wall (keep it on sound-hard walls). Triangles (planar and axisymmetric: '
+                            'the exact tangential derivative along each edge) and tetrahedra (3D: the surface gradient '
+                            'of the trace on each affine face, fem.assembly3d.assemble_face_stiffness_3d; selftest '
+                            'pressure_acoustics_thermoviscous_duct_3d).'),
     FeatureType('fluid_attenuation', 'Fluid attenuation', 'domain_condition', 'domain',
                 params=_FLUID_PARAMS + (_BULK_VISCOSITY_PARAM,), apply=_apply_fluid_attenuation,
                 validate=_validate_losses, grids=_GRIDS,
@@ -1433,8 +1435,10 @@ def _selftest_cases():
     from .selftests_harmonic import HARMONIC_SELFTEST_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_coupling import COUPLING_SELFTEST_CASES
+    from .selftests_coupling3d import COUPLING_3D_SELFTEST_CASES
     from .selftests_thermoviscous import THERMOVISCOUS_SELFTEST_CASES
-    return HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES + COUPLING_SELFTEST_CASES
+    return (HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES + COUPLING_SELFTEST_CASES
+            + COUPLING_3D_SELFTEST_CASES)
 
 
 def register(registry):

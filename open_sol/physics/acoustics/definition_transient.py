@@ -1,19 +1,20 @@
 """Model-layer definition of the 'pressure_acoustics_transient' physics type (time-domain pressure acoustics on triangle
-meshes: settings, time-signal features, validation, estimates) and its selftest loader; registered by
+and tetrahedron meshes: settings, time-signal features, validation, estimates) and its selftest loader; registered by
 physics/acoustics/definition.register."""
 import math
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes, solver_item
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS,
                                          DISCRETIZATION_PARAM, axisymmetric_issues, cudss_external, element_order,
                                          element_term_ops, geometry_param, is_axisymmetric, numpy_calls, plain_number,
                                          reports_model_checks, resolved_back_end, selected_material_data,
-                                         validate_points_inside)
+                                         tetrahedron_term_ops, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
@@ -26,7 +27,7 @@ from .solver_transient_fem import FIELD_INFOS, MOTION_QUANTITIES, SCHEMES, STATE
 
 TYPE_NAME = 'pressure_acoustics_transient'   # = selftests_transient.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'pressure_acoustics_transient'
-_GRIDS = (TRIANGLE_MESH,)
+_GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 # 'linear' role: the Newmark matrix c0 M + c3 C + K (real symmetric positive definite) factorised once per step size
 # and the M_ff of the initial acceleration, both by factorize_host (host SuperLU, cuDSS, MUMPS / PARDISO); the explicit
 # scheme never uses it
@@ -41,7 +42,9 @@ _MIN_STEPS_PER_PERIOD = 20.0   # Newmark phase error ~ (omega dt)^2 / 12 per rad
 _GAUSSIAN_BAND = math.sqrt(math.log(1e3)) / math.pi
 _RICKER_BAND = 3.0
 _TONE_BURST_BAND = 4.0
-_EXPLICIT_CFL_SHAPE = 0.7   # dt_cfl ~ this x h_min / c_max on P1 triangles (equilateral: 1 / sqrt(2); uncalibrated)
+# dt_cfl ~ this x h_min / c_max of the Gershgorin bound on P1 triangles (equilateral: 1 / sqrt(2)) / Kuhn tetrahedra
+# (h the cube side; uncalibrated)
+_EXPLICIT_CFL_SHAPE = {2: 0.7, 3: 0.35}
 _HOST_VECTORS_PER_DOF = 14  # float64 active vectors of a step (p, v, a, previous p, integral, loads, rhs, temporaries)
 _HOST_CSR_COPIES = 6        # K, M, the restricted row blocks and the Newmark matrix / its free block (uncalibrated)
 _NEWMARK_STEP_BYTES_PER_DOF = 260   # rhs combination, Newmark update, energy tallies (bytes read + written)
@@ -156,16 +159,27 @@ _COUPLING_FACTOR_ITEM = 'structure coupling: monolithic Newmark factor (real Sup
 _COUPLING_COPIES_ITEM = 'structure coupling: monolithic M, C, K and Newmark matrix copies (CSR, bounded)'
 _INITIAL_PARAMS = (
     Param('pressure', 'float', 0.0, label='Initial pressure', unit='Pa', field_dependent=True,
-          help='p at t = 0 on the dofs of the selected domains (an expression of x, y: its nodal interpolant); later '
+          help='p at t = 0 on the dofs of the selected domains (an expression of x, y (3D: z): its nodal '
+               'interpolant); later '
                'features win shared dofs; the fluid starts at rest (p_t = 0, v = 0).',
           tip='Sound pressure at the start, for example a Gaussian pulse exp(-((x - 0.5) / 0.03)^2).'),
 )
 
 
 # ---- apply / result callbacks (worker thread) ----
+def _three_d(ctx):
+    return ctx.domain.grid_kind == TETRAHEDRON_MESH
+
+
 def _boundary_entities(ctx, selection):
-    """Mesh edges of the selected domain objects' outlines; None without one."""
-    return ctx.boundary_edges(selection.objects) if selection.objects else None
+    """Mesh entities (2D edges, 3D faces) of the selected domain objects' outlines / interfaces; None without one."""
+    if not selection.objects:
+        return None
+    return ctx.boundary_faces(selection.objects) if _three_d(ctx) else ctx.boundary_edges(selection.objects)
+
+
+def _point_position(ctx, name):
+    return ctx.point_position(name) if _three_d(ctx) else ctx.point(name)
 
 
 def _make_boundary_apply(kind):
@@ -198,7 +212,7 @@ def _single_point(feature_spec, selection):
 
 
 def _apply_point_source(ctx, solver, feature_spec, values, selection):
-    solver.add_point_source(ctx.point(_single_point(feature_spec, selection)), _signal(values))
+    solver.add_point_source(_point_position(ctx, _single_point(feature_spec, selection)), _signal(values))
     return None
 
 
@@ -210,10 +224,13 @@ def _apply_initial_pressure(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_structure_coupling(ctx, solver, feature_spec, values, selection):
-    from .structure_coupling_transient import TransientStructureCoupling   # lazy: loads the mechanics solver
-    coupling = TransientStructureCoupling(feature_spec.name, values['solid_physics'],
-                                          to_host(ctx.domain_mask(selection.entities)), ctx.sim.physics,
-                                          signal=_signal(values) if values['solid_drive'] else None)
+    # lazy: loads the mechanics solver; tetrahedra: the solid_mechanics_3d interface (structure_coupling3d)
+    if _three_d(ctx):
+        from .structure_coupling3d import TransientStructureCoupling3D as coupling_class
+    else:
+        from .structure_coupling_transient import TransientStructureCoupling as coupling_class
+    coupling = coupling_class(feature_spec.name, values['solid_physics'], to_host(ctx.domain_mask(selection.entities)),
+                              ctx.sim.physics, signal=_signal(values) if values['solid_drive'] else None)
     solver.add_structure_coupling(coupling)
     return coupling
 
@@ -234,19 +251,21 @@ def _coupling_memory_estimate(values, n_selected_cells, mesh, context):
     """Bounded (the whole mesh as fluid and solid, quadratic): the real unsymmetric SuperLU factor of the monolithic
     Newmark matrix (host heuristic x the FEM fill; booked as the host bound on every back end) and the CSR copies of M,
     C, K, their free rows and the Newmark matrix (uncalibrated)."""
-    if mesh is None or mesh.kind != TRIANGLE_MESH:
+    if mesh is None or mesh.kind not in _GRIDS:
         return MemoryEstimate()
+    dimensions = _mesh_dimensions(mesh)
+    fill = FEM_FILL_FACTOR_3D[2] if dimensions == 3 else FEM_FILL_FACTOR
     unknowns, entries = coupled_size(mesh, 2)
     return MemoryEstimate.from_items(host_items=(
-        (solver_item('linear', _COUPLING_FACTOR_ITEM), int(FEM_FILL_FACTOR * host_real_lu_bytes(int(unknowns),
-                                                                                                 dimensions=2))),
+        (solver_item('linear', _COUPLING_FACTOR_ITEM), int(fill * host_real_lu_bytes(int(unknowns),
+                                                                                      dimensions=dimensions))),
         (_COUPLING_COPIES_ITEM, int(_HOST_CSR_COPIES * _CSR_ENTRY_BYTES * entries)),
         ('structure coupling: Newmark state x, v, a and step vectors (float64)',
          int(_HOST_VECTORS_PER_DOF * FLOAT64_BYTES * unknowns))))
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
-    return solver.add_pressure_probe(ctx.point(_single_point(feature_spec, selection)))
+    return solver.add_pressure_probe(_point_position(ctx, _single_point(feature_spec, selection)))
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -255,12 +274,20 @@ def _probe_result(session, solver, probe, feature_spec, options):
 
 # ---- physics factory ----
 def _create(ctx, physics_spec, values):
-    """PressureAcousticsTransientPhysics with the 'linear' role (Newmark), the order, geometry and stepping settings."""
-    from .solver_transient_fem import PressureAcousticsTransientPhysics   # lazy: solver code at create only
-    return PressureAcousticsTransientPhysics(
-        ctx.domain, element_order(values), ctx.solvers(physics_spec.name).get('linear'),
-        axisymmetric=is_axisymmetric(values), scheme=values['scheme'], time_step=values['time_step'],
-        courant=values['courant'])
+    """PressureAcousticsTransientPhysics (triangles) / PressureAcousticsTransientPhysics3D (tetrahedra) with the
+    'linear' role (Newmark), the order, geometry and stepping settings."""
+    options = dict(scheme=values['scheme'], time_step=values['time_step'], courant=values['courant'])
+    linear = ctx.solvers(physics_spec.name).get('linear')
+    if _three_d(ctx):
+        from .solver_transient_fem3d import PressureAcousticsTransientPhysics3D   # lazy: solver code at create only
+        return PressureAcousticsTransientPhysics3D(ctx.domain, element_order(values), linear, **options)
+    from .solver_transient_fem import PressureAcousticsTransientPhysics
+    return PressureAcousticsTransientPhysics(ctx.domain, element_order(values), linear,
+                                             axisymmetric=is_axisymmetric(values), **options)
+
+
+def _mesh_dimensions(mesh) -> int:
+    return 3 if mesh.kind == TETRAHEDRON_MESH else 2
 
 
 def _steps_in_time(settings_values):
@@ -338,11 +365,15 @@ def _resolution_issues(vctx, physics_spec, settings_values, path):
 
 
 def _validate(vctx, physics_spec, settings_values):
-    """Physics rules: explicit needs linear elements, Newmark needs scipy, materials, resolution, the (r, z) axis."""
+    """Physics rules: no axisymmetric 3D, explicit needs linear elements, Newmark needs scipy, materials, resolution,
+    the (r, z) axis."""
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
     issues = []
+    if vctx.spec.is_3d and is_axisymmetric(settings_values):
+        issues.append(Issue('error', path, "geometry 'axisymmetric' is a 2D setting: a 3D model is solved in full; set "
+                                           'it to planar'))
     if settings_values['scheme'] == 'explicit' and element_order(settings_values) != 1:
         issues.append(Issue('error', path, 'the explicit scheme lumps the P1 mass (P2 row sums are not all positive): '
                                            'set discretization linear, or use scheme newmark'))
@@ -351,7 +382,7 @@ def _validate(vctx, physics_spec, settings_values):
                                            'operators, and scipy is not installed: pip install scipy'))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_resolution_issues(vctx, physics_spec, settings_values, path))
-    if is_axisymmetric(settings_values):
+    if is_axisymmetric(settings_values) and not vctx.spec.is_3d:
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, TYPE_NAME))
     return issues
 
@@ -366,11 +397,13 @@ def _counts(settings_values, mesh) -> tuple:
 
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host K, M, (C) copies and step vectors; Newmark: the real factor of c0 M + c3 C + K (host
-    SuperLU heuristic x the FEM fill, or a cuDSS factor outside the pool) and transiently the M_ff factor of the
-    initial acceleration (uncalibrated)."""
+    SuperLU heuristic x the FEM fill (3D: FEM_FILL_FACTOR_3D), or a cuDSS factor outside the pool) and transiently the
+    M_ff factor of the initial acceleration (uncalibrated)."""
     if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, dofs, entries = _counts(settings_values, mesh)
+    dimensions = _mesh_dimensions(mesh)
+    fill = FEM_FILL_FACTOR_3D[order] if dimensions == 3 else FEM_FILL_FACTOR
     elements = int(mesh.n_elements)
     host_items = [('operators K, M (+ C) and their restricted blocks (CSR)', _HOST_CSR_COPIES * 12 * entries),
                   ('step vectors (float64 per active dof)', _HOST_VECTORS_PER_DOF * FLOAT64_BYTES * dofs)]
@@ -378,12 +411,12 @@ def _memory_estimate(settings_values, mesh, context):
     if settings_values['scheme'] == 'newmark':
         cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
         if cudss:
-            factors = ((solver_item('linear', 'cuDSS factor of c0 M + c3 C + K'), dofs, entries, FLOAT64_BYTES, 2,
-                        False),)
+            factors = ((solver_item('linear', 'cuDSS factor of c0 M + c3 C + K'), dofs, entries, FLOAT64_BYTES,
+                        dimensions, False),)
         else:
             host_items.append((solver_item('linear', 'real SuperLU factor of c0 M + c3 C + K (FEM heuristic, '
                                                      'uncalibrated)'),
-                               int(FEM_FILL_FACTOR * host_real_lu_bytes(dofs, dimensions=2))))
+                               int(fill * host_real_lu_bytes(dofs, dimensions=dimensions))))
     return MemoryEstimate.from_items(
         (('element state (1 x float32)', FLOAT32_BYTES * elements),), host_items=tuple(host_items),
         **cudss_external(factors))
@@ -399,7 +432,7 @@ def _explicit_step_estimate(mesh, context) -> float | None:
             fastest = speed if fastest is None else max(fastest, speed)
     if fastest is None:
         return None
-    return _EXPLICIT_CFL_SHAPE * float(mesh.dx_min) / fastest
+    return _EXPLICIT_CFL_SHAPE[_mesh_dimensions(mesh)] * float(mesh.dx_min) / fastest
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -410,14 +443,20 @@ def _time_estimate(settings_values, mesh, context):
         return te.TimeEstimate(not_estimated=('pressure_acoustics_transient on a rectangular-cell mesh',))
     order, dofs, entries = _counts(settings_values, mesh)
     elements = int(mesh.n_elements)
-    axisymmetric = is_axisymmetric(settings_values)
+    dimensions = _mesh_dimensions(mesh)
     seconds = ('solvers', context.name, 'counters', 'assembly_seconds')
-    term = dict(elements=elements, dofs=dofs, order=order, pml=False, axisymmetric=axisymmetric, value_bytes=8)
-    axis = int(axisymmetric)
+    if dimensions == 3:   # fem.assembly3d affine reference forms (tetrahedron_term_ops, no PML shell)
+        term = dict(elements=elements, stretched=0.0, dofs=dofs, order=order, value_bytes=8)
+        operator_ops = (*tetrahedron_term_ops(degree=max(2 * order - 2, 1), kind='stiffness', **term),
+                        *tetrahedron_term_ops(degree=2 * order, kind='mass', **term))
+    else:
+        axisymmetric = is_axisymmetric(settings_values)
+        term = dict(elements=elements, dofs=dofs, order=order, pml=False, axisymmetric=axisymmetric, value_bytes=8)
+        axis = int(axisymmetric)
+        operator_ops = (*element_term_ops(degree=max(2 * order - 2 + axis, 2), kind='stiffness', **term),
+                        *element_term_ops(degree=2 * order + axis, kind='mass', **term))
     build = te.TimeItem('stiffness and mass assembly', 'assembly', 1.0, 'exact',
-                        (*element_term_ops(degree=max(2 * order - 2 + axis, 2), kind='stiffness', **term),
-                         *element_term_ops(degree=2 * order + axis, kind='mass', **term),
-                         te.HostStream(4.0 * _CSR_ENTRY_BYTES * entries)),
+                        (*operator_ops, te.HostStream(4.0 * _CSR_ENTRY_BYTES * entries)),
                         counter=('solvers', context.name, 'counters', 'assemblies'), seconds_counter=seconds)
     substeps = ('solvers', context.name, 'counters', 'substeps')
     missing = ()
@@ -432,10 +471,11 @@ def _time_estimate(settings_values, mesh, context):
                            (te.HostStream(2.0 * _CSR_ENTRY_BYTES * nnz + _NEWMARK_STEP_BYTES_PER_DOF * unknowns),
                             numpy_calls(_STEP_NUMPY_CALLS)), per_step=True, counter=substeps)
         cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
+        fill = FEM_FILL_FACTOR_3D[order] if dimensions == 3 else FEM_FILL_FACTOR
         linear = context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=FLOAT64_BYTES,
-                                     dimensions=2, solves=1.0, per_step=True, factorizations=2.0,
+                                     dimensions=dimensions, solves=1.0, per_step=True, factorizations=2.0,
                                      factorizations_kind='bounded', factorizations_per_step=False,
-                                     factor_scale=FEM_FILL_FACTOR, solve_scale=FEM_FILL_FACTOR,
+                                     factor_scale=fill, solve_scale=fill,
                                      **({} if cudss else {'backend': 'cpu'}))
         return te.combine((te.TimeEstimate((build, step), dt_limit=dt), linear))
     estimated = _explicit_step_estimate(mesh, context)
@@ -452,13 +492,11 @@ def _time_estimate(settings_values, mesh, context):
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
-    if mesh_kind == TRIANGLE_MESH:
+    if mesh_kind in _GRIDS:
         scheme = ('an implicit Newmark step (one solve per step)' if settings_values.get('scheme') != 'explicit'
                   else 'explicit steps on a lumped mass (no solves, step limited by the smallest element)')
         return f'Finite elements ({order}) for the sound pressure in time, {scheme}.', []
-    if mesh_kind in FREE_MESH_KINDS:
-        return 'Needs a triangle mesh (2D).', ['tetrahedron meshes are not supported']
-    return 'Needs a triangle mesh (2D).', ['rectangular-cell meshes are not supported']
+    return ('Needs a triangle mesh (2D) or a tetrahedron mesh (3D).', ['rectangular-cell meshes are not supported'])
 
 
 # ---- type ----
@@ -520,16 +558,19 @@ _FEATURES = (
                         'of a solid mechanics physics feel the sound pressure, and their motion makes sound.',
                 description='Two-way acoustic-structure interaction in time (structure_coupling_transient module '
                             'header): the selected domains (elements of the named solid_mechanics physics on the same '
-                            'triangle mesh) leave the fluid; on the shared edges the solid takes the traction -p n and '
-                            "the fluid the normal acceleration u'' . n. One monolithic average-acceleration Newmark "
+                            'triangle mesh; tetrahedra: solid_mechanics_3d, structure_coupling3d) leave the fluid; on '
+                            'the shared edges (faces) the solid takes the traction -p n and the fluid the normal '
+                            "acceleration u'' . n. One monolithic average-acceleration Newmark "
                             "system of [u; p] (M = [[M_s, 0], [-S^T, M_f]], K = [[K_s, w S], [0, K_f]]), one real "
                             "unsymmetric factorisation per step size by this physics' linear role: unconditionally "
                             'stable (no staggering, no added-mass limit). The solid records, shows and reports '
                             'reactions at the coupled time; its loads / prescribed displacements are amplitudes x the '
-                            'signal (solid_drive). Newmark scheme, planar plane-strain or axisymmetric m = 0 solids in '
-                            'the displacement formulation, no mechanical loss factor, viscoelastic terms or PML; one '
-                            'coupling per physics and per solid; the acoustic energy balance is skipped (selftest '
-                            'pressure_acoustics_transient_structure_coupling: a pulse reflected by an elastic layer).'),
+                            'signal (solid_drive). Newmark scheme, planar plane-strain or axisymmetric m = 0 solids '
+                            '(3D: solid_mechanics_3d, not piezoelectric) in the displacement formulation, no '
+                            'mechanical loss factor, viscoelastic terms or PML; one coupling per physics and per solid; '
+                            'the acoustic energy balance is skipped (selftests '
+                            'pressure_acoustics_transient_structure_coupling(_3d): a pulse reflected by an elastic '
+                            'layer).'),
 )
 
 PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
@@ -541,15 +582,18 @@ PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
     spaces_2d=('planar', AXISYMMETRIC),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     summary='Sound in air or water over time: pulses, bursts and their echoes, with absorbing walls, moving walls and '
-            'pressure probes. Planar or rotationally symmetric.',
+            'pressure probes. Planar, rotationally symmetric or 3D.',
     description='Time-domain pressure acoustics (solver_transient_fem module header): (1 / (rho c^2)) p_tt - div(grad '
-                'p / rho) = q_t by real Lagrange P1 / P2 on triangles (planar or axisymmetric), M p\'\' + C p\' + K p '
+                'p / rho) = q_t by real Lagrange P1 / P2 on triangles (planar or axisymmetric) or tetrahedra (3D, '
+                'solver_transient_fem3d), M p\'\' + C p\' + K p '
                 '= f. scheme newmark: implicit average-acceleration Newmark, unconditionally stable, one '
                 "factorisation per step size by the 'linear' role; scheme explicit: central difference on the "
                 'lumped P1 mass, CFL-limited. Sources and held values follow time signals (gaussian_pulse, ricker, '
                 'sine, tone_burst); impedance walls damp (C); outer faces default to sound hard. v = -(1 / rho) grad '
                 'int p dt per element; the discrete acoustic energy balance is checked after the run '
-                '(acoustic_energy_balance). No PML, mirror features, thermoviscous losses or 3D yet.',
+                '(acoustic_energy_balance). No time-domain PML (the rho c impedance is the absorber; on tetrahedra a '
+                'PML shell padded by another physics stays outside the fluid), mirror features or thermoviscous '
+                'losses yet.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
@@ -563,7 +607,7 @@ PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    dimensions=(2,),
+    dimensions=(2, 3),
     solver_roles={'linear': TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host assembly and stepping either way; the state array on the Domain's xp
     grids=_GRIDS,
@@ -573,9 +617,12 @@ PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The pressure_acoustics_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_coupling3d import COUPLING_TRANSIENT_3D_SELFTEST_CASES
     from .selftests_coupling_transient import COUPLING_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
-    return TRANSIENT_SELFTEST_CASES + COUPLING_TRANSIENT_SELFTEST_CASES
+    from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
+    return (TRANSIENT_SELFTEST_CASES + COUPLING_TRANSIENT_SELFTEST_CASES + TRANSIENT_3D_SELFTEST_CASES
+            + COUPLING_TRANSIENT_3D_SELFTEST_CASES)
 
 
 def register(registry):
