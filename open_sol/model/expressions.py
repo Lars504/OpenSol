@@ -277,6 +277,69 @@ def compile_expression(text, functions=None):
     return _compile_cached(text, tuple(sorted(functions.items())) if functions else ())
 
 
+def parse_expression(text, functions=None):
+    """Checked syntax tree (ast.Expression) of `text`: whitelisted like compile_expression (same errors, the length
+    cap included), name aliases applied and int constants turned into floats, before the rewrites of compilation (no
+    power calls, no comparison guards), so source-to-source transformations (model.expression_derivatives) read
+    plain operators; expression_from_tree compiles a tree. functions: extra call names {name: (min, max) args}."""
+    if not isinstance(text, str):
+        raise ExpressionError(f'expression must be text, got {type(text).__name__}')
+    if len(text) > MAX_EXPRESSION_LENGTH:
+        raise ExpressionError(f'expression longer than {MAX_EXPRESSION_LENGTH} characters')
+    source = text.strip()
+    if not source:
+        raise ExpressionError('empty expression')
+    extra_arity = dict(functions) if functions else {}
+    tree, _, _, _ = _checked_tree(source, lambda: ast.parse(source, mode='eval'), extra_arity)
+    return tree
+
+
+def expression_from_tree(tree, functions=None):
+    """Expression compiled from a syntax tree (an ast.Expression or a bare expression node) built from checked parts
+    (parse_expression trees, Name / float Constant nodes, whitelisted calls): checked again, no length cap, text =
+    ast.unparse(tree). The tree itself is not changed (compiled from a copy; shared sub-trees are fine)."""
+    body = tree.body if isinstance(tree, ast.Expression) else tree
+    if not isinstance(body, ast.expr):
+        raise ExpressionError(f'expression_from_tree needs an expression node, got {type(body).__name__}')
+    try:
+        source = ast.unparse(body)
+    except RecursionError:
+        raise ExpressionError('expression is nested too deeply') from None
+    extra_arity = dict(functions) if functions else {}
+    checked = _checked_tree(source, lambda: ast.fix_missing_locations(ast.Expression(body=_copied_node(body))),
+                            extra_arity)
+    return _compiled(source, *checked)
+
+
+def _copied_node(node):
+    """Deep copy of a syntax tree that also expands shared sub-trees (a derivative tree reuses nodes) into distinct
+    nodes, so the in-place rewrites of compilation never meet one node twice."""
+    if isinstance(node, list):
+        return [_copied_node(item) for item in node]
+    if not isinstance(node, ast.AST):
+        return node
+    copied = type(node)(**{name: _copied_node(value) for name, value in ast.iter_fields(node)})
+    return ast.copy_location(copied, node)
+
+
+def _checked_tree(source, make_tree, extra_arity):
+    """(ast.Expression, free names, constant names, function names) of make_tree() after the whitelist walk (_check_node,
+    in place); syntax and size failures as ExpressionError naming `source`."""
+    free_names, constant_names, function_names = set(), set(), set()
+    try:
+        tree = make_tree()
+        _check_node(tree.body, free_names, constant_names, function_names, extra_arity)
+    except ExpressionError:
+        raise
+    except SyntaxError as exc:
+        raise ExpressionError(f'invalid expression {_quoted(source)}: {exc.msg}') from None
+    except RecursionError:
+        raise ExpressionError(f'expression {_quoted(source)} is nested too deeply') from None
+    except (ValueError, TypeError, OverflowError, MemoryError) as exc:
+        raise ExpressionError(f'invalid expression {_quoted(source)}: {exc}') from None
+    return tree, free_names, constant_names, function_names
+
+
 @functools.lru_cache(maxsize=4096)
 def _compile_cached(text, extra_arity=()):
     """LRU-cached body of compile_expression (failures raise and are therefore not cached); extra_arity: sorted
@@ -286,10 +349,13 @@ def _compile_cached(text, extra_arity=()):
     source = text.strip()
     if not source:
         raise ExpressionError('empty expression')
-    free_names, constant_names, function_names = set(), set(), set()
+    return _compiled(source, *_checked_tree(source, lambda: ast.parse(source, mode='eval'), dict(extra_arity)))
+
+
+def _compiled(source, tree, free_names, constant_names, function_names):
+    """Expression of a checked tree (_checked_tree; rewritten in place: comparison guards of a complex expression,
+    power calls)."""
     try:
-        tree = ast.parse(source, mode='eval')
-        _check_node(tree.body, free_names, constant_names, function_names, dict(extra_arity))
         internal = sorted(free_names & _INTERNAL_NAMES)
         if internal:
             raise ExpressionError(f"'{internal[0]}' is an internal name of expressions; rename it in "
