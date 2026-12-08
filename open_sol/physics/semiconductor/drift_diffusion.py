@@ -193,6 +193,10 @@ class DriftDiffusionCore:
         # thermionic_emission features (mask, Richardson A*_n, A*_p) and their faces (_prepare_thermionic)
         self.thermionic_features = []
         self._thermionic = None
+        # transient step (transient.TransientIntegrator): (coefficient c [1/s], history h (N, 2) scaled) adds c S(x) + h
+        # to the carrier rows of _coupled_system (S = carrier_storage: the small-signal M integrated) and c dS / dx to
+        # their own-carrier diagonal; None outside a step (stationary solves, the small-signal Jacobian)
+        self.time_term = None
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -608,6 +612,11 @@ class DriftDiffusionCore:
                    else self._element_field_terms(u, n, p, terms, jacobian=jacobian))
         if element is not None:
             residual[:, 1:] += element[0][:, None]
+        storage_slope = None
+        if self.time_term is not None:   # transient step: + c S(x) + h on both continuity rows
+            time_coefficient, history = self.time_term
+            stored, storage_slope = self.carrier_storage(n, p, terms)
+            residual[:, 1:] += time_coefficient * stored + history
         if not jacobian:
             return residual, None
 
@@ -651,11 +660,15 @@ class DriftDiffusionCore:
         if element is not None:   # element-based field generation: its own-site n / p derivatives
             volume_dr_dn += element[1][1]
             volume_dr_dp += element[1][2]
+        own_n, own_p = volume_dr_dn, volume_dr_dp   # the n row's n column, the p row's p column
+        if storage_slope is not None:   # transient step: c dS / dx on the own-carrier diagonal
+            own_n = volume_dr_dn + time_coefficient * storage_slope[:, 0]
+            own_p = volume_dr_dp + time_coefficient * storage_slope[:, 1]
         blocks = (   # _COUPLED_LAYOUT order
             g_lo, -g_lo, g_hi, -g_hi, charge_n, charge_p,
             dn_dnlo, dn_dnhi, dn_duhi, -dn_duhi, -dn_dnlo, -dn_dnhi, -dn_duhi, dn_duhi,
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
-            volume_dr_dn, volume_dr_dp, volume_dr_dn, volume_dr_dp, 0.0,
+            own_n, volume_dr_dp, volume_dr_dn, own_p, 0.0,
         )
         if impact is not None:
             blocks += self._impact_blocks(impact, flux_n, flux_p, (dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi))
@@ -1294,6 +1307,23 @@ class DriftDiffusionCore:
             d_p = d_p - (terms.g_p[hi] - terms.g_p[lo])
         return d_n, d_p
 
+    def carrier_storage(self, n, p, terms):
+        """(S, dS) (N, 2) of scaled n, p: the stored carriers of each control volume V (n - N_D+), V (p - N_A-) (V =
+        cell_area x charge_fraction; full ionisation V n, V p) and their own-carrier derivatives V (1 - dN_D+ / dn),
+        V (1 - dN_A- / dp): the small-signal carrier storage M (dopant ionisation instantaneous). Continuity in time is
+        dS / dt + F = 0 on the free carrier rows."""
+        volume = self.cell_area * self.charge_fraction
+        stored, slope = np.empty((self.n_cells, 2)), np.empty((self.n_cells, 2))
+        if terms is None or terms.ionized_donors is None:
+            stored[:, 0], stored[:, 1] = volume * n, volume * p
+            slope[:, 0] = slope[:, 1] = volume
+        else:
+            stored[:, 0] = volume * (n - terms.ionized_donors)
+            stored[:, 1] = volume * (p - terms.ionized_acceptors)
+            slope[:, 0] = volume * (1.0 - terms.d_donors_dn)
+            slope[:, 1] = volume * (1.0 - terms.d_acceptors_dp)
+        return stored, slope
+
     def _charge(self, n, p, terms):
         """Scaled space charge p - n + N_D+ - N_A- per site (full ionisation: the doping)."""
         if terms is None or terms.ionized_donors is None:
@@ -1663,6 +1693,11 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self.auger_n, self.auger_p = np.where(semiconductor, self.auger, 0.0)
         self.generation = np.where(semiconductor & ~self.contact_cells, np.asarray(generation, dtype=np.float64), 0.0)
         self._finish_inputs()
+
+    def site_generation(self, generation):
+        """Per-site generation [1/(m^3 s)] of a flat window array as set_inputs takes it (free semiconductor cells only;
+        transient generation waveforms)."""
+        return np.where(self.semiconductor & ~self.contact_cells, np.asarray(generation, dtype=np.float64), 0.0)
 
     # --- outputs --------------------------------------------------------------------
 

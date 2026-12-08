@@ -120,14 +120,8 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
             self.finalize()
         self.release_small_signal()   # linearised about the previous DC state
         start = time.perf_counter()
-        xp = self.xp
         system = self.system
-        materials = self.domain.materials
-        host_materials = {name: np.asarray(to_host(getattr(materials, name)), dtype=np.float64)
-                          for name in self._material_names()}
-        generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
-                      + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
-        system.set_inputs(host_materials, generation, self.thermal_voltage)
+        self._set_system_inputs()
         try:
             system.solve()
         except RuntimeError as error:   # a failed Newton names the likely cause the warning below would give
@@ -135,6 +129,34 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
                 raise
             raise RuntimeError(f'{error} ({system.negative_faces} mesh edge coefficient(s) are negative: non-Delaunay '
                                'edges, typically an obtuse triangle at a material interface; refine the mesh)') from error
+        self._write_outputs()
+        self.n_solves += 1
+        self._dirty = False
+        self._solve_seconds += time.perf_counter() - start
+
+    def node_site(self, node) -> int:
+        """System site of mesh node `node` (transient_probe at a point object); ValueError for a node of no window
+        element."""
+        sites = np.flatnonzero(self.system.nodes == int(node))
+        if sites.size != 1:
+            raise ValueError(f"drift_diffusion '{self.name}': mesh node {node} is not a node of the solved window")
+        return int(sites[0])
+
+    def _set_system_inputs(self) -> None:
+        """system.set_inputs of the per-element materials and generation (the coupled slot + generation_ext)."""
+        materials = self.domain.materials
+        host_materials = {name: np.asarray(to_host(getattr(materials, name)), dtype=np.float64)
+                          for name in self._material_names()}
+        generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
+                      + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
+        self._semiconductor_elements = host_materials['n_intrinsic'] > 0.0
+        self.system.set_inputs(host_materials, generation, self.thermal_voltage)
+
+    def _write_outputs(self) -> None:
+        """Nodal display fields and per-element state fields of the system's last state (+ the negative-edge
+        warning)."""
+        xp = self.xp
+        system = self.system
         nodal, element = system.outputs()
         if self._ring is None:
             self._ring = ring_dof_locations(self.full)
@@ -146,7 +168,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         # per-element state: centroid means of the nodal fields (carriers 0 in insulator elements, ring elements by
         # their extruded material)
         triangles = self.domain.mesh.triangles
-        semiconductor = host_materials['n_intrinsic'] > 0.0
+        semiconductor = self._semiconductor_elements
         for name in NODAL_FIELDS:
             centroid = self.nodal[name][triangles].mean(axis=1)
             if name in _CARRIER_FIELDS:
@@ -160,9 +182,6 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
                 self.runtime_warnings.append(
                     f'{system.negative_faces} mesh edge coefficient(s) are negative (non-Delaunay edges, typically an '
                     'obtuse triangle at a material interface): carrier densities may undershoot there; refine the mesh')
-        self.n_solves += 1
-        self._dirty = False
-        self._solve_seconds += time.perf_counter() - start
 
     def _touched_faces(self, member) -> set:
         """Mirror faces whose window line holds a `member` node (bool per site; MERGE_TOLERANCE x the longest window

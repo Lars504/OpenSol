@@ -167,6 +167,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
 
+    def site_generation(self, generation):
+        """Per-site generation [1/(m^3 s)] of a per-element array as set_inputs takes it (the free semiconductor
+        elements lumped to their nodes, per control volume; transient generation waveforms)."""
+        free_weight = np.where((self.semiconductor_elements & ~self.contact_elements)[:, None], self.lumped, 0.0)
+        element_generation = np.asarray(generation, dtype=np.float64)[self.elements]
+        return self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
+
     # --- surface (Lombardi) mobility -----------------------------------------------------------
 
     def _feature_faces(self, mask):
