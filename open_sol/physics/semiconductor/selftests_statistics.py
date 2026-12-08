@@ -136,18 +136,33 @@ def _triangle_mesh(columns, rows, spacing, jitter=0.0):
     return build_triangle_mesh(points, np.array(triangles), window=(0.0, 0.0, columns * spacing, rows * spacing))
 
 
-def _triangle_test_system(models, mobility=False):
+def _tetrahedron_mesh(spacing, jitter):
+    """fem TetrahedronMesh: Kuhn split of a 3 x 2 x 1 plate of cubes of `spacing` (24 nodes, 36 tetrahedra), every
+    node shifted by up to jitter x spacing per axis (deterministic; the window stays the box, which holds every
+    centroid) so the elements are general tetrahedra."""
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    base = structured_box_mesh(np.arange(4) * spacing, np.arange(3) * spacing, np.arange(2) * spacing)
+    index = np.arange(base.n_points)
+    shift = jitter * spacing * np.stack([np.sin(1.7 * index), np.cos(2.3 * index), np.sin(0.9 * index + 0.4)], axis=1)
+    return build_tetrahedron_mesh(base.points + shift, base.tets, window=base.window)
+
+
+def _triangle_test_system(models, mobility=False, tetrahedra=False):
     """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
     elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
     (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
-    mobility: Caughey-Thomas saturation on every element too. Inputs set (no solve)."""
+    mobility: Caughey-Thomas saturation on every element too. tetrahedra: the same on the jittered 3 x 2 x 1 Kuhn plate
+    of 2 nm cubes (TetDriftDiffusionSystem). Inputs set (no solve)."""
     from .carrier_models import CHYNOWETH
     from .drift_diffusion_fem import FEMDriftDiffusionSystem
+    from .drift_diffusion_tet import TetDriftDiffusionSystem
     from ...solvers.sparse_direct import SparseDirectSolver
-    mesh = _triangle_mesh(3, 2, 2e-9, jitter=0.12)
+    if tetrahedra:
+        mesh, system_class = _tetrahedron_mesh(2e-9, 0.05), TetDriftDiffusionSystem
+    else:
+        mesh, system_class = _triangle_mesh(3, 2, 2e-9, jitter=0.12), FEMDriftDiffusionSystem
     elements = mesh.n_elements
-    system = FEMDriftDiffusionSystem(mesh, _label,
-                                     linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+    system = system_class(mesh, _label, linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     system.set_carrier_models(models)
     everywhere = np.ones(elements, dtype=bool)
     if mobility:
@@ -161,6 +176,7 @@ def _triangle_test_system(models, mobility=False):
     contact[0] = True
     system.add_contact('corner', contact, 0.0)
     materials = {'eps_dc_xx': np.full(elements, 11.7), 'eps_dc_yy': np.full(elements, 11.7),
+                 'eps_dc_zz': np.full(elements, 11.7),
                  'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
                  'lifetime_n': np.full(elements, 1e-8), 'lifetime_p': np.full(elements, 2e-8),
                  'radiative_recombination': np.full(elements, 1.1e-20)}
@@ -173,14 +189,16 @@ def _triangle_test_system(models, mobility=False):
     return system
 
 
-def _test_system(models, mobility=False, field_generation=False, thermionic=False, trap_tunneling=False, rows=1):
+def _test_system(models, mobility=False, field_generation=False, thermionic=False, trap_tunneling=False, rows=1,
+                 schottky=False):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
     impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
     SG and SRH terms at the ~2e7 V/m of _test_state (silicon values would be invisible next to them). thermionic:
     thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux). trap_tunneling:
     trap_assisted_tunneling (m* 0.25 / 0.4) on every cell. rows 2: the same 8 cells as 4 x 2 cells of 2 nm (flat
-    order, so the state varies along both axes and the site field has two components)."""
+    order, so the state varies along both axes and the site field has two components). schottky: the contact is a
+    schottky_contact (Phi_B 0.6 eV; its face 0-1 switches to the Richardson flux; band_edges only)."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .carrier_models import CHYNOWETH
     from .drift_diffusion import DriftDiffusionSystem
@@ -205,6 +223,8 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
     contact = np.zeros(cells, dtype=bool)
     contact[0] = True
     system.add_contact('left', contact, 0.0)
+    if schottky:
+        system.set_schottky(0, 0.6, 1.12e6, 3.2e5)
     materials = {'eps_dc_xx': np.full(cells, 11.7), 'eps_dc_yy': np.full(cells, 11.7),
                  'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
                  'lifetime_n': np.full(cells, 1e-8), 'lifetime_p': np.full(cells, 2e-8),
@@ -279,25 +299,42 @@ def _jacobian_cases():
         ('fermi_dirac_thermionic', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'thermionic': True}),
         ('boltzmann_band_edges_thermionic', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'thermionic': True}),
         ('boltzmann_trap_tunneling', CarrierModels(), {'trap_tunneling': True}),
+        ('fermi_dirac_schottky', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'schottky': True}),
+        ('boltzmann_band_edges_schottky', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'schottky': True}),
         ('fermi_dirac_trap_tunneling_2d', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'trap_tunneling': True, 'rows': 2, 'field_generation': True}),
         ('fermi_dirac_triangle_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'triangles': True, 'mobility': True}),
         ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
+        ('fermi_dirac_tetrahedra_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True}),
+        ('boltzmann_tetrahedra_field_generation', CarrierModels(),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True}),
+        # transient step term c dS / dx (S with ionised dopants): c ~ the SG / SRH diagonal of the 2 nm cells
+        ('fermi_dirac_ionization_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'time_term': 1e12}),
+        ('boltzmann_transient', CarrierModels(), {'time_term': 1e12}),
+        ('fermi_dirac_triangle_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'time_term': 1e12}),
+        ('fermi_dirac_tetrahedra_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'tetrahedra': True, 'time_term': 1e12}),
     )
 
 
 def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
-    8-cell heterojunction (_test_system) per _jacobian_cases entry."""
+    8-cell heterojunction (_test_system) per _jacobian_cases entry (time_term c: a transient step's c S(x) + h on the
+    carrier rows, transient.TransientIntegrator)."""
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
     errors, worst = {}, {}
     for name, models, options in _jacobian_cases():
         options = dict(options)
+        time_coefficient = options.pop('time_term', None)
         if options.pop('triangles', False):
             system = _triangle_test_system(models, **options)
         else:
             system = _test_system(models, **options)
+        if time_coefficient is not None:
+            system.time_term = (time_coefficient, np.full((system.n_cells, 2), 0.1))
         state = _test_state(system)
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
@@ -359,11 +396,17 @@ STATISTICS_SELFTEST_CASES = (
                      'edges, and Boltzmann homojunction statistics, each also with Arora doping and Caughey-Thomas '
                      'field-dependent mobility on every face, and both with impact ionisation (Chynoweth) and Hurkx '
                      'band-to-band tunnelling on every free face, thermionic emission across the heterojunction face '
-                     '(Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, and '
+                     '(Fermi-Dirac and Boltzmann band edges), a Schottky contact (Phi_B 0.6 eV: the Richardson flux on '
+                     'its face, Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, '
+                     'and '
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
                      'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
-                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann). Error: max over free rows of the row '
+                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the same on a 3 x 2 x 1 Kuhn '
+                     'cube plate with every node jittered by up to 0.05 h (24 nodes, TetDriftDiffusionSystem, '
+                     'Fermi-Dirac and Boltzmann, both with field-dependent mobility), and the transient step term '
+                     'c S(x) + h (c 1e12 1/s; Fermi-Dirac with incomplete ionisation on cells, triangles and '
+                     'tetrahedra, Boltzmann on cells). Error: max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
                      'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),

@@ -1,7 +1,8 @@
 """Drift-diffusion on a triangle mesh: the box method on the P1 nodes of the window elements (vertex-centred finite
 volumes = edge-averaged finite elements). Edge coefficients from the affine P1 stiffness of each element (cot / 2
 weights x the element's eps or mobility, Scharfetter-Gummel along the edge), control volumes = the lumped P1 mass;
-the Newton core is DriftDiffusionCore. Host numpy float64."""
+the Newton core is DriftDiffusionCore. Host numpy float64. Dimension-generic through class data and the
+_window_corners / _build_geometry / _poisson_weights hooks (drift_diffusion_tet: tetrahedra)."""
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
@@ -18,6 +19,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
     """Drift-diffusion on the nodes of the window elements of a fem TriangleMesh: sites = those nodes, faces = mesh
     edges of window elements; doping / contacts / gates per element; outputs nodal and per element (full mesh)."""
 
+    _corners = 3                                  # nodes per element (the component axis of the unknowns stays 3)
+    _local_edge_nodes = ((1, 2), (2, 0), (0, 1))  # local nodes of mesh.element_edges column k (opposite node k)
+    _axes = 'xy'                                  # output vector components (E_x, J_y, ...)
+
     def __init__(self, mesh, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1, axisymmetric=False,
                  linear_solver=None):
         super().__init__(label, tolerance, max_newton_iterations, max_bias_step, linear_solver)
@@ -25,32 +30,25 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.axisymmetric = bool(axisymmetric)
         # whole rings in (r, z): every weight x 2 pi, so contact currents / gate charges are ring totals (A, C)
         self.ring_factor = RING_ANGLE if self.axisymmetric else 1.0
-        self.elements = np.flatnonzero(mesh.pml_faces == 0)   # window elements (the PML ring is not solved)
-        corner_nodes = mesh.triangles[self.elements]
+        self.elements, corner_nodes = self._window_corners(mesh)   # window elements (a PML ring is not solved)
         self.nodes = np.unique(corner_nodes)                    # site -> mesh node
         node_site = np.full(mesh.n_points, -1, dtype=np.int64)
         node_site[self.nodes] = np.arange(self.nodes.size)
         self.n_cells = int(self.nodes.size)
-        self.element_sites = node_site[corner_nodes]            # (m, 3) site of local node k
-        local_edges = mesh.element_edges[self.elements]         # (m, 3) mesh edge of local edge k (opposite node k)
+        self.element_sites = node_site[corner_nodes]            # (m, corners) site of local node k
+        local_edges = mesh.element_edges[self.elements]         # (m, edges) mesh edge of local edge k
         edge_ids = np.unique(local_edges)
         edge_face = np.full(mesh.n_edges, -1, dtype=np.int64)
         edge_face[edge_ids] = np.arange(edge_ids.size)
-        self.element_faces = edge_face[local_edges]             # (m, 3) face of local edge k
+        self.element_faces = edge_face[local_edges]             # (m, edges) face of local edge k
         self.face_lo = node_site[mesh.edges[edge_ids, 0]]       # mesh edge order: lower node first
         self.face_hi = node_site[mesh.edges[edge_ids, 1]]
         self.n_faces = int(edge_ids.size)
         tangent = mesh.points[mesh.edges[edge_ids, 1]] - mesh.points[mesh.edges[edge_ids, 0]]
-        self.face_length = np.hypot(tangent[:, 0], tangent[:, 1])   # edge length h [m] (lo -> hi)
+        self.face_length = np.sqrt(np.einsum('fc,fc->f', tangent, tangent))   # edge length h [m] (lo -> hi)
         self.face_tangent = tangent / self.face_length[:, None]
-        self.unit_weights = self.ring_factor * p1_edge_weights(mesh, self.elements, axisymmetric=self.axisymmetric)
-        self.lumped = self.ring_factor * p1_lumped_weights(mesh, self.elements, axisymmetric=self.axisymmetric)
-        self.cell_area = self._site_sum(self.lumped)            # control volume [m^2 per m; m^3 per ring]
-        self.gradients, _ = p1_gradients(mesh, self.elements)   # (m, 3, 2): E = -grad psi per element
-        # least-squares map of the three edge projections J . t_k to the element vector J (exact for constant J)
-        tangents = self.face_tangent[self.element_faces]        # (m, 3, 2)
-        self._tangent_solve = np.linalg.solve(np.einsum('mkc,mkd->mcd', tangents, tangents),
-                                              np.transpose(tangents, (0, 2, 1)))   # (m, 2, 3)
+        self._build_geometry()                                  # unit_weights, lumped, gradients, _tangent_solve
+        self.cell_area = self._site_sum(self.lumped)            # control volume [m^2 per m; m^3 per ring; m^3]
         self.element_doping = np.zeros((2, mesh.n_elements))    # N_D, N_A [1/m^3] of the doping features (summed)
         self.element_auger = np.zeros((2, mesh.n_elements))     # Auger C_n, C_p [m^6/s] per mesh element
         self.saturation_inputs = np.zeros((4, mesh.n_elements))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
@@ -59,12 +57,38 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
 
     # --- setup ------------------------------------------------------------------
 
+    @staticmethod
+    def _window_corners(mesh) -> tuple:
+        """(window element indices, their (m, corners) mesh nodes): the elements outside the PML ring."""
+        elements = np.flatnonzero(mesh.pml_faces == 0)
+        return elements, mesh.triangles[elements]
+
+    def _build_geometry(self):
+        """Per window element: unit_weights (m, edges), the edge coefficient per unit eps / mobility; lumped (m,
+        corners), the control-volume shares; gradients (m, corners, dim) of the P1 basis; _tangent_solve (m, dim,
+        edges), the least-squares map of the edge projections J . t_k to the element vector J (exact for constant J).
+        Here the affine P1 stiffness (cot / 2 weights) and the lumped mass, x 2 pi when axisymmetric."""
+        mesh, elements = self.mesh, self.elements
+        self.unit_weights = self.ring_factor * p1_edge_weights(mesh, elements, axisymmetric=self.axisymmetric)
+        self.lumped = self.ring_factor * p1_lumped_weights(mesh, elements, axisymmetric=self.axisymmetric)
+        self.gradients, _ = p1_gradients(mesh, elements)   # (m, 3, 2): E = -grad psi per element
+        tangents = self.face_tangent[self.element_faces]   # (m, 3, 2)
+        self._tangent_solve = np.linalg.solve(np.einsum('mkc,mkd->mcd', tangents, tangents),
+                                              np.transpose(tangents, (0, 2, 1)))   # (m, 2, 3)
+
+    def _poisson_weights(self, values):
+        """(m, edges) Poisson coefficients [F] of the window elements from their material values {name: (m,)}: the P1
+        stiffness of eps0 diag(eps_xx, eps_yy) on every window element (gates are held nodes)."""
+        permittivity = EPS0 * np.stack([values['eps_dc_xx'], values['eps_dc_yy']], axis=1)
+        return self.ring_factor * p1_edge_weights(self.mesh, self.elements, permittivity,
+                                                  axisymmetric=self.axisymmetric)
+
     def _site_sum(self, local_values):
-        """Per-site sum of (m, 3) element-corner values."""
+        """Per-site sum of (m, corners) element-corner values."""
         return np.bincount(self.element_sites.ravel(), np.asarray(local_values, dtype=np.float64).ravel(), self.n_cells)
 
     def _face_sum_of(self, local_values):
-        """Per-face sum of (m, 3) element-edge values."""
+        """Per-face sum of (m, edges) element-edge values."""
         return np.bincount(self.element_faces.ravel(), np.asarray(local_values, dtype=np.float64).ravel(), self.n_faces)
 
     def add_doping(self, donors, acceptors):
@@ -140,10 +164,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.auger_n, self.auger_p = (node_mean(coefficients[elements]) for coefficients in self.element_auger)
         self._resolve_held(semiconductor_elements)
 
-        # Poisson: P1 stiffness of eps0 diag(eps_xx, eps_yy) on every window element (gates are held nodes)
-        permittivity = EPS0 * np.stack([values['eps_dc_xx'], values['eps_dc_yy']], axis=1)
-        self.poisson_conductance = self._face_sum_of(self.ring_factor * p1_edge_weights(
-            self.mesh, elements, permittivity, axisymmetric=self.axisymmetric))
+        self.poisson_conductance = self._face_sum_of(self._poisson_weights(values))
         # SG face coefficients d = V_T sum over the edge's elements of mu_K w_K [m^2/s] (edge-averaged FE)
         element_doping = self.element_doping[:, elements].sum(axis=0)   # N_D + N_A of doping_dependent_mobility
         self.mobility_n, self.mobility_p = self._mobility_overrides(
@@ -167,6 +188,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
 
+    def site_generation(self, generation):
+        """Per-site generation [1/(m^3 s)] of a per-element array as set_inputs takes it (the free semiconductor
+        elements lumped to their nodes, per control volume; transient generation waveforms)."""
+        free_weight = np.where((self.semiconductor_elements & ~self.contact_elements)[:, None], self.lumped, 0.0)
+        element_generation = np.asarray(generation, dtype=np.float64)[self.elements]
+        return self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
+
     # --- surface (Lombardi) mobility -----------------------------------------------------------
 
     def _feature_faces(self, mask):
@@ -177,11 +205,12 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         return faces
 
     def _surface_normal_field(self, u):
-        """|E| perpendicular to each edge [V/m]: the mean over its semiconductor window elements of |E_K x t| (the
-        exact P1 field of the element; 0 on edges of no semiconductor element)."""
+        """|E| perpendicular to each edge [V/m]: the mean over its semiconductor window elements of |E_K - (E_K . t) t|
+        (the exact P1 field of the element; 0 on edges of no semiconductor element)."""
         vector = -self.vt * np.einsum('mk,mkc->mc', u[self.element_sites], self.gradients)
-        tangent = self.face_tangent[self.element_faces]   # (m, 3, 2)
-        normal = np.abs(vector[:, None, 0] * tangent[..., 1] - vector[:, None, 1] * tangent[..., 0])
+        tangent = self.face_tangent[self.element_faces]   # (m, edges, dim)
+        along = np.einsum('mc,mec->me', vector, tangent)
+        normal = np.linalg.norm(vector[:, None, :] - along[..., None] * tangent, axis=2)   # no |E|^2 - (E.t)^2 cancel
         weight = np.broadcast_to(self.semiconductor_elements[:, None], normal.shape).astype(np.float64)
         counts = self._face_sum_of(weight)
         return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)
@@ -223,15 +252,19 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             return
         sites, faces = self.element_sites[chosen], self.element_faces[chosen]
         free = (self.semiconductor & ~self.contact_cells).astype(np.float64)
-        # local edge k joins local nodes (k + 1, k + 2) mod 3; which of them is the face's lower site
-        first, second = np.array([1, 2, 0]), np.array([2, 0, 1])
+        # local edge k joins local nodes _local_edge_nodes[k]; which of them is the face's lower site
+        first, second = np.array(self._local_edge_nodes).T
         first_is_lo = sites[:, first] == self.face_lo[faces]
         lo_local = np.where(first_is_lo, first, second)
         hi_local = np.where(first_is_lo, second, first)
-        nodes = np.arange(3)
-        # ordered (row node, column node) pairs of different nodes: the face between them is the third node's edge
-        pair_rows, pair_columns = np.array([0, 0, 1, 1, 2, 2]), np.array([1, 2, 0, 2, 0, 1])
-        pair_edges = 3 - pair_rows - pair_columns
+        nodes = np.arange(self._corners)
+        # ordered (row node, column node) pairs of different nodes and the local edge (face) between them: every node
+        # pair of a simplex is an edge (_ELEMENT_FIELD_BLOCKS)
+        pair_rows, pair_columns = np.nonzero(~np.eye(self._corners, dtype=bool))
+        edge_of_pair = np.full((self._corners, self._corners), -1)
+        edge_of_pair[first, second] = np.arange(first.size)
+        edge_of_pair[second, first] = np.arange(first.size)
+        pair_edges = edge_of_pair[pair_rows, pair_columns]
         self._element_field = {
             'sites': sites,
             'lower': (lo_local[:, :, None] == nodes).astype(np.float64),   # (m, edge, node)
@@ -266,8 +299,9 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         # d|E_K| / du_j = -V_T (E . grad phi_j) / |E| (0 at E = 0)
         field_du = np.where(live[:, None], -vt * np.einsum('mc,mjc->mj', vector, gradients)
                             / np.where(live, field, 1.0)[:, None], 0.0)
-        node_source = np.zeros((count, 3))
-        local = np.zeros((count, 3, 3, 3)) if jacobian else None   # [element, row node, column node, component]
+        corners = self._corners
+        node_source = np.zeros((count, corners))
+        local = np.zeros((count, corners, corners, 3)) if jacobian else None   # [element, row, column node, component]
         if data['impact'] is not None:
             a_n, b_n, a_p, b_p, power, exponent = data['impact']
             alpha_n, dalpha_n = ionization_rate(field, a_n, b_n, power, exponent)
@@ -275,7 +309,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             unit_n, unit_p = self._unit_fluxes(u, n, p, terms)
             faces, lower, upper, solve = data['faces'], data['lower'], data['upper'], data['tangent_solve']
             rate = np.zeros(count)
-            rate_derivative = np.zeros((count, 3, 3)) if jacobian else None   # d G_K / d(node, component)
+            rate_derivative = np.zeros((count, corners, 3)) if jacobian else None   # d G_K / d(node, component)
             for alpha, dalpha, mobility, (q, d_lo, d_hi, d_du), component in (
                     (alpha_n, dalpha_n, data['mobility'][0], unit_n, 1),
                     (alpha_p, dalpha_p, data['mobility'][1], unit_p, 2)):
@@ -305,17 +339,17 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             if jacobian:
                 local[..., 0] += ((strength * ratio[sites] / scale)[:, :, None]
                                   * (dfactor[:, None] * field_du)[:, None, :])
-                diagonal = np.arange(3)
+                diagonal = np.arange(corners)
                 local[:, diagonal, diagonal, 1] += strength * factor[:, None] * dratio_dn[sites]
                 local[:, diagonal, diagonal, 2] += strength * factor[:, None] * dratio_dp[sites]
         flat_sites = sites.ravel()
         source = np.bincount(flat_sites, node_source.ravel(), cells)
         if not jacobian:
             return source, None, None, None
-        diagonal = np.arange(3)
+        diagonal = np.arange(corners)
         own = tuple(np.bincount(flat_sites, local[:, diagonal, diagonal, component].ravel(), cells)
                     for component in range(3))
-        values = local[:, data['pair_rows'], data['pair_columns'], :]   # (m, 6 pairs, 3 components)
+        values = local[:, data['pair_rows'], data['pair_columns'], :]   # (m, ordered pairs, 3 components)
         is_lo, pair_faces, n_faces = data['pair_is_lo'], data['pair_faces'].ravel(), self.face_lo.size
         lower_rows = tuple(np.bincount(pair_faces, np.where(is_lo, values[..., component], 0.0).ravel(), n_faces)
                            for component in range(3))
@@ -394,11 +428,11 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         element_density = np.where(semiconductor, node_charge[sites].mean(axis=1), 0.0)
         doping = np.where(semiconductor, self.element_doping[0, self.elements] - self.element_doping[1, self.elements],
                           0.0)
-        local = {'E_x': field[:, 0], 'E_y': field[:, 1],
-                 'Jn_x': current_n[:, 0], 'Jn_y': current_n[:, 1], 'Jp_x': current_p[:, 0], 'Jp_y': current_p[:, 1],
-                 'J_x': current_n[:, 0] + current_p[:, 0], 'J_y': current_n[:, 1] + current_p[:, 1],
-                 'net_doping': doping, 'space_charge': ELEMENTARY_CHARGE * (element_density + doping),
+        local = {'net_doping': doping, 'space_charge': ELEMENTARY_CHARGE * (element_density + doping),
                  'recombination': recombination * self.scale}
+        for axis, name in enumerate(self._axes):   # E, Jn, Jp, J per component
+            local.update({f'E_{name}': field[:, axis], f'Jn_{name}': current_n[:, axis],
+                          f'Jp_{name}': current_p[:, axis], f'J_{name}': current_n[:, axis] + current_p[:, axis]})
         element = {}
         for name, values in local.items():
             element[name] = np.zeros(mesh.n_elements)
