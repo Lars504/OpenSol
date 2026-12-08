@@ -356,14 +356,26 @@ def _check_explicit_roof(results_by_name):
 
 
 # ---- shell_closed_cylinder_pressure: the open tube of shell_cylinder_pressure as a full turn with a closed seam (x
-# span 2 pi R, periodic mesh, x_hi tied to x_lo); half length with symmetry at y = 0; the free rigid motions held at
-# two points of the y = 0 ring (u_X at the crown x = 0, u_Z at x = pi R / 2: no reaction under the uniform pressure).
+# span 2 pi R, periodic mesh, x_hi tied to x_lo); half length with symmetry at y = 0; the three in-plane rigid motions
+# (u_X, u_Z, rotation about Y) held by tangential dofs at three points of the y = 0 ring: u_X at the crown x = 0, u_Z
+# at x = pi R / 2 and u_X at the bottom x = pi R (no reaction under the uniform pressure). Two holds are not enough:
+# u_X + R w_Y = 0 at the crown and u_Z - R w_Y = 0 at the side leave one rigid motion free, which the near-singular
+# factorisation fills with round-off (u_r 0.3 to 2 times p R^2 / (E h) around the ring). h = 5 cm (R / h = 20), not
+# the open tube's 1 cm: the unstructured mesh leaves a small residual of the uniform expansion in the inextensional
+# ring modes (n = 2, 3: free of membrane strain, bending stiffness ~ (h / R)^2 of the membrane one), which a full
+# turn does not suppress by symmetry; at R / h = 100 they put +-4 % on u_r around the ring at any dx, at R / h = 20
+# under 0.7 % with dx = R / 12.
+_CLOSED_TUBE_THICKNESS = 0.05
+_CLOSED_TUBE_DX = _TUBE_RADIUS / 12.0
+
+
 def _closed_tube_specs():
     turn = 2.0 * math.pi * _TUBE_RADIUS
     quarter = 0.25 * turn
     features = [FeatureSpec('base', 'symmetry', ['y_lo']),
                 FeatureSpec('hold_x', 'point_constraint', ['crown'], {'u_x': True}),
                 FeatureSpec('hold_z', 'point_constraint', ['side'], {'u_z': True}),
+                FeatureSpec('hold_x_bottom', 'point_constraint', ['bottom'], {'u_x': True}),
                 FeatureSpec('inside', 'pressure', ['all'], {'pressure': _TUBE_PRESSURE}),
                 FeatureSpec('u_r', 'shell_probe', ['mid'], {'component': 'u_normal'}),
                 FeatureSpec('u_seam', 'shell_probe', ['seam'], {'component': 'u_normal'}),
@@ -373,21 +385,22 @@ def _closed_tube_specs():
                                                                                          size_y=_TUBE_LENGTH),
         geometry=[GeometrySpec('crown', 'point', {'x': 0.0, 'y': 0.0}),
                   GeometrySpec('side', 'point', {'x': quarter, 'y': 0.0}),
+                  GeometrySpec('bottom', 'point', {'x': 2.0 * quarter, 'y': 0.0}),
                   GeometrySpec('mid', 'point', {'x': 2.5 * quarter, 'y': 0.5 * _TUBE_LENGTH}),
                   GeometrySpec('seam', 'point', {'x': turn, 'y': 0.5 * _TUBE_LENGTH})],
         materials=[MaterialSpec('steel', properties={'youngs_modulus': _TUBE_YOUNGS, 'poisson_ratio': _TUBE_POISSON,
                                                      'rho': 7850.0}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _SHELL, settings={'surface': 'cylinder', 'radius': _TUBE_RADIUS,
-                                                         'closed_seam': True, 'thickness': _TUBE_THICKNESS,
+                                                         'closed_seam': True, 'thickness': _CLOSED_TUBE_THICKNESS,
                                                          'shear_correction': _KAPPA},
                              features=features)],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_TUBE_DX)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CLOSED_TUBE_DX)],
         solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))}
 
 
 def _check_closed_tube(results_by_name):
     results = results_by_name['tube']
-    expected_u = _TUBE_PRESSURE * _TUBE_RADIUS ** 2 / (_TUBE_YOUNGS * _TUBE_THICKNESS)
+    expected_u = _TUBE_PRESSURE * _TUBE_RADIUS ** 2 / (_TUBE_YOUNGS * _CLOSED_TUBE_THICKNESS)
     expected_n = _TUBE_PRESSURE * _TUBE_RADIUS
     measured_u, measured_n = _probe_value(results, 'u_r'), _probe_value(results, 'hoop')
     seam_u = _probe_value(results, 'u_seam')
@@ -466,8 +479,9 @@ SHELL_CASES = (
     SelfTestCase(
         name='shell_closed_cylinder_pressure',
         label='Shell: pressurised closed cylinder (closed seam)',
-        description=('A full-turn cylinder (closed seam on a periodic mesh, R = 1 m, h = 1 cm, steel) under internal '
-                     'pressure: u_r = p R^2 / (E h) at a mid point and on the seam '
+        description=('A full-turn cylinder (closed seam on a periodic mesh, R = 1 m, h = 5 cm, steel, dx = R / 12; '
+                     'the in-plane rigid motions held by tangential dofs at three points) under internal pressure: u_r '
+                     '= p R^2 / (E h) at a mid point and on the seam '
                      f'({_TUBE_DISPLACEMENT_TOLERANCE:g}) and the hoop force p R ({_TUBE_FORCE_TOLERANCE:g}). '
                      'measured = error in tolerance units, tolerance 1.'),
         specs=_closed_tube_specs, check=_check_closed_tube),
