@@ -11,11 +11,14 @@ vectorised over (pair, Gauss point)."""
 # normal would tilt the contact face's segment end off the corner) cut the slave chord, clipped to [0, 1]; 4 Gauss
 # points each; the ends are frozen in the linearisation (`frozen_segments` keeps them fixed for a finite-difference
 # check); Gauss points with a projection off the master's reach or a penetration deeper than the margin (a projection
-# through the body) drop out, open gaps never: a P2 corner basis is negative on the far half of its edge, so cutting the
-# far, wide-open points off an edge left G_A < 0 with every gap open (a node 0.1 mm away 'active', its multiplier
-# growing every round). Force f_c = sum_A p_A dG_A; tangent K_c = sum_A act (eps_A / m_A) v_A v_A^T - sum_gp w p_h Hg,
-# v_A = dG_A = sum_gp w N_A dg, p_h = sum_A N_A p_A. Gauss-point kinematics on local dofs L = 2 (r_s +
-# r_m) (slave nodes, then master nodes, interleaved components): a = [N_s, -N_m(xibar)], T1 = [0, N_m'], T2 = [0, N_m''],
+# through the body) drop out, open gaps never. A P2 corner basis is negative on the far half of its edge, so an edge
+# only partly covered by segments (its far part dropped, or no candidate master there: the edge of the searched zone)
+# can give G_A < 0 with every gap open (a node 0.1 mm away 'active', its multiplier growing every round): a P2 node is
+# active only where its segments cover m_A (within _COVER_TOLERANCE), so a P2 slave reaching past the master's end has
+# no pressure on its overhanging nodes (make the smaller surface the slave). Force f_c = sum_A p_A dG_A; tangent K_c =
+# sum_A act (eps_A / m_A) v_A v_A^T - sum_gp w p_h Hg, v_A = dG_A = sum_gp w N_A dg, p_h = sum_A N_A p_A. Gauss-point
+# kinematics on local dofs L = 2 (r_s + r_m) (slave nodes, then master nodes, interleaved components): a = [N_s,
+# -N_m(xibar)], T1 = [0, N_m'], T2 = [0, N_m''],
 # tau = xbar', kap = xbar'', D = tau.tau - g n.kap: dxi = (tau^T a + g n^T T1) / D, dg = n^T a, dtau = T1 + kap (x) dxi,
 # dd = a - tau (x) dxi; Hg = g / tau.tau (n^T dtau)^T (n^T dtau) - sym2[(n^T T1)^T dxi] - (n.kap) dxi^T dxi; Hxi =
 # {sym2[dd^T dtau] - sym2[(tau^T T1)^T dxi] - (kap.tau) dxi^T dxi + g sym2[(n^T T2)^T dxi]} / D (sym2[A] = A + A^T).
@@ -44,6 +47,7 @@ _PROJECTION_STEPS = 5            # Newton steps of the P2 closest-point projecti
 _PROJECTION_TOLERANCE = 1e-9     # |phi| / |tau|^2 of a converged projection (parameter units)
 _PARAMETER_REACH = 0.5           # projections beyond [-0.5, 1.5] of a master edge belong to no segment
 _SEARCH_EDGES = 2.0              # default margin: this many longest reference edge lengths
+_COVER_TOLERANCE = 1e-6         # P2: a node counts only where its segments cover all but this fraction of m_A
 _CORNER_ANGLE = math.radians(30.0)   # own end normal this far off the vertex average: a corner (edges meet at > 60 deg)
 
 
@@ -420,6 +424,8 @@ class MortarContactPair:
         covered = np.bincount(node_index.ravel(), minlength=n_nodes, weights=weighted_basis.sum(axis=1).ravel())
         trial = (self.multipliers if self.augmented else 0.0) - self.penalty * weighted_gap * self._inverse_weight
         active = self.contributing & (trial > 0.0)
+        if self.order == 2:   # partial cover: the negative far half of a corner basis can make G_A < 0 (header)
+            active &= covered >= (1.0 - _COVER_TOLERANCE) * self.node_weight
         pressure = np.where(active, trial, 0.0)
         normal_vectors = np.einsum('pqa,pql->pal', weighted_basis, dg)                     # v_A per pair (n_p, r, L)
         local_force = np.einsum('pa,pal->pl', pressure[node_index], normal_vectors)

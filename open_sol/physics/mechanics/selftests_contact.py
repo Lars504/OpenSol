@@ -281,10 +281,12 @@ def _check_patch(results_by_name):
 
 # ---- nonlinear_solid_contact_two_cylinders (heavy): two plane-strain steel cylinders R = 10 mm (quarter disks,
 # symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart,
-# a mortar pair (augmented), P2 h 0.125 mm, 6 load steps. Hertz with the measured load P = 2 F_n per m: half-width
+# a mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge would give 22
+# candidate pairs per node), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load P = 2 F_n per m: half-width
 # a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length (a of the half model)
 # within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the pair's F_y (1e-6).
-_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'search': 0.15e-3}
+_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'coarse': 1e-3, 'zone': 2e-3,
+              'search': 0.15e-3}
 _CYLINDER_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 
 
@@ -300,9 +302,12 @@ def _cylinder_specs():
         'Hertz contact of two cylinders (mortar pair)', (radius, top),
         {'discretization': 'quadratic', 'load_steps': 6, 'tolerance': 1e-9, 'contact_tolerance': 1e-6,
          'contact_iterations': 30}, features, [('steel', _STEEL, ['lower', 'upper'])],
-        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CYLINDERS['cell']),
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_CYLINDERS['coarse'],
+                 refinements=[RefinementSpec('zone', _CYLINDERS['cell'])]),
         StudySpec(type=STATIONARY_STUDY),
-        geometry=[_circle('lower', 0.0, 0.0, radius), _circle('upper', 0.0, top, radius)])}
+        geometry=[_circle('lower', 0.0, 0.0, radius), _circle('upper', 0.0, top, radius),
+                  _rectangle('zone', 0.0, radius - _CYLINDERS['zone'], _CYLINDERS['zone'],
+                             radius + clearance + _CYLINDERS['zone'])])}
 
 
 def _check_cylinders(results_by_name):
@@ -470,8 +475,9 @@ CONTACT_CASES = (
         name='nonlinear_solid_contact_two_cylinders',
         label='Nonlinear solid contact: Hertz contact of two cylinders (mortar pair)',
         description=('Two plane-strain steel quarter disks R = 10 mm pushed together 0.3 mm (0.05 mm clearance, P2 h '
-                     '0.125 mm): contact half-width and peak pressure against Hertz (R* = R / 2, E* = E / (2 (1 - '
-                     'nu^2))) for the measured load (5 %, 3 %) and the top reaction balancing the contact force. '
+                     '0.125 mm at the contact): contact half-width and peak pressure against Hertz (R* = R / 2, E* = '
+                     'E / (2 (1 - nu^2))) for the measured load (5 %, 3 %) and the top reaction balancing the contact '
+                     'force. '
                      'measured = error in tolerance units, tolerance 1.'),
         specs=_cylinder_specs, check=_check_cylinders, heavy=True),
     SelfTestCase(
