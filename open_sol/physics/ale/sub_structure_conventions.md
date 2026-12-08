@@ -20,7 +20,11 @@ tetrahedra): features and settings in `definition.py`, numerics in the `solver.p
 - Electrostatic force (`ElectrostaticForceTraction`): interface = facets between the solid's `solid_elements` (window
   only) and solved non-solid elements; E from the field-side element on the system's current geometry, D from the
   physics' `operator_tensor()` (eps0 eps_dc). Per facet: total force / reference measure as a uniform traction. The
-  facet set is re-found when either mask changes.
+  facet set is re-found when either mask changes. The facet helpers (`_triangle_edge_field`, `_tetrahedron_face_field`)
+  return normals into the field element, which is already the solid's outward normal: a second flip pushes the plate
+  away (right size, wrong sign); MaxwellStressTraction's `boundary_field` normals point out of the PDE domain instead.
+- prescribed_deformation defaults dz to coupled_z: 2D validation and the applies accept it as 0 (`_PLANAR_DZ`), else
+  every 2D model with the default would be refused.
 
 ## Numerics
 - One operator on the reference mesh (linear smoothing), factorised once at finalize; a solve only re-evaluates the
