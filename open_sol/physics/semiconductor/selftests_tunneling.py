@@ -178,11 +178,15 @@ def _check_zener(results_by_name):
     expected = (ELEMENTARY_CHARGE * kane_a * field ** 2 * math.exp(-kane_b / field) * (width - _ZENER_GAP / field)
                 * _HEIGHT)
     lagged = ELEMENTARY_CHARGE * float(np.sum(system._lagged_sources[:, 1])) * system.scale
+    # the balance on the contact's gross SG current: its net current (2e-2 A/m) is a difference of ~1e8 A/m terms
+    # whose SG arguments carry the round-off of a ~155 V_T potential (eps x 155 ~ 3e-14 of gross, ~4e-4 of the net)
+    gross = system.contact_current_gross(1)
     errors = {'zener_current': abs(current - expected) / expected,
-              'lagged_balance': abs(current - abs(lagged)) / current,
+              'lagged_balance': abs(current - abs(lagged)) / gross,
               'equilibrium_rate': float(np.max(np.abs(equilibrium))) / float(np.max(np.abs(holes)))}
-    outcome = _scaled(errors, {'zener_current': 0.05, 'lagged_balance': 1e-5, 'equilibrium_rate': 1e-8})
-    outcome['details'].update({'field': field, 'current': current, 'expected_current': expected})
+    outcome = _scaled(errors, {'zener_current': 0.05, 'lagged_balance': 1e-13, 'equilibrium_rate': 1e-8})
+    outcome['details'].update({'field': field, 'current': current, 'expected_current': expected,
+                               'current_gross': gross})
     return outcome
 
 
@@ -279,10 +283,12 @@ TUNNELING_SELFTEST_CASES = (
                      'eV, long lifetimes) with nonlocal_band_to_band_tunneling (m_r 0.1) solved at 4 V reverse bias: '
                      'the contact current against q A F^2 exp(-B / F) (w - E_g / q F) h with F the solved field of the '
                      'i layer (5 %: the band bending into the doped layers and the occupation near them are not in '
-                     'the formula), the current against q x the summed lagged pair sources (1e-5) and the rates of '
-                     'the equilibrium solve over the biased ones (1e-8); the largest error over its own tolerance, '
-                     'mapped onto 1e-9.'),
-        specs=lambda: {}, check=_check_zener, heavy=True),
+                     'the formula), the current against q x the summed lagged pair sources (1e-13 of the contact '
+                     'gross SG current 2.2e8 A/m: the net 2e-2 A/m is a difference of the 1e26 contact faces\' terms, '
+                     'whose arguments carry the round-off of the 155 V_T potential, eps x 155 ~ 3e-14 of them) and '
+                     'the rates of the equilibrium solve over the biased ones (1e-8); the largest error over its own '
+                     'tolerance, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_zener),
     SelfTestCase(
         name='semiconductor_schottky_contact',
         label='Drift-diffusion: Schottky contact emission',
@@ -297,5 +303,5 @@ TUNNELING_SELFTEST_CASES = (
                      'E_0 = E_00 coth(E_00 / kT), E_00 = (q hbar / 2) sqrt(N_D / (m* eps)) (3 %: saddle-point '
                      'formula, emission over the top neglected there); the largest error over its own tolerance, '
                      'mapped onto 1e-9.'),
-        specs=lambda: {}, check=_check_schottky, heavy=True),
+        specs=lambda: {}, check=_check_schottky),
 )
