@@ -608,7 +608,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
             displacement = np.array([row[region.index] for row in record.gates], dtype=np.float64) * factor
             electron = hole = np.zeros_like(displacement)
         conduction = electron + hole
-        return times, conduction + displacement, conduction, displacement, electron, hole, max(record.kirchhoff)
+        return times, conduction + displacement, conduction, displacement, electron, hole, record.kirchhoff()
 
     # --- small-signal AC (frequency_response study: solver_hooks.FrequencyResponseSolver) ---------------------------
 

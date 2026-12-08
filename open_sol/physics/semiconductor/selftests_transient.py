@@ -53,9 +53,11 @@ def _value(system, site, component):
     return float(system._state[site, component] * system.scale)
 
 
-def _kirchhoff(integrator):
-    """Largest Kirchhoff residual of the steps (the start record of a perturbed state is not a solved one)."""
-    return max(integrator.record.kirchhoff[1:])
+def _kirchhoff(integrator, perturbed=False):
+    """Kirchhoff residual of the steps (TransientRecord.kirchhoff). A perturbed start state is not a solved one (its free Poisson rows are
+    not satisfied), so the start record and the steps whose time derivative reaches back to it (BDF1 then BDF2: the
+    first two) are left out."""
+    return integrator.record.kirchhoff(3 if perturbed else 0)
 
 
 # ---- dielectric relaxation ----
@@ -80,7 +82,7 @@ def _check_relaxation(results_by_name, three_d=False):
         integrator.advance(multiple * tau)
         ratio = (_value(system, middle, 1) - n0) / (excess * n0)
         errors[f'decay_{multiple}_tau'] = abs(ratio - math.exp(-multiple))
-    errors['kirchhoff'] = _kirchhoff(integrator)
+    errors['kirchhoff'] = _kirchhoff(integrator, perturbed=True)
     # the excess changes sigma by up to 1e-3 (a rate error ~1e-3 t / tau_d x exp(-t / tau_d) <= 4e-4)
     return _scaled(errors, {'decay_1_tau': 2e-3, 'decay_3_tau': 2e-3, 'kirchhoff': 1e-6})
 
@@ -293,14 +295,15 @@ TRANSIENT_SELFTEST_CASES = (
                      'with a uniform electron excess of 1e-3 n0: the middle excess against exp(-t / tau_d), tau_d = eps / '
                      '(q (mu_n n0 + mu_p p0)) = 0.48 ps, at tau_d and 3 tau_d (2e-3 of the start excess: sigma '
                      'changes by the excess itself), and the Kirchhoff sum of both contact currents (conduction + '
-                     'displacement) per step (1e-6); the largest error over its own tolerance, mapped onto 1e-9.'),
-        specs=lambda: {}, check=_check_relaxation, heavy=True),
+                     'displacement, which cancel per contact here) over the largest current part per step from the '
+                     'third on (1e-6; the BDF derivatives of the first two reach the unsolved start state); the largest error over its own tolerance, mapped onto 1e-9.'),
+        specs=lambda: {}, check=_check_relaxation),
     SelfTestCase(
         name='semiconductor_transient_dielectric_relaxation_3d',
         label='Drift-diffusion transient: dielectric relaxation (3D voxels)',
         description=('semiconductor_transient_dielectric_relaxation on a DriftDiffusionSystem3D voxel row (1 um x 1 '
                      'um cross-section): same references and tolerances.'),
-        specs=lambda: {}, check=lambda results: _check_relaxation(results, three_d=True), heavy=True),
+        specs=lambda: {}, check=lambda results: _check_relaxation(results, three_d=True)),
     SelfTestCase(
         name='semiconductor_transient_srh_decay',
         label='Drift-diffusion transient: SRH decay of an excess',
@@ -316,7 +319,7 @@ TRANSIENT_SELFTEST_CASES = (
         description=('semiconductor_transient_srh_decay on a FEMDriftDiffusionSystem strip of 200 x 1 squares of 200 '
                      'nm split into triangles (contacts on the end columns), the middle column\'s bottom node: same '
                      'reference and tolerance.'),
-        specs=lambda: {}, check=lambda results: _check_srh(results, triangles=True), heavy=True),
+        specs=lambda: {}, check=lambda results: _check_srh(results, triangles=True)),
     SelfTestCase(
         name='semiconductor_transient_sine_admittance',
         label='Drift-diffusion transient: small sine against the small-signal admittance',
@@ -325,7 +328,7 @@ TRANSIENT_SELFTEST_CASES = (
                      'periods: the fundamental of the transient gate current (displacement) over the second period / '
                      'the drive phasor against small_signal.SmallSignalAnalysis Y at 1 GHz (2e-3), and the Kirchhoff '
                      'sum of the gate and body currents per step (1e-6); mapped onto 1e-9.'),
-        specs=lambda: {}, check=_check_sine, heavy=True),
+        specs=lambda: {}, check=_check_sine),
     SelfTestCase(
         name='semiconductor_transient_reverse_recovery',
         label='Drift-diffusion transient: pn diode turn-off hole balance',
@@ -335,7 +338,7 @@ TRANSIENT_SELFTEST_CASES = (
                      'total recombination against the change of the stored holes (5e-3 of the charge moved: '
                      'trapezoid integration of BDF steps), a positive recovered charge (the anode current reverses) '
                      'and Kirchhoff per step (1e-6); mapped onto 1e-9.'),
-        specs=lambda: {}, check=_check_recovery, heavy=True),
+        specs=lambda: {}, check=_check_recovery),
     SelfTestCase(
         name='semiconductor_transient_order',
         label='Drift-diffusion transient: BDF1 / BDF2 / TR-BDF2 convergence order',
