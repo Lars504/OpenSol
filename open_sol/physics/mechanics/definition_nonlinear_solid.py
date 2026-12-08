@@ -1,7 +1,7 @@
 """Model-layer definition of the 'nonlinear_solid' physics type (nonlinear_solid.NonlinearSolidPhysics on triangle
 meshes): settings (material model and its constants, time integration, Newton and contact controls), features
-(supports, time-dependent prescribed displacements and loads, rigid-plane contact, probes), validation, estimates and
-the self-test loader. Registered by definition.register (mechanics)."""
+(supports, time-dependent prescribed displacements and loads, the contact features of definition_contact, probes),
+validation, estimates and the self-test loader. Registered by definition.register (mechanics)."""
 import math
 from dataclasses import replace
 
@@ -17,9 +17,9 @@ from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from .constitutive import CREEP, HYPERELASTIC, MODELS
-from .contact import CONTACT_METHODS
 from .definition_common import (DENSITY_PARAM, background_context, material_issues, plain_value,
                                 solid_study, support_result, union_masks)
+from .definition_contact import CONTACT_FEATURES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS, FIELD_INFOS, TIME_INTEGRATIONS, NonlinearSolidPhysics
 from .solver_common import SupportRegion
@@ -31,9 +31,14 @@ _POINTS_PER_ELEMENT = {(1, False): 3, (2, False): 6, (1, True): 12, (2, True): 1
 _POINT_BYTES = 1500                   # host bytes per quadrature point and Newton iteration (G, P, A, history; guess)
 _POINT_CALLS = 120                    # numpy calls per Newton iteration (assembly + material model; guess)
 _FILL_FACTOR = 3.0                    # direct factor fill / work scale of the P1 / P2 vector operator (as the solid)
+_CONTACT_ROUNDS_GUESS = 3             # Newton solves per increment when contacts run rounds (augmented, friction)
+_PAIR_ROW_GUESS = 4                   # slave nodes of a contact pair ~ this x sqrt(mesh elements) (guess)
+_PAIR_ROW_WIDTH = (64, 96)            # row width W = P_max L of a pair's node rows, P1 / P2 (8 pairs x L; guess)
+_PAIR_ENTRY_BYTES = 12                # float64 value + int32 slot per row-block entry
 
 # 'linear' role: sparse_direct Cholesky of every Newton tangent (symmetric: consistent tangents of associative J2, the
-# creep return, hyperelastic potentials and the penalty contact blocks); double on the gpu ('auto' = cudss: a Newton
+# creep return, hyperelastic potentials and the contact blocks, friction symmetrised; with a circle obstacle or a
+# contact pair the tangent is indefinite and the runtime factorises LDL^T); double on the gpu ('auto' = cudss: a Newton
 # loop wants the exact tangent, unlike solid_mechanics' cudss_mixed static solves); host SuperLU on the cpu
 NONLINEAR_SOLID_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=('double',),
                                          setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
@@ -65,7 +70,8 @@ _SETTINGS = (
                'radial return with the consistent tangent (uniaxial: sigma = yield_stress + (H_iso + H_kin) eps_p). '
                'norton_creep: deviatoric creep rate A q^n (q von Mises), garofalo_creep: A sinh(q / sigma_ref)^n; '
                'backward Euler, creep only advances in a time_dependent study (stationary: the elastic response). '
-               'youngs_modulus > 0 marks the solid elements in every model (and sets the contact penalty scale).',
+               'youngs_modulus > 0 marks the solid elements in every model (and sets the contact penalty scale; '
+               'elements of youngs_modulus 0 are void, e.g. the clearance between two contacting bodies).',
           tip='How the material responds: elastic, rubber-like at large strain, metal plasticity, or creep.'),
     Param('yield_stress', 'float', 250e6, label='Yield stress', unit='Pa', min=0.0, min_exclusive=True,
           visible_if=_J2, help='Initial uniaxial yield stress sigma_y (j2_plasticity).',
@@ -133,11 +139,13 @@ _SETTINGS = (
           help='Largest depth of recursive halving of a failed increment (load or time step); beyond it the solve '
                'fails with an error.', tip='How often a failed increment may be halved.'),
     Param('contact_iterations', 'int', 20, label='Contact iterations', min=1, max=1000,
-          help='Augmented-Lagrangian rounds (Uzawa updates of the contact pressures, one Newton solve each) per '
-               'increment; error when the pressures still change by more than contact_tolerance.',
-          tip='Rounds of the augmented-Lagrangian contact loop.'),
+          help='Contact rounds per increment (one Newton solve each): Uzawa updates of the augmented-Lagrangian '
+               'pressures and updates of the frozen friction bound mu p; error when they still change by more than '
+               'contact_tolerance.',
+          tip='Rounds of the contact loop (augmented Lagrangian, friction).'),
     Param('contact_tolerance', 'float', 1e-3, label='Contact tolerance', unit='1', min=0.0, min_exclusive=True,
-          help='Largest relative change of the augmented-Lagrangian contact pressures that ends the rounds.',
+          help='Largest change of the contact pressures and friction tractions between rounds, relative to the '
+               'largest pressure, that ends the rounds (friction: |F_t| / F_n of gross sliding is mu to about this).',
           tip='Relative pressure change at which the contact loop stops.'),
 )
 
@@ -199,26 +207,6 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
 def _apply_body_force(ctx, solver, feature_spec, values, selection):
     solver.add_body_force(ctx.domain_mask(selection.entities), _time_function(ctx, values['f_x']),
                           _time_function(ctx, values['f_y']))
-
-
-def _apply_contact(ctx, solver, feature_spec, values, selection):
-    motion_x, motion_y = _time_function(ctx, values['motion_x']), _time_function(ctx, values['motion_y'])
-    return solver.add_contact(feature_spec.name, ctx.boundary_edges(feature_spec.selection),
-                              (ctx.eval_scalar(values['point_x']), ctx.eval_scalar(values['point_y'])),
-                              (ctx.eval_scalar(values['normal_x']), ctx.eval_scalar(values['normal_y'])),
-                              lambda t: (motion_x(t), motion_y(t)), values['penalty_factor'], values['method'])
-
-
-def _contact_result(session, solver, contact, feature_spec, options):
-    return solver.contact_table(contact)
-
-
-def _validate_contact(vctx, physics_spec, feature_spec, values):
-    normal = [plain_value(values.get(name), vctx.parameters) for name in ('normal_x', 'normal_y')]
-    if None not in normal and math.hypot(*normal) == 0.0:
-        return [Issue('error', feature_path(physics_spec, feature_spec), 'the plane normal (normal_x, normal_y) is '
-                                                                          'zero')]
-    return []
 
 
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
@@ -287,44 +275,7 @@ _FEATURES = (
                 description='Body force per reference volume on the selected elements (void elements drop it); '
                             'expressions of t evaluated at the end of each step. Several add.',
                 apply=_apply_body_force, grids=(TRIANGLE_MESH,)),
-    FeatureType('rigid_contact', 'Rigid contact (plane)', 'boundary_condition', 'boundary', result_kind='table',
-                params=(Param('point_x', 'float', 0.0, label='Plane point x', unit='m',
-                              help='A point of the rigid plane (line in 2D) at t = 0.', tip='Point on the plane, x.'),
-                        Param('point_y', 'float', 0.0, label='Plane point y', unit='m',
-                              help='A point of the rigid plane at t = 0.', tip='Point on the plane, y.'),
-                        Param('normal_x', 'float', 0.0, label='Normal x', unit='1',
-                              help='Plane normal pointing towards the solid (normalised).',
-                              tip='Normal of the plane, towards the solid, x.'),
-                        Param('normal_y', 'float', 1.0, label='Normal y', unit='1',
-                              help='Plane normal pointing towards the solid (normalised).',
-                              tip='Normal of the plane, towards the solid, y.'),
-                        _time_param('motion_x', 'Plane motion x', 'm', 0.0, 'Rigid translation of the plane along x '
-                                    '(may use t).', 'How far the plane has moved along x.'),
-                        _time_param('motion_y', 'Plane motion y', 'm', 0.0, 'Rigid translation of the plane along y '
-                                    '(may use t; stationary: ramped over load_steps).',
-                                    'How far the plane has moved along y.'),
-                        Param('method', 'choice', 'penalty', label='Method', choices=CONTACT_METHODS,
-                              choice_labels=(('penalty', 'Penalty'), ('augmented_lagrangian', 'Augmented Lagrangian')),
-                              help='penalty: p = eps <-g> (penetration p / eps remains); augmented_lagrangian: Uzawa '
-                                   'rounds p = <lambda - eps g> until the pressures settle (contact_iterations, '
-                                   'contact_tolerance): the penetration vanishes.',
-                              tip='How the no-penetration condition is enforced.'),
-                        Param('penalty_factor', 'float', 100.0, label='Penalty factor', unit='1', min=0.0,
-                              min_exclusive=True,
-                              help='eps = penalty_factor x the largest youngs_modulus / the mean length of the '
-                                   'contact edges at the node [Pa/m]. Larger: less penetration, harder Newton.',
-                              tip='Stiffness of the contact penalty relative to the material.')),
-                summary='Keeps the selected edges from passing through a rigid plane that may move (frictionless).',
-                description='Frictionless contact of the selected outer faces / object outlines with the half-space '
-                            'behind a rigid line through (point_x, point_y) + motion(t) with normal (normal_x, '
-                            'normal_y) towards the solid: gap g = (x - x_plane) . n at the nodes of the deformed '
-                            'boundary (lumped weights), pressure p = eps <-g> (penalty) or <lambda - eps g> '
-                            '(augmented Lagrangian), traction p n on the solid. A solid held only by contact is '
-                            "refused at assembly: hold or prescribe it elsewhere. Result 'table' [feature, F_x, F_y, "
-                            'F_n, gap_min, pressure_max, contact_length] of the last solve (the force of the plane on '
-                            'the solid, N/m or N axisymmetric; gap m; pressure Pa; contact_length the active arc '
-                            'length, m) with the same extras.',
-                apply=_apply_contact, result=_contact_result, validate=_validate_contact, grids=(TRIANGLE_MESH,)),
+    *CONTACT_FEATURES,
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(FIELD_INFOS),
                               choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
@@ -415,10 +366,24 @@ def _stepping(context, settings_values) -> bool:
     return context.spec.study.type == TIME_DEPENDENT_STUDY
 
 
+def _contact_features(context) -> list:
+    """Enabled contact features (rigid_contact, contact_pair) of the estimated physics."""
+    names = {feature.name for feature in CONTACT_FEATURES}
+    return [feature for feature in context.physics_spec.features if feature.enabled and feature.type in names]
+
+
+def _contact_rounds(context) -> bool:
+    """True when a contact runs rounds of Newton solves (augmented Lagrangian or friction)."""
+    return any(feature.params.get('method') == 'augmented_lagrangian'
+               or (plain_value(feature.params.get('friction_coefficient'), context.parameters) or 0.0) > 0.0
+               for feature in _contact_features(context))
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the tangent pattern, its data and the free-free copy (+ the full mass / damping copies of the dynamic
     schemes), the point data of a Newton iteration, the 'linear' factor (host heuristic: a cuDSS factor sits in device
-    memory instead)."""
+    memory instead), per contact pair its node-row blocks (~_PAIR_ROW_GUESS sqrt(n_elements) slave nodes of W^2
+    entries each, values and slots)."""
     context = background_context(context, context.physics_spec)
     unknowns, entries, points = _counts(settings_values, mesh)
     dynamic = (_stepping(context, settings_values)
@@ -429,18 +394,25 @@ def _memory_estimate(settings_values, mesh, context):
              (solver_item('linear', 'tangent factor (host estimate)'), host_real_lu_bytes(unknowns, 2))]
     if dynamic:
         items.append(('nonlinear solid: mass and damping matrices (host CSR)', 4 * FLOAT64_CSR_ENTRY_BYTES * entries))
+    width = _PAIR_ROW_WIDTH[element_order(settings_values) - 1]
+    for feature in _contact_features(context):
+        if feature.type == 'contact_pair':
+            rows = _PAIR_ROW_GUESS * math.sqrt(float(mesh.n_elements))
+            items.append((f"nonlinear solid: contact pair '{feature.name}' node-row blocks (host, guess)",
+                          int(rows * width * width * _PAIR_ENTRY_BYTES)))
     return MemoryEstimate.from_items(host_items=tuple(items))
 
 
 def _time_estimate(settings_values, mesh, context):
     """Per increment _NEWTON_ITERATIONS_GUESS host assemblies (operator G, material model, tangent scatter) and
     'linear' tangent factorisations with one solve each; stationary: load_steps increments, time_dependent: one per
-    time_step (per_step). Step halvings and contact rounds are not counted."""
+    time_step (per_step); x _CONTACT_ROUNDS_GUESS Newton solves when a contact runs rounds (augmented Lagrangian,
+    friction). Step halvings are not counted."""
     context = background_context(context, context.physics_spec)
     unknowns, entries, points = _counts(settings_values, mesh)
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
-    iterations = increments * _NEWTON_ITERATIONS_GUESS
+    iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
     items = (te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
                          iterations, 'guess', (te.HostStream(_POINT_BYTES * points + 2 * FLOAT64_BYTES * entries),
                                                te.PythonCalls(_POINT_CALLS)), per_step=stepping),)
@@ -462,18 +434,20 @@ NONLINEAR_SOLID = PhysicsType(
     group='structural',
     spaces_2d=('planar', 'axisymmetric'),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
-    summary='Large deformation, plasticity, creep, contact with a rigid plane and dynamics with inertia of a 2D solid '
-            '(plane strain or axisymmetric) on a triangle mesh.',
+    summary='Large deformation, plasticity, creep, contact with friction (rigid obstacles, other bodies) and dynamics '
+            'with inertia of a 2D solid (plane strain or axisymmetric) on a triangle mesh.',
     description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: one material model '
                 '(material_model: linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and '
                 'kinematic hardening, Norton / Garofalo creep), total-Lagrangian Newton with the consistent tangent '
-                'on one fixed sparse pattern and recursive halving of failed increments; frictionless contact with '
-                'rigid moving planes (penalty or augmented Lagrangian); stationary: load_steps increments; '
+                'on one fixed sparse pattern and recursive halving of failed increments; contact (penalty or '
+                'augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and bores '
+                '(rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a void '
+                'clearance); stationary: load_steps increments; '
                 'time_dependent: quasi-static steps (history, creep) or implicit dynamics with the consistent mass and '
                 'Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: u (nodal), v (dynamics), '
                 'Cauchy stress, von Mises, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
-                'otherwise) and the equivalent plastic / creep strain per element. Not here: plane stress, friction, '
-                'self-contact, follower loads, thermal strain and couplings (solid_mechanics covers the linear '
+                'otherwise) and the equivalent plastic / creep strain per element. Not here: plane stress, '
+                'self-contact, polygon obstacles, follower loads, thermal strain and couplings (solid_mechanics covers the linear '
                 'small-strain studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
     features=_FEATURES,
