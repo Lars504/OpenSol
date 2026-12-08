@@ -383,7 +383,7 @@ FEM_3D_SELFTEST_CASES = (
                      'the sample lattice, and the B_abs probe at the centre. measured = largest deviation relative to '
                      f'|B_ext| (phi_m: to max |phi_m|), tolerance {_TOLERANCE:g} (float32 samples).'),
         specs=lambda: {run: _uniform_spec(*settings) for run, settings in _UNIFORM_RUNS.items()},
-        check=_check_uniform),
+        check=_check_uniform, heavy=True),   # 6.5 s on the cpu (4 runs: 2 orders x 2 field directions)
     SelfTestCase(
         name='magnet3d_fem_layered_slab',
         label='Magnetostatics 3D on tetrahedra: permeable slab normal and tangential to the field',
@@ -394,7 +394,7 @@ FEM_3D_SELFTEST_CASES = (
                      'length, tangential H = Omega_0 / (L - layer); phi_m piecewise linear, B, H = 0 and phi_m = '
                      'Omega_0 in the held layer. measured = largest deviation of B, H per component (relative to their '
                      f'maxima) and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g}.'),
-        specs=_layered_runs, check=_check_layered, heavy=True),
+        specs=_layered_runs, check=_check_layered, heavy=True),   # 25 s on the cpu (7 runs, 6 quadratic)
     SelfTestCase(
         name='magnet3d_fem_saturating_slab',
         label='Magnetostatics 3D on tetrahedra: saturating slab (J_s curve and B-H table)',
@@ -406,7 +406,7 @@ FEM_3D_SELFTEST_CASES = (
                      f'{_SATURATION_SETTINGS["nonlinear_tolerance"]:g}, Anderson). measured = largest deviation of B, '
                      'H, phi_m (as magnet3d_fem_layered_slab) and of mu_eff / (B / (mu0 H)) - 1 in the free iron, '
                      f'tolerance {_TOLERANCE:g}.'),
-        specs=_saturating_runs, check=_check_saturating),
+        specs=_saturating_runs, check=_check_saturating, heavy=True),   # 7.7 s on the cpu (4 runs, secant loops)
     SelfTestCase(
         name='magnet3d_fem_coil_energy_identity',
         label='Magnetostatics 3D on tetrahedra: coil energy identity W = Lambda I / 2',

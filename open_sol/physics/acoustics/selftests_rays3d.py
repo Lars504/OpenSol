@@ -42,10 +42,12 @@ _DECAY_ROOM = (6.0, 5.0, 4.0)
 _DECAY_SOURCE = (2.3, 1.9, 1.6)
 _DECAY_ALPHA = 0.1
 _DECAY_RUNS = {'no air': 0.0, 'air': 0.01}   # air attenuation [1/m]
-_DECAY_DURATION = 0.6                   # s
+_DECAY_DURATION = 0.3                   # s: ~32 diffuse bounces per ray (mean free path 4 V / S = 3.2 m)
 _DECAY_BIN = 5e-3                       # s
-_DECAY_FIT = (0.1, 0.5)                 # s: fit window of ln(room energy)
-_DECAY_RAYS = 50_000
+_DECAY_FIT = (0.1, 0.3)                 # s: fit window of ln(room energy) (10 dB; the field is diffuse after 0.05 s)
+# The fitted rate sits 2.3 % below Eyring at 5k rays over 0.3 s and 2.1 % at 10k over 0.6 s (sub-windows from 0.05 s
+# on agree to 0.4 %): that offset is the path-length variance, not ray noise, so 5k rays keep the check
+_DECAY_RAYS = 5_000
 _DECAY_TOLERANCE = 5e-2                 # relative decay rate vs Eyring (path-length variance ~2 % at alpha 0.1)
 
 
@@ -227,5 +229,5 @@ RAY3D_SELFTEST_CASES = (
     SelfTestCase(name='ray_acoustics_3d_diffuse_decay',
                  label='Ray acoustics 3D: diffuse room energy decay vs Eyring',
                  description=_DECAY_DESCRIPTION, specs=lambda: {run: _decay_spec(run) for run in _DECAY_RUNS},
-                 check=_check_decay, heavy=True),   # 2 x 50k rays, ~65 diffuse bounces each (not timed)
+                 check=_check_decay),   # 3.9 s on the cpu (2 x 5k rays, ~32 diffuse bounces each)
 )
