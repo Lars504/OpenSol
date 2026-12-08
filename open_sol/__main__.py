@@ -107,7 +107,7 @@ def _build_parser():
                                  'parameters, within the input range), e.g. --set V_frac=0.5')
     app_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
                             help='instead of one run: run the grid of --points values per input over [min, max] and '
-                                 'write a self-contained page with a slider per input (default '
+                                 'write a self-contained page with a control per input (default '
                                  '<out>/<model stem>_app.html; runs in <out>/runs)')
     app_parser.add_argument('--points', type=int, metavar='N',
                             help='with --html: grid values per input (default 5; at most 64 runs in all)')

@@ -1,13 +1,16 @@
 """App over a model (ModelSpec.app, an AppSpec): validation of its inputs and outputs, the input values of one run
 (defaults, range checks), the spec of that run and the input grid of an HTML app page. CPU only and GUI-thread safe
 (module level: model expressions / schema / spec only); the outputs of a finished run are read on the worker by
-model.app_outputs. Front ends: api.run_app / api.app_page, `python -m open_sol app`, gui.app_form."""
+model.app_outputs; the layout tree and the input controls live in model.app_layout. Front ends: api.run_app /
+api.app_page, `python -m open_sol app`, gui.app_form."""
 import itertools
 import math
 import numbers
 
 import numpy as np
 
+from .app_layout import (app_layout, discrete_values, input_control, input_widget, layout_plain, layout_problems,
+                         snap_choice, widget_problems)
 from .expressions import ExpressionError, evaluate_parameters, evaluate_scalar, is_identifier
 from .schema import Issue
 from .spec import AppInputSpec, AppOutputSpec
@@ -89,6 +92,8 @@ def app_issues(spec, registry, parameters) -> list:
         if default is not None and not _in_range(app_input, default):
             issues.append(Issue('warning', _PATH, f'{where}: the default {default:g} (the parameter value) lies '
                                                   f'outside {_range_text(app_input)}'))
+        for level, text in widget_problems(app_input, None if default is None else float(default)):
+            issues.append(Issue(level, _PATH, f'{where}: {text}'))
     if app.inputs and spec.study.sweep is not None:
         issues.append(Issue('info', _PATH, 'app runs drop the study sweep (each run solves the model once at the '
                                            'input values)'))
@@ -109,6 +114,10 @@ def app_issues(spec, registry, parameters) -> list:
         problem = _source_problem(spec, registry, output)
         if problem:
             error(f'{where}: {problem}')
+    if app.layout is not None and not isinstance(app.layout, list):
+        error(f'layout must be a list of layout items or null, got {type(app.layout).__name__}')
+    else:
+        issues.extend(Issue(level, _PATH, text) for level, text in layout_problems(app))
     return issues
 
 
@@ -202,7 +211,7 @@ def app_values(spec, values=None) -> dict:
         app_input = inputs[name]
         if not _in_range(app_input, number):
             raise ValueError(f'app input {name} = {number:g} lies outside {_range_text(app_input)}')
-        result[name] = number
+        result[name] = snap_choice(app_input, number)   # combo / checkbox: one of its values
     return result
 
 
@@ -229,13 +238,21 @@ def input_step(app_input, default) -> float:
 
 def app_grid(spec, points=DEFAULT_GRID_POINTS):
     """({parameter: [grid values]}, [values dict per run]) of an app page: `points` evenly spaced values over [min, max]
-    of every input (each needs both bounds; points >= 2), runs = their product in input order (the last input varies
-    fastest); ValueError beyond MAX_GRID_RUNS runs."""
+    of every slider / number input (each needs both bounds; points >= 2), every value of a combo / checkbox input;
+    runs = their product in input order (the last input varies fastest); ValueError beyond MAX_GRID_RUNS runs, for an
+    invalid layout or input control (before any run)."""
     app = require_app(spec)
     if isinstance(points, bool) or not isinstance(points, numbers.Integral) or points < 2:
         raise ValueError(f'grid points per input must be an integer >= 2, got {points!r}')
+    app_layout(app)
+    defaults = app_defaults(spec)
     axes = {}
     for app_input in app.inputs:
+        input_control(app_input, defaults[app_input.parameter])
+        values = discrete_values(app_input)
+        if values is not None:
+            axes[app_input.parameter] = values
+            continue
         if not (_number(app_input.min) and _number(app_input.max)):
             raise ValueError(f"app input {app_input.parameter}: an app page needs both min and max (its slider grid)")
         axes[app_input.parameter] = [float(value) for value in
@@ -246,3 +263,32 @@ def app_grid(spec, points=DEFAULT_GRID_POINTS):
                          'fewer points or fewer inputs')
     runs = [dict(zip(axes, combination)) for combination in itertools.product(*axes.values())]
     return axes, runs
+
+
+def app_page_data(spec, axes, runs, markdown) -> dict:
+    """The page dict of viz.app_page.write_app_page: axes from app_grid, runs the page runs in grid order, markdown:
+    callable text -> safe HTML for the layout's markdown blocks (app_state.markdown_html). 'layout' is None for the
+    flat app, else model.app_layout.layout_plain (ValueError for an invalid layout or input control)."""
+    app = require_app(spec)
+    defaults = app_defaults(spec)
+    layout = app_layout(app)
+    inputs = []
+    for item in app.inputs:
+        input_control(item, defaults[item.parameter])
+        values = axes[item.parameter]
+        labels = None
+        if input_widget(item) == 'combo':
+            labels = list(item.choice_labels) or [f'{value:g}' for value in values]
+        inputs.append({'parameter': item.parameter, 'label': input_label(item), 'unit': item.unit,
+                       'description': item.description, 'widget': input_widget(item), 'labels': labels,
+                       'values': values, 'start': _nearest(values, defaults[item.parameter])})
+    return {'title': app_title(spec), 'description': app.description, 'inputs': inputs,
+            'outputs': [{'name': output.name, 'kind': output.kind, 'label': output_label(output), 'unit': output.unit}
+                        for output in app.outputs],
+            'layout': None if layout is None else layout_plain(layout, markdown),
+            'runs': list(runs)}
+
+
+def _nearest(values, target):
+    """Index of the grid value nearest target (0 for a non-finite target)."""
+    return min(range(len(values)), key=lambda index: abs(values[index] - target)) if math.isfinite(target) else 0
