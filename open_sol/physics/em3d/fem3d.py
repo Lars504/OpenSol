@@ -632,9 +632,9 @@ class FEMPhysics3D:
         second input channel), the beam-envelope wave vector (3,), None (full field) or fem_driven3d.FROM_FEM (the
         envelope's own, read from `terms`); its factor kept in `slot` (cuDSS / MUMPS / PARDISO: refactorised in place
         at the next wavelength). channel.warnings: the size-rule texts. ValueError with the nedelec_krylov solver."""
-        if isinstance(self.linear_solver, NedelecKrylovSolver):
-            raise ValueError('nonlinear mixing needs a sparse_direct linear solver: every iteration back-substitutes '
-                             'on each channel factor (nedelec_krylov would rerun GMRES per channel solve)')
+        issue = self.mixing_solver_issue()
+        if issue is not None:
+            raise ValueError(issue)
         warnings = []
         channel = prepare_driven_3d(self, omega, terms=terms, sources=[], excite=excite, wave_vector=wave_vector,
                                     allow_undriven=True)
@@ -643,6 +643,13 @@ class FEMPhysics3D:
         channel.warnings = tuple(warnings)
         self._counters['mixing_factorizations'] += 1
         return channel
+
+    def mixing_solver_issue(self):
+        """Why the nonlinear mixing cannot run on the linear solver (None: a sparse_direct factor)."""
+        if isinstance(self.linear_solver, NedelecKrylovSolver):
+            return ('nonlinear mixing needs a sparse_direct linear solver: every iteration back-substitutes on each '
+                    'channel factor (nedelec_krylov would rerun GMRES per channel solve)')
+        return None
 
     def release_channel(self) -> None:
         """Drop the kept pump DrivenChannel3D (its factor stays in the 'driven' slot when kept there)."""
