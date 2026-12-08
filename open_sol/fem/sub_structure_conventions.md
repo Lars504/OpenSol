@@ -367,6 +367,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   would evict K's kept block pattern). `embedded` / `saddle_coupling` keep explicit zeros (index shifts and
   pattern_sum, no bmat).
 
+## Thermoviscous v-p-T (`thermoviscous.py`; the thermoviscous_acoustics pencil)
+- Every block carries the elasticity ring weights (x 2 pi r): K_v / M_rho / B from elasticity and mixed_elasticity,
+  the P1 masses M_beta and C_a from `assemble_mixed_mass` (elasticity `_groups` / `_weights`); the fem.assembly K_T /
+  M_T carry x r only and are scaled by RING. Per-element coefficients (beta, a) are 0 off the fluid, never inf.
+- Layout [v interleaved | p | T on the velocity's P2 map]; blocks placed by `embedded`, summed by `pattern_sum`.
+
 ## Squeeze film (`squeeze_film.py`; runtimes: physics/mechanics/squeeze_film.py tets, physics/membrane/squeeze_film.py)
 - Equation, units, vents and the two routes of w: module header. A shape that is not the film's own full coefficients
   goes through the volume source on the ACTIVE dof map (never the full map: a boundary dof's support outside the film

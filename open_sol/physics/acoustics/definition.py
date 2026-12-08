@@ -1544,6 +1544,8 @@ def register(registry):
     register_bem(registry)
     from .definition_bem3d import register as register_bem3d
     register_bem3d(registry)
+    from .definition_thermoviscous import register as register_thermoviscous   # shares the pressure_acoustics Params
+    register_thermoviscous(registry)
     from .definition_rays import register as register_rays
     register_rays(registry)
     from .definition_rays3d import register as register_rays3d
