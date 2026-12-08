@@ -137,6 +137,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   regions, losses and materials re-assemble; Dirichlet / Robin-external values refresh the lift on the next solve and
   Neumann values are read every solve, so a fixed-dt transient factors once. Terms whose inputs repeat (KeptTerms,
   SlotSum, ReducedSplit) are reused, so a radiation or sigma(T) loop re-assembles only what moved, on one pattern.
+- Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
+  keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
+  pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
+  `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
+  (also extends the ring / shell padding).
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the
   opposite). Object outlines = `BuildContext.boundary_edges`; a flux there is a line source feeding both sides (unlike
   tensor perimeter cells inside the object).
