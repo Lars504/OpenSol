@@ -3,7 +3,8 @@ segment-to-segment mortar contact of slave boundary edges against master boundar
 (frictionless or Coulomb friction), on the contact protocol of contact.py. Multipliers at the slave nodes; weighted gap
 G_A = int N_A g dS over the slave edges (reference measure, ring-weighted axisymmetric), g = (x_s - xbar) . n_m by
 closest-point projection onto the master edge; pressure p_A = <lambda_A - eps_A G_A / m_A> (penalty: lambda 0), m_A the
-reference lumped weight int N_A dS. Host numpy, vectorised over (pair, Gauss point)."""
+reference lumped weight int N_A dS over the slave edges with a candidate pair (refreshed with them). Host numpy,
+vectorised over (pair, Gauss point)."""
 # Segments: per candidate (slave edge, master edge) pair the slave parameter range where the master end-node normals
 # (averaged over the master edges at each master vertex, so neighbouring segments neither gap nor overlap) cut the slave
 # chord, clipped to [0, 1]; 4 Gauss points each; the ends are frozen in the linearisation (`frozen_segments` keeps them
@@ -28,8 +29,7 @@ import numpy as np
 
 from ...fem.elasticity import COMPONENTS, RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
-from .contact import (CONTACT_METHODS, ContactSearchStale, coulomb_return, edge_basis, edge_weights,
-                      mean_edge_length)
+from .contact import CONTACT_METHODS, ContactSearchStale, coulomb_return, edge_basis, edge_weights
 from .contact_search import candidate_pairs, chord_normals, edge_boxes, oriented_edges
 
 MAX_PAIRS_PER_NODE = 16          # candidate pairs of one slave node (row width W = P_max L); more: a smaller margin
@@ -137,17 +137,10 @@ class MortarContactPair:
         self.slave_nodes, inverse = np.unique(self.slave_local, return_inverse=True)
         self.slave_node_of = inverse.reshape(self.slave_local.shape)
         n_nodes = self.slave_nodes.size
-        lengths, weights = edge_weights(dofs.order, self.slave_reference, axisymmetric, what)
-        self.node_weight = np.bincount(self.slave_node_of.ravel(), weights=weights.ravel(), minlength=n_nodes)
-        self.node_length = np.bincount(self.slave_node_of.ravel(), weights=lengths.ravel(), minlength=n_nodes)
-        contributing = self.node_weight > 1e-9 * float(self.node_weight.max())   # False: P2 vertex on the axis
-        self._inverse_weight = np.where(contributing, 1.0 / np.where(contributing, self.node_weight, 1.0), 0.0)
+        self.edge_lengths, self.edge_weights = edge_weights(dofs.order, self.slave_reference, axisymmetric, what)
         chords = np.linalg.norm(self.slave_reference[:, 1] - self.slave_reference[:, 0], axis=1)
-        local_length = mean_edge_length(self.slave_node_of, chords, n_nodes)
-        node_mean = np.zeros(n_nodes)
-        node_mean[self.slave_node_of.ravel()] = local_length.ravel()
-        self.penalty = np.where(contributing, self.penalty_factor * float(youngs_max) / node_mean, 0.0)
-        self.tangential_penalty = self.tangential_factor * self.penalty
+        self.slave_chords = chords
+        self._youngs_max = float(youngs_max)
         self.master_vertex, vertex_inverse = np.unique(self.master_local[:, :2], return_inverse=True)
         self.master_vertex_of = vertex_inverse.reshape(-1, 2)
         master_chords = np.linalg.norm(self.master_reference[:, 1] - self.master_reference[:, 0], axis=1)
@@ -224,12 +217,35 @@ class MortarContactPair:
         picked = (pair_dofs[np.maximum(node_pairs, 0)] if n_pairs
                   else np.zeros((n_nodes, most, width), dtype=np.int64))
         rows = np.where(node_pairs[..., None] >= 0, picked, filler)
+        self._node_measures(pair_slave)
         self.pair_slave, self.pair_master = pair_slave, pair_master
         self.pair_dofs = np.ascontiguousarray(pair_dofs)
         self.row_dofs = np.ascontiguousarray(rows.reshape(n_nodes, most * width))
         self.node_pairs, self.node_local = node_pairs, node_local
         self._searched = (slave_nodes, master_nodes)
         self.frozen_segments = None
+
+    def _node_measures(self, pair_slave) -> None:
+        """Lumped weight m_A, length and penalty eps_A of the slave nodes over the slave edges with a candidate pair
+        (an edge facing away, e.g. a side meeting the contact face at a corner, adds nothing: the patch test holds);
+        nodes without one (and P2 vertices on the axis) do not contribute: pressure 0."""
+        n_nodes = self.slave_nodes.size
+        searched = np.zeros(len(self.slave_local), dtype=bool)
+        searched[pair_slave] = True
+        nodes = self.slave_node_of[searched].ravel()
+        self.node_weight = np.bincount(nodes, weights=self.edge_weights[searched].ravel(), minlength=n_nodes)
+        self.node_length = np.bincount(nodes, weights=self.edge_lengths[searched].ravel(), minlength=n_nodes)
+        self.contributing = self.node_weight > 1e-9 * float(self.edge_weights.max())   # False: P2 vertex on the axis
+        self._inverse_weight = np.where(self.contributing, 1.0 / np.where(self.contributing, self.node_weight, 1.0),
+                                        0.0)
+        chord_sum = np.bincount(nodes, minlength=n_nodes,
+                                weights=np.broadcast_to(self.slave_chords[searched][:, None],
+                                                        self.slave_node_of[searched].shape).ravel())
+        node_mean = chord_sum / np.maximum(np.bincount(nodes, minlength=n_nodes), 1)
+        self.penalty = np.where(self.contributing,
+                                self.penalty_factor * self._youngs_max / np.where(self.contributing, node_mean, 1.0),
+                                0.0)
+        self.tangential_penalty = self.tangential_factor * self.penalty
 
     def refresh_candidates(self, displacement) -> bool:
         """Search again at a displacement (the start of an increment); True when the groups changed."""
@@ -331,7 +347,8 @@ class MortarContactPair:
         n_nodes = self.slave_nodes.size
         zeros = np.zeros(n_nodes)
         record = {'pressure': zeros, 'traction': zeros, 'stick': np.zeros(n_nodes, dtype=bool),
-                  'gap': np.full(n_nodes, np.inf), 'total': np.zeros(COMPONENTS), 'u': displacement}
+                  'gap': np.full(n_nodes, np.inf), 'total': np.zeros(COMPONENTS), 'weight': zeros,
+                  'length': zeros, 'u': displacement}
         return (np.zeros(self.n_vector), [np.zeros((0, width, width)),
                                           np.zeros((n_nodes,) + (self.row_dofs.shape[1],) * 2)], record)
 
@@ -394,8 +411,8 @@ class MortarContactPair:
                                    weights=np.einsum('pqa,pq->pa', weighted_basis, gap).ravel())
         covered = np.bincount(node_index.ravel(), minlength=n_nodes, weights=weighted_basis.sum(axis=1).ravel())
         trial = (self.multipliers if self.augmented else 0.0) - self.penalty * weighted_gap * self._inverse_weight
-        pressure = np.maximum(trial, 0.0)
-        active = trial > 0.0
+        active = self.contributing & (trial > 0.0)
+        pressure = np.where(active, trial, 0.0)
         normal_vectors = np.einsum('pqa,pql->pal', weighted_basis, dg)                     # v_A per pair (n_p, r, L)
         local_force = np.einsum('pa,pal->pl', pressure[node_index], normal_vectors)
         gauss_pressure = np.einsum('pqa,pa->pq', slave_values, pressure[node_index])
@@ -411,6 +428,7 @@ class MortarContactPair:
                                         weights=np.einsum('pqa,pq->pa', weighted_basis, slip).ravel())
             traction, stick = coulomb_return(weighted_slip * self._inverse_weight, self.tangential,
                                              self.tangential_penalty, self.friction * self.bound_pressure)
+            traction, stick = np.where(self.contributing, traction, 0.0), stick & self.contributing
             tangential_vectors = np.einsum('pqa,pql->pal', weighted_basis, tangential_vectors)
             local_force = local_force + np.einsum('pa,pal->pl', traction[node_index], tangential_vectors)
             gauss_traction = np.einsum('pqa,pa->pq', slave_values, traction[node_index])
@@ -425,7 +443,7 @@ class MortarContactPair:
         with np.errstate(divide='ignore', invalid='ignore'):
             node_gap = np.where(covered > 0.0, weighted_gap / covered, np.inf)
         record = {'pressure': pressure, 'traction': traction, 'stick': stick, 'gap': node_gap, 'total': total,
-                  'u': displacement}
+                  'weight': self.node_weight, 'length': self.node_length, 'u': displacement}
         return force, [pair_blocks, row_blocks], record
 
     def _rows(self, vectors) -> np.ndarray:
@@ -504,7 +522,7 @@ class MortarContactPair:
         touching = pressure > 0.0
         gaps = state['gap'][np.isfinite(state['gap'])]
         return [self.name, float(state['total'][0]), float(state['total'][1]),
-                float(np.sum(self.node_weight * pressure)), float(gaps.min()) if gaps.size else math.nan,
-                float(pressure.max(initial=0.0)), float(self.node_length[touching].sum()),
-                float(np.sum(self.node_weight * state['traction'])),
-                float(self.node_length[touching & state['stick']].sum())]
+                float(np.sum(state['weight'] * pressure)), float(gaps.min()) if gaps.size else math.nan,
+                float(pressure.max(initial=0.0)), float(state['length'][touching].sum()),
+                float(np.sum(state['weight'] * state['traction'])),
+                float(state['length'][touching & state['stick']].sum())]

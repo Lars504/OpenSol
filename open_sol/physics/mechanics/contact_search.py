@@ -3,11 +3,15 @@ with the solid on their left (outward normal (t_y, -t_x)) from mesh.edge_element
 edge) pairs of edge boxes inflated by a margin, found by a sorted sweep with an opposed-normal filter. Host numpy."""
 # Sweep: masters sorted by their box minimum along the longer axis of the search region; a slave's candidates are the
 # masters whose minimum lies in [slave min - widest master box, slave max] (two searchsorted, the ranges expanded by
-# np.repeat, no Python loop), then the overlap along both axes and n_s . n_m < 0 (chord normals) filter them. A pair of
-# edges on the same side of a thin gap (both normals alike) never pairs, so outline edges facing away are not searched.
+# np.repeat, no Python loop), then the overlap along both axes and n_s . n_m < -FACING (chord normals) filter them. A
+# pair of edges on the same side of a thin gap (both normals alike) never pairs, so outline edges facing away are not
+# searched; nor do edges at about a right angle (a side meeting the contact face at a corner: round-off tilts would
+# otherwise pair it now and then and change the corner node's lumped weight).
 import numpy as np
 
 from ...fem.mesh import side_members
+
+FACING = 0.1   # candidate pairs need n_s . n_m < -FACING: normals opposed by more than ~96 degrees
 
 
 def oriented_edges(mesh, edges, solid, what) -> tuple:
@@ -49,9 +53,11 @@ def chord_normals(nodes) -> np.ndarray:
 
 
 def candidate_pairs(slave_boxes, master_boxes, slave_normals, master_normals, margin) -> tuple:
-    """(slave indices, master indices) int64, sorted by slave then master, of the edge pairs whose boxes, each inflated
-    by margin, overlap and whose normals oppose (n_s . n_m < 0)."""
-    inflate = np.array([-margin, -margin, margin, margin])
+    """(slave indices, master indices) int64, sorted by slave then master, of the edge pairs whose boxes lie within
+    margin of each other (each inflated by margin / 2: nodes moving up to margin / 2 each keep every pair that can
+    touch) and whose normals oppose (n_s . n_m < -FACING)."""
+    half = 0.5 * margin
+    inflate = np.array([-half, -half, half, half])
     slave, master = slave_boxes + inflate, master_boxes + inflate
     if not (len(slave) and len(master)):
         return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
@@ -72,7 +78,7 @@ def candidate_pairs(slave_boxes, master_boxes, slave_normals, master_normals, ma
     keep = ((master[master_index, axis + 2] >= slave[slave_index, axis])
             & (master[master_index, other] <= slave[slave_index, other + 2])
             & (master[master_index, other + 2] >= slave[slave_index, other])
-            & (np.einsum('kd,kd->k', slave_normals[slave_index], master_normals[master_index]) < 0.0))
+            & (np.einsum('kd,kd->k', slave_normals[slave_index], master_normals[master_index]) < -FACING))
     slave_index, master_index = slave_index[keep], master_index[keep]
     ranked = np.lexsort((master_index, slave_index))
     return slave_index[ranked], master_index[ranked]
