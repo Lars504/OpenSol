@@ -11,7 +11,9 @@ only the binding and the result row are 3D. Host numpy."""
 # the tangent pattern). The face blocks (k, 3 r, 3 r) are an extra group of fem.finite_strain3d's pattern (scalar dofs
 # `local`, block 3). pressure_max: the corner pressure recovered from the nodal forces, (f_v + 1/2 sum of the forces at
 # the edge nodes of the contact edges at v) / (sum of A / 3 of the contact faces at v) (P1: f_v / sum A / 3), so the P2
-# corner / edge-node split of the lumping does not show as a pressure oscillation.
+# corner / edge-node split of the lumping does not show as a pressure oscillation (a converged augmented-Lagrangian
+# P2 patch carries a uniform pressure on its edge nodes alone: 4/3 p there, 0 at the corners, exact in the recovery).
+# contact_area: the lumped weights of the active points, a corner also active where its recovered pressure is > 0.
 import math
 
 import numpy as np
@@ -86,11 +88,14 @@ class RigidPlaneContact3D(RigidPlaneContact):
         return np.where(share > 0.0, numerator / np.where(share > 0.0, share, 1.0), 0.0)
 
     def table_row(self) -> list:
-        """[name, F_x, F_y, F_z, F_n, gap_min, pressure_max, contact_area] of the last converged state (the plane's force
-        on the solid [N]; pressure_max the recovered corner pressure [Pa], contact_area the active lumped area [m^2])."""
+        """[name, F_x, F_y, F_z, F_n, gap_min, pressure_max, contact_area] of the last converged state (the plane's
+        force on the solid [N]; pressure_max the recovered corner pressure [Pa], contact_area the active lumped area
+        [m^2])."""
         if self.state is None:
             raise RuntimeError(f"contact '{self.name}': no converged solve yet")
         gap, pressure, total = self.state
+        corner_pressures = self._corner_pressures(pressure)
+        active = pressure > 0.0
+        active[:, :3] |= corner_pressures[self.local[:, :3]] > 0.0   # P2 corners carried by their edge nodes
         return [self.name, float(total[0]), float(total[1]), float(total[2]), float(total @ self.normal),
-                float(gap.min()), float(self._corner_pressures(pressure).max(initial=0.0)),
-                float(self.weights[pressure > 0.0].sum())]
+                float(gap.min()), float(corner_pressures.max(initial=0.0)), float(self.weights[active].sum())]

@@ -358,7 +358,8 @@ def _memory_estimate(settings_values, mesh, context):
     width = 3 * _NODES_PER_ELEMENT[order]
     host_items = [('nonlinear solid 3D: tangent pattern, data and free-dof copy (host CSR)',
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
-                  ('nonlinear solid 3D: element block scatter slots (host int32)', INT32_BYTES * width * width * elements),
+                  ('nonlinear solid 3D: element block scatter slots (host int32)',
+                   INT32_BYTES * width * width * elements),
                   ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
@@ -416,8 +417,8 @@ NONLINEAR_SOLID_3D = PhysicsType(
             'on a tetrahedron mesh.',
     description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): one material model (material_model: '
                 'linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, '
-                'Norton / Garofalo creep) on the full deformation gradient, total-Lagrangian Newton with the consistent '
-                'tangent on one fixed sparse pattern and recursive halving of failed increments; frictionless contact '
+                'Norton / Garofalo creep) on the full deformation gradient, total-Lagrangian Newton with the '
+                'consistent tangent on one fixed sparse pattern and recursive halving of failed increments; frictionless contact '
                 'of faces with rigid moving planes (penalty or augmented Lagrangian); stationary: load_steps '
                 'increments; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
                 'consistent mass and Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: u '

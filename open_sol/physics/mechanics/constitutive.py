@@ -266,7 +266,8 @@ def _cofactor_3d(f) -> tuple:
 
 
 def _neo_hookean_3d(deformation, parameters):
-    """P = mu (F - F^-T) + lambda ln J F^-T (N, 9) of the compressible neo-Hookean solid, mu = G, lambda = K - 2 G / 3."""
+    """P = mu (F - F^-T) + lambda ln J F^-T (N, 9) of the compressible neo-Hookean solid (mu = G, lambda = K -
+    2 G / 3)."""
     bulk, shear = lame(parameters.youngs_modulus, parameters.poisson_ratio)
     lam = bulk - 2.0 * shear / 3.0
     cofactor, volume = _cofactor_3d(deformation)
