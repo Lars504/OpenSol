@@ -527,16 +527,35 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
   object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
   rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
-- Host scipy (spsolve / eigsh shift-invert), no solver roles; the estimates use the 2D SuperLU heuristics x 3.
+- Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`structural_dynamics.host_superlu`,
+  BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
+  heuristics x 3. `_dirty` (features, materials) drops every kept factor.
+- Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
+  `stiffness` for every study (eigenfrequencies and dynamics see it), while linear_buckling pencils the elastic
+  `_elastic` against `_geometric`. No prestress = no buckling (validation error); transverse loads never enter.
+- Plate and shell dynamics share `structural_dynamics.LinearDynamics` (the beam's Newmark / generalised-alpha scheme
+  and `nonlinear_solid.time_parameters` on sparse host operators: free-dof blocks, one effective-matrix factor per
+  dt, at most two kept) and `definition_structural_dynamics.py` (time settings, time functions, initial_values,
+  energy_monitor, energy scalars, mass validation, estimate items): change a setting name there and both types move.
+  The beam keeps its own banded `_dynamic_step` (same formulas). The state (u, v, a) is separate from the shown
+  vector; a re-assembly restarts the acceleration from M a = f - K u - C v; held dofs start at 0 whatever the
+  initial values say; reactions include inertia and damping.
 - Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
   either eigen-solve record (frequency, omega, info target_frequency) changes both.
 
 ## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
-- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', or
-  a cylinder about Y with x the arc length); there is no 3D surface mesh. A new surface needs both functions, an
-  orthogonal parametrisation (the symmetry plane normal is taken as the tangent across the face) and counterclockwise
-  parameter triangles mapping to the outward normal. Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM
-  conditions, not shell meshes.
+- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', a
+  cylinder about Y with x the arc length, a sphere with x, y the longitude / latitude arcs, or 'explicit' Z = f(x, y)
+  with central-difference slopes); there is no 3D surface mesh. A new surface needs both functions and
+  counterclockwise parameter triangles mapping to the outward normal; the symmetry plane normal is the tangent across
+  the face, so a symmetry face needs a parametrisation orthogonal there (explicit: zero slope across it). The sphere
+  parametrisation degenerates at its poles (|y| = pi R / 2, refused): caps go through a hole or 'explicit'.
+  Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM conditions, not shell meshes.
+- Closed seam (cylinder, sphere; setting closed_seam -> domain_requirements periodic x): `_node_map` sends each x_hi
+  node to its x_lo partner (`fem.mesh.periodic_node_partners`). Element dofs, loads, supports, point constraints and
+  initial values use the partner (`_fold`); geometry and outputs keep the original corners; the x_hi nodes have no
+  element dofs (held via `_unused`) and get their partner's values only in the shown vectors (`_expand`). State
+  vectors (u, v, a) stay unexpanded: K and M have zero x_hi rows, so energies and reactions are unaffected.
 - Six global dofs per node, element blocks built in the facet frame and rotated (T^T K T, R rows e1 e2 e3); e1
   follows the mesh x direction, so N_11 / M_11 are hoop quantities on the cylinder. Mass and K_sigma are isotropic in
   the three components and are written straight in global dofs: a non-isotropic term must be rotated like K.
@@ -547,7 +566,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
   (`selftests_shell` compares them to 1e-6).
 - Fields are drawn on the unrolled parameter mesh (FEMFieldRenderer, P0 per element); u_normal uses the exact surface
-  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (splu of the scaled K, 'LA'), not the 'eigen' runtime.
+  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (host_superlu of the scaled K, 'LA'), not the 'eigen'
+  runtime. Time dependence, loads as callables of t and the shown / state split: as the plate (section Plate).
+- Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
+  of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).

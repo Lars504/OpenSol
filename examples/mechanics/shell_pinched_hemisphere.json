@@ -1,0 +1,61 @@
+{
+  "title": "Pinched hemisphere with an 18 deg hole (shell on a sphere, MacNeal-Harder benchmark)",
+  "description": "The pinched hemisphere of the MacNeal-Harder shell benchmarks: a thin hemispherical shell with an 18 deg hole at the pole, pulled out at one point of the equator and pushed in at the point 90 deg away. Almost inextensional bending: the radial displacement under each load is the reference 0.094.\n\n### Model\n- Shell type on the sphere surface: radius R = 10, thickness 0.04, E = 6.825e7, nu = 0.3 (the benchmark's consistent units). The 2D mesh is the parameter domain of a quarter: x = longitude arc from the point (0, 0, R) (0 to pi R / 2), y = latitude arc from the equator (0 to 72 deg x R, up to the hole). Every triangle is a flat facet on the sphere.\n- `plane_x` symmetry on `x_lo` (mirror plane X = 0) and `plane_z` symmetry on `x_hi` (mirror plane Z = 0); the equator `y_lo` and the hole edge `y_hi` are free. The symmetry planes leave one rigid translation along Y: `hold_y` is a point constraint u_Y = 0 at the equator point `anchor` (no reaction: the loads have no Y component).\n- Each load point lies on a symmetry plane, so the quarter carries half of the benchmark's force 2: `pull` 1 along +Z at the point `pull` (x = 0, y = 0), `push` 1 along -X at the point `push` (x = pi R / 2, y = 0).\n- `u_pull` probes u_Z at `pull`, `u_push` probes u_X at `push`. Stationary study on a uniform mesh of 128 triangle sizes per half circumference (the facets shrink to cos(72 deg) of that along the longitude near the hole).\n\n### Analytic\n- Radial displacement under a load 0.094 (MacNeal and Harder 1985; the hole-free hemisphere gives 0.0924). The deformation is dominated by inextensional bending, where constant-strain membranes on flat facets lock: coarse meshes are too stiff and the result approaches the reference from below as the mesh is refined (set `dx_mesh` larger to see it).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_pull` | outward displacement u_Z under the pulling load | ~3 % |\n| `u_push` | displacement u_X under the pushing load (inward, negative) | ~3 % |\n\nShow `u_normal` or `displacement` in the Fields tab: the plot is drawn on the unrolled 2D parameter mesh (longitude, latitude); `moment_11` shows the bending concentrated at the loads.",
+  "version": 1,
+  "parameters": [
+    {"name": "R_hemi", "expression": 10.0, "description": "radius of the hemisphere mid-surface"},
+    {"name": "t_hemi", "expression": 0.04, "description": "shell thickness"},
+    {"name": "E_hemi", "expression": 6.825e7, "description": "Young's modulus"},
+    {"name": "hole_hemi", "expression": "18*pi/180", "description": "half angle of the polar hole [rad]"},
+    {"name": "F_point", "expression": 1.0, "description": "load on the quarter model (half of the benchmark's 2)"},
+    {"name": "dx_mesh", "expression": "pi*R_hemi/128", "description": "triangle size on the parameter domain"},
+    {"name": "u_ref", "expression": 0.094, "description": "reference radial displacement under a load"}
+  ],
+  "domain": {"size_x": "pi*R_hemi/2", "size_y": "(pi/2 - hole_hemi)*R_hemi"},
+  "geometry": [
+    {"name": "pull", "kind": "point", "params": {"x": 0.0, "y": 0.0}},
+    {"name": "push", "kind": "point", "params": {"x": "pi*R_hemi/2", "y": 0.0}},
+    {"name": "anchor", "kind": "point", "params": {"x": "pi*R_hemi/4", "y": 0.0}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "shell", "library": null, "properties": {"youngs_modulus": "E_hemi", "poisson_ratio": 0.3},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "shell",
+      "type": "shell",
+      "settings": {"surface": "sphere", "radius": "R_hemi", "thickness": "t_hemi", "shear_correction": 0.8333333333333334},
+      "features": [
+        {"name": "plane_x", "type": "symmetry", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "plane_z", "type": "symmetry", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "hold_y", "type": "point_constraint", "selection": ["anchor"],
+         "params": {"u_x": false, "u_y": true, "u_z": false, "theta_x": false, "theta_y": false, "theta_z": false},
+         "enabled": true},
+        {"name": "pull", "type": "point_force", "selection": ["pull"],
+         "params": {"f_x": 0.0, "f_y": 0.0, "f_z": "F_point"}, "enabled": true},
+        {"name": "push", "type": "point_force", "selection": ["push"],
+         "params": {"f_x": "-F_point", "f_y": 0.0, "f_z": 0.0}, "enabled": true},
+        {"name": "u_pull", "type": "shell_probe", "selection": ["pull"], "params": {"component": "u_z"},
+         "enabled": true},
+        {"name": "u_push", "type": "shell_probe", "selection": ["push"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["shell.u_normal", "shell.displacement", "shell.moment_11", "shell.membrane_11"]},
+  "derived_values": [
+    {"name": "u_pull", "expression": "values", "selection": [], "operation": "last", "source": "shell.u_pull",
+     "reference": "u_ref", "tolerance": 3e-2},
+    {"name": "u_push", "expression": "values", "selection": [], "operation": "last", "source": "shell.u_push",
+     "reference": "-u_ref", "tolerance": 3e-2}
+  ],
+  "analytic_curves": []
+}
