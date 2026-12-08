@@ -1,9 +1,9 @@
 # open_sol/physics/pde — conventions & gotchas
 
-Sub file of the root `structure_conventions.md`. The `coefficient_form_pde` type (equation-based modelling): the
-equation, features and studies are in the type's description and help texts (`definition.py`); numerics in the
-module headers of `solver.py` and `fem/coefficient_pde.py` (physics-neutral space, assembly, boundary traces,
-DeformedMesh). The moving mesh that deforms it: physics/ale.
+Sub file of the root `structure_conventions.md`. The `coefficient_form_pde`, `general_form_pde` and `weak_form_pde`
+types (equation-based modelling): the equation, features and studies are in the types' descriptions and help texts
+(`definition.py`, `definition_forms.py`); numerics in the module headers of `solver.py`, `form_solver.py` and
+`fem/coefficient_pde.py` (physics-neutral space, assembly, boundary traces, DeformedMesh). The moving mesh that deforms it: physics/ale.
 
 ## Layout
 - `coefficients.py` holds the name vocabulary (variables u, v, w; gradients ux, uy, uz, ...; rates ut, ...; slots
@@ -32,3 +32,29 @@ DeformedMesh). The moving mesh that deforms it: physics/ale.
 - A moving mesh (`set_mesh_displacement`) replaces the mesh view: the chunk geometry cache is keyed by the view
   object, so a new displacement is a new DeformedMesh (never mutate one in place). Fields render on the reference
   mesh (the dof maps keep the base mesh).
+
+## general_form_pde / weak_form_pde (forms.py, form_solver.py, definition_forms.py)
+- FormPDEPhysics subclasses the coefficient solver and overrides only its hooks (`_covered_elements`,
+  `_compile_domain`, `_compile_boundaries`, `_free_unknowns`, `_classify`, `_domain_terms`, `_assemble_fluxes`,
+  `_assemble_mass`): a change to a base hook's signature or call order breaks both form types. `type_name` /
+  `renderer_name` are class attributes the messages and the renderer read.
+- Residual convention (shared with the base): R_k,i = int F_k . grad(phi_i) + S_k phi_i - boundary int G_k phi_i. A
+  weak expression (0 = int W) maps to F_k,a = -dW/d test(u_k,a), S_k = -dW/d test(u_k), G_k = +dW_b/d test(u_k);
+  the general form is lowered to the weak form W = Gamma . grad(test) + (F - d_a ut - e_a utt) test.
+- Test functions are the symbols `test__u`, `test__ux`, ... (`forms.TEST_PREFIX`, a reserved parameter prefix);
+  `test`, `grad`, `dot` are lowered away before compiling. Linearity in the test functions is checked structurally
+  (`check_test_linear`); a refusal there is a modelling error, not a parser gap.
+- Jacobians are exact: model.expression_derivatives differentiates the trees (no sympy, no finite differences); the
+  derivative trees are capped at MAX_DERIVATIVE_NODES and a function without a rule refuses with its name. The
+  problem is nonlinear iff a derivative tree reads a solution or rate name; `_jacobian_key` inputs come from the
+  derivative names, so a new name class must join `forms.form_names` / `_classify` or a stale factor is reused.
+- The eigen / Newmark mass is the derivative of the residual with respect to utt (else ut) only: one rate kind per
+  problem in an eigen study (the coefficient form refuses d_a together with e_a there too).
+- general_form features of the same equation: later features replace earlier ones where they overlap (effective
+  masks precomputed at finalize; assembly only adds). Weak contributions always add.
+- Weak constraints (Lagrange multipliers): the multiplier variable has no domain terms; its dofs are free only on
+  the constraint entities' dofs minus dofs where a constrained variable is Dirichlet-fixed, and held at 0 elsewhere.
+  The system is symmetric indefinite (saddle point): cudss is refused; constraints cannot read gradients or rates.
+- `definition._settings` resolves the settings by the physics type in the registry, so the validators shared with
+  the coefficient type read the form types' settings (no nonlinear_method) correctly; the shared FeatureTypes
+  (dirichlet, initial_values, pde_probe, eigenvalue_table) are the coefficient type's objects.

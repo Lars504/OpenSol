@@ -19,6 +19,11 @@ templates, describe. Current state, no changelog.
   analytic and derived curves always evaluate on numpy, field expressions only on cpu runs. A new function goes in
   one of the tables with its arity and FUNCTION_DESCRIPTIONS entry (describe checks the keys); a real-only one also
   joins `_REAL_ONLY_FUNCTIONS`. Self-test: `expressions_complex` (selftests_analytic).
+- Expression trees: `parse_expression` returns the checked AST before the power / comparison rewrites and
+  `expression_from_tree` compiles a hand-built tree (copied, so shared subtrees are safe); `expression_derivatives`
+  differentiates such trees exactly (folding constructors, memoised per node). A new real function also needs a
+  rule in `DERIVATIVE_RULES` (or it refuses differentiation by name); complex functions are never differentiable.
+  Self-test: `pde_expression_derivatives` (physics/pde/selftests_forms) checks every rule is exercised.
 - Names: `<physics>_<field>` always, plain `<field>` when one physics alone provides it (parameters may not use it).
   Settings / feature params / material properties see parameters + x, y (field_dependent) + state names and t
   (state_dependent) / t alone (time_dependent: no x, y with t, `schema._number`); coupling 'expression': value + x, y +

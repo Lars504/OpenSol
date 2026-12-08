@@ -1,0 +1,46 @@
+{
+  "title": "Weak form PDE: nonlinear diffusion on a square (analytic)",
+  "description": "An equation written in weak form: -div((1 + |grad u|^2) grad u) = f, solved by `weak_form_pde` on quadratic triangles with Newton on the exact (symbolic) Jacobian.\n\n### Model\n- Square of side `L_sq`; `equation` (weak contribution): -(1 + ux^2 + uy^2) dot(grad(u), grad(test(u))) + f test(u), f = -(2 / L^2 + 24 x^2 / L^6) (manufactured from the exact solution).\n- `left`: u = 0 on x_lo; `right`: u = 1 on x_hi; the y edges are insulated (no boundary term: zero flux).\n- `centre_u`: probe at the centre. Newton starts from u = 0.\n\n### Analytic\n- u = (x / L)^2: 1/4 at the centre, mean 1/3. The quadratic elements hold it exactly, so the agreement is set by the Newton tolerance and the float32 probe.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | probe value at the centre | ~1e-6 (float32 probe) |\n| `u_mean` | area mean of u | ~1e-6 |\n\n### Line profile tab\n`u_midline`: u along y = L / 2 against (x / L)^2.\n\n### Notes\nThe weak expression may use u, ux, uy, x, y, t, the parameters, test(u), grad(u), grad(test(u)) and dot(); each term must be linear in the test functions. Add a `weak_boundary` term (e.g. g*test(u)) for a boundary flux, or a `weak_constraint` with a second variable as Lagrange multiplier for a weakly imposed value.",
+  "version": 1,
+  "parameters": [
+    {"name": "L_sq", "expression": 1.0, "description": "side of the square [m]"},
+    {"name": "h_mesh", "expression": "L_sq/8", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "L_sq", "size_y": "L_sq"},
+  "geometry": [
+    {"name": "centre", "kind": "point", "params": {"x": "L_sq/2", "y": "L_sq/2"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "pde",
+      "type": "weak_form_pde",
+      "settings": {"n_variables": 1, "discretization": "quadratic", "tolerance": 1e-10, "max_iterations": 30},
+      "features": [
+        {"name": "equation", "type": "weak_contribution", "selection": ["all"],
+         "params": {"weak": "-(1 + ux**2 + uy**2)*dot(grad(u), grad(test(u))) + (-2/L_sq**2 - 24*x**2/L_sq**6)*test(u)"},
+         "enabled": true},
+        {"name": "left", "type": "dirichlet", "selection": ["x_lo"], "params": {"equation": 1, "value": "0"},
+         "enabled": true},
+        {"name": "right", "type": "dirichlet", "selection": ["x_hi"], "params": {"equation": 1, "value": "1"},
+         "enabled": true},
+        {"name": "centre_u", "type": "pde_probe", "selection": ["centre"], "params": {"variable": "u"},
+         "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "selection": [], "operation": "last", "source": "pde.centre_u",
+     "reference": 0.25, "tolerance": 1e-5},
+    {"name": "u_mean", "expression": "pde_u", "selection": [], "operation": "mean",
+     "reference": "1/3", "tolerance": 1e-5}
+  ],
+  "analytic_curves": [
+    {"name": "u_midline", "target": "line", "line": [0.0, "L_sq/2", "L_sq", "L_sq/2"], "field": "pde.u",
+     "expression": "(x/L_sq)**2", "tolerance": 3e-3}
+  ]
+}
