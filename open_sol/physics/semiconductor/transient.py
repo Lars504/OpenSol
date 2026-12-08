@@ -192,6 +192,10 @@ class TransientIntegrator:
         """Drop the history: the next step starts as BDF1 from the core's state at time t with the initial step (the
         inputs, materials or scale may have changed; the state stays)."""
         core = self.core
+        lagged = [name for name, _ in core._lagged_terms()]
+        if lagged:   # the stages call _newton directly: the lagged terms of solve() would stay frozen
+            raise ValueError(f"{core.label()}: transient time stepping does not update the lagged terms "
+                             f"({', '.join(lagged)}) per stage; use time_stepping 'quasi_static' or disable them")
         state = core._require_state().copy()
         self.t = float(t)
         self._terminal_sites()

@@ -72,7 +72,8 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         self.element_map = lagrange_dofs(mesh, 0, geometry_order=1)   # per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None
-        self.runtime_warnings = []   # appended once per new count of negative edge coefficients
+        # runtime_warnings (DriftDiffusionPhysics property: the system's list) gets one entry per new count of negative
+        # edge coefficients
         self._reported_negative_faces = 0
         self._dirty = True
 

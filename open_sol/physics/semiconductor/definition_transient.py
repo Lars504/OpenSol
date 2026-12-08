@@ -239,17 +239,17 @@ def _validate_current(vctx, physics_spec, feature_spec, values):
                                              'missing'))
     terminal = values.get('terminal') or ''
     terminals = {feature.name for feature in physics_spec.features
-                 if feature.enabled and feature.type in ('ohmic_contact', 'gate')}
+                 if feature.enabled and feature.type in ('ohmic_contact', 'schottky_contact', 'gate')}
     if terminal not in terminals:
-        issues.append(Issue('error', path, f"terminal '{terminal}' is no enabled ohmic_contact or gate of "
-                                           f"{physics_spec.name}; terminals: {', '.join(sorted(terminals)) or 'none'}"))
+        issues.append(Issue('error', path, f"terminal '{terminal}' is no enabled ohmic_contact, schottky_contact or "
+                                           f"gate of {physics_spec.name}; terminals: {', '.join(sorted(terminals)) or 'none'}"))
     return issues
 
 
 CURRENT_FEATURE = FeatureType(
     TRANSIENT_CURRENT_FEATURE, 'Transient terminal current', 'monitor', None, result_kind='xy',
     params=(Param('terminal', 'str', '', label='Terminal',
-                  help='ohmic_contact or gate whose current is reported.',
+                  help='ohmic_contact, schottky_contact or gate whose current is reported.',
                   tip='Contact or gate whose current is recorded.'),),
     summary='Current through a contact or gate versus time, including the displacement current (switching, '
             'reverse recovery). Needs transient time stepping.',

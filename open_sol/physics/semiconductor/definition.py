@@ -31,7 +31,9 @@ from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, C
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
-from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE
+from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
+from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
+                                   lagged_tunneling, schottky_feature, tunneling_issues)
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
                                       small_signal_time)
 from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEATURE, TRANSIENT_SETTINGS,
@@ -46,7 +48,8 @@ from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
-_HELD_FEATURES = frozenset({'ohmic_contact', 'gate'})
+_HELD_FEATURES = frozenset({'ohmic_contact', 'gate', SCHOTTKY_FEATURE_TYPE})
+_CONTACT_FEATURES = frozenset({'ohmic_contact', SCHOTTKY_FEATURE_TYPE})   # fix the Fermi level (one is required)
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['drift_diffusion']: its outer faces are mirror planes
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # the type and every feature run on triangle meshes too (solver_fem.py)
 
@@ -310,7 +313,8 @@ def _gate_result(session, solver, region, feature_spec, options):
 
 
 # ---- scalar outputs (E5) ----
-_SCALAR_PREFIXES = {'ohmic_contact': CONTACT_CURRENT_PREFIX, 'gate': GATE_CHARGE_PREFIX}
+_SCALAR_PREFIXES = {'ohmic_contact': CONTACT_CURRENT_PREFIX, 'gate': GATE_CHARGE_PREFIX,
+                    SCHOTTKY_FEATURE_TYPE: CONTACT_CURRENT_PREFIX}
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -432,19 +436,41 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
 
 
+def _transient_lagged_issues(vctx, physics_spec, settings_values, path):
+    """Error for time_stepping 'transient' in a time_dependent study with a lagged term (surface_mobility's normal
+    field, non-local band-to-band tunnelling, Schottky image-force / thermionic-field factors): the transient stages
+    call the Newton directly, so the lagged terms would stay frozen at the start state (transient.TransientIntegrator
+    raises the same at its start)."""
+    if not is_transient(settings_values, vctx.study_type):
+        return []
+    lagged = sorted({feature.type for feature in physics_spec.features
+                     if feature.enabled and feature.type == SURFACE_MOBILITY_FEATURE_TYPE})
+    if lagged_tunneling(physics_spec):
+        lagged.append('lagged tunnelling (nonlocal_band_to_band_tunneling, schottky_contact image force / tunnelling '
+                      'mass)')
+    if not lagged:
+        return []
+    return [Issue('error', path, "time_stepping 'transient' does not update lagged terms per time step: "
+                                 f"{', '.join(lagged)} would stay frozen at the start state; use time_stepping "
+                                 "'quasi_static' or disable them")]
+
+
 def _validate_physics(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = []
-    if not any(feature.enabled and feature.type == 'ohmic_contact' for feature in physics_spec.features):
-        issues.append(Issue('error', path, 'drift-diffusion needs at least one ohmic_contact: it fixes the Fermi '
-                                           'level (a semiconductor without a contact has no unique steady state)'))
+    if not any(feature.enabled and feature.type in _CONTACT_FEATURES for feature in physics_spec.features):
+        issues.append(Issue('error', path, 'drift-diffusion needs at least one ohmic_contact or schottky_contact: it '
+                                           'fixes the Fermi level (a semiconductor without a contact has no unique '
+                                           'steady state)'))
     issues.extend(_linear_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(held_object_conflicts(vctx, physics_spec, _HELD_FEATURES, frozenset(), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
     issues.extend(_interface_issues(physics_spec, settings_values, path))
+    issues.extend(tunneling_issues(vctx, physics_spec, settings_values, path, BAND_EDGES))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_transient_lagged_issues(vctx, physics_spec, settings_values, path))
     if vctx.spec.is_3d:
         issues.extend(_three_d_issues(vctx, settings_values, path))
     elif is_axisymmetric(settings_values):
@@ -977,8 +1003,11 @@ def _time_estimate(settings_values, mesh, context):
     per_step = context.time_dependent and (driven or transient)
     re_solves = 1.0 if per_step else (context.static_solves()[0] - 1.0 if driven else 0.0)
     newton_counter = ('solvers', context.name, 'counters', 'newton_iterations')
-    cold = ramp * NEWTON_ITERATIONS_PER_STEP_GUESS
-    cold_chord = ramp * CHORD_STEPS_PER_STEP_GUESS
+    # lagged tunnelling terms (definition_tunneling): each solve adds LAGGED_RESOLVES_GUESS one-step re-solves
+    lagged = LAGGED_RESOLVES_GUESS if lagged_tunneling(context.physics_spec) else 0
+    cold = (ramp + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
+    cold_chord = (ramp + lagged) * CHORD_STEPS_PER_STEP_GUESS
+    ramp_limit = ramp + lagged
     io_ops = (te.HostStream(2 * _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * cells),
               te.Transfer((len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_SCHEMA)) * FLOAT32_BYTES * cells),
               te.PythonCalls(150))
@@ -989,23 +1018,25 @@ def _time_estimate(settings_values, mesh, context):
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
         parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
-                               ramp * newton_limit, False, (), extra_calls=extra_calls),
+                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
                   _newton_part(context, NEWTON_TRANSIENT, cells, COMPONENTS, iterations, chord_steps,
                                stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),)),
                   transient_dt_limit(settings_values)]
     elif per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
         parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
-                               ramp * newton_limit, False, (), extra_calls=extra_calls),
-                  _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS, float(NEWTON_ITERATIONS_PER_STEP_GUESS),
-                               float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False,
-                               extra_calls=extra_calls),
+                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
+                  _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS,
+                               float((1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS),
+                               float((1 + lagged) * CHORD_STEPS_PER_STEP_GUESS), (1 + lagged) * newton_limit, True,
+                               (), plans=False, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
-        iterations = cold + re_solves * NEWTON_ITERATIONS_PER_STEP_GUESS
-        chord_steps = cold_chord + re_solves * CHORD_STEPS_PER_STEP_GUESS
+        iterations = cold + re_solves * (1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
+        chord_steps = cold_chord + re_solves * (1 + lagged) * CHORD_STEPS_PER_STEP_GUESS
         parts += [_newton_part(context, _NEWTON, cells, COMPONENTS, float(iterations), float(chord_steps),
-                               (ramp + re_solves) * newton_limit, False, newton_counter, extra_calls=extra_calls),
+                               (ramp_limit + re_solves * (1 + lagged)) * newton_limit, False, newton_counter,
+                               extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     parts.append(small_signal_time(context, COMPONENTS * cells,   # frequency_response
@@ -1019,7 +1050,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
         return ('Charge and current balance in small cells around the triangle corners, with currents along every '
                 'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
                 'become straight segments between nodes). Every setting works here, and every feature except '
-                'trap-assisted tunnelling and thermionic emission; the linear solver must be the direct solver on the '
+                'trap-assisted tunnelling, thermionic emission, Schottky contacts and non-local tunnelling; the linear '
+                'solver must be the direct solver on the '
                 'CPU or cuDSS on the GPU.', [])
     return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
             'density changes.', [])
@@ -1039,8 +1071,9 @@ _DESCRIPTION = (
     'contact adds its voltage. Cells with n_intrinsic > 0 are semiconductor, the others insulators (Poisson only, '
     'e.g. oxide or air). Outer faces are insulating (zero normal D and current); a symmetry feature makes them model '
     'mirror planes (a half device: fields unfold, contact currents and gate charges reaching the plane count twice). '
-    'At least one ohmic contact (contact cells hold neutral equilibrium also in a transient: no contact charge '
-    'storage, so the displacement current of a contact is that of its held face). '
+    'At least one ohmic or schottky_contact (metal barrier: thermionic emission, optional image-force lowering and '
+    'thermionic-field emission); contact cells hold their equilibrium (neutral, or the metal barrier) also in a '
+    'transient: no contact charge storage, so the displacement current of a contact is that of its held face. '
     'Recombination: SRH (mid-gap trap) + radiative + Auger features; generation: generation features + the coupled '
     'slot. Each solve continues from the last solution, ramping voltages (max_bias_step) and generation, the first '
     'from equilibrium; a failed step is halved, a solve that cannot converge raises. Outputs: J = Jn + Jp (face '
@@ -1059,8 +1092,10 @@ _DESCRIPTION = (
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
     'in the Jacobian or the AC analysis), impact ionisation and local '
     'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles, '
-    'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, no non-local tunnelling, no '
-    'impurity-band transition, no thermal (energy-balance) transient. '
+    'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, non-local band-to-band '
+    'tunnelling (WKB two-band paths along one grid axis, tensor meshes; lagged like the Schottky image force and '
+    'thermionic-field factors and the surface_mobility normal field: no frequency_response and no transient time '
+    'stepping with them), no impurity-band transition, no thermal (energy-balance) transient. '
     "Time: time_stepping 'quasi_static' (default) re-solves the steady state in a time_dependent study when an input "
     "changed; 'transient' integrates carrier continuity d(n - N_D+)/dt, d(p - N_A-)/dt (Poisson quasi-static, "
     'ionisation instantaneous) by BDF2 / BDF1 / TR-BDF2 with adaptive steps of at most time_step from the steady '
@@ -1300,6 +1335,8 @@ def _features():
         ADMITTANCE_FEATURE,
         PROBE_FEATURE,
         CURRENT_FEATURE,
+        schottky_feature(_contact_result, _AC_VOLTAGE_PARAM),
+        NONLOCAL_TUNNELING_FEATURE,
     )
 
 
@@ -1354,9 +1391,11 @@ def _selftest_cases():
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
+    from .selftests_tunneling import TUNNELING_SELFTEST_CASES
     return (BACKEND_SELFTEST_CASES + CUDSS_SELFTEST_CASES + FEM_SELFTEST_CASES + STATISTICS_SELFTEST_CASES
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
-            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES)
+            + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
+            + TUNNELING_SELFTEST_CASES)
 
 
 def register(registry):

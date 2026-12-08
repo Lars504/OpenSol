@@ -397,6 +397,43 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
         return region
 
+    def add_schottky_contact(self, name, mask, voltage, barrier_height, richardson_n, richardson_p,
+                             image_force_lowering=False, tunneling_mass=None, tunneling_length=3e-8,
+                             ac_voltage=0.0, waveform=None) -> ContactRegion:
+        """A Schottky contact on the semiconductor cells under mask: held at the metal equilibrium of the barrier
+        height [eV] shifted by `voltage` [V], thermionic emission (Richardson constants [A/(m^2 K^2)]) on its faces to
+        free cells, optional image-force lowering and thermionic-field emission (tunneling_mass m* / m_0, None = off;
+        path tunneling_length [m]); a ContactRegion like an ohmic contact (currents, voltage follow-up, AC drive,
+        transient waveform)."""
+        region = self.add_ohmic_contact(name, mask, voltage, ac_voltage, waveform)
+        self.system.set_schottky(region.index, barrier_height, richardson_n, richardson_p, image_force_lowering,
+                                 tunneling_mass, tunneling_length)
+        return region
+
+    def set_nonlocal_tunneling(self, mask, axis, reduced_mass, prefactor_scale=1.0, max_length=2e-8) -> None:
+        """Non-local (WKB two-band) band-to-band tunnelling from the free cells under mask along grid axis 'x' / 'y' /
+        'z' (reduced mass m_r / m_0, prefactor scale, path length max_length [m]); lagged. ValueError when the axis is
+        normal to a model mirror plane the selection reaches (a path would miss its image)."""
+        axis_index = 'xyz'.index(axis) if isinstance(axis, str) else int(axis)
+        if axis_index >= self.dimensions:
+            raise ValueError(f"drift_diffusion '{self.name}': nonlocal_band_to_band_tunneling axis {axis!r} is not an "
+                             f'axis of this {self.dimensions}D model')
+        mask_window = self._host_window_mask(mask, 'nonlocal_band_to_band_tunneling')
+        normal = {face for face in self._touched_faces(mask_window.ravel()) if face[0] == 'xyz'[axis_index]}
+        if normal:
+            raise ValueError(f"drift_diffusion '{self.name}': nonlocal_band_to_band_tunneling along "
+                             f"{'xyz'[axis_index]} reaches the mirror plane(s) {', '.join(sorted(normal))}: a path "
+                             'would end there instead of continuing into the image; draw the whole device along the '
+                             'tunnelling axis')
+        self.system.set_nonlocal_tunneling(mask_window.ravel(), axis_index, reduced_mass, prefactor_scale, max_length)
+        self._dirty = True
+
+    @property
+    def runtime_warnings(self) -> list:
+        """Append-only run warnings of the system (thermionic-field emission cut off at the Fermi level); the studies
+        log new entries."""
+        return self.system.runtime_warnings
+
     def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0, waveform=None) -> GateRegion:
         """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask; ac_voltage and
         waveform as for a contact."""

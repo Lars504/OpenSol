@@ -53,7 +53,7 @@ def _validate_admittance(vctx, physics_spec, feature_spec, values):
                                              f'study that solves {physics_spec.name}: its result will be missing'))
     terminal = values.get('terminal') or ''
     terminals = {feature.name for feature in physics_spec.features
-                 if feature.enabled and feature.type in ('ohmic_contact', 'gate')}
+                 if feature.enabled and feature.type in ('ohmic_contact', 'gate', 'schottky_contact')}
     if terminal and terminal not in terminals:
         issues.append(Issue('error', path, f"terminal '{terminal}' is no enabled ohmic_contact or gate of "
                                            f"{physics_spec.name}; terminals: {', '.join(sorted(terminals)) or 'none'}"))
