@@ -280,11 +280,12 @@ def _check_patch(results_by_name):
 
 
 # ---- nonlinear_solid_contact_two_cylinders (heavy): two plane-strain steel cylinders R = 10 mm (quarter disks,
-# symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart,
-# a mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge would give 22
-# candidate pairs per node), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load P = 2 F_n per m: half-width
-# a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length (a of the half model)
-# within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the pair's F_y (1e-6).
+# symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart, a
+# mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge would give 22 candidate
+# pairs per node), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load
+# P = 2 F_n per m: half-width a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length
+# (a of the half model) within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the
+# pair's F_y (1e-6).
 _CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'coarse': 1e-3, 'zone': 2e-3,
               'search': 0.15e-3}
 _CYLINDER_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}

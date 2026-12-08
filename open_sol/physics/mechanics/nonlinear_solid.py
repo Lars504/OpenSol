@@ -262,8 +262,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def work_counters(self) -> dict:
         """Newton iterations (residual evaluations), accepted increments (load steps, time steps and their halves),
-        step cuts, augmented-Lagrangian contact rounds and Newton line-search points; the tangent factorisations count on the 'linear' runtime
-        (scripts without one: its fem_ counters here)."""
+        step cuts, augmented-Lagrangian contact rounds and Newton line-search points; the tangent factorisations
+        count on the 'linear' runtime (scripts without one: its fem_ counters here)."""
         counters = {'newton_iterations': self.n_newton_iterations, 'increments': self.n_increments,
                     'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds,
                     'line_search_steps': self.n_line_search_steps}
