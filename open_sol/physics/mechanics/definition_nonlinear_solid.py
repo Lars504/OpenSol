@@ -474,6 +474,8 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The nonlinear_solid type and its self-test loader."""
+    """The nonlinear_solid type and its self-test loader, then nonlinear_solid_3d (definition_nonlinear_solid3d)."""
     registry.register_physics(NONLINEAR_SOLID)
     registry.register_selftests(_selftest_cases)
+    from .definition_nonlinear_solid3d import register as register_3d   # lazy: it imports this module
+    register_3d(registry)

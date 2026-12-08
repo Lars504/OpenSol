@@ -6,7 +6,8 @@ P1 / P2 edges); contact pressure p = <-eps g> (penalty) or p = <lambda - eps g> 
 Newton solves (augmented Lagrangian, the owner's loop); traction p grad g + q grad s on the solid, q the friction
 traction along the obstacle coordinate s. eps = penalty_factor x E_max / h (h the mean length of the contact edges at
 the node), eps_T = tangential_factor x eps. Also the contact protocol both contact classes (this one and
-contact_pair.MortarContactPair) follow, and ContactSearchStale. Host numpy."""
+contact_pair.MortarContactPair) follow, and ContactSearchStale. Planes are dimension-free: contact3d.RigidPlaneContact3D
+(nonlinear_solid_3d) reuses evaluate / round_update / accept on faces, frictionless (no s in 3D). Host numpy."""
 # Residual R = f_int - f_ext - f_c, f_c = m_a (p grad g + q grad s) per edge node, m_a = int N_a ds the lumped weight
 # (x 2 pi r axisymmetric, reference ring weights: small sliding); tangent d(-f_c) / du = m_a [act eps grad g grad g^T -
 # p H_g + stick eps_T grad s grad s^T - q H_s] (symmetric: the 'linear' role factorises symmetric tangents only).
@@ -35,7 +36,7 @@ import math
 
 import numpy as np
 
-from ...fem.elasticity import COMPONENTS, RING, vector_dofs
+from ...fem.elasticity import RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
 
 CONTACT_METHODS = ('penalty', 'augmented_lagrangian')
@@ -93,10 +94,13 @@ def mean_edge_length(local, chords, n_dofs) -> np.ndarray:
 
 
 def plane_kernel(current, point, normal) -> tuple:
-    """(g, grad g, H_g (None: 0), s, grad s, H_s (None)) of a plane through `point` with unit normal at points (..., 2)."""
-    tangent = np.array([normal[1], -normal[0]])
+    """(g, grad g, H_g (None: 0), s, grad s, H_s (None)) of a plane through `point` with unit normal at points (..., d);
+    in 3D (d = 3, nonlinear_solid_3d: frictionless) the plane has no single tangent: s = grad s = None."""
     relative = current - point
     shape = current.shape
+    if normal.size != 2:
+        return relative @ normal, np.broadcast_to(normal, shape), None, None, None, None
+    tangent = np.array([normal[1], -normal[0]])
     return (relative @ normal, np.broadcast_to(normal, shape), None, relative @ tangent,
             np.broadcast_to(tangent, shape), None)
 
@@ -136,11 +140,14 @@ class RigidPlaneContact:
         if shape not in CONTACT_SHAPES:
             raise ValueError(f"contact '{name}': shape must be one of {', '.join(CONTACT_SHAPES)}, got {shape!r}")
         normal = np.asarray(normal, dtype=np.float64)
-        length = float(np.hypot(*normal))
+        length = float(np.linalg.norm(normal))
         if shape == 'plane' and not (np.all(np.isfinite(normal)) and length > 0.0):
             raise ValueError(f"contact '{name}': the plane normal must be a finite nonzero vector, got {tuple(normal)}")
         if shape != 'plane' and not (radius is not None and math.isfinite(float(radius)) and float(radius) > 0.0):
             raise ValueError(f"contact '{name}': a {shape} needs a finite radius > 0, got {radius!r}")
+        if normal.size != 2 and (shape != 'plane' or float(friction) > 0.0):
+            raise ValueError(f"contact '{name}': friction and disc / bore obstacles are 2D only (3D: frictionless "
+                             'planes)')
         if not float(penalty_factor) > 0.0:
             raise ValueError(f"contact '{name}': penalty_factor must be > 0, got {penalty_factor!r}")
         if not (math.isfinite(float(friction)) and float(friction) >= 0.0):
@@ -223,7 +230,8 @@ class RigidPlaneContact:
         return circle_kernel(current, origin, self.radius, _CIRCLE_SIGN[self.shape])
 
     def _current(self, displacement) -> np.ndarray:
-        nodal = np.asarray(displacement, dtype=np.float64).reshape(-1, COMPONENTS)[self.local]   # (k, r, 2)
+        dimension = self.reference.shape[-1]   # 2; 3 for contact3d.RigidPlaneContact3D
+        nodal = np.asarray(displacement, dtype=np.float64).reshape(-1, dimension)[self.local]   # (k, r, d)
         return self.reference + nodal
 
     def gap(self, displacement, t, motion_scale=1.0) -> np.ndarray:
@@ -251,7 +259,10 @@ class RigidPlaneContact:
         else:
             traction, stick = np.zeros_like(pressure), np.zeros(pressure.shape, dtype=bool)
         weights = self.weights
-        local_force = weights[..., None] * (pressure[..., None] * grad_g + traction[..., None] * grad_s)   # (k, r, 2)
+        surface = pressure[..., None] * grad_g
+        if self.friction > 0.0:
+            surface = surface + traction[..., None] * grad_s
+        local_force = weights[..., None] * surface   # (k, r, d)
         force = np.zeros(n_vector)
         scatter_add(force, self.group_dofs, local_force.reshape(len(local_force), -1))
         normal_scale = weights * np.where(active, self.penalty, 0.0)
@@ -264,9 +275,10 @@ class RigidPlaneContact:
             if hessian_s is not None:
                 node = node - (weights * traction)[..., None, None] * hessian_s
         k, r = gap.shape
-        blocks = np.einsum('kade,ab->kadbe', node, np.eye(r)).reshape(k, r * COMPONENTS, r * COMPONENTS)
+        dimension = grad_g.shape[-1]
+        blocks = np.einsum('kade,ab->kadbe', node, np.eye(r)).reshape(k, r * dimension, r * dimension)
         record = {'gap': gap, 'pressure': pressure, 'traction': traction, 'stick': stick, 's': s,
-                  'total': local_force.reshape(-1, COMPONENTS).sum(axis=0)}
+                  'total': local_force.reshape(-1, dimension).sum(axis=0)}
         return force, [blocks], record
 
     def round_update(self, record) -> float:
@@ -307,7 +319,7 @@ class RigidPlaneContact:
             self.tangential = np.array(record['traction'])
         if not self.augmented:
             self.bound_pressure = np.array(record['pressure'])
-        self.state = {name: np.array(value) for name, value in record.items()}
+        self.state = {name: None if value is None else np.array(value) for name, value in record.items()}
 
     def table_row(self) -> list:
         """CONTACT_TABLE_COLUMNS of the last converged state: the obstacle's force on the solid F_x, F_y and its normal

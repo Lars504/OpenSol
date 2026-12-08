@@ -506,7 +506,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   ~1 % against alpha).
 
 ## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_contact.py)
-- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes, no 3D):
+- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
+  the type nonlinear_solid_3d, last bullets):
   one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
   properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
   total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
@@ -548,6 +549,26 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance.
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
+- 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
+  definition_nonlinear_solid.register): a subclass of the 2D physics on tetrahedra (fem.finite_strain3d). Only
+  `_assemble`, features, outputs and probes are 3D; `_newton`, `_march`, `_increment`, `_dynamic_increment` and
+  `_commit` are the 2D ones (edit them dimension-free: loads are (unit vector, factor) pairs, `system.components`,
+  the layout of F from its columns). The material models take full 9-row F there (`constitutive` picks the layout).
+- 3D state, holds and outputs live on the FULL-mesh map (ElasticFEMSystem3D: no solid map); dofs of no solid element
+  are neither free nor loaded (tractions keep only faces beside a solid element; a traction on none raises). The
+  system subclass turns a failed tangent factorisation into a step cut and reuses the factor of the constant
+  linear-elastic Jacobian (no contact) while dt is unchanged (module header): a new state-dependent term in the
+  Jacobian of linear_elastic must disable that reuse. No mean dilatation / F-bar: P1 locks for J2, creep and nearly
+  incompressible hyperelasticity (validation warns). Curved (P2 geometry) meshes are refused.
+- 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
+  consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
+  pressure, so the P2 corner / edge split never reads as an oscillation.
+- 3D contact is the 2D contact protocol (`RigidPlaneContact3D` only rebinds on faces and writes its own row; extra
+  groups are its scalar `local` dofs, block 3, not `groups`): planes are dimension-free, but friction, disc / bore and
+  contact pairs are 2D only (plane_kernel has no tangent s in 3D; RigidPlaneContact refuses a 3D normal with them,
+  `add_contact_pair` raises, the 3D rigid_contact feature has no such params). Lifting friction to 3D needs a 2D
+  tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
+  assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
 
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports

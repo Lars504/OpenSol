@@ -392,13 +392,14 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._a = None
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
-        self._loads = [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric),
-                        assemble_edge_traction(dofs, edges, 0.0, 1.0, axisymmetric=self.axisymmetric), t_x, t_y)
-                       for edges, t_x, t_y in self._tractions]
+        self._loads = []   # (unit load vector, its factor t -> float): _external
+        for edges, t_x, t_y in self._tractions:
+            self._loads += [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric), t_x),
+                            (assemble_edge_traction(dofs, edges, 0.0, 1.0, axisymmetric=self.axisymmetric), t_y)]
         zero = np.zeros(self.domain.n_elements)
         for mask, f_x, f_y in self._body_forces:
             unit = mask.astype(np.float64)
-            self._loads.append((assembler.body_force(unit, zero), assembler.body_force(zero, unit), f_x, f_y))
+            self._loads += [(assembler.body_force(unit, zero), f_x), (assembler.body_force(zero, unit), f_y)]
         self._mass = self._damping = self._density = None
         if self.dynamic:
             rho = np.asarray(to_host(materials.rho), dtype=np.float64)
@@ -440,15 +441,17 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 self._dynamic_matrices()
 
     def _reference_moduli(self) -> np.ndarray:
-        """(n_points, 5, 5) tangent of the material model at the reference state (F = I, initial history)."""
-        identity = np.tile(np.array([1.0, 0.0, 0.0, 1.0, 1.0]), (self._assembler.n_points, 1))
+        """(n_points, k, k) tangent of the material model at the reference state (F = I in the layout of the assembler's
+        deformation rows, initial history)."""
+        identity = constitutive.identity(self._deformation.shape[1], self._assembler.n_points)
         return constitutive.evaluate(self.material_model, identity, self._parameters, self._history, 0.0)[1]
 
     def _external(self, t, scale=1.0) -> np.ndarray:
-        """Flat external load vector [N/m or N] of every traction and body force at time t (x scale)."""
+        """Flat external load vector [N/m or N] of every traction and body force at time t (x scale): _loads holds (unit
+        load vector, factor t -> float) per load component."""
         load = np.zeros(self._assembler.n_vector)
-        for unit_x, unit_y, value_x, value_y in self._loads:
-            load += (scale * value_x(t)) * unit_x + (scale * value_y(t)) * unit_y
+        for unit, value in self._loads:
+            load += (scale * value(t)) * unit
         return load
 
     def _set_held(self, t, scale=1.0) -> None:
@@ -662,7 +665,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
         if dynamic is not None:
             self._v, self._a = solution.velocity, solution.acceleration
             self._internal0, self._contact0, self._external0 = solution.internal, solution.contact_force, external
-        self.system.accept_solution(solution.u.reshape(-1, COMPONENTS), external, residual=solution.reactions)
+        self.system.accept_solution(solution.u.reshape(-1, self.system.components), external,
+                                    residual=solution.reactions)
         self.n_increments += 1
         self._outputs = None
 
