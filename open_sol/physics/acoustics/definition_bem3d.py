@@ -1,6 +1,7 @@
 """Model-layer definition of the 'pressure_acoustics_bem_3d' physics type (3D exterior radiation and scattering by
 boundary elements on the surfaces of selected bodies of a tetrahedron mesh: settings, body / incident / probe /
-far-field features, validation, estimates) and its selftest loader; registered by physics/acoustics/definition.register."""
+far-field features, validation, estimates) and its selftest loader; registered by
+physics/acoustics/definition.register."""
 import cmath
 import math
 
@@ -43,10 +44,10 @@ _SETTINGS = (
           help='Sound speed c of the homogeneous fluid around the bodies (air 343, water 1480).',
           tip='Speed of sound in the surrounding fluid.'),
     Param('panel_refinement', 'int', 1, label='Panel refinement', min=0, max=3,
-          help='Each mesh face of a body surface is split into 4^level flat panels on the (curved, P2 geometry_order 2) '
-               'face: the boundary resolution independent of the element size; constant pressure per panel, error ~ '
-               'panel size^2. Dense memory grows as 16^level, the solve as 64^level: keep about 6 or more panels per '
-               'wavelength (work counter min_panels_per_wavelength).',
+          help='Each mesh face of a body surface is split into 4^level flat panels on the (curved, P2 geometry_order'
+               ' 2) face: the boundary resolution independent of the element size; constant pressure per panel, '
+               'error ~ panel size^2. Dense memory grows as 16^level, the solve as 64^level: keep about 6 or more '
+               'panels per wavelength (work counter min_panels_per_wavelength).',
           tip='Splits each surface triangle of the bodies into 4, 16 or 64 smaller panels.'),
     Param('burton_miller', 'bool', True, label='Burton-Miller',
           help='Combine the conventional and the hypersingular integral equations (alpha = -j / k): unique at every '
@@ -67,7 +68,8 @@ def _phase(values, name='phase'):
 _PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg', help='Phase of this drive in degrees.',
                      tip='Phase shift of this drive.')
 _SOFT_PARAMS = (Param('pressure', 'float', 0.0, label='Surface pressure', unit='Pa',
-                      help='Pressure held on the surface (0: a pressure-release body).', tip='Pressure on the surface.'),
+                      help='Pressure held on the surface (0: a pressure-release body).',
+                      tip='Pressure on the surface.'),
                 _PHASE_PARAM)
 _VIBRATING_PARAMS = (Param('normal_velocity', 'float', 1e-3, label='Normal velocity', unit='m/s',
                            help='Normal velocity amplitude of the surface, positive out of the body into the fluid '
@@ -332,18 +334,18 @@ PRESSURE_ACOUSTICS_BEM_3D = PhysicsType(
     group='structural',
     summary='Sound radiated or scattered by bodies in an open, unbounded fluid, from their surfaces only: no '
             'absorbing layer needed. 3D.',
-    description='3D exterior Helmholtz boundary elements (bem3d module header; exp(+j omega t), G = exp(-j k r) / (4 pi '
-                'r)): constant pressure and flux on flat triangular panels on the body surfaces (mesh faces split '
-                '4^panel_refinement times on the curved P2 face), centroid collocation, the Burton-Miller combination '
-                '(alpha = -j / k) with analytic Laplace parts of the singular / near-singular integrals (the '
-                'hypersingular self term as the Hadamard finite part), solved densely per frequency_response '
+    description='3D exterior Helmholtz boundary elements (bem3d module header; exp(+j omega t), G = exp(-j k r) / (4'
+                ' pi r)): constant pressure and flux on flat triangular panels on the body surfaces (mesh faces '
+                'split 4^panel_refinement times on the curved P2 face), centroid collocation, the Burton-Miller '
+                'combination (alpha = -j / k) with analytic Laplace parts of the singular / near-singular integrals '
+                '(the hypersingular self term as the Hadamard finite part), solved densely per frequency_response '
                 'frequency on the run backend (numpy or cupy); incident plane waves and point sources; the field at '
-                'probe points (the exact boundary representation), the far-field directivity in a plane and the field '
-                'at the fluid element centroids for display. The fluid is homogeneous (settings density, sound_speed) '
-                'and unbounded: the window and its outer faces are no boundary, bodies must be closed inside it. Not '
-                'here: axisymmetric (r, z) boundary elements (ring kernels with elliptic integrals per azimuthal order: '
-                'refused, solve the full 3D body), a fast multipole or H-matrix (dense only: memory ~ 16 n^2 bytes), '
-                'interior or half-space problems, couplings, reduced sweeps.',
+                'probe points (the exact boundary representation), the far-field directivity in a plane and the '
+                'field at the fluid element centroids for display. The fluid is homogeneous (settings density, '
+                'sound_speed) and unbounded: the window and its outer faces are no boundary, bodies must be closed '
+                'inside it. Not here: axisymmetric (r, z) boundary elements (ring kernels with elliptic integrals '
+                'per azimuthal order: refused, solve the full 3D body), a fast multipole or H-matrix (dense only: '
+                'memory ~ 16 n^2 bytes), interior or half-space problems, couplings, reduced sweeps.',
     settings=_SETTINGS,
     features=_FEATURES,
     state_fields=tuple(FIELD_INFOS[name] for name in STATE_NAMES),

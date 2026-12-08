@@ -1530,7 +1530,8 @@ def register(registry):
     """The elastic_waves type, then its 'photoacoustic_disc' template, then its analytic and cpu-vs-gpu selftest
     loader, then pressure_acoustics (definition_harmonic.register) and pressure_acoustics_transient
     (definition_transient.register), then pressure_acoustics_bem (definition_bem.register), pressure_acoustics_bem_3d
-    (definition_bem3d.register), ray_acoustics (definition_rays.register) and ray_acoustics_3d (definition_rays3d.register)."""
+    (definition_bem3d.register), ray_acoustics (definition_rays.register) and ray_acoustics_3d
+    (definition_rays3d.register)."""
     registry.register_physics(ELASTIC_WAVES)
     registry.register_template('photoacoustic_disc', 'Photoacoustic disc', PHOTOACOUSTIC_DESCRIPTION,
                                photoacoustic_disc_spec, summary=PHOTOACOUSTIC_SUMMARY)
@@ -1545,3 +1546,5 @@ def register(registry):
     register_bem3d(registry)
     from .definition_rays import register as register_rays
     register_rays(registry)
+    from .definition_rays3d import register as register_rays3d
+    register_rays3d(registry)

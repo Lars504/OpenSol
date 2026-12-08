@@ -360,7 +360,8 @@ def far_field(xp, panels, k, directions, pressure, flux):
     for low in range(0, directions.shape[0], rows):
         high = min(directions.shape[0], low + rows)
         d = directions[low:high]
-        phase = xp.exp(1j * k * (d[:, 0, None, None] * points[None, :, :, 0] + d[:, 1, None, None] * points[None, :, :, 1]
+        phase = xp.exp(1j * k * (d[:, 0, None, None] * points[None, :, :, 0]
+                                 + d[:, 1, None, None] * points[None, :, :, 1]
                                  + d[:, 2, None, None] * points[None, :, :, 2]))           # (m, n, q)
         moment = xp.sum(weights[None] * phase, axis=-1)                                  # (m, n)
         normal_part = d @ normal.T                                                       # (m, n)
