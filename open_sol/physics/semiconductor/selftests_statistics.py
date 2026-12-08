@@ -284,20 +284,29 @@ def _jacobian_cases():
         ('fermi_dirac_triangle_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'triangles': True, 'mobility': True}),
         ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
+        # transient step term c dS / dx (S with ionised dopants): c ~ the SG / SRH diagonal of the 2 nm cells
+        ('fermi_dirac_ionization_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'time_term': 1e12}),
+        ('boltzmann_transient', CarrierModels(), {'time_term': 1e12}),
+        ('fermi_dirac_triangle_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'time_term': 1e12}),
     )
 
 
 def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
-    8-cell heterojunction (_test_system) per _jacobian_cases entry."""
+    8-cell heterojunction (_test_system) per _jacobian_cases entry (time_term c: a transient step's c S(x) + h on the
+    carrier rows, transient.TransientIntegrator)."""
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
     errors, worst = {}, {}
     for name, models, options in _jacobian_cases():
         options = dict(options)
+        time_coefficient = options.pop('time_term', None)
         if options.pop('triangles', False):
             system = _triangle_test_system(models, **options)
         else:
             system = _test_system(models, **options)
+        if time_coefficient is not None:
+            system.time_term = (time_coefficient, np.full((system.n_cells, 2), 0.1))
         state = _test_state(system)
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
@@ -363,7 +372,9 @@ STATISTICS_SELFTEST_CASES = (
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
                      'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
-                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann). Error: max over free rows of the row '
+                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the transient step term c S(x) + h '
+                     '(c 1e12 1/s; Fermi-Dirac with incomplete ionisation on cells and triangles, Boltzmann). Error: '
+                     'max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
                      'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
