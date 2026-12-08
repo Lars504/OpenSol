@@ -377,7 +377,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Not built: pseudo-arclength (bistability needs an up-then-down power list, untested), lumped-port inputs under the
   envelope, free carriers, adjoints, pricing of the polarisation evaluations in the time estimate.
 - Self-tests `selftests_fem_mixing3d` (depleted SHG vs tanh^2 / sech^2, SFG / DFG Manley-Rowe, Kerr phase vs
-  gamma P L, TPA absorbed power vs the closed form, tangent vs finite differences, refusals).
+  gamma P L, TPA absorbed power vs the closed form, tangent vs finite differences, refusals). The Kerr / TPA closed
+  forms are first order in the nonlinear dbeta / beta = phase / (beta L); the solve sits ~1.4 dbeta / beta below them
+  (field per watt ~ Z = omega mu0 / beta, concave dispersion), so a phase check at a few % needs a guide long against
+  1 / beta (1 m: 1.2 %; 0.25 m gave 4.5 %), not a finer mesh.
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
