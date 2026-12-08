@@ -400,7 +400,7 @@ NONLINEAR_SOLID_CASES = (
                      'x_hi (P2, dt 20 ns): the tip displacement against the 1D wave solution sigma c t / M before the '
                      f'reflection returns, within {_WAVE_TOLERANCE:g} of sigma L / M. measured = error in tolerance '
                      'units, tolerance 1.'),
-        specs=_wave_specs, check=_check_wave),
+        specs=_wave_specs, check=_check_wave, heavy=True),
     SelfTestCase(
         name='nonlinear_solid_hertz_contact',
         label='Nonlinear solid: Hertz contact of a cylinder on a rigid plane (penalty, augmented Lagrangian)',

@@ -493,7 +493,7 @@ NONLINEAR_SOLID_3D_CASES = (
         description=('A 10 x 1 x 1 mm P2 bar on rollers, a 100 MPa step traction on x_hi (dt 20 ns): the tip '
                      'displacement against the 1D wave solution sigma c t / M before the reflection returns, within '
                      f'{_WAVE_TOLERANCE:g} of sigma L / M. measured = error in tolerance units, tolerance 1.'),
-        specs=_wave_specs, check=_check_wave),
+        specs=_wave_specs, check=_check_wave, heavy=True),
     SelfTestCase(
         name='nonlinear_solid_3d_contact_patch',
         label='Nonlinear solid 3D: block pressed on a rigid plane (P1 penalty, P2 augmented Lagrangian)',
