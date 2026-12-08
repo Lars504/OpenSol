@@ -308,6 +308,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
   `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
 
+- Box method (`voronoi3d.py`): circumcentric dual per element (signed facet area / length per LOCAL_EDGES edge,
+  signed corner shares summing to |K|), not the P1 cotangent stiffness (`p1_gradients_3d`). Element pieces are not
+  exact for linear fields; only their sum around an interior node closes. Signs are the consumer's call: Kuhn splits
+  give no negative piece (tensor FV exactly), Delaunay alone only non-negative summed weights inside one material.
+
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
   / `FEMDiffusionPhysicsCommon`: a change to conditions, sequences, anchors, factor reuse or held / loss terms goes
