@@ -6,8 +6,9 @@ closest-point projection onto the master edge; pressure p_A = <lambda_A - eps_A 
 reference lumped weight int N_A dS over the slave edges with a candidate pair (refreshed with them). Host numpy,
 vectorised over (pair, Gauss point)."""
 # Segments: per candidate (slave edge, master edge) pair the slave parameter range where the master end-node normals
-# (averaged over the master edges at each master vertex, so neighbouring segments neither gap nor overlap) cut the slave
-# chord, clipped to [0, 1]; 4 Gauss points each; the ends are frozen in the linearisation (`frozen_segments` keeps them
+# (averaged over the master edges at each master vertex, so neighbouring segments neither gap nor overlap; at a corner,
+# where an edge's own end normal is more than _CORNER_ANGLE off that average, the edge keeps its own: a side face's
+# normal would tilt the contact face's segment end off the corner) cut the slave chord, clipped to [0, 1]; 4 Gauss points each; the ends are frozen in the linearisation (`frozen_segments` keeps them
 # fixed for a finite-difference check). Force f_c = sum_A p_A dG_A; tangent K_c = sum_A act (eps_A / m_A) v_A v_A^T -
 # sum_gp w p_h Hg, v_A = dG_A = sum_gp w N_A dg, p_h = sum_A N_A p_A. Gauss-point kinematics on local dofs L = 2 (r_s +
 # r_m) (slave nodes, then master nodes, interleaved components): a = [N_s, -N_m(xibar)], T1 = [0, N_m'], T2 = [0, N_m''],
@@ -39,6 +40,7 @@ _PROJECTION_STEPS = 5            # Newton steps of the P2 closest-point projecti
 _PROJECTION_TOLERANCE = 1e-9     # |phi| / |tau|^2 of a converged projection (parameter units)
 _PARAMETER_REACH = 0.5           # projections beyond [-0.5, 1.5] of a master edge belong to no segment
 _SEARCH_EDGES = 2.0              # default margin: this many longest reference edge lengths
+_CORNER_ANGLE = math.radians(30.0)   # own end normal this far off the vertex average: a corner (edges meet at > 60 deg)
 
 
 def _outer(left, right) -> np.ndarray:
@@ -310,7 +312,9 @@ class MortarContactPair:
         summed = np.stack([np.bincount(self.master_vertex_of.ravel(), weights=end_normals[..., d].ravel(),
                                        minlength=n_vertices) for d in range(COMPONENTS)], axis=1)
         summed /= np.maximum(np.linalg.norm(summed, axis=1, keepdims=True), 1e-300)
-        vertex_normals = summed[self.master_vertex_of[self.pair_master]]                   # (n_p, 2, 2)
+        averaged = summed[self.master_vertex_of]                                           # (k_m, 2, 2)
+        corner = np.einsum('kjd,kjd->kj', averaged, end_normals) < math.cos(_CORNER_ANGLE)
+        vertex_normals = np.where(corner[..., None], end_normals, averaged)[self.pair_master]   # (n_p, 2, 2)
         slave = slave_nodes[self.pair_slave]
         master = master_nodes[self.pair_master]
         chord = slave[:, 1] - slave[:, 0]

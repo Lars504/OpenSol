@@ -218,15 +218,19 @@ def _check_tangent(results_by_name):
 
 
 # ---- nonlinear_solid_contact_patch: two blocks 10 x 5 mm (upper E 200 GPa, lower 70 GPa, nu 0.3) 0.2 mm apart,
-# non-matching meshes (upper 1 mm, lower 0.7 mm), rollers on x_lo, x_hi, y_lo, the top pushed down by the clearance
-# + 10 um (2 load steps), the upper block the slave. Uniaxial strain: sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 -
-# nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and min, float32 fields) and the contact pressure =
-# |sigma_yy| at every slave node (pressure_max, and pressure_max x contact_length = F_n: uniform), P1 and P2. Augmented
-# Lagrangian: the closed form within 1e-6; penalty (penetration p / eps adds compliance): uniform within 1e-6, its
-# level not compared.
-_PATCH = {'width': 10e-3, 'height': 5e-3, 'clearance': 0.2e-3, 'press': 10e-6}
+# non-matching meshes (upper 1 mm, lower 0.7 mm; both about 0.35 mm along the interface), rollers on x_lo, x_hi, y_lo,
+# the top pushed down by the clearance + 10 um (2 load steps), the upper block the slave, search_distance 0.5 mm (the
+# default, twice the longest edge of the outlines, would give 28 candidate pairs per interface node). Uniaxial strain:
+# sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 - nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and
+# min, float32 fields) and the contact pressure = |sigma_yy| at every slave node (pressure_max, and pressure_max x
+# contact_length = F_n: uniform), P1 and P2. Augmented Lagrangian: the closed form within 1e-6 (Newton tolerance 1e-9,
+# rounds to 1e-8). Penalty (penetration p / eps adds compliance; its level not compared): uniform within 1e-5. eps_A
+# follows the slave edge lengths at the node, which the mesher leaves uneven by up to 1e-4, so the penalty pressures
+# ripple by up to ~5e-6 (P2: corner and mid nodes alternate; with one eps for every node they are uniform to 1e-9),
+# where a segment end tilted off a master corner gave 6e-5.
+_PATCH = {'width': 10e-3, 'height': 5e-3, 'clearance': 0.2e-3, 'press': 10e-6, 'search': 0.5e-3}
 _PATCH_MATERIALS = {'upper': (200e9, 0.3), 'lower': (70e9, 0.3)}
-_PATCH_TOLERANCE = 1e-6
+_PATCH_TOLERANCES = {'augmented': 1e-6, 'penalty': 1e-5}
 _PATCH_RUNS = {f'{order}_{method}': (order, method) for order in ('linear', 'quadratic')
                for method in ('augmented', 'penalty')}
 
@@ -243,10 +247,10 @@ def _patch_specs():
                     FeatureSpec('push', 'displacement', ['y_hi'], {'u_x': None, 'u_y': -(clearance + _PATCH['press'])}),
                     FeatureSpec('interface', 'contact_pair', ['upper'],
                                 {'master': ['lower'], 'method': _AUGMENTED if method == 'augmented' else 'penalty',
-                                 'penalty_factor': 100.0})]
+                                 'penalty_factor': 100.0, 'search_distance': _PATCH['search']})]
         specs[run] = _spec(
             f'mortar contact patch test ({order}, {method})', (width, top),
-            {'discretization': order, 'load_steps': 2, 'tolerance': 1e-11, 'contact_tolerance': 1e-10,
+            {'discretization': order, 'load_steps': 2, 'tolerance': 1e-9, 'contact_tolerance': 1e-8,
              'contact_iterations': 40}, features,
             [(f'{body}_material', material, [body]) for body, material in _PATCH_MATERIALS.items()],
             MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=1e-3,
@@ -273,7 +277,7 @@ def _check_patch(results_by_name):
         errors[f'{run} uniform pressure'] = (abs(table['pressure_max'] * table['contact_length'] / table['F_n'] - 1.0)
                                              if table['F_n'] > 0.0 else math.inf)
         details[run] = {'derived': derived, 'table': table, 'expected_sigma_yy': expected}
-    tolerances.update(dict.fromkeys(errors, _PATCH_TOLERANCE))
+    tolerances.update({item: _PATCH_TOLERANCES[_PATCH_RUNS[item.split()[0]][1]] for item in errors})
     return scaled_worst_result(errors, tolerances, **details)
 
 
@@ -282,7 +286,7 @@ def _check_patch(results_by_name):
 # a mortar pair (augmented), P2 h 0.125 mm, 6 load steps. Hertz with the measured load P = 2 F_n per m: half-width
 # a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length (a of the half model)
 # within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the pair's F_y (1e-6).
-_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3}
+_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'search': 0.15e-3}
 _CYLINDER_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 
 
@@ -292,7 +296,8 @@ def _cylinder_specs():
     features = [FeatureSpec('rollers', 'roller', ['x_lo', 'y_lo']),
                 FeatureSpec('push', 'displacement', ['y_hi'], {'u_x': None, 'u_y': -_CYLINDERS['push']}),
                 FeatureSpec('interface', 'contact_pair', ['upper'],
-                            {'master': ['lower'], 'method': _AUGMENTED, 'penalty_factor': 100.0})]
+                            {'master': ['lower'], 'method': _AUGMENTED, 'penalty_factor': 100.0,
+                             'search_distance': _CYLINDERS['search']})]
     return {'augmented': _spec(
         'Hertz contact of two cylinders (mortar pair)', (radius, top),
         {'discretization': 'quadratic', 'load_steps': 6, 'tolerance': 1e-9, 'contact_tolerance': 1e-6,
@@ -460,8 +465,10 @@ CONTACT_CASES = (
         label='Nonlinear solid contact: mortar patch test on non-matching meshes',
         description=('Two plane-strain blocks (200 / 70 GPa) 0.2 mm apart on non-matching meshes, pressed 10 um past '
                      'contact: sigma_yy = -d / (H1 / M1 + H2 / M2) in every element and the slave pressure uniform '
-                     f'and = |sigma_yy|, P1 / P2, augmented Lagrangian (exact) and penalty (uniform), within '
-                     f'{_PATCH_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+                     f'and = |sigma_yy|, P1 / P2: augmented Lagrangian (exact) within '
+                     f"{_PATCH_TOLERANCES['augmented']:g}, penalty (uniform) within {_PATCH_TOLERANCES['penalty']:g} "
+                     '(its node penalties follow the uneven slave edge lengths). measured = error in tolerance units, '
+                     'tolerance 1.'),
         specs=_patch_specs, check=_check_patch),
     SelfTestCase(
         name='nonlinear_solid_contact_two_cylinders',

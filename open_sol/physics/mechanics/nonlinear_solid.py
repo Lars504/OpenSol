@@ -14,9 +14,11 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # Newmark relations, R = M a_(1-am) + C v_(1-af) + (1 - af)(f_int - f_c)(u1) + af (f_int - f_c)_0 - [(1 - af) f_ext1
 # + af f_ext0], J = (1 - am) / (beta dt^2) M + (1 - af) gamma / (beta dt) C + (1 - af)(K_T + K_c); C = alpha_M M +
 # beta_K K0 with K0 the model's tangent at the reference state; a0 from M_ff a0 = (f_ext - f_int + f_c)_f at the first
-# step (held dofs start at rest). Convergence: |R_f| <= tolerance x max(|f_int|, |f_ext|, |f_c|, |inertia|) over all
-# dofs (reactions give the scale of displacement-driven loads). Reactions: the end-of-step residual at the held dofs
-# (inertia and damping included).
+# step (held dofs start at rest). Convergence: |R_f| <= tolerance x max(|f_int|, |f_ext|, |f_c|, |inertia|, |R_f of
+# the solve's first iteration|), the forces over all dofs (reactions give the scale of displacement-driven loads); the
+# first residual keeps the scale when every force vanishes at the solution (a body moved rigidly by its holds before it
+# touches anything: f_int is round-off, and so would the target be). Reactions: the end-of-step residual at the held
+# dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the dynamic mass / damping data with it, never mid-Newton); a stale search
@@ -604,6 +606,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         free = self.system.free
         weight = 1.0 if dynamic is None else 1.0 - self._alpha_f
         u = displacement
+        first_error = 0.0
         for iteration in range(self.max_iterations + 1):
             self.n_newton_iterations += 1
             deformation = assembler.deformation(u)
@@ -636,12 +639,16 @@ class NonlinearSolidPhysics(PhysicsSolver):
             error = float(np.linalg.norm(residual[free]))
             if not math.isfinite(error):
                 raise _NotConverged('non-finite residual')
+            if iteration == 0:
+                first_error = error
+            scale = max(scale, first_error)
             if error <= self.tolerance * scale:
                 return SimpleNamespace(u=u, internal=internal, contact_force=contact_force, contacts=contacts,
                                        trial=trial, cauchy=cauchy, deformation=deformation, acceleration=acceleration,
                                        velocity=velocity, reactions=reactions)
             if iteration == self.max_iterations:
-                raise _NotConverged(f'residual {error:.3g} against {scale:.3g} after {iteration} iterations')
+                raise _NotConverged(f'residual {error:.3g} above the target {self.tolerance * scale:.3g} (tolerance x '
+                                    f'force scale {scale:.3g}) after {iteration} iterations')
             data = None if dynamic is None else dynamic.base_data.copy()
             data = assembler.tangent_data(moduli, scale=weight, data=data)
             for index, contact_blocks in enumerate(blocks):

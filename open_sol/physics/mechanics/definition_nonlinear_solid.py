@@ -131,7 +131,9 @@ _SETTINGS = (
                '(path-dependent models follow the ramp). Each increment is halved recursively where Newton fails.',
           tip='How many increments a stationary solve ramps the loads in.'),
     Param('tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
-          help='Converged when |R_free| <= tolerance x max(|f_int|, |f_ext|, |f_contact|, |inertia|) over all dofs.',
+          help='Converged when |R_free| <= tolerance x max(|f_int|, |f_ext|, |f_contact|, |inertia|) over all dofs '
+               '(and at least the solve\'s first |R_free|). Values below ~1e-10 can sit under the round-off of stiff '
+               'contact (penalty x node position x machine epsilon) and never converge.',
           tip='Relative residual at which Newton stops.'),
     Param('max_iterations', 'int', 25, label='Newton iterations', min=1, max=1000,
           help='Newton iterations per increment before it is halved.', tip='Newton iterations per increment.'),
