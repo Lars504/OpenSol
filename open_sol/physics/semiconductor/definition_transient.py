@@ -263,7 +263,8 @@ CURRENT_FEATURE = FeatureType(
                 'Poisson reaction by the same discrete scheme, so the currents of all terminals sum to 0 per step); '
                 'A/m (A axisymmetric or 3D), x 2 per model mirror plane the terminal reaches. Extras: terminal, '
                 'I_last, charge (trapezoidal integral of I over the run, C/m), current_sum (max over the steps of '
-                '|sum of every terminal current| / max |current|: Kirchhoff, ~ the Newton tolerance).',
+                '|sum of every terminal current| / the largest electron, hole or displacement part of the run: '
+                'Kirchhoff, ~ the Newton tolerance, or the round-off of the contact currents when they are small).',
     apply=_apply_current, result=_current_result, validate=_validate_current, grids=_ALL_GRIDS)
 
 

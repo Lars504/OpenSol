@@ -129,16 +129,25 @@ class _Point:
 @dataclass(eq=False)
 class TransientRecord:
     """Terminal currents per accepted step [A/m; A in (r, z) or 3D] into the device (drawn half: the physics applies
-    the mirror factor): times, per contact (electron, hole, displacement) and per gate the displacement current, and the
-    Kirchhoff residual |sum of all terminal currents| / their largest magnitude per step."""
+    the mirror factor): times, per contact (electron, hole, displacement) and per gate the displacement current, and per
+    step |sum of all terminal currents| (`sums`) and the largest magnitude of those parts (`parts`)."""
     times: list = field(default_factory=list)
     contacts: list = field(default_factory=list)   # (n_contacts, 3) arrays
     gates: list = field(default_factory=list)      # (n_gates,) arrays
-    kirchhoff: list = field(default_factory=list)
+    sums: list = field(default_factory=list)
+    parts: list = field(default_factory=list)
 
     def clear(self):
-        for values in (self.times, self.contacts, self.gates, self.kirchhoff):
+        for values in (self.times, self.contacts, self.gates, self.sums, self.parts):
             values.clear()
+
+    def kirchhoff(self, first=0) -> float:
+        """Kirchhoff residual of the steps from index `first`: max |sum of the terminal currents| / the largest current
+        part (electron, hole, displacement) of those steps; 0 when every part is 0. On the run's scale, not per step:
+        a step's parts may all be near a zero crossing (a sine) or cancel per terminal (conduction against
+        displacement), where the conduction currents' round-off floor (a difference of SG terms) is no residual."""
+        largest = max(self.parts[first:], default=0.0)
+        return max(self.sums[first:]) / largest if largest > 0.0 else 0.0
 
 
 class TransientIntegrator:
@@ -459,11 +468,12 @@ class TransientIntegrator:
         contact_values = np.stack([-charge * electron, charge * hole, displacement[:contacts]], axis=1)
         gate_values = displacement[contacts:].copy()
         totals = np.concatenate([contact_values.sum(axis=1), gate_values])
-        largest = float(np.max(np.abs(totals))) if totals.size else 0.0
+        parts = np.concatenate([contact_values.ravel(), gate_values])
         self.record.times.append(point.t)
         self.record.contacts.append(contact_values)
         self.record.gates.append(gate_values)
-        self.record.kirchhoff.append(abs(float(np.sum(totals))) / largest if largest > 0.0 else 0.0)
+        self.record.sums.append(abs(float(np.sum(totals))))
+        self.record.parts.append(float(np.max(np.abs(parts))) if parts.size else 0.0)
 
     def counters(self) -> dict:
         return {'transient_steps': self.accepted_steps, 'rejected_steps': self.rejected_steps,

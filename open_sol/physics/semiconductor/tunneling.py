@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, HBAR, PLANCK
+from ...core.constants import ELEMENTARY_CHARGE, HBAR
 from .carrier_models import ELECTRON_MASS
 
 GAUSS_NODES = 48             # Gauss-Legendre nodes of the energy integral (substitution t = t_top - s^2)
@@ -88,7 +88,9 @@ def two_band_rate(slope, action, inverse, reduced_mass_ratio):
     i_kappa = 2.0 * root / HBAR * action
     i_one = HBAR / (2.0 * root) * inverse
     usable = i_one > 0.0
-    prefactor = SPIN_DEGENERACY * math.pi / (36.0 * PLANCK) * ELEMENTARY_CHARGE
+    # g pi / (36 h) with h = 2 pi HBAR: the kernel uses HBAR alone (constants.HBAR is the rounded CODATA value, 6e-10
+    # off PLANCK / 2 pi), so the uniform-field rate equals kane_limit to round-off
+    prefactor = SPIN_DEGENERACY / (72.0 * HBAR) * ELEMENTARY_CHARGE
     return np.where(usable, prefactor * slope * np.exp(-2.0 * i_kappa) / np.where(usable, i_one, 1.0), 0.0)
 
 
