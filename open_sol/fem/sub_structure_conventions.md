@@ -394,7 +394,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `deformation` together. Points are numbered group by group (`_element_groups` order), so material history arrays
   are tied to one assembler: rebuild both together.
 - Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
-  `add_blocks` indexes them after the element groups. G is rebuilt per call, never cached.
+  `add_blocks` indexes them after the element groups. G is rebuilt per call, never cached. `set_extra_groups`
+  replaces them (a new pattern; the point data stay): anything computed on the old pattern (mass, damping, solver
+  analyses) must be rebuilt by the caller.
 
 ## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
 - `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching
