@@ -819,7 +819,7 @@ class FluidPhysics(PhysicsSolver):
         """n_steps lattice steps: all but the last at STORE_BOUNDARY (nothing reads the interior macros in between;
         on the gpu in CUDA graphs of GRAPH_STEPS, 16, 8, 4, 2 launches), the last at final_mode (STORE_LATTICE /
         STORE_PUBLISHED)."""
-        kernel = step_kernel(self.precision, self._wall_row is not None)
+        kernel = self._step_kernel()
         launch = self._launch
         silent_steps = n_steps - 1
         if silent_steps > 0:
@@ -852,6 +852,11 @@ class FluidPhysics(PhysicsSolver):
         kernel(*launch, self._step_arguments(source, target, final_mode))
         self._populations.reverse()
         self.total_steps += 1
+
+    def _step_kernel(self):
+        """The lattice step twin of _run_steps (_step_arguments' argument list): lbm_trt_step of the precision, with the
+        Bouzidi links when interpolated walls exist (solver_models overrides it with the model step)."""
+        return step_kernel(self.precision, self._wall_row is not None)
 
     def _fixed_block(self, key, kept, block):
         """Run block() through the step-graph cache (core.step_graphs): eager at the first use of a key and when
@@ -988,6 +993,11 @@ class FluidPhysics(PhysicsSolver):
             self._vorticity -= self._wall_difference(velocity_x, 1)
         self._vorticity *= self._fluid
         return self._vorticity
+
+    def effective_viscosity_window(self):
+        """Window dynamic viscosity [Pa s] the lattice relaxes with: the materials' viscosity (a turbulence closure or
+        viscosity model: solver_models.FluidModelPhysics, the local one)."""
+        return self.domain.materials.viscosity[self.window]
 
     def _wall_difference(self, values, axis):
         """xp.gradient of the window `values` along axis, interior cells with a solid neighbour corrected from the

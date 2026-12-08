@@ -349,7 +349,7 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
 }
 '''
 # the device helpers of lbm_trt_step (neighbour velocity, face rules, Bouzidi links) other D2Q9 step variants compile
-# with their own kernel (lattice_phase); they need the BOUZIDI macro and a storage_preamble before them
+# with their own kernel (lattice_phase, lattice_models); they need the BOUZIDI macro and a storage_preamble before them
 STEP_HELPERS_SOURCE = _STEP_SOURCE[:_STEP_SOURCE.index('extern "C" __global__')]
 
 _STEP_KERNELS = {}
