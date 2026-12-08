@@ -1,0 +1,69 @@
+{
+  "title": "Two cylinders in contact (nonlinear solid, mortar contact pair, Hertz)",
+  "description": "Two parallel steel cylinders pressed together with the nonlinear solid's deformable contact pair: contact half-width and peak pressure against Hertz for the measured load, swept over the push.\n\n### Model\n- Plane strain, two cylinders of radius R = 10 mm drawn as quarter disks: the lower centred at the origin, the upper `gap` = 0.05 mm above it. Roller `rollers` on `x_lo` (the symmetry plane) and `y_lo` (the lower centre plane); displacement `push` moves the upper centre plane `y_hi` down by `push`.\n- The two bodies do not share mesh nodes: the clearance between them is void (no material: youngs_modulus 0), which is how two touching bodies are drawn for contact.\n- Contact pair `interface`: the upper cylinder's outline is the slave (the selection), the lower cylinder the master; segment-to-segment mortar with the augmented Lagrangian (the penetration vanishes), frictionless.\n- Stationary study in 6 load steps, quadratic (P2) triangles of 0.5 mm refined to `h_contact` = 40 um in the box `zone` around the contact; sweep of `push` over 0.15 - 0.3 mm.\n\n### Analytic\nHertz for two equal cylinders of length 1 m under the load P per m (P = 2 F_n of the half model):\n- reduced radius R* = R / 2, contact modulus E* = E / (2 (1 - nu^2))\n- half-width a = sqrt(4 P R* / (pi E*)), peak pressure p0 = 2 P / (pi a)\nThe load is the measured one (the pair's F_n): the approach of the centres also depends on the bodies' size (logarithmically in 2D), so the push sets P but no closed form predicts it.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `F_n` | normal contact force of the half model, N/m | - |\n| `a_measured` | contact half-width (the pair's contact_length) | - |\n| `a_hertz` | Hertz half-width for P = 2 F_n | - |\n| `a_ratio` | a_measured / a_hertz | ~3 % (lumped node lengths ~ h / a) |\n| `p0_ratio` | pressure_max / p0 | ~3 % |\n| `force_balance` | (F_y of `push` + F_y of the pair) / F_n | ~1e-6 (Newton tolerance) |\n\n### Sweep tab\n`a_measured` and `a_hertz` vs `push`: a grows like sqrt(P).\n\n### Notes\nThe candidate search margin defaults to twice the longest contact edge: 1 mm here, which would give a slave node in the 40 um zone too many candidate pairs, so `search_distance` sets 0.15 mm (each load step moves the upper body 0.05 mm, under half of it; a step moving a node farther is halved). Add `friction_coefficient` and a sideways ramp of the top in a time_dependent study (press with min(t, 1), shift with max(t - 1, 0)) to see the Cattaneo-Mindlin stick zone in the table's stick_length.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_cyl", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "nu_cyl", "expression": 0.3, "description": "Poisson ratio"},
+    {"name": "R_cyl", "expression": "10*mm", "description": "cylinder radius [m]"},
+    {"name": "gap", "expression": "0.05*mm", "description": "clearance between the cylinders [m]"},
+    {"name": "push", "expression": "0.3*mm", "description": "downward displacement of the upper centre plane [m]; swept"},
+    {"name": "h_mesh", "expression": "0.5*mm", "description": "triangle size away from the contact [m]"},
+    {"name": "h_contact", "expression": "0.04*mm", "description": "triangle size in the contact zone [m]"},
+    {"name": "R_star", "expression": "R_cyl/2", "description": "reduced radius [m]"},
+    {"name": "E_star", "expression": "E_cyl/(2*(1 - nu_cyl**2))", "description": "contact modulus [Pa]"}
+  ],
+  "domain": {"size_x": "R_cyl", "size_y": "2*R_cyl + gap"},
+  "geometry": [
+    {"name": "lower", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "R_cyl"}},
+    {"name": "upper", "kind": "circle", "params": {"cx": 0.0, "cy": "2*R_cyl + gap", "r": "R_cyl"}},
+    {"name": "zone", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "R_cyl - 0.6*mm", "x1": "2*mm", "y1": "R_cyl + gap + 0.6*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"youngs_modulus": "E_cyl", "poisson_ratio": "nu_cyl"},
+     "dispersion": null, "selection": ["lower", "upper"]}
+  ],
+  "physics": [
+    {
+      "name": "body",
+      "type": "nonlinear_solid",
+      "settings": {"discretization": "quadratic", "load_steps": 6, "tolerance": 1e-9, "contact_tolerance": 1e-6,
+                   "contact_iterations": 30},
+      "features": [
+        {"name": "rollers", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {"name": "push", "type": "displacement", "selection": ["y_hi"], "params": {"u_x": null, "u_y": "-push"},
+         "enabled": true},
+        {"name": "interface", "type": "contact_pair", "selection": ["upper"],
+         "params": {"master": ["lower"], "method": "augmented_lagrangian", "penalty_factor": 100.0,
+                    "search_distance": "0.15*mm"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_mesh", "mesher": "builtin",
+     "refinements": [{"object": "zone", "dx": "h_contact"}]}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["body.u_abs", "body.u_y", "body.stress_yy", "body.von_mises"],
+            "sweep": {"parameter": "push", "values": [0.00015, 0.0002, 0.00025, 0.0003]}},
+  "derived_values": [
+    {"name": "F_n", "expression": "F_n", "operation": "last", "source": "body.interface"},
+    {"name": "a_measured", "expression": "contact_length", "operation": "last", "source": "body.interface"},
+    {"name": "p_max", "expression": "pressure_max", "operation": "last", "source": "body.interface"},
+    {"name": "F_y_contact", "expression": "F_y", "operation": "last", "source": "body.interface"},
+    {"name": "F_y_push", "expression": "F_y", "operation": "last", "source": "body.push"},
+    {"name": "a_hertz", "expression": "sqrt(8*F_n*R_star/(pi*E_star))", "selection": [], "operation": "expression"},
+    {"name": "a_ratio", "expression": "a_measured/a_hertz", "selection": [], "operation": "expression",
+     "reference": 1.0, "tolerance": 5e-2},
+    {"name": "p0_ratio", "expression": "p_max*pi*a_hertz/(4*F_n)", "selection": [], "operation": "expression",
+     "reference": 1.0, "tolerance": 5e-2},
+    {"name": "force_balance", "expression": "1 + (F_y_push + F_y_contact)/F_n", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 1e-5}
+  ],
+  "analytic_curves": []
+}
