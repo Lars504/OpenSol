@@ -155,7 +155,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (acoustics sub file): set, solve_frequency_response takes (x, A x) from it instead of `_harmonic_solve` and keeps x
   as `_unpublished_solution`. Keep both additive; the monolithic solve lives in physics/acoustics. Its time-domain
   twin `transient_coupling` (None) makes step() delegate to `transient_coupling.solid_step(t, dt)`, which publishes
-  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes).
+  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes). Tetrahedra carry the
+  same four hooks (acoustics structure_coupling3d; piezoelectric solids refuse `harmonic_parts()`); a coupled frequency
+  keeps x in `_unpublished_solution` there too. A structural-dynamics stepper added to the 3D solid must leave step()'s
+  `transient_coupling` delegation first.
 - azimuthal_order m >= 1 (triangles) is driven by prescribed displacements or a physics drive only (cos(m phi) loads
   are refused); a support's F_x is sum R_r - sum R_phi at m = 1 (the net force along phi = 0), both components 0 at
   m >= 2; its W = sum R u_held takes every component. Triangles: record rows and the residual are solid-map rows, `held` /

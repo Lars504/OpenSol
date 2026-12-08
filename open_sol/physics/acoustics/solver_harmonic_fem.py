@@ -343,7 +343,7 @@ class AcousticHarmonicBase(PhysicsSolver):
         self.frequency_probes = []
         self.surface_monitors = []
         self.narrow_regions = []         # thermoviscous.NarrowRegion (frequency-dependent rho_eff, K_eff)
-        self.boundary_layers = []        # thermoviscous.BoundaryLayer (2D walls)
+        self.boundary_layers = []        # thermoviscous.BoundaryLayer (walls: 2D edges, 3D faces)
         self.fluid_attenuations = []     # thermoviscous.FluidAttenuation
         self._losses = None              # thermoviscous.LossOperators of the built system, or None (lossless)
         self.structure_couplings = []    # structure_coupling.StructureCoupling (at most one; bound per study)
@@ -511,9 +511,7 @@ class AcousticHarmonicBase(PhysicsSolver):
 
     def add_boundary_layer(self, fluid, faces=(), entities=None) -> None:
         """Thermoviscous boundary-layer impedance on the window side of outer faces and on object mesh entities (2D
-        edges; those on a mirror plane dropped)."""
-        if self.dimensions != 2:
-            raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+        edges, 3D faces; those on a mirror plane dropped)."""
         parts = []
         for face in faces:
             if face not in self.faces or face in self.pml_faces:
@@ -530,10 +528,8 @@ class AcousticHarmonicBase(PhysicsSolver):
 
     def add_structure_coupling(self, coupling) -> None:
         """Two-way coupling with a solid_mechanics solid (structure_coupling.StructureCoupling): its member elements
-        leave the fluid (as a rigid obstacle) and the frequency solves become monolithic; one per physics, triangles
-        only."""
-        if self.dimensions != 2:
-            raise ValueError(f'{self._label()}: a structure coupling is built on triangle meshes only')
+        leave the fluid (as a rigid obstacle) and the frequency solves become monolithic; one per physics (tetrahedra:
+        structure_coupling3d.StructureCoupling3D with a solid_mechanics_3d)."""
         if self.structure_couplings:
             raise ValueError(f'{self._label()}: one structure_coupling per physics (several solids: one solid physics '
                              'holding them all)')
@@ -1229,10 +1225,12 @@ class AcousticHarmonicBase(PhysicsSolver):
         return np.where(fluid[first], first, np.where(second_fluid, second, -1)).astype(np.int64)
 
     def _wall_stiffness(self, entities):
-        raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+        """Full-numbering CSR of int grad_t phi_i . grad_t phi_j over the wall entities (the tangential Laplacian)."""
+        raise NotImplementedError
 
     def _wall_mass(self, entities):
-        raise ValueError(f'{self._label()}: the thermoviscous boundary layer is built on triangle meshes only')
+        """Full-numbering CSR of int phi_i phi_j over the wall entities."""
+        raise NotImplementedError
 
 
 class AcousticHarmonicSystem(ScalarHarmonicSystem):

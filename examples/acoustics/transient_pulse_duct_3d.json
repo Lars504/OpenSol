@@ -1,0 +1,62 @@
+{
+  "title": "Transient pulse in a 3D duct on tetrahedra: d'Alembert halves (pressure_acoustics_transient, analytic)",
+  "description": "An initial Gaussian pressure pulse in a square air duct meshed with tetrahedra (pressure_acoustics_transient in 3D, implicit Newmark on quadratic elements): it splits into two halves running in opposite directions, both leaving through rho c impedance ends. Compared with d'Alembert's solution.\n\n### Model\n- A 1 m x 1 cm x 1 cm air duct (rho 1.2 kg/m^3, c 343 m/s), sound-hard side walls (the default of an outer face).\n- `absorbing`: rho c impedance on x_lo and x_hi (exact at normal incidence).\n- `pulse`: initial pressure exp(-((x - x0) / sigma)^2), x0 = 0.5 m, sigma = 3 cm, the air at rest.\n- Pressure probes on the duct axis at x = 0.6 m (`probe_near`) and 0.85 m (`probe_far`).\n- Builtin tetrahedra (Kuhn cells), h = 5 mm (two cells across the duct), quadratic; Newmark (average acceleration), dt = 1 us, 2.2 ms.\n\n### Analytic\nThe field stays one-dimensional (sound-hard sides, plane initial data):\n\n- p(x, t) = [g(x - x0 - c t) + g(x - x0 + c t)] / 2, g(s) = exp(-(s / sigma)^2)\n- The right-going half passes x = 0.6 m at 0.29 ms and x = 0.85 m at 1.02 ms; both halves have left by 1.73 ms.\n\n### Curves & tables tab\nBoth probes with the formula (`*_dalembert`, dotted), expected within ~5e-3 of the pulse height (Newmark phase lag ~(w dt)^2 / 12 per radian and the P2 dispersion of the pulse). The acoustic energy balance record should close to round-off: the initial energy leaves through the two impedance ends.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `far_peak` | max p at `probe_far`: the right-going half, 1/2 | ~2e-3 |\n| `near_peak` | max p at `probe_near`: the same half earlier, 1/2 | ~2e-3 |\n\n### Field tab\n`p` at the stored snapshots (tetrahedra: sampled on the Lagrange nodes).",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "rho_a", "expression": 1.2, "description": "air density [kg/m^3]"},
+    {"name": "c_a", "expression": 343.0, "description": "sound speed of air [m/s]"},
+    {"name": "L_d", "expression": 1.0, "description": "duct length [m]"},
+    {"name": "W_d", "expression": "1*cm", "description": "duct width and height [m]"},
+    {"name": "x0", "expression": 0.5, "description": "initial pulse centre [m]"},
+    {"name": "sigma", "expression": 0.03, "description": "pulse width (1/e half width) [m]"},
+    {"name": "dx_el", "expression": "5*mm", "description": "tetrahedron cell size [m]"},
+    {"name": "dt_n", "expression": 1e-6, "description": "Newmark time step [s]"},
+    {"name": "t_end", "expression": 2.2e-3, "description": "study duration [s]: both halves have left"},
+    {"name": "x_near", "expression": 0.6, "description": "x of probe_near [m]"},
+    {"name": "x_far", "expression": 0.85, "description": "x of probe_far [m]"}
+  ],
+  "domain": {"size_x": "L_d", "size_y": "W_d", "size_z": "W_d"},
+  "geometry": [
+    {"name": "near_point", "kind": "point", "params": {"x": "x_near", "y": "W_d/2", "z": "W_d/2"}},
+    {"name": "far_point", "kind": "point", "params": {"x": "x_far", "y": "W_d/2", "z": "W_d/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"rho": "rho_a", "sound_speed": "c_a"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "pressure_acoustics_transient",
+      "settings": {"discretization": "quadratic", "scheme": "newmark", "time_step": "dt_n"},
+      "features": [
+        {"name": "pulse", "type": "initial_pressure", "selection": ["all"],
+         "params": {"pressure": "exp(-((x - x0)/sigma)**2)"}, "enabled": true},
+        {"name": "absorbing", "type": "impedance", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "probe_near", "type": "pressure_probe", "selection": ["near_point"], "params": {}, "enabled": true},
+        {"name": "probe_far", "type": "pressure_probe", "selection": ["far_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "dx_el", "mesher": "builtin"}],
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": 2e-4},
+            "stored_fields": ["acoustics.p"], "sweep": null},
+  "derived_values": [
+    {"name": "far_peak", "expression": "values", "selection": [], "operation": "max", "source": "acoustics.probe_far",
+     "reference": 0.5, "tolerance": 1e-2},
+    {"name": "near_peak", "expression": "values", "selection": [], "operation": "max", "source": "acoustics.probe_near",
+     "reference": 0.5, "tolerance": 1e-2}
+  ],
+  "analytic_curves": [
+    {"name": "near_dalembert", "target": "acoustics.probe_near",
+     "expression": "(exp(-((x_near - x0 - c_a*t)/sigma)**2) + exp(-((x_near - x0 + c_a*t)/sigma)**2))/2",
+     "tolerance": 1e-2},
+    {"name": "far_dalembert", "target": "acoustics.probe_far",
+     "expression": "(exp(-((x_far - x0 - c_a*t)/sigma)**2) + exp(-((x_far - x0 + c_a*t)/sigma)**2))/2",
+     "tolerance": 1e-2}
+  ]
+}

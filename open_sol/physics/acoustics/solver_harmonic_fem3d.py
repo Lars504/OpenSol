@@ -8,8 +8,9 @@ functions."""
 import numpy as np
 
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...fem.assembly3d import (assemble_face_load_3d, assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d,
-                               assemble_point_load_3d, face_areas_3d)
+from ...fem.assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_face_stiffness_3d,
+                               assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
+                               face_areas_3d)
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements3d import lagrange_basis_3d
 from ...fem.harmonic3d import ScalarHarmonicSystem3D
@@ -18,7 +19,7 @@ from ...fem.pml import pml_shell
 from ...fem.quadrature3d import triangle_face_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
-from .solver_harmonic_fem import AcousticHarmonicBase, oriented_normals
+from .solver_harmonic_fem import AcousticHarmonicBase, AcousticHarmonicSystem, oriented_normals
 
 
 class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
@@ -139,6 +140,14 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
     def _loss_mass(self, elements):
         return assemble_lagrange_mass_3d(self.full, 1.0, np.asarray(elements, dtype=bool)).tocsr()
 
+    def _wall_stiffness(self, entities):
+        """The boundary layer's tangential Laplacian on mesh faces: the surface gradient of the trace on each affine
+        face (fem.assembly3d.assemble_face_stiffness_3d)."""
+        return assemble_face_stiffness_3d(self.full, np.asarray(entities, dtype=np.int64), 1.0).tocsr()
+
+    def _wall_mass(self, entities):
+        return assemble_face_mass_3d(self.full, np.asarray(entities, dtype=np.int64), 1.0).tocsr()
+
 
 class AcousticHarmonicSystem3D(ScalarHarmonicSystem3D):
     """fem.harmonic3d.ScalarHarmonicSystem3D whose frequency_terms are the pressure_acoustics loss terms
@@ -149,3 +158,6 @@ class AcousticHarmonicSystem3D(ScalarHarmonicSystem3D):
         if self.loss_terms is None:
             return None, None
         return self.loss_terms.system_matrix(omega), None
+
+    # structure_coupling3d's monolithic solution stored as the last direct solve (HarmonicSystemBase only)
+    store_coupled_solution = AcousticHarmonicSystem.store_coupled_solution

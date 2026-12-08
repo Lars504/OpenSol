@@ -218,6 +218,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   Points missed by the k-d tree passes (graded meshes: a large element's centroid lies far away) fall to a vectorised
   grid over the element boxes (built on first miss, at most BUCKET_ENTRY_CAP entries per element); a point on a face
   may land in either element.
+- Lagrange face operators (`assembly3d.assemble_face_mass_3d` / `_load_3d` / `_stiffness_3d`) evaluate the trace by
+  the face-local basis `_face_basis` on the face's ascending nodes, matched by `DofMap3D.face_local_dofs` (nodes, then
+  edges ab, ac, bc): any face operator, also one coupling two maps on one mesh (acoustics structure_coupling3d), uses
+  that pair, never element-local traces. The face stiffness (surface gradient) assumes affine faces (one metric per
+  face) and raises on degenerate ones.
 - `fem.assembly.congruence(T, A)` = T^T A T (a diagonal T scales A's pattern, explicit zeros kept): use it for
   electrode / dof maps instead of `T.T @ A @ T` (two SpGEMMs).
 - gmsh3d (header: fragmenting and clipping, size fields, composite / surface sizes, cylinder ramps, caches): its
@@ -366,6 +371,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   element chunk for every group and set; 3D CsrAccumulators per (group, set), never `kept_pattern` (group patterns
   would evict K's kept block pattern). `embedded` / `saddle_coupling` keep explicit zeros (index shifts and
   pattern_sum, no bmat).
+
+## Thermoviscous v-p-T (`thermoviscous.py`; the thermoviscous_acoustics pencil)
+- Every block carries the elasticity ring weights (x 2 pi r): K_v / M_rho / B from elasticity and mixed_elasticity,
+  the P1 masses M_beta and C_a from `assemble_mixed_mass` (elasticity `_groups` / `_weights`); the fem.assembly K_T /
+  M_T carry x r only and are scaled by RING. Per-element coefficients (beta, a) are 0 off the fluid, never inf.
+- Layout [v interleaved | p | T on the velocity's P2 map]; blocks placed by `embedded`, summed by `pattern_sum`.
 
 ## Squeeze film (`squeeze_film.py`; runtimes: physics/mechanics/squeeze_film.py tets, physics/membrane/squeeze_film.py)
 - Equation, units, vents and the two routes of w: module header. A shape that is not the film's own full coefficients

@@ -1,0 +1,375 @@
+"""Model-layer definition of the 'pressure_acoustics_bem_3d' physics type (3D exterior radiation and scattering by
+boundary elements on the surfaces of selected bodies of a tetrahedron mesh: settings, body / incident / probe /
+far-field features, validation, estimates) and its selftest loader; registered by
+physics/acoustics/definition.register."""
+import cmath
+import math
+
+from ...core import time_estimate as te
+from ...core.backend import to_host
+from ...core.constants import FREE_MESH_KINDS, TETRAHEDRON_MESH
+from ...core.harmonic_probe import harmonic_probe_result
+from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
+from ...model.definition_helpers import frequency_sweep_counts, numpy_calls, validate_points_inside
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...solvers.sparse_direct import scipy_available
+from .bem3d import CHUNK_VALUES, DUFFY_POINTS, NEAR_FACTOR, NEAR_LEVEL
+from .solver_bem import FIELD_INFOS, STATE_NAMES
+from .solver_bem3d import PLANES
+
+TYPE_NAME = 'pressure_acoustics_bem_3d'   # = selftests_bem3d.TYPE_NAME (selftests never import this)
+INSTANCE_NAME = 'pressure_acoustics_bem_3d'
+_GRIDS = (TETRAHEDRON_MESH,)
+_BODY_FEATURES = ('sound_hard_body', 'sound_soft_body', 'vibrating_body', 'impedance_body')
+_DRIVE_FEATURES = ('incident_plane_wave', 'point_source', 'vibrating_body', 'sound_soft_body')
+# run-time recipe (uncalibrated): real flops of one kernel evaluation (exp, the four kernels and their sums), the
+# float64 / complex arrays of a chunk; FAR_DEGREE 4 = 6 points; near pairs per panel ~ pi NEAR_FACTOR^2 panels of
+# area ~0.43 d^2 around it, each the analytic Laplace parts (~300 flops) plus 16 x 6 remainder points; a dense complex
+# LU is 8/3 n^3 complex multiply-adds (x 4 real flops) plus the solve
+_FAR_POINTS = 6
+_KERNEL_FLOPS = 120.0
+_KERNEL_ARRAYS = 14
+_NEAR_PER_PANEL = math.pi * NEAR_FACTOR ** 2 / 0.43
+_NEAR_POINTS = 4 ** NEAR_LEVEL * _FAR_POINTS
+_LAPLACE_FLOPS = 300.0
+_LU_FLOPS = 4.0 * 8.0 / 3.0
+_SELF_POINTS = 3 * DUFFY_POINTS ** 2
+_FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
+
+_SETTINGS = (
+    Param('density', 'float', 1.2, label='Fluid density', unit='kg/m^3', min=0.0, min_exclusive=True,
+          help='Density rho of the homogeneous fluid around the bodies (air 1.2, water 998).',
+          tip='Density of the surrounding fluid.'),
+    Param('sound_speed', 'float', 343.0, label='Sound speed', unit='m/s', min=0.0, min_exclusive=True,
+          help='Sound speed c of the homogeneous fluid around the bodies (air 343, water 1480).',
+          tip='Speed of sound in the surrounding fluid.'),
+    Param('panel_refinement', 'int', 1, label='Panel refinement', min=0, max=3,
+          help='Each mesh face of a body surface is split into 4^level flat panels on the (curved, P2 geometry_order'
+               ' 2) face: the boundary resolution independent of the element size; constant pressure per panel, '
+               'error ~ panel size^2. Dense memory grows as 16^level, the solve as 64^level: keep about 6 or more '
+               'panels per wavelength (work counter min_panels_per_wavelength).',
+          tip='Splits each surface triangle of the bodies into 4, 16 or 64 smaller panels.'),
+    Param('burton_miller', 'bool', True, label='Burton-Miller',
+          help='Combine the conventional and the hypersingular integral equations (alpha = -j / k): unique at every '
+               'frequency. Off: the conventional equation alone, wrong near the interior resonances of the bodies '
+               '(a sphere of radius a: k a = pi, 2 pi, 4.49, ...).',
+          tip='Keep on: removes the false resonances of the plain formulation.'),
+    Param('field_output', 'bool', True, label='Field on the mesh',
+          help='Evaluate the pressure at every fluid element centroid for display (elements x panels kernel sums per '
+               'shown frequency); off: probes and far fields only.',
+          tip='Compute the pressure map on the mesh elements.'),
+)
+
+
+def _phase(values, name='phase'):
+    return cmath.exp(1j * math.radians(values[name]))
+
+
+_PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg', help='Phase of this drive in degrees.',
+                     tip='Phase shift of this drive.')
+_SOFT_PARAMS = (Param('pressure', 'float', 0.0, label='Surface pressure', unit='Pa',
+                      help='Pressure held on the surface (0: a pressure-release body).',
+                      tip='Pressure on the surface.'),
+                _PHASE_PARAM)
+_VIBRATING_PARAMS = (Param('normal_velocity', 'float', 1e-3, label='Normal velocity', unit='m/s',
+                           help='Normal velocity amplitude of the surface, positive out of the body into the fluid '
+                                '(a pulsating body).', tip='Outward surface velocity amplitude.'),
+                     _PHASE_PARAM)
+_IMPEDANCE_PARAMS = (Param('impedance', 'float', 415.0, label='Surface impedance', unit='Pa s/m', min=0.0,
+                           min_exclusive=True,
+                           help='Locally reacting normal impedance Z = p / v into the body (rho c of the fluid: '
+                                'absorbs a wave arriving straight on).', tip='Normal impedance of the surface.'),)
+_PLANE_WAVE_PARAMS = (Param('amplitude', 'float', 1.0, label='Amplitude', unit='Pa', help='Pressure amplitude.',
+                            tip='Pressure amplitude of the incoming wave.'),
+                      Param('theta', 'float', 0.0, label='Polar angle', unit='deg',
+                            help='Travel direction d = (sin theta cos phi, sin theta sin phi, cos theta): theta from '
+                                 '+z (0: the wave travels along +z, p_inc = A exp(-j k z)).',
+                            tip='Angle of the travel direction from the z axis.'),
+                      Param('phi', 'float', 0.0, label='Azimuth', unit='deg',
+                            help='Azimuth of the travel direction from +x toward +y.',
+                            tip='Angle of the travel direction around the z axis, from x toward y.'),
+                      _PHASE_PARAM)
+_POINT_SOURCE_PARAMS = (Param('flow_rate', 'float', 1e-5, label='Flow rate', unit='m^3/s',
+                              help='Volume flow rate Q of a monopole: p = j omega rho Q exp(-j k r) / (4 pi r).',
+                              tip='Volume of fluid the source pushes out per second (amplitude).'),
+                        _PHASE_PARAM)
+_FAR_FIELD_PARAMS = (Param('plane', 'choice', 'xz', label='Plane', choices=PLANES,
+                           help="Plane of the directions: 'xy' angle from +x toward +y, 'xz' from +z toward +x, 'yz' "
+                                'from +z toward +y (the polar angle theta of a wave along +z in the last two).',
+                           tip='Plane in which the directivity is sampled.'),
+                     Param('n_angles', 'int', 360, label='Angles', min=1, max=100_000,
+                           help='Directions evenly spaced over [0, 360) deg.', tip='Number of directions.'))
+
+
+def _make_body_apply(kind, value_of):
+    def apply(ctx, solver, feature_spec, values, selection):
+        solver.add_body(to_host(ctx.domain_mask(selection.entities)), kind, value_of(values))
+        return None
+    return apply
+
+
+def _single_point(feature_spec, selection):
+    if len(selection.objects) != 1:
+        raise ValueError(f"feature '{feature_spec.name}' needs exactly one point object, got {len(selection.objects)}")
+    return selection.objects[0]
+
+
+def _apply_plane_wave(ctx, solver, feature_spec, values, selection):
+    theta, phi = math.radians(values['theta']), math.radians(values['phi'])
+    solver.add_plane_wave(values['amplitude'] * _phase(values),
+                          (math.sin(theta) * math.cos(phi), math.sin(theta) * math.sin(phi), math.cos(theta)))
+    return None
+
+
+def _apply_point_source(ctx, solver, feature_spec, values, selection):
+    solver.add_point_source(ctx.point_position(_single_point(feature_spec, selection)),
+                            values['flow_rate'] * _phase(values))
+    return None
+
+
+def _apply_probe(ctx, solver, feature_spec, values, selection):
+    return solver.add_frequency_probe(ctx.point_position(_single_point(feature_spec, selection)),
+                                      label=f'Pressure at {feature_spec.name}')
+
+
+def _probe_result(session, solver, record, feature_spec, options):
+    return harmonic_probe_result(record)
+
+
+def _apply_far_field(ctx, solver, feature_spec, values, selection):
+    return solver.add_far_field(values['plane'], values['n_angles'], label=f'Far field {feature_spec.name}')
+
+
+def _far_field_result(session, solver, record, feature_spec, options):
+    return record.result(options)
+
+
+def _create(ctx, physics_spec, values):
+    from .solver_bem3d import PressureAcousticsBEMPhysics3D   # lazy: solver code at create only
+    return PressureAcousticsBEMPhysics3D(ctx.domain, density=values['density'], sound_speed=values['sound_speed'],
+                                         panel_refinement=values['panel_refinement'],
+                                         burton_miller=values['burton_miller'], field_output=values['field_output'])
+
+
+# ---- validation (CPU only) ----
+def _validate(vctx, physics_spec, settings_values):
+    """A body and a drive; scipy on the host (the dense LU)."""
+    path = ('physics', physics_spec.name)
+    if not settings_values:
+        return []
+    issues = []
+    enabled = [feature.type for feature in physics_spec.features if feature.enabled]
+    if not any(kind in _BODY_FEATURES for kind in enabled):
+        issues.append(Issue('error', path, 'no body: select the scattering or radiating domains with sound_hard_body, '
+                                           'sound_soft_body, vibrating_body or impedance_body'))
+    if not any(kind in _DRIVE_FEATURES for kind in enabled):
+        issues.append(Issue('warning', path, 'nothing drives the field: add an incident_plane_wave, a point_source, a '
+                                             'vibrating_body or a sound_soft_body with a pressure'))
+    if not scipy_available():
+        issues.append(Issue('error', path, 'pressure_acoustics_bem_3d factorises the dense matrix with scipy, which '
+                                           'is not installed: pip install scipy'))
+    return issues
+
+
+def _validate_body(vctx, physics_spec, feature_spec, values):
+    if feature_spec.selection and 'all' in feature_spec.selection:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      "a body cannot be 'all': the fluid around it is the unbounded exterior; select the body domains")]
+    return []
+
+
+# ---- estimates ----
+def _body_area(context) -> float:
+    """Upper bound [m^2] of the body surfaces: per selected domain object of the body features its sphere area, else
+    its bounding-box surface (0 when the geometry does not resolve: validate reports it)."""
+    from ...model.geometry import domain_object_boxes, resolve_geometry, z_extent
+    spec = context.spec
+    try:
+        shapes = resolve_geometry(spec, context.parameters, errors={})
+    except (ValueError, KeyError, TypeError):
+        return 0.0
+    lists = [feature.selection for feature in context.physics_spec.features
+             if feature.enabled and feature.type in _BODY_FEATURES]
+    size_z = float(getattr(getattr(spec, 'domain', None), 'size_z', 0.0) or 0.0)
+    total, seen = 0.0, set()
+    for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, lists, skip_all=True):
+        if name in seen:
+            continue
+        seen.add(name)
+        shape = shapes[name]
+        if shape.kind == 'sphere':
+            total += 4.0 * math.pi * float(shape.values['r']) ** 2
+            continue
+        z0, z1 = z_extent(name, shapes)
+        if not (math.isfinite(z0) and math.isfinite(z1)):
+            z0, z1 = 0.0, size_z
+        a, b, c = x1 - x0, y1 - y0, max(z1 - z0, 0.0)
+        total += 2.0 * (a * b + b * c + c * a)
+    return total
+
+
+def _panel_count(settings_values, mesh, context) -> float:
+    """Panels bound: 4^panel_refinement x the body surface bound / the face area at the smallest element size."""
+    spacing = float(getattr(mesh, 'dx_min', 0.0) or 0.0)
+    area = _body_area(context)
+    if not (spacing > 0.0 and area > 0.0):
+        return 0.0
+    return 4.0 ** settings_values['panel_refinement'] * area / (_FACE_AREA * spacing * spacing)
+
+
+def _memory_estimate(settings_values, mesh, context):
+    """Per-element state; per frequency solve the one dense complex matrix (LU in place), the Duffy self points and the
+    chunk temporaries of the kernel sums on the run backend (bounded panel count, uncalibrated)."""
+    if mesh.kind not in _GRIDS:
+        return MemoryEstimate()
+    panels = _panel_count(settings_values, mesh, context)
+    dense = int(COMPLEX128_BYTES * panels * panels)
+    chunk = int(_KERNEL_ARRAYS * COMPLEX128_BYTES * CHUNK_VALUES)
+    duffy = int(panels * _SELF_POINTS * (4 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES))
+    return MemoryEstimate.from_items(
+        ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * int(mesh.n_elements)),),
+        transient_items=(('frequency solve', 'dense boundary matrix and its LU in place (bounded panels)', dense),
+                         ('frequency solve', 'self-panel Duffy points', duffy),
+                         ('frequency solve', 'kernel chunk temporaries', chunk)))
+
+
+def _time_estimate(settings_values, mesh, context):
+    """Per frequency the far kernel sums (panels^2 x 6 points), the near pairs (analytic Laplace parts and composite
+    remainders), the dense LU and solve on the run backend, and per shown frequency the field at the fluid element
+    centroids (elements x panels x 6) (bounded panel count, uncalibrated)."""
+    if mesh.kind not in _GRIDS:
+        return te.TimeEstimate(not_estimated=('pressure_acoustics_bem_3d on a rectangular-cell or triangle mesh',))
+    sweep = frequency_sweep_counts(context)
+    panels = _panel_count(settings_values, mesh, context)
+    if not panels:
+        return te.TimeEstimate(not_estimated=('pressure_acoustics_bem_3d panels (no body surface or element size)',))
+    seconds = ('solvers', context.name, 'counters', 'solve_seconds')
+    pairs = panels * panels * _FAR_POINTS + panels * _NEAR_PER_PANEL * _NEAR_POINTS
+    flops = _KERNEL_FLOPS * pairs + _LAPLACE_FLOPS * panels * _NEAR_PER_PANEL
+    kernel_bytes = float(_KERNEL_ARRAYS * COMPLEX128_BYTES)
+    assemble = te.TimeItem('boundary matrix (kernel sums) and dense solve', 'solve', sweep['solves'],
+                           sweep['solves_kind'],
+                           (te.Elementwise(kernel_bytes * pairs, COMPLEX128_BYTES * 2.0 * panels * panels,
+                                           flops=flops, flop_bytes=8),
+                            te.DenseFlops(_LU_FLOPS * panels ** 3), numpy_calls(200)),
+                           counter=('solvers', context.name, 'counters', 'frequency_solves'), seconds_counter=seconds)
+    items = [assemble]
+    if settings_values['field_output']:
+        field_pairs = float(mesh.n_elements) * panels * _FAR_POINTS
+        items.append(te.TimeItem('field at the element centroids', 'solve', sweep['field_points'], 'bounded',
+                                 (te.Elementwise(kernel_bytes * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements),
+                                                 flops=_KERNEL_FLOPS * field_pairs, flop_bytes=8),
+                                  numpy_calls(60)),
+                                 seconds_counter=('solvers', context.name, 'counters', 'field_seconds')))
+    return te.TimeEstimate(tuple(items), not_estimated=('pressure_acoustics_bem_3d near pairs of the element field',))
+
+
+def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
+    if mesh_kind == TETRAHEDRON_MESH:
+        return ('Boundary elements on the surfaces of the selected bodies (constant pressure per flat panel); the mesh '
+                'elements only show the field. Use geometry order 2 for curved bodies.', [])
+    if mesh_kind in FREE_MESH_KINDS:
+        return 'Needs a tetrahedron mesh (3D).', ['triangle meshes are not supported (use pressure_acoustics_bem)']
+    return 'Needs a tetrahedron mesh (3D).', ['rectangular-cell meshes are not supported']
+
+
+_BODY_TEXT = ('The surface of the selected domains (every face between them and the fluid, split into '
+              '4^panel_refinement panels) is a boundary of the unbounded fluid; the domains must be closed inside the '
+              'window. The later body feature wins a domain.')
+_FEATURES = (
+    FeatureType('sound_hard_body', 'Sound hard body', 'domain_condition', 'domain', apply=_make_body_apply(
+                    'hard', lambda values: 0.0), validate=_validate_body, grids=_GRIDS,
+                summary='A rigid body that scatters sound.',
+                description=f'dp/dn = 0 on the surface. {_BODY_TEXT}'),
+    FeatureType('sound_soft_body', 'Sound soft body', 'domain_condition', 'domain', params=_SOFT_PARAMS,
+                apply=_make_body_apply('soft', lambda values: values['pressure'] * _phase(values)),
+                validate=_validate_body, grids=_GRIDS,
+                summary='A pressure-release body (a bubble), or one whose surface pressure is given.',
+                description=f'p = p0 exp(j phase) on the surface (0 by default). {_BODY_TEXT}'),
+    FeatureType('vibrating_body', 'Vibrating body', 'domain_condition', 'domain', params=_VIBRATING_PARAMS,
+                apply=_make_body_apply('velocity', lambda values: values['normal_velocity'] * _phase(values)),
+                validate=_validate_body, grids=_GRIDS,
+                summary='A body whose surface moves in and out with a given velocity and radiates sound.',
+                description='dp/dn = -j omega rho v_n, v_n out of the body (a pulsating sphere of radius a: p = rho c '
+                            f'v_n (a / r) j k a / (1 + j k a) exp(-j k (r - a))). {_BODY_TEXT}'),
+    FeatureType('impedance_body', 'Impedance body', 'domain_condition', 'domain', params=_IMPEDANCE_PARAMS,
+                apply=_make_body_apply('impedance', lambda values: values['impedance']), validate=_validate_body,
+                grids=_GRIDS,
+                summary='A body with a sound-absorbing surface given by its impedance.',
+                description=f'dp/dn = j omega rho p / Z (Z = p / v into the body). {_BODY_TEXT}'),
+    FeatureType('incident_plane_wave', 'Incident plane wave', 'source', None, params=_PLANE_WAVE_PARAMS,
+                apply=_apply_plane_wave, grids=_GRIDS,
+                summary='A plane sound wave arriving from far away, scattered by the bodies.',
+                description='p_inc = A exp(j phase) exp(-j k d . x) (x absolute: the phase is referenced to the model '
+                            'origin); probes and fields show the total p and the scattered p_s, far fields the '
+                            'scattered part.'),
+    FeatureType('point_source', 'Point source', 'source', 'point', params=_POINT_SOURCE_PARAMS,
+                object_kinds=('point',), max_entities=1, apply=_apply_point_source, validate=validate_points_inside,
+                grids=_GRIDS,
+                summary='A small pulsating source at a point.',
+                description='p_inc = j omega rho Q exp(-j k r) / (4 pi r) exp(j phase); must lie in the fluid (its own '
+                            'field is incident: far fields show only the bodies\' scattered part).'),
+    FeatureType('frequency_probe', 'Pressure probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
+                result_kind='xy', apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
+                grids=_GRIDS,
+                summary='Records the complex sound pressure at a point at every frequency.',
+                description='Series p_re, p_im, p_abs, p_phase (total) and p_s_* (scattered) [Pa] vs frequency [Hz], '
+                            'evaluated from the boundary solution (exact representation, no mesh interpolation); 0 '
+                            'inside a body.'),
+    FeatureType('far_field', 'Far-field directivity', 'monitor', None, params=_FAR_FIELD_PARAMS, result_kind='xy',
+                apply=_apply_far_field, result=_far_field_result, grids=_GRIDS,
+                summary='The radiated or scattered sound far from the bodies, per direction in a plane.',
+                description='Far-field amplitude F(d) of the scattered / radiated part, p_s -> F(d) exp(-j k r) / r, '
+                            'about the area-weighted centroid x0 of the body surfaces (bem3d header). Series '
+                            'p_far_abs / _re / _im [Pa m] and level_db (re the maximum) vs angle [deg] of the last '
+                            'solved frequency (option frequency_index picks another); extras frequency, frequencies, '
+                            'plane, reference_point.'),
+)
+
+PRESSURE_ACOUSTICS_BEM_3D = PhysicsType(
+    name=TYPE_NAME,
+    label='Pressure Acoustics, boundary elements (3D)',
+    default_instance_name=INSTANCE_NAME,
+    family='',
+    group='structural',
+    summary='Sound radiated or scattered by bodies in an open, unbounded fluid, from their surfaces only: no '
+            'absorbing layer needed. 3D.',
+    description='3D exterior Helmholtz boundary elements (bem3d module header; exp(+j omega t), G = exp(-j k r) / (4'
+                ' pi r)): constant pressure and flux on flat triangular panels on the body surfaces (mesh faces '
+                'split 4^panel_refinement times on the curved P2 face), centroid collocation, the Burton-Miller '
+                'combination (alpha = -j / k) with analytic Laplace parts of the singular / near-singular integrals '
+                '(the hypersingular self term as the Hadamard finite part), solved densely per frequency_response '
+                'frequency on the run backend (numpy or cupy); incident plane waves and point sources; the field at '
+                'probe points (the exact boundary representation), the far-field directivity in a plane and the '
+                'field at the fluid element centroids for display. The fluid is homogeneous (settings density, '
+                'sound_speed) and unbounded: the window and its outer faces are no boundary, bodies must be closed '
+                'inside it. Not here: axisymmetric (r, z) boundary elements (ring kernels with elliptic integrals '
+                'per azimuthal order: refused, solve the full 3D body), a fast multipole or H-matrix (dense only: '
+                'memory ~ 16 n^2 bytes), interior or half-space problems, couplings, reduced sweeps.',
+    settings=_SETTINGS,
+    features=_FEATURES,
+    state_fields=tuple(FIELD_INFOS[name] for name in STATE_NAMES),
+    output_fields=tuple(FIELD_INFOS.values()),
+    supported_studies=(FREQUENCY_RESPONSE_STUDY,),
+    default_study={'type': FREQUENCY_RESPONSE_STUDY,
+                   'settings': {'frequency_start': 100.0, 'frequency_stop': 1000.0, 'n_frequencies': 10}},
+    create=_create,
+    validate=_validate,
+    memory_estimate=_memory_estimate,
+    time_estimate=_time_estimate,
+    dimensions=(3,),
+    backends=('gpu', 'cpu'),   # the dense assembly, LU and field on the Domain's xp (cupyx.scipy.linalg)
+    grids=_GRIDS,
+    mesh_method=_mesh_method,
+)
+
+
+def _selftest_cases():
+    from .selftests_bem3d import BEM3D_SELFTEST_CASES
+    return BEM3D_SELFTEST_CASES
+
+
+def register(registry):
+    """The pressure_acoustics_bem_3d type, then its selftest loader."""
+    registry.register_physics(PRESSURE_ACOUSTICS_BEM_3D)
+    registry.register_selftests(_selftest_cases)

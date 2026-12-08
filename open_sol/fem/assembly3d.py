@@ -1,6 +1,7 @@
 """Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with
 diagonal-tensor coefficients at quadrature points (PML stretch tensors, diagonal anisotropy); Lagrange P1 / P2
-stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, element
+stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, face
+surface-gradient stiffness (tangential Laplacian of a wall), element
 integrals, field values at rule points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the
 Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
@@ -732,6 +733,52 @@ def assemble_face_load_3d(dofs, faces, source=1.0, degree=None) -> np.ndarray:
     result = np.zeros(dofs.n_dofs, dtype=values.dtype)
     scatter_add(result, local, values)
     return result
+
+
+def _face_basis_derivatives(order, bary) -> np.ndarray:
+    """(q, n, 2) derivatives of the face-local P1 / P2 basis (_face_basis order) along the face parameters (s, t) =
+    (b1, b2) at face barycentric points (q, 3) (b0 = 1 - s - t: d/ds = d/db1 - d/db0, d/dt = d/db2 - d/db0)."""
+    count = len(bary)
+    if order == 1:
+        by_bary = np.broadcast_to(np.eye(3), (count, 3, 3))   # d phi_i / d b_j
+    else:
+        first, second, third = np.asarray(bary).T
+        by_bary = np.zeros((count, 6, 3))
+        by_bary[:, 0, 0] = 4.0 * first - 1.0
+        by_bary[:, 1, 1] = 4.0 * second - 1.0
+        by_bary[:, 2, 2] = 4.0 * third - 1.0
+        by_bary[:, 3, 0], by_bary[:, 3, 1] = 4.0 * second, 4.0 * first
+        by_bary[:, 4, 0], by_bary[:, 4, 2] = 4.0 * third, 4.0 * first
+        by_bary[:, 5, 1], by_bary[:, 5, 2] = 4.0 * third, 4.0 * second
+    return np.stack([by_bary[..., 1] - by_bary[..., 0], by_bary[..., 2] - by_bary[..., 0]], axis=-1)
+
+
+def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
+    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA, grad_t the surface gradient of the trace on
+    each (affine) face (a wall's tangential Laplacian: the thermoviscous boundary layer); face coefficient forms of the
+    module header; rule degree default 2 (order - 1) (exact for a face-constant h). The metric per face: with e1, e2
+    the edges from the first face node, grad_t u . grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2],
+    [e1.e2, e2.e2]]."""
+    mesh = dofs.mesh
+    faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
+    rule_degree = max(2 * (dofs.order - 1), 1) if degree is None else degree
+    local, _, weights = _face_terms(dofs, faces, coefficient, rule_degree)   # weights: rule x area x h (k, q)
+    bary, _ = triangle_face_rule(rule_degree)
+    derivatives = _face_basis_derivatives(dofs.order, bary)                 # (q, n, 2)
+    corners = mesh.points[mesh.faces[faces]]                                # (k, 3, 3)
+    first, second = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    g11 = np.einsum('kc,kc->k', first, first)
+    g12 = np.einsum('kc,kc->k', first, second)
+    g22 = np.einsum('kc,kc->k', second, second)
+    determinant = g11 * g22 - g12 * g12
+    if not (determinant > 0.0).all():
+        raise ValueError(f'assemble_face_stiffness_3d: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
+    inverse = np.stack([np.stack([g22, -g12], axis=-1), np.stack([-g12, g11], axis=-1)], axis=-2)
+    inverse = inverse / determinant[:, None, None]                         # (k, 2, 2)
+    blocks = np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+    rows, columns, stored = [], [], []
+    append_blocks(rows, columns, stored, local, blocks)
+    return _to_csr(rows, columns, stored, (dofs.n_dofs, dofs.n_dofs))
 
 
 def face_areas_3d(mesh, faces) -> np.ndarray:

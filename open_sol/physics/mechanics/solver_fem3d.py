@@ -113,6 +113,13 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     input_arrays = INPUT_ARRAYS_3D
     source_slots = SOURCE_SLOTS_3D
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
+    # external two-way couplings that solve this solid inside their monolithic systems (acoustics
+    # structure_coupling3d, bound by the acoustics; as solver_fem): harmonic_coupling.solid_solution(omega, load,
+    # operators) -> (x, A x + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response;
+    # transient_coupling.solid_step(t, dt) replaces the quasi-static step and publishes through show_dynamic_state;
+    # None = solved alone
+    harmonic_coupling = None
+    transient_coupling = None
 
     def __init__(self, domain, order: int = 2, linear_solver=None, eigen_solver=None, target_frequency: float = 0.0,
                  piezoelectric: bool = False, periodic=(False, False, False), bloch_k=(0.0, 0.0, 0.0), pml_faces=(),
@@ -360,10 +367,22 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
-        sample after a re-solve and at every dt = inf call."""
+        sample after a re-solve and at every dt = inf call; with a transient_coupling: its coupled step."""
+        if self.transient_coupling is not None:
+            self.transient_coupling.solid_step(t, dt)
+            return
         system = self.system
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
+
+    def show_dynamic_state(self, displacement, load, residual, t) -> None:
+        """Publish a displacement ((n_dofs, 3)) stepped outside (transient_coupling) with its load and residual M a + K
+        u - f (the reactions): outputs, probes at t."""
+        self.system.accept_solution(displacement, load, residual=residual)
+        self._shows_mode = self._shows_harmonic = self._shows_complex = False
+        self.selected_resonance = None
+        self._write_outputs()
+        self._record_probes(t, True)
 
     def _static_refused(self) -> str:
         """Why the solid has no static solve ('' when it has one): periodic axes, an elastic PML or free rigid
@@ -1109,6 +1128,17 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             self._harmonic.set_output_rows(self._harmonic_output_rows())
         return self._harmonic.solve(omega, self._harmonic_fixed(operators), load, fields=fields, product_at_rows=True)
 
+    def harmonic_parts(self) -> tuple:
+        """(load, HarmonicOperators, held values, operator) of a driven solve over every unknown (3 x full dof +
+        component), for an external monolithic system (harmonic_coupling, as solver_fem): A(omega) = operator + j
+        operators.loss - omega^2 operators.mass + sum_k c_k(omega) X_k (host CSR); the relaxed prestress solved first by
+        _harmonic_inputs. ValueError with piezoelectric on (its potential rows are no displacement unknowns)."""
+        if self.piezoelectric:
+            raise ValueError(f'{self._label()}: a piezoelectric solid has no displacement-only harmonic parts')
+        load, operators = self._harmonic_inputs()
+        operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
+        return load, operators, self._harmonic_fixed(operators), operator
+
     def _harmonic_fixed(self, operators) -> np.ndarray:
         """Held values over every unknown of the elastic harmonic system: the system's u values (0 on free and inactive
         dofs), mixed + 0 on every pressure dof (the gauges of enclosed incompressible regions are held at 0); ValueError
@@ -1158,9 +1188,12 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         omega = 2.0 * math.pi * frequency
         fields = wants_fields(self._field_policy, frequency)
         planned = self.reduced_sweep is not None
-        # a skipped piezoelectric direct frequency still solves in full (its electrode charges read every phi row)
-        solution, product = self._harmonic_solve(omega, load, operators,
-                                                 fields or (not planned and self.piezoelectric))
+        coupled = self.harmonic_coupling is not None
+        if coupled:   # solved inside the coupling's monolithic system; kept for a fields-free publish
+            solution, product = self.harmonic_coupling.solid_solution(omega, load, operators)
+        else:   # a skipped piezoelectric direct frequency still solves in full (its electrode charges read every phi row)
+            solution, product = self._harmonic_solve(omega, load, operators,
+                                                     fields or (not planned and self.piezoelectric))
         electrodes = self._piezo_system.electrode_values(solution, product) if self.piezoelectric else {}
         self.frequency_points.append(FrequencyPoint(frequency, electrodes))
         n_vector = COMPONENTS * system.n_dofs
@@ -1171,7 +1204,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             self._show_frequency_response(solution, omega)
         self._unpublished_frequency = None if fields else frequency
         # elastic direct: the HarmonicSystem keeps the solution (last_solution); piezoelectric direct: kept here
-        self._unpublished_solution = None if fields or planned or not self.piezoelectric else solution
+        # coupled: kept here as well (the solid's own systems never saw it)
+        self._unpublished_solution = (None if fields or not (coupled or (self.piezoelectric and not planned))
+                                      else solution)
 
     def _show_frequency_response(self, solution, omega):
         """Show a response over every unknown (mixed: x = [u; p], the pressure unknowns on the operators' space)."""

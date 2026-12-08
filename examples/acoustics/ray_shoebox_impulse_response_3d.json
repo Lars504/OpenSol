@@ -1,0 +1,62 @@
+{
+  "title": "Shoebox room impulse response by 3D ray tracing: direct sound and floor reflection vs image sources (ray_acoustics_3d, analytic)",
+  "description": "An impulse source in an 8 m x 5 m x 3 m room with specular walls absorbing 20 % per hit (ray_acoustics_3d, energy rays through a tetrahedron mesh): the energy-density impulse response at a spherical receiver, its direct sound and floor reflection against the image-source energies, and the room energy decay with its Sabine / Eyring references.\n\n### Model\n- The room is the window, 8 x 5 x 3 m, sound speed 343 m/s, no air attenuation; every outer face is a specular wall with absorption alpha = 0.2 (the physics' `wall_absorption`, scattering 0).\n- `source`: impulse_source of E0 = 1 J at (2, 1.5, 1) m, 1,000,000 rays (a Fibonacci sphere), up to 200 reflections each.\n- `mic`: receiver sphere of radius 0.25 m at (6, 3, 1.5) m, 0.1 ms bins over 0.2 s.\n- `decay`: energy_decay monitor (room energy vs time).\n- A coarse 1 m builtin tetrahedron mesh: the rays only need the room's boundary triangles.\n\n### Analytic\nImage sources of the box: an arrival from an image at distance d after hits on walls of absorption alpha_w carries the exposure (time integral of the energy density)\n\n- w = E0 prod_w (1 - alpha_w)^(hits_w) / (4 pi c d^2), times the receiver-ball mean of d^2 / r^2 = 1 + R^2 / (5 d^2) (7e-4 here, included)\n- direct sound: d0 = sqrt(4^2 + 1.5^2 + 0.5^2) = 4.301 m, arrival 12.5 ms\n- floor (z_lo) reflection: image (2, 1.5, -1), d1 = sqrt(4^2 + 1.5^2 + 2.5^2) = 4.950 m, 14.4 ms, one hit (x 0.8); the ceiling reflection (5.523 m, 16.1 ms) starts after the floor window ends.\n\nThe decay: mean free path 4 V / S = 3.04 m (V = 120 m^3, S = 158 m^2), Sabine T60 = 0.61 s, Eyring T60 = 0.55 s. A specular shoebox decays unevenly (its grazing paths hit few walls), so the fitted decay is only compared by eye (no tolerance); set `wall_scattering` 1 to see the diffuse room approach Eyring.\n\n### Curves & tables tab\n`mic`: energy_density (the impulse response), exposure (cumulative) and schroeder_db; `decay`: room_energy and level_db, extras sabine_t60 and eyring_t60.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `direct_exposure` | integral of the energy density around 12.5 ms vs E0 / (4 pi c d0^2) | ~1e-2 (the Fibonacci ray sphere is a quadrature of the ball) |\n| `floor_exposure` | integral around 14.4 ms vs E0 (1 - alpha) / (4 pi c d1^2) | ~1e-2 |\n\n### Field tab\nThe exposure map of the 2000 map rays.",
+  "version": 2,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "c_a", "expression": 343.0, "description": "sound speed [m/s]"},
+    {"name": "L_r", "expression": 8.0, "description": "room length [m] (the window)"},
+    {"name": "W_r", "expression": 5.0, "description": "room width [m]"},
+    {"name": "H_r", "expression": 3.0, "description": "room height [m]"},
+    {"name": "alpha_w", "expression": 0.2, "description": "energy absorption per wall hit"},
+    {"name": "E0", "expression": 1.0, "description": "source energy [J]"},
+    {"name": "x_s", "expression": 2.0, "description": "source x [m]"},
+    {"name": "y_s", "expression": 1.5, "description": "source y [m]"},
+    {"name": "z_s", "expression": 1.0, "description": "source z [m]"},
+    {"name": "x_m", "expression": 6.0, "description": "receiver x [m]"},
+    {"name": "y_m", "expression": 3.0, "description": "receiver y [m]"},
+    {"name": "z_m", "expression": 1.5, "description": "receiver z [m]"},
+    {"name": "R_m", "expression": 0.25, "description": "receiver radius [m]"},
+    {"name": "d0", "expression": "sqrt((x_m - x_s)**2 + (y_m - y_s)**2 + (z_m - z_s)**2)",
+     "description": "direct path [m] (4.301)"},
+    {"name": "d1", "expression": "sqrt((x_m - x_s)**2 + (y_m - y_s)**2 + (z_m + z_s)**2)",
+     "description": "floor (z_lo) image path [m] (4.950)"},
+    {"name": "t_bin", "expression": 1e-4, "description": "histogram bin [s]"},
+    {"name": "t_end", "expression": 0.2, "description": "impulse response length [s]"}
+  ],
+  "domain": {"size_x": "L_r", "size_y": "W_r", "size_z": "H_r"},
+  "geometry": [
+    {"name": "source_point", "kind": "point", "params": {"x": "x_s", "y": "y_s", "z": "z_s"}},
+    {"name": "mic_point", "kind": "point", "params": {"x": "x_m", "y": "y_m", "z": "z_m"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "rays",
+      "type": "ray_acoustics_3d",
+      "settings": {"sound_speed": "c_a", "air_attenuation": 0.0, "wall_absorption": "alpha_w", "wall_scattering": 0.0,
+                   "duration": "t_end", "time_bin": "t_bin", "rays_per_source": 1000000, "max_reflections": 200,
+                   "energy_cutoff": 0.0, "field_rays": 2000, "field_cells": 40},
+      "features": [
+        {"name": "source", "type": "impulse_source", "selection": ["source_point"], "params": {"energy": "E0"},
+         "enabled": true},
+        {"name": "mic", "type": "receiver", "selection": ["mic_point"], "params": {"radius": "R_m"}, "enabled": true},
+        {"name": "decay", "type": "energy_decay", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": 1.0, "mesher": "builtin"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "direct_exposure", "expression": "energy_density", "selection": [], "operation": "integral",
+     "source": "rays.mic", "window": ["(d0 - 0.3)/c_a", "(d0 + 0.3)/c_a"],
+     "reference": "E0/(4*pi*c_a*d0**2)*(1 + R_m**2/(5*d0**2))", "tolerance": 2e-2},
+    {"name": "floor_exposure", "expression": "energy_density", "selection": [], "operation": "integral",
+     "source": "rays.mic", "window": ["(d1 - 0.3)/c_a", "(d1 + 0.3)/c_a"],
+     "reference": "E0*(1 - alpha_w)/(4*pi*c_a*d1**2)*(1 + R_m**2/(5*d1**2))", "tolerance": 2e-2}
+  ],
+  "analytic_curves": []
+}
