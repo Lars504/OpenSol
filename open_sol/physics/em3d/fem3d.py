@@ -59,7 +59,7 @@ from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
 from ..em.solvers.kept_factor import KeptFactor
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR
-from .fem_driven3d import DrivenSource3D, solve_driven_3d
+from .fem_driven3d import DrivenSource3D, prepare_driven_3d, solve_driven_3d, solve_driven_channel_3d
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
 from .fem_envelope3d import BeamEnvelope3D, envelope_points_phase
 
@@ -259,13 +259,18 @@ class FEMPhysics3D:
         self.coefficients = None        # complex (n_dofs,) Nedelec coefficients of the shown field
         self._field_omega = None        # omega of the shown field (complex for a resonance): H = j curl E / (omega mu)
         self._inverse_mu = None         # (m,) complex 1 / mu per element of the shown field's materials
-        self._kept_factor = KeptFactor()   # cuDSS / MUMPS / PARDISO factor of the last driven solve (plan reuse)
+        # cuDSS / MUMPS / PARDISO factors kept for plan reuse, one KeptFactor per slot (_factorize): 'driven' = the
+        # pump solve and the generated harmonics (refactorised in place), ('mixing', label, channel) = the further
+        # channels of a nonlinear mixing, alive beside the pump's during its iteration and kept across wavelengths
+        self._kept_factors = {}
+        self.driven_channel = None      # fem_driven3d.DrivenChannel3D of solve_driven(keep_channel=True), else None
         self._reduced_settings = None   # (tolerance, max_basis) while a reduced sweep runs (start_reduced)
         self._reduced = None            # its solvers.reduced_basis.ResidualReducedBasis (built at the first solve)
         self._locator = None
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
-        self._counters = {'assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0, 'generated_solves': 0}
+        self._counters = {'assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0, 'generated_solves': 0,
+                          'mixing_factorizations': 0}
         self.envelope = None            # fem_envelope3d.BeamEnvelope3D of the driven solves (set_envelope), None
         self._field_wave_vector = None  # beam-envelope k of the shown field (fields_at applies e^{-j k . x}), None
 
@@ -350,12 +355,12 @@ class FEMPhysics3D:
         self.envelope = envelope
         self._driven_system = None
 
-    def envelope_wave_vector(self, omega):
-        """(3,) float64 beam-envelope k [rad/m] at omega (the boundary terms prepared at omega), None without an
-        envelope."""
+    def envelope_wave_vector(self, omega, terms=None):
+        """(3,) float64 beam-envelope k [rad/m] at omega (the boundary terms prepared at omega; terms None: the
+        boundary_terms, else that term list, e.g. a mixing input's twins), None without an envelope."""
         if self.envelope is None:
             return None
-        wave_vector = np.asarray(self.envelope.wave_vector(self, omega), dtype=np.float64).reshape(3)
+        wave_vector = np.asarray(self.envelope.wave_vector(self, omega, terms), dtype=np.float64).reshape(3)
         if not np.all(np.isfinite(wave_vector)):
             raise ValueError(f"beam envelope '{self.envelope.label}': wave vector {wave_vector.tolist()} is not finite")
         return wave_vector
@@ -544,11 +549,14 @@ class FEMPhysics3D:
             return None
         return vector_3d_size_issue(int(n_unknowns * YEE_EQUIVALENT_UNKNOWNS[self.element_order]))
 
-    def solve_driven(self, omega):
+    def solve_driven(self, omega, keep_channel=False):
         """Driven solve at omega [rad/s] (fem_driven3d.solve_driven_3d): one factorisation by the linear solver (a
         cuDSS / MUMPS / PARDISO factor is kept and refactorised in place by the next frequency's), every column solved
-        on it; shows column 0 (the sources, else the first excitation) -> DrivenSolve3D (also self.driven)."""
+        on it; shows column 0 (the sources, else the first excitation) -> DrivenSolve3D (also self.driven).
+        keep_channel: self.driven_channel keeps its DrivenChannel3D (loads, operator, factor: the pump channel of a
+        nonlinear mixing, fem_mixing3d) until the next solve_driven or release_channel()."""
         self.driven = None
+        self.driven_channel = None
         warnings = []
 
         def factorize(operator, symmetric, row_scale):
@@ -561,19 +569,23 @@ class FEMPhysics3D:
                 self._reduced = ResidualReducedBasis(len(self.driven_system(omega).free), np, tolerance, max_basis,
                                                      label='em_fdfd_3d reduced sweep')
             reduced = self._reduced
-        solve = solve_driven_3d(self, omega, factorize, reduced)
+        solve, channel = solve_driven_channel_3d(self, omega, factorize, reduced)
         solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
         if isinstance(self.linear_solver, NedelecKrylovSolver) and not solve.info.get('reduced'):
             solve.info['iterations'] = tuple(self.linear_solver.last_iterations)   # GMRES per column
         self.driven = solve
+        if keep_channel:
+            self.driven_channel = channel
+        del channel
         self._counters['driven_solves'] += 1
         self.show_driven_column(0)
         return solve
 
-    def _factorize(self, operator, symmetric, row_scale, omega, warnings):
+    def _factorize(self, operator, symmetric, row_scale, omega, warnings, slot='driven'):
         """Factor of a driven operator by the linear solver (solve_driven_3d's factorize; host SuperLU equilibrated by
         row_scale): the 3D size rule (ValueError past it, else its warning appended to `warnings`); a cuDSS / MUMPS /
-        PARDISO factor is kept and refactorised in place by the next call (same pattern: pump and harmonics share it)."""
+        PARDISO factor is kept in `slot` and refactorised in place by the next call of that slot (same pattern: the
+        pump and the harmonics share 'driven'; every further mixing channel has its own slot)."""
         if isinstance(self.linear_solver, NedelecKrylovSolver):   # iterative: a preconditioner, no full factor
             return self._krylov_preconditioner(operator, symmetric, row_scale, omega)
         issue = self.driven_size_issue(operator.shape[0])
@@ -582,7 +594,8 @@ class FEMPhysics3D:
                 raise ValueError(f'driven solve ({operator.shape[0]:,} Nedelec degree-{self.element_order} '
                                  f'unknowns): {issue[1]}')
             warnings.append(issue[1])
-        previous = self._kept_factor.take_previous()
+        kept = self._kept_factors.setdefault(slot, KeptFactor())
+        previous = kept.take_previous()
         if previous is not None and self.linear_solver.back_end not in SYMMETRIC_OPTION_BACK_ENDS:
             previous.release()   # an 'auto' runtime fell back to SuperLU (B1b)
             previous = None
@@ -593,7 +606,7 @@ class FEMPhysics3D:
         factor = self.linear_solver.factorize_host(operator, symmetric=symmetric, row_scale=row_scale,
                                                    previous=previous, symmetric_known=symmetric, scale_superlu=True)
         if is_cudss_factor(factor) or is_host_direct_factor(factor):
-            self._kept_factor.keep(factor)
+            kept.keep(factor)
         return factor
 
     def solve_generated(self, omega, terms, sources, wave_vector):
@@ -612,6 +625,28 @@ class FEMPhysics3D:
         solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
         self._counters['generated_solves'] += 1
         return solve
+
+    def prepare_mixing_channel(self, omega, terms, wave_vector, slot, excite=False):
+        """Factored fem_driven3d.DrivenChannel3D of a nonlinear-mixing channel at omega [rad/s] (fem_mixing3d): the
+        boundary `terms` (twins of the pump's), no volume source, the excitation loads of the terms when excite (a
+        second input channel), the beam-envelope wave vector (3,), None (full field) or fem_driven3d.FROM_FEM (the
+        envelope's own, read from `terms`); its factor kept in `slot` (cuDSS / MUMPS / PARDISO: refactorised in place
+        at the next wavelength). channel.warnings: the size-rule texts. ValueError with the nedelec_krylov solver."""
+        if isinstance(self.linear_solver, NedelecKrylovSolver):
+            raise ValueError('nonlinear mixing needs a sparse_direct linear solver: every iteration back-substitutes '
+                             'on each channel factor (nedelec_krylov would rerun GMRES per channel solve)')
+        warnings = []
+        channel = prepare_driven_3d(self, omega, terms=terms, sources=[], excite=excite, wave_vector=wave_vector,
+                                    allow_undriven=True)
+        channel.factorize(lambda operator, symmetric, row_scale: self._factorize(operator, symmetric, row_scale, omega,
+                                                                                 warnings, slot))
+        channel.warnings = tuple(warnings)
+        self._counters['mixing_factorizations'] += 1
+        return channel
+
+    def release_channel(self) -> None:
+        """Drop the kept pump DrivenChannel3D (its factor stays in the 'driven' slot when kept there)."""
+        self.driven_channel = None
 
     def start_reduced(self, tolerance, max_basis):
         """Reduced frequency sweep (solvers.reduced_basis, fem_driven3d header): from now on every solve_driven first
@@ -651,8 +686,13 @@ class FEMPhysics3D:
     def show_generated(self, solve):
         """The sources column of a solve_generated result (its omega, materials and envelope wave vector) becomes the
         sampled field; self.driven stays the pump solve (shown_column None)."""
-        _, inverse_mu, _ = self.element_materials(solve.omega)
-        self._show(solve.solutions[:, 0], complex(solve.omega), inverse_mu, solve.info.get('wave_vector'))
+        self.show_field(solve.solutions[:, 0], solve.omega, solve.info.get('wave_vector'))
+
+    def show_field(self, coefficients, omega, wave_vector):
+        """Full-numbering coefficients (n_dofs,) solved at omega [rad/s] with the beam-envelope wave vector (3,) or
+        None become the sampled field (a generated harmonic, a mixing channel); self.driven stays the pump solve."""
+        _, inverse_mu, _ = self.element_materials(omega)
+        self._show(np.asarray(coefficients, dtype=np.complex128), complex(omega), inverse_mu, wave_vector)
         self.shown_column = None
         self.selected_resonance = None
 
@@ -678,8 +718,11 @@ class FEMPhysics3D:
         self.shown_column = state['shown_column']
 
     def release(self) -> None:
-        """Free the kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime")."""
-        self._kept_factor.release()
+        """Free every kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime") and the
+        kept pump channel."""
+        self.driven_channel = None
+        for kept in self._kept_factors.values():
+            kept.release()
         if isinstance(self.linear_solver, NedelecKrylovSolver):
             self.linear_solver.release()
 

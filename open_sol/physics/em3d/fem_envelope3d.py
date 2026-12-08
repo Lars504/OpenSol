@@ -57,14 +57,15 @@ class BeamEnvelope3D:
         self.port = port if source == 'port' else None
         self.mode = int(mode)
 
-    def wave_vector(self, fem, omega) -> np.ndarray:
-        """(3,) float64 k [rad/m] at omega [rad/s]; 'port': the port must be prepared at omega (fem_driven3d prepares
-        every term before the assembly); ValueError for an unknown port label or an evanescent mode."""
+    def wave_vector(self, fem, omega, terms=None) -> np.ndarray:
+        """(3,) float64 k [rad/m] at omega [rad/s]; 'port': the port labelled `port` among `terms` (None: the fem's
+        boundary terms; a nonlinear mixing input passes its own twin terms) must be prepared at omega (fem_driven3d
+        prepares every term before the assembly); ValueError for an unknown port label or an evanescent mode."""
         omega = float(omega)
         if self.source == 'direction':
             return self.phase_index * omega / C0 * self.direction
         from .fem_ports3d import WavePort3D
-        ports = [term for term in fem.boundary_terms if term.label == self.port]
+        ports = [term for term in (fem.boundary_terms if terms is None else terms) if term.label == self.port]
         if len(ports) != 1 or not isinstance(ports[0], WavePort3D):
             raise ValueError(f"beam envelope '{self.label}': no wave port labelled '{self.port}' (the wave vector "
                              'source port)')

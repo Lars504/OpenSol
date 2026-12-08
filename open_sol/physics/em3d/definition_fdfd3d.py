@@ -882,7 +882,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns, entries,
             symmetric=symmetric, role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
-    if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factor)
+    if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factors)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
         # fem3d factorises with symmetric_known=symmetric: its refreshes take the fused route
@@ -972,7 +972,7 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
         linear = (context.solvers or {}).get('linear')
         back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'), backend,
                                      n_unknowns=unknowns)   # the runtime's 'auto' rule on the operator rows
-        # FEMPhysics3D._kept_factor keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
+        # FEMPhysics3D._kept_factors keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
         # place); a SuperLU factor lives through its solves only
         kept = back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
         factor = [label if kept else HeldObject(label, until='solve')

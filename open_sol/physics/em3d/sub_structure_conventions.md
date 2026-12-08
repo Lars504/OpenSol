@@ -156,7 +156,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Solve methods: the driven one (`_driven_method`: em's `driven_direct_method`, its factorise / solve swapped for
   `solve_steps.nedelec_krylov_steps` with nedelec_krylov) and the resonance search (`_resonance_method`, tensor and
   tetrahedra alike: both call solve_resonances on the squared Cayley map) are fed by the estimators with the labels
-  they book. Factor lifetimes follow `FEMPhysics3D._kept_factor` (cuDSS / MUMPS / PARDISO kept across wavelengths,
+  they book. Factor lifetimes follow `FEMPhysics3D._kept_factors` (cuDSS / MUMPS / PARDISO kept across wavelengths,
   SuperLU per solve); the Krylov items are sorted by nedelec_krylov's label constants. Boundary-term features book
   their own memory, which no physics step can name (from_items checks the physics' own items).
 - Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
@@ -172,7 +172,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `scattering_results()` gives ScatteringResult3D ascending in frequency (Touchstone order).
 - Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
   cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
-  factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
+  factor is kept in `FEMPhysics3D._kept_factors` and refactorised in place at the next frequency (`release()` frees
   it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
   assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target. symmetric_known
   makes every cuDSS refresh the fused one: the estimate passes `kept_cudss_items(symmetric_known=)` with the same
