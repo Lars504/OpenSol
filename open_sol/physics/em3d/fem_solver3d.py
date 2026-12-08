@@ -26,7 +26,7 @@ from .fem3d import FEMPhysics3D
 from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
 from .fem_driven_terms3d import DrivenMonitor3D
 from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, NonlinearPolarizationSource3D,
-                              harmonic_wavelength)
+                              boundary_config_issue, harmonic_wavelength)
 from .fem_indicator3d import nedelec_error_indicator
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
@@ -173,6 +173,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             raise TypeError(f'add_harmonic_generation needs a HarmonicGeneration3D, got {type(generation).__name__}')
         if any(other.label == generation.label for other in self.harmonic_generations):
             raise ValueError(f"harmonic generation label '{generation.label}' is already used")
+        issue = boundary_config_issue(self.boundary_config)
+        if issue is not None:
+            raise ValueError(f"harmonic generation '{generation.label}': {issue}")
         self.harmonic_generations.append(generation)
         return generation
 

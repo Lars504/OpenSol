@@ -8,13 +8,15 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...core.constants import C0, TETRAHEDRON_MESH
+from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from ..em.definition_common import object_result
 from ..nlfd.tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_cubic, chi3_from_n2_beta,
                             chi3_isotropic, euler_rotation, rotate_tensor, voigt_matrix)
-from .fem_nonlinear3d import HARMONIC_ORDERS, POLARIZATION_CHUNK_ELEMENTS, HarmonicGeneration3D, NonlinearMedium3D
+from .boundaries3d import AXES
+from .fem_nonlinear3d import (HARMONIC_ORDERS, POLARIZATION_CHUNK_ELEMENTS, HarmonicGeneration3D, NonlinearMedium3D,
+                              nonlinear_boundary_issue)
 
 CHI2_MEDIUM = 'chi2_medium'
 CHI3_MEDIUM = 'chi3_medium'
@@ -162,16 +164,22 @@ def chi2_tensor(values):
 
 
 def chi3_tensor(values):
-    """(3, 3, 3, 3) THG chi(3) [m^2/V^2] in model axes of resolved chi3_medium values (thg_scale applied)."""
+    """(3, 3, 3, 3) chi(3) [m^2/V^2] in model axes of resolved chi3_medium values (the Kerr / TPA tensor: thg_scale is
+    the medium's 'THG' process scale, _apply_chi3_medium)."""
     if values['strength'] == 'chi3':
         chi_xxxx = complex(values['chi3_real'], values['chi3_imag'])
     else:
         chi_xxxx = chi3_from_n2_beta(values['n2'], values['tpa_beta'], values['background_index'],
                                      2.0 * math.pi * C0 / values['reference_wavelength'])
-    chi_xxxx *= float(values['thg_scale'])
     if values['tensor'] == 'isotropic':
         return chi3_isotropic(chi_xxxx)
     return rotate_tensor(chi3_cubic(chi_xxxx, values['anisotropy']), _rotation(values))
+
+
+def chi3_process_scales(values):
+    """((process, factor), ...) of a chi3_medium: thg_scale on the third-harmonic / triple-sum interactions (THG,
+    TFG, as the 2D nlfd chi3_medium); the Kerr (SPM / XPM / TPA) and FWM terms keep chi3."""
+    return (('THG', float(values['thg_scale'])), ('TFG', float(values['thg_scale'])))
 
 
 def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
@@ -187,7 +195,8 @@ def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
 
 def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
     mask = _element_mask(ctx, solver, feature_spec, selection)
-    return solver.add_nonlinear_medium(NonlinearMedium3D(feature_spec.name, 3, chi3_tensor(values), mask))
+    return solver.add_nonlinear_medium(NonlinearMedium3D(feature_spec.name, 3, chi3_tensor(values), mask,
+                                                         process_scales=chi3_process_scales(values)))
 
 
 def _apply_harmonic_generation(ctx, solver, feature_spec, values, selection):
@@ -256,6 +265,26 @@ def _validate_medium(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def _physics_settings(vctx, physics_spec):
+    """Resolved settings of the physics, or None when they do not resolve (reported by the physics validate)."""
+    try:
+        return resolve_values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings or {},
+                              vctx.parameters)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _boundary_issues(vctx, physics_spec, path) -> list:
+    """The mirror / Bloch refusal of the nonlinear solves (fem_nonlinear3d.nonlinear_boundary_issue) as an error."""
+    settings = _physics_settings(vctx, physics_spec)
+    if settings is None:
+        return []
+    faces = {face: settings[f'bc_{face}'] for face in FACES_3D}
+    bloch = {axis: settings[f'bloch_k{axis}'] for axis in AXES if settings[f'bc_{axis}_lo'] == 'periodic'}
+    issue = nonlinear_boundary_issue(faces, bloch)
+    return [] if issue is None else [Issue('error', path, issue)]
+
+
 def _excitation_labels(vctx, physics_spec) -> list:
     """Column labels of the driven solve (fem_driven3d order): 'sources', then each port's excitation labels."""
     labels = [_SOURCES_COLUMN] if _enabled(physics_spec, *_VOLUME_SOURCES) else []
@@ -268,7 +297,7 @@ def _excitation_labels(vctx, physics_spec) -> list:
 
 def _validate_harmonic_generation(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
-    issues = _study_issues(vctx, path, HARMONIC_GENERATION)
+    issues = _study_issues(vctx, path, HARMONIC_GENERATION) + _boundary_issues(vctx, physics_spec, path)
     harmonic = int(values['harmonic'])
     if harmonic not in HARMONIC_ORDERS:
         return issues + [Issue('error', path, f'harmonic must be 2 or 3, got {harmonic}')]
@@ -318,7 +347,8 @@ NONLINEAR_FEATURES = (
                 apply=_apply_chi2_medium, validate=_validate_medium, memory_estimate=_medium_memory, grids=_GRIDS),
     FeatureType(CHI3_MEDIUM, 'Third-order nonlinear medium', 'domain_condition', 'domain', params=_CHI3_PARAMS,
                 description='Bulk chi3 of the selected objects (isotropic or cubic) for third-harmonic generation '
-                            '(times thg_scale). ' + _MEDIUM_TEXT,
+                            '(times thg_scale, which scales the THG terms only: the Kerr / TPA terms of '
+                            'nonlinear_mixing keep chi3). ' + _MEDIUM_TEXT,
                 summary='Gives the selected objects a third-order optical nonlinearity for third-harmonic generation.',
                 apply=_apply_chi3_medium, validate=_validate_medium, memory_estimate=_medium_memory, grids=_GRIDS),
     FeatureType(HARMONIC_GENERATION, 'Harmonic generation', 'monitor', None, params=_HARMONIC_PARAMS,
