@@ -7,7 +7,9 @@ rate (molecular + eddy viscosity from the local strain rate): 'les_smagorinsky' 
 'phase_field': two immiscible fluids (conservative Allen-Cahn phase field in fused kernels, phase_field3d; velocity-based
 hydrodynamics with a density ratio, lattice3d MULTIPHASE) with surface tension, gravity, a viscosity contrast and a
 wetting contact angle (transient only). Porous media (add_porous_medium):
-Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized lattice Boltzmann model (POROUS step kernel)."""
+Brinkman-Darcy-Forchheimer by the Guo-Zhao generalized lattice Boltzmann model (POROUS step kernel). Interior solids:
+halfway bounce-back, or with set_conformal_boundaries the linear interpolated (Bouzidi) bounce-back at the drawn
+walls (bouzidi.wall_links_3d, BOUZIDI step kernel); scalars() gives their momentum-exchange force."""
 import math
 
 import numpy as np
@@ -19,8 +21,9 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, force_to_lattice)
+from .bouzidi import HALFWAY, N_LINKS_3D, wall_links_3d
 from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
-                        equilibrium_directions_3d, step_kernel_3d, to_physical_3d, velocity_check_3d)
+                        equilibrium_directions_3d, step_kernel_3d, to_physical_3d, velocity_check_3d, wall_force_3d)
 from .rans3d import (KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT, N_KE_PARAMS, ke_params,
                      ke_update)
 from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
@@ -187,6 +190,11 @@ class FluidPhysics3D(PhysicsSolver):
         self._initial_flow = None     # window (u_x, u_y, u_z, p) of set_initial_flow until finalize applies them
         self._force_present = False
         self._mach_warned = False
+        # Interpolated walls (solver_defaults.conformal_boundaries): the geometry locator (None = halfway); the wall
+        # tables (bouzidi.wall_links_3d) of the host fluid mask / periodic spans they were built for, located or
+        # halfway (the momentum-exchange force of halfway walls builds them on first use)
+        self._locator = None
+        self.n_wall_links = 0
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -292,6 +300,12 @@ class FluidPhysics3D(PhysicsSolver):
         self._check_interval = self._largest_check_interval = 100
         self._max_steps = 0
         self._last_check_step = 0
+        self._no_wall_row = xp.full(1, -1, dtype=np.int32)    # kernel stand-ins while halfway
+        self._no_wall_fraction = xp.full(N_LINKS_3D, HALFWAY, dtype=DTYPE)
+        self._wall_key = None            # (host fluid mask, periodic spans, located) the wall tables were built for
+        self._wall_row = self._wall_cells = self._wall_fraction = self._wall_force = None
+        self._n_wall_rows = 0
+        self._force_ready = False        # the populations hold a lattice step (the wall force is defined)
         self._lattice_dirty = self._force_dirty = self._solution_dirty = self._faces_dirty = True
 
     def finalize(self) -> None:
@@ -534,6 +548,31 @@ class FluidPhysics3D(PhysicsSolver):
         return self.add_probe(*self.domain.pos_to_cell(x, y, z), component)
 
     @property
+    def set_conformal_boundaries(self, locator) -> None:
+        """Interpolated (Bouzidi) bounce-back at the drawn solid walls: locator.material_index(x, y, z) (model.
+        boundary_locator.GeometryLocator, duck-typed) locates each wall along its links; None = halfway."""
+        self._locator = locator
+        self._wall_key = None
+        self._lattice_dirty = self._solution_dirty = True
+
+    def scalars(self) -> dict:
+        """Momentum-exchange force on the interior solid cells of the window [N] (solid_force_x, _y, _z: the fluid's
+        pull on every solid cell, of the latest lattice step; outer-face walls not included); empty before the first
+        step and with a phase field (its pressure carries the phase density)."""
+        if not self._force_ready or self._multiphase:
+            return {}
+        self._wall_tables(located=self._locator is not None)
+        if self._n_wall_rows == 0:
+            return {'solid_force_x': 0.0, 'solid_force_y': 0.0, 'solid_force_z': 0.0}
+        wx, wy, wz = self._grid_args[:3]
+        launch = ((self._n_wall_rows + BLOCK_SIZE - 1) // BLOCK_SIZE,), (BLOCK_SIZE,)
+        wall_force_3d(*launch, (self._populations[1], self._fluid, self._face_kind, self._wall_cells,
+                                self._wall_fraction, self._mass_density, np.int32(self._n_wall_rows), wx, wy, wz,
+                                self._wall_force))
+        totals = to_host(self._wall_force.sum(axis=1, dtype=np.float64))
+        scale = self.dx ** 4 / self._lattice_dt ** 2
+        return {f'solid_force_{axis}': float(value) * scale for axis, value in zip('xyz', totals)}
+
     def fluid_mask(self):
         """bool window mask of the fluid cells (valid after finalize)."""
         return self._fluid
@@ -583,6 +622,8 @@ class FluidPhysics3D(PhysicsSolver):
                                            | finite(self._porous_fields[2]))).sum())
             closure += f', porous media (Guo-Zhao) on {n_porous} cells'
         clamped = f', {self.n_clamped} clamped cell-steps' if self.n_clamped else ''
+        if self._locator is not None:
+            closure += f', {self.n_wall_links} interpolated (Bouzidi) wall links'
         return (f'lattice Boltzmann D3Q19 TRT{closure}, {n_fluid} fluid cells, dt_lbm = {dt_text}, {self.total_steps} '
                 f'lattice steps (last steady march {self.last_march_steps}), peak lattice Mach '
                 f'{self.peak_mach:.3g}{clamped}')
@@ -730,9 +771,51 @@ class FluidPhysics3D(PhysicsSolver):
         self._last_check_step = self.total_steps
         if self.turbulence_model in ('mixing_length', 'k_epsilon'):
             self._refresh_mixing_length()
+        if self._locator is not None:
+            self._wall_tables(located=True)
+        self._force_ready = False
         self._lattice_dirty = False
         self._relaxation_dt = None
         self._force_dirty = self._faces_dirty = True
+
+    def _wall_tables(self, located):
+        """Wall rows / cells / fractions of the current fluid mask (bouzidi.wall_links_3d; located: host bisection on
+        the drawn geometry, else halfway fractions for the force alone; skipped while the mask, the periodic axes and
+        the kind are unchanged). A material is solid where most of its window cells have viscosity 0."""
+        fluid = to_host(self._fluid).copy()   # a copy: on the cpu to_host returns the live mask itself
+        periodic_spans = tuple(
+            (float(edges[window.start]), float(edges[window.stop]))
+            if self.faces[axis_faces[0]].kind == FACE_PERIODIC else None
+            for edges, window, axis_faces in zip(self.domain.cell_edges(), self.window, _AXIS_FACES_3D.values()))
+        key = self._wall_key
+        if (key is not None and key[1] == periodic_spans and key[2] == located and np.array_equal(fluid, key[0])):
+            return
+        centres = solid = None
+        if located:
+            centres = tuple(np.asarray(axis_centres, dtype=np.float64)[window]
+                            for axis_centres, window in zip(self.domain.cell_centers(), self.window))
+            index = self._locator.material_index(centres[0][:, None, None], centres[1][None, :, None],
+                                                 centres[2][None, None, :]).ravel()
+            cells = np.bincount(index)
+            fluid_material = np.bincount(index, weights=fluid.ravel(), minlength=cells.size) > 0.5 * cells
+            del index
+            locator = self._locator
+
+            def solid(x, y, z):
+                material = locator.material_index(x, y, z)
+                return (~fluid_material[np.minimum(material, fluid_material.size - 1)]
+                        | (material >= fluid_material.size))
+        rows, cells, fractions = wall_links_3d(fluid, centres, solid, periodic_spans)
+        xp = self.xp
+        self._wall_key = (fluid, periodic_spans, located)
+        self._n_wall_rows = int(cells.size)
+        if located:
+            self.n_wall_links = int(np.count_nonzero(fractions != HALFWAY))
+        self._wall_row = xp.asarray(rows)
+        self._wall_cells = xp.asarray(cells) if cells.size else xp.zeros(1, dtype=np.int32)
+        self._wall_fraction = (xp.asarray(fractions) if fractions.size
+                               else xp.full(N_LINKS_3D, HALFWAY, dtype=DTYPE))
+        self._wall_force = xp.zeros((3, max(1, cells.size)), dtype=DTYPE)
 
     def _check_one_fluid(self, nu_max, nu_min):
         """A viscosity model or a phase field needs one fluid material (uniform viscosity and density: the model
@@ -1071,6 +1154,7 @@ class FluidPhysics3D(PhysicsSolver):
         populations = self._populations[0]
         for q, values in equilibrium_directions_3d(self._deviation, self._velocities[0]):
             populations[q] = values * self._fluid
+        self._force_ready = False
 
     def _start_from_initial_flow(self):
         """Equilibrium populations of the set_initial_flow velocity / pressure on the fluid cells for dt_lbm."""
@@ -1105,7 +1189,9 @@ class FluidPhysics3D(PhysicsSolver):
                 self._uniform_omega_minus if uniform else self._omega_minus,
                 force, self._face_kind, self._face_values, *self._grid_args, self._relaxation_stride,
                 force_stride, self._omega_effective, turbulence_field, self._model_params,
-                self._clamp_count, self._porous, self._phase, self._phase_derivatives)
+                self._clamp_count, self._porous, self._phase, self._phase_derivatives,
+                self._wall_row if self._locator is not None else self._no_wall_row,
+                self._wall_fraction if self._locator is not None else self._no_wall_fraction)
 
     def _run_steps(self, n_steps):
         """n_steps lattice steps (one launch each); the populations and velocities swap buffers after each. A phase
@@ -1113,7 +1199,7 @@ class FluidPhysics3D(PhysicsSolver):
         phase advanced by the new velocity (into the spare buffer, then swapped) after it."""
         launch = self._launch
         kernel = step_kernel_3d(self._turbulence_code, self._viscosity_code, self._porous_fields is not None,
-                                self._multiphase)
+                                self._multiphase, self._locator is not None)
         if self._multiphase:
             wx, wy, wz = self._grid_args[:3]
             wetting = DTYPE(math.cos(math.radians(self.contact_angle)) * 4.0 / self.interface_width)
@@ -1130,6 +1216,7 @@ class FluidPhysics3D(PhysicsSolver):
             self._populations.reverse()
             self._velocities.reverse()
             self.total_steps += 1
+            self._force_ready = True
             if self._multiphase:
                 phase_advance(*launch, (self._phase, self._velocities[0], derivatives, fluid, face_kind, mobility,
                                         sharpen, wx, wy, wz, self._phase_spare))

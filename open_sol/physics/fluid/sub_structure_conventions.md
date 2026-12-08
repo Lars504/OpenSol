@@ -54,7 +54,18 @@ and docstrings; settings: their help texts.
 - Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
   the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
   store modes); publishing is a separate `to_physical_3d` launch.
-- Not built (stated in the type description): AA / in-place streaming, half_storage populations, Bouzidi walls, step
+- Interpolated walls (conformal_boundaries, `BOUZIDI` kernel macro, twin name suffix `_b1`; any closure / porous /
+  phase-field variant): `bouzidi.wall_links_3d` builds per wall cell (a fluid cell with an in-window solid source on
+  some link) a row of 18 fractions at each lattice refresh (cached on the host mask + periodic spans; host bisection,
+  `segment_crossings`). The step kernel takes `wall_row` / `wall_fraction` as its last two arguments (placeholders when
+  halfway). Outer faces keep their face rules; only interior solid cells are Bouzidi walls. Momentum exchange
+  (`wall_force_3d`, one thread per row, reads `_populations[1]` = the latest step's input and recomputes the pulled
+  wall value): halfway walls build a fraction-1/2 table lazily on the first `scalars()` call. The force uses the
+  shifted populations g (gauge: the reference pressure drops out on closed surfaces; a solid touching a non-periodic
+  outer face gets a different constant than with f). In a steady state the force equals the body force on the fluid
+  cells exactly (the self-tests check this): a quick sanity test of a run. `_force_ready` is False after an
+  equilibrium store (start, dt rescale) until a step has run (`scalars()` is empty then; the session raises).
+- Not built (stated in the type description): AA / in-place streaming, half_storage populations, step
   graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
   instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D.
 - Wall velocities are not functions of t (one value of t per face would need three follow_time components).

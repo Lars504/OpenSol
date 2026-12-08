@@ -772,6 +772,10 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
     return combine((fields, lattice))
 
 
+def _conformal(context):
+    return getattr(context.spec.solver_defaults, 'conformal_boundaries', False) is True
+
+
 def _memory_estimate(settings_values, mesh, context):
     kinematic = multiphase_kinematic(settings_values, context,
                                      kinematic_viscosities(context, fluid_materials(context)))
@@ -779,9 +783,16 @@ def _memory_estimate(settings_values, mesh, context):
     porous_items = ((('porous medium K_x, K_y, K_z, eps, c_F and lattice D_x, D_y, D_z, E, eps (10 x float32)',
                       10 * FLOAT32_BYTES),)
                     if porous else ())
+    # the momentum-exchange force of halfway walls builds a wall-row table (int32 per cell) when a derived value reads
+    # it (with conformal_boundaries the table is the Bouzidi one: model.boundary_locator's estimate)
+    force_table = (not _conformal(context)
+                   and any('solid_force' in derived.expression for derived in context.spec.derived_values))
+    force_items = (('wall-row table of the solid force (int32, wall rows approximate)', 4),) if force_table else ()
     return lattice_memory_3d(settings_values, mesh, context, kinematic,
                              extra_items=turbulence_memory_items(settings_values)
-                             + multiphase_memory_items(settings_values) + porous_items)
+                             + multiphase_memory_items(settings_values) + porous_items + force_items,
+                             method_text=(' Solid walls that cut through cells sit at their true position '
+                                          '(interpolated bounce-back).' if _conformal(context) else ''))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -797,6 +808,17 @@ def _time_estimate(settings_values, mesh, context):
 
 
 # ---- type ----
+_SOLID_FORCE_SCALARS = ('solid_force_x', 'solid_force_y', 'solid_force_z')
+_SCALARS_HELP = ('solid_force_x, solid_force_y, solid_force_z [N]: momentum-exchange force of the fluid on all interior '
+                 'solid cells of the window (the latest lattice step; outer-face walls not included; at the drawn '
+                 'walls with conformal_boundaries, else at the halfway walls). Not with a phase field.')
+
+
+def _scalar_outputs(settings_values, physics_spec):
+    """The solid force components (none with a phase field)."""
+    return () if settings_values.get('multiphase', 'none') == 'phase_field' else _SOLID_FORCE_SCALARS
+
+
 _TIME_VALUE_TEXT = ' Stationary flow re-marches to a steady state after each change in t.'
 _FACE_ONLY = dict(allow_interior=False, requires_uniform_mesh=True)
 
@@ -960,14 +982,19 @@ FLUID_FLOW_3D = PhysicsType(
             'pressures or forces. Materials without viscosity are solid walls.',
     description='3D incompressible flow: D3Q19 lattice Boltzmann (TRT collision with the magic parameter 3/16, He-Luo '
                 'incompressible equilibrium, Guo forcing) on the window, which needs a uniform mesh of cubic cells. '
-                'Solid cells (no viscosity) are no-slip halfway bounce-back walls; unreferenced outer faces are fixed '
+                'Solid cells (no viscosity) are no-slip halfway bounce-back walls (solver_defaults.'
+                'conformal_boundaries: linear interpolated (Bouzidi) bounce-back at the drawn walls, located along '
+                'each link from the geometry once per fluid-mask change; second order on curved walls, also with '
+                'every closure and porous media; outer faces stay halfway); the momentum-exchange force on the '
+                'interior solids is the scalar output solid_force_x / _y / _z (not with a phase field); unreferenced '
+                'outer faces are fixed '
                 'no-slip walls. Faces: wall (moving along itself), slip_wall, inlet_velocity (uniform or an '
                 'expression of x, y, z), pressure (anti-bounce-back with the TRT shear term at the link midpoint), '
                 'periodic pairs on x, y or z; a link leaving through an edge between two faces takes the wall, then '
                 'the velocity, then the pressure face, then slip (two slip faces: bounce-back). Valid at lattice Mach '
                 '< 0.2. Storage: two population buffers (2 x 19 float32) and two velocity buffers per cell (~190 '
                 'bytes per cell with the macros: 1e7 cells ~2 GB); no in-place (AA) streaming, no half-precision '
-                'populations, no interpolated (Bouzidi) walls, no CUDA step graphs, no numba twin (the cpu backend '
+                'populations, no CUDA step graphs, no numba twin (the cpu backend '
                 'runs the far slower numpy twin; small models only). The ring of a PML (another physics) keeps 0 '
                 'flow fields. pressure is gauge pressure. No heat convection coupling yet. Turbulence '
                 '(turbulence_model): les_smagorinsky is LES (constant C_s, cell filter width, no wall damping); '
@@ -1003,13 +1030,18 @@ FLUID_FLOW_3D = PhysicsType(
     solver_roles={'stepper': STEPPER_ROLE_3D},
     backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu)
     indicator_fields=('u_x', 'u_y', 'u_z'),
+    conformal_boundaries=True,
+    conformal_dimensions=(3,),
+    scalar_outputs=_scalar_outputs,
+    scalar_outputs_help=_SCALARS_HELP,
 )
 
 
 def _selftest_cases():
     """The fluid_flow_3d SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests3d import SELFTEST_CASES_3D
-    return SELFTEST_CASES_3D
+    from .selftests3d_walls import WALL_3D_CASES
+    return SELFTEST_CASES_3D + WALL_3D_CASES
 
 
 def register(registry):
