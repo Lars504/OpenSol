@@ -577,9 +577,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
 - `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
-  derivatives, time schemes per field, coupled slots, moving-mesh views.
-- `open_sol/physics/ale/`: moving_mesh contracts (reference mesh kept, hook couplings), one factor, constraint
-  owners, inverted-element error, no mesh-velocity term.
+  derivatives, time schemes per field, coupled slots, moving-mesh views, ALE mesh-velocity term.
+- `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
+  deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
   acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one

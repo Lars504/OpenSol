@@ -1,24 +1,27 @@
-"""Model-layer definition of 'moving_mesh' (ALE mesh displacement, moving mesh / deformed geometry):
+"""Model-layer definition of 'moving_mesh' (ALE mesh displacement, moving mesh / deformed geometry; triangles and
+tetrahedra):
 settings, features (prescribed deformation of domains, prescribed boundary displacement, mesh slip, probe), validation,
 memory estimate and the selftest loader (the cases live in coupling/selftests_ale.py, with the couplings that use the
 mesh). Loaded lazily by the registry (physics/ale/__init__.py must not import it)."""
 import numpy as np
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
+from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
+from ...fem.mesh3d import window_faces
 from ...model.definition_helpers import validate_points_inside
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
-from .fields import COUPLED_NAMES, FIELD_INFOS, NODAL_FIELDS
+from .fields import COUPLED_NAMES, COUPLED_NAMES_3D, FIELD_INFOS, NODAL_FIELDS_3D, THREE_D_FIELD_INFOS
 from .solver import SMOOTHINGS, MovingMeshPhysics
 
 TYPE_NAME = 'moving_mesh'
-_GRIDS = (TRIANGLE_MESH,)
+_GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 MESH_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                               setting_choices={'back_end': ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS})
 
@@ -38,23 +41,35 @@ _SETTINGS = (
           tip='Makes small elements stiffer so they keep their shape.'),
 )
 
-_NAMES_TEXT = 'parameters, x, y (reference position), t, coupled_x and coupled_y (the coupled displacement)'
+_NAMES_TEXT = ('parameters, x, y (z) (reference position), t, coupled_x, coupled_y (coupled_z) (the coupled '
+               'displacement; z names in 3D only)')
 
 
-def _displacement_params(default_x, default_y, what):
+def _displacement_params(default_x, default_y, default_z, what):
     return (Param('dx', 'str', default_x, label='Displacement x', unit='m',
                   help=f'x displacement of {what}: expression of {_NAMES_TEXT}.',
                   tip='Displacement along x; may use x, y, t, coupled_x and parameters.'),
             Param('dy', 'str', default_y, label='Displacement y', unit='m',
                   help=f'y displacement of {what}: expression of {_NAMES_TEXT}.',
-                  tip='Displacement along y; may use x, y, t, coupled_y and parameters.'))
+                  tip='Displacement along y; may use x, y, t, coupled_y and parameters.'),
+            Param('dz', 'str', default_z, label='Displacement z', unit='m',
+                  help=f'z displacement of {what} (3D models only; must stay 0 in 2D): expression of {_NAMES_TEXT}.',
+                  tip='Displacement along z in a 3D model; may use x, y, z, t, coupled_z and parameters.'))
+
+
+def _three_d(ctx) -> bool:
+    return ctx.domain.grid_kind == TETRAHEDRON_MESH
 
 
 def _apply_domain(ctx, solver, feature_spec, values, selection):
-    solver.add_prescribed_domain(feature_spec.name, ctx.domain_mask(selection.entities), values['dx'], values['dy'])
+    solver.add_prescribed_domain(feature_spec.name, ctx.domain_mask(selection.entities), values['dx'], values['dy'],
+                                 values['dz'])
 
 
-def _boundary_edges(ctx, selection):
+def _boundary_facets(ctx, selection):
+    """Mesh edges (triangles: the window edge of outer faces + object outlines) or faces (tetrahedra)."""
+    if _three_d(ctx):
+        return ctx.boundary_faces(selection.entities)
     parts = [window_face_edges(ctx.domain.mesh, face) for face in selection.outer_faces]
     if selection.objects:
         parts.append(ctx.boundary_edges(selection.objects))
@@ -62,22 +77,26 @@ def _boundary_edges(ctx, selection):
 
 
 def _apply_boundary(ctx, solver, feature_spec, values, selection):
-    solver.add_prescribed_boundary(feature_spec.name, _boundary_edges(ctx, selection), values['dx'], values['dy'])
+    solver.add_prescribed_boundary(feature_spec.name, _boundary_facets(ctx, selection), values['dx'], values['dy'],
+                                   values['dz'])
 
 
 def _apply_slip(ctx, solver, feature_spec, values, selection):
     if selection.objects:
         raise ValueError(f"mesh_slip '{feature_spec.name}': outer faces only (an object outline has no fixed "
                          'normal direction)')
+    mesh = ctx.domain.mesh
     for face in selection.outer_faces:
-        solver.add_slip(f'{feature_spec.name}.{face}', window_face_edges(ctx.domain.mesh, face),
-                        0 if face.startswith('x') else 1)
+        facets = window_faces(mesh, face) if _three_d(ctx) else window_face_edges(mesh, face)
+        solver.add_slip(f'{feature_spec.name}.{face}', facets, 'xyz'.index(face[0]))
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"mesh_probe '{feature_spec.name}' needs exactly one point object, got "
                          f'{len(selection.objects)}')
+    if _three_d(ctx):
+        return solver.add_probe_at(values['field'], ctx.point_position(selection.objects[0]))
     return solver.add_probe_node(values['field'], ctx.point_node(selection.objects[0]))
 
 
@@ -87,25 +106,40 @@ def _probe_result(session, solver, probe, feature_spec, options):
 
 # ---- validation (CPU only) ----
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
-    allowed = set(vctx.parameters) | {'x', 'y', 't'} | set(COUPLED_NAMES)
+    """Expression names per dimension; dz stays 0 in 2D."""
+    three_d = vctx.spec.dimensions == 3
+    allowed = set(vctx.parameters) | {'x', 'y', 't'} | set(COUPLED_NAMES_3D if three_d else COUPLED_NAMES)
+    if three_d:
+        allowed.add('z')
     issues = []
-    for name in ('dx', 'dy'):
+    path = feature_path(physics_spec, feature_spec)
+    for name in ('dx', 'dy', 'dz') if three_d else ('dx', 'dy'):
         try:
             compile_expression(str(values[name])).check_names(allowed, f'a mesh displacement may use {_NAMES_TEXT}')
         except ExpressionError as error:
-            issues.append(Issue('error', feature_path(physics_spec, feature_spec), f'{name}: {error_message(error)}'))
+            issues.append(Issue('error', path, f'{name}: {error_message(error)}'))
+    if not three_d and str(values['dz']).strip() not in ('', '0'):
+        issues.append(Issue('error', path, f"dz = {values['dz']!r}: a 2D model has no z displacement (set it to 0)"))
+    return issues
+
+
+def _validate_probe(vctx, physics_spec, feature_spec, values):
+    issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
+    if vctx.spec.dimensions != 3 and values['field'] == 'mesh_displacement_z':
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            'mesh_displacement_z exists in 3D models only'))
     return issues
 
 
 def _validate(vctx, physics_spec, settings_values):
-    """Mesh kind and 2D; parameters named like the coupled displacement; a study that solves it."""
+    """Mesh kind (triangles / tetrahedra); parameters named like the coupled displacement."""
     issues = []
     path = ('physics', physics_spec.name)
     mesh_spec = vctx.spec.find_mesh(physics_spec)
-    if mesh_spec is not None and mesh_spec.kind != TRIANGLE_MESH:
-        issues.append(Issue('error', path, f"{TYPE_NAME} needs a triangle mesh; mesh '{mesh_spec.name}' is a "
-                                           f"{mesh_spec.kind} mesh (tensor and tetrahedron meshes are not supported)"))
-    clashes = sorted(set(COUPLED_NAMES) & set(vctx.parameters))
+    if mesh_spec is not None and mesh_spec.kind not in _GRIDS:
+        issues.append(Issue('error', path, f"{TYPE_NAME} needs a triangle or tetrahedron mesh; mesh '{mesh_spec.name}' "
+                                           f'is a {mesh_spec.kind} mesh (tensor meshes are not supported)'))
+    clashes = sorted(set(COUPLED_NAMES_3D) & set(vctx.parameters))
     if clashes:
         issues.append(Issue('error', path, f"parameters {', '.join(clashes)} clash with the {TYPE_NAME} names of the "
                                            'coupled displacement: rename them'))
@@ -114,67 +148,80 @@ def _validate(vctx, physics_spec, settings_values):
 
 # ---- memory estimate ----
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the P1 two-component smoothing CSR (assembly, its free block, the coupling block) and its SuperLU factor;
+    """Host: the P1 d-component smoothing CSR (assembly, its free block, the coupling block) and its SuperLU factor;
     displacement vectors; device: the float32 per-element state."""
-    unknowns = 2 * int(mesh.n_nodes)
-    entries = int(lagrange_entries_per_dof(mesh, 1) * unknowns * 2)
+    three_d = mesh.kind == TETRAHEDRON_MESH
+    dimensions = 3 if three_d else 2
+    unknowns = dimensions * int(mesh.n_nodes)
+    entries = int(lagrange_entries_per_dof(mesh, 1) * unknowns * dimensions)
+    fill = FEM_FILL_FACTOR_3D[1] if three_d else FEM_FILL_FACTOR
+    n_fields = dimensions + 2   # components, magnitude, measure ratio
     host_items = [('smoothing CSR (assembly, free block, coupling block)', 3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('displacement and coupled vectors (6 x float64)', 6 * FLOAT64_BYTES * unknowns),
                   (solver_item('linear', 'host SuperLU factor L + U (float64, FEM fill heuristic)'),
-                   int(FEM_FILL_FACTOR * host_real_lu_bytes(unknowns, dimensions=2)))]
-    items = [(f'element state ({len(FIELD_INFOS)} x float32)', len(FIELD_INFOS) * FLOAT32_BYTES * int(mesh.n_elements))]
+                   int(fill * host_real_lu_bytes(unknowns, dimensions=dimensions)))]
+    items = [(f'element state ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_elements))]
     return MemoryEstimate.from_items(items, host_items=host_items)
 
 
 def _create(ctx, physics_spec, values):
-    if ctx.domain.grid_kind != TRIANGLE_MESH:
-        raise ValueError(f"{TYPE_NAME} '{physics_spec.name}' needs a triangle mesh")
+    if ctx.domain.grid_kind not in _GRIDS:
+        raise ValueError(f"{TYPE_NAME} '{physics_spec.name}' needs a triangle or tetrahedron mesh")
     return MovingMeshPhysics(ctx.domain, values['smoothing'], values['poisson_ratio'], values['stiffening'],
                              parameters=ctx.parameters, linear_solver=ctx.solvers(physics_spec.name).get('linear'))
 
 
 _FEATURES = (
     FeatureType('prescribed_deformation', 'Prescribed deformation', 'domain_condition', 'domain',
-                params=_displacement_params('coupled_x', 'coupled_y', 'every node of the selected domains'),
+                params=_displacement_params('coupled_x', 'coupled_y', 'coupled_z',
+                                            'every node of the selected domains'),
                 summary='Moves every node of the selected domains by a given displacement, by default the coupled '
                         'displacement of a solid.',
-                description='Every node of the selected window elements moves by (dx, dy); the defaults coupled_x / '
-                            'coupled_y follow the displacement a solid_moving_mesh coupling writes (0 without one), so '
-                            'the mesh of a deforming structure moves with it. Later features win on shared nodes.',
+                description='Every node of the selected window elements moves by (dx, dy[, dz]); the defaults '
+                            'coupled_x / coupled_y / coupled_z follow the displacement a solid_moving_mesh coupling '
+                            'writes (0 without one), so the mesh of a deforming structure moves with it. Later '
+                            'features win on shared nodes.',
                 apply=_apply_domain, validate=_validate_displacement, grids=_GRIDS),
     FeatureType('prescribed_mesh_displacement', 'Prescribed mesh displacement', 'boundary_condition', 'boundary',
-                params=_displacement_params('0', '0', 'the selected boundaries'),
+                params=_displacement_params('0', '0', '0', 'the selected boundaries'),
                 summary='Moves the nodes of the selected boundaries by a given displacement.',
-                description='The nodes of the selected outer faces and object outlines move by (dx, dy) (expressions; '
-                            'x, y = the reference node position). Later features win on shared nodes.',
+                description='The nodes of the selected outer faces and object outlines (3D: interface faces) move by '
+                            '(dx, dy[, dz]) (expressions; x, y, z = the reference node position). Later features win '
+                            'on shared nodes.',
                 apply=_apply_boundary, validate=_validate_displacement, grids=_GRIDS),
     FeatureType('mesh_slip', 'Mesh slip', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Lets the mesh slide along the selected outer faces.',
-                description='Outer faces only: the normal displacement component (x on x_lo / x_hi, y on y_lo / y_hi) '
-                            'is held at 0 and the tangential one is free (unless an earlier feature holds it). Every '
-                            'other outer face is fixed by default.',
+                description='Outer faces only: the normal displacement component (x on x_lo / x_hi, y on y_lo / y_hi, '
+                            'z on z_lo / z_hi) is held at 0 and the tangential ones are free (unless an earlier '
+                            'feature holds them). Every other outer face is fixed by default.',
                 apply=_apply_slip, grids=_GRIDS),
     FeatureType('mesh_probe', 'Mesh displacement probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
-                params=(Param('field', 'choice', 'mesh_displacement_y', label='Quantity', choices=NODAL_FIELDS,
-                              help='Recorded mesh displacement component (or magnitude) [m].',
+                params=(Param('field', 'choice', 'mesh_displacement_y', label='Quantity', choices=NODAL_FIELDS_3D,
+                              help='Recorded mesh displacement component (or magnitude) [m]; mesh_displacement_z in '
+                                   '3D only.',
                               tip='Which displacement is recorded.'),),
                 result_kind='timeseries',
                 summary='Records the mesh displacement at a point after every solve.',
-                description='Value at the mesh node of the point, one sample per solve (float32).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
+                description='Value at the mesh node of the point (3D: P1 interpolation at the point), one sample per '
+                            'solve (float32).',
+                apply=_apply_probe, result=_probe_result, validate=_validate_probe, grids=_GRIDS),
 )
 
 _DESCRIPTION = (
-    'Moving / deforming mesh (ALE, 2D triangles): solves a nodal P1 mesh displacement d that carries prescribed motion '
-    'into the rest of the mesh by Laplace or pseudo-elastic smoothing (stiffened small elements), with the outer '
-    'boundary fixed by default, mesh_slip faces sliding, prescribed_deformation domains and '
-    'prescribed_mesh_displacement boundaries moving by expressions of parameters, x, y, t and the coupled solid '
-    'displacement coupled_x / coupled_y (coupling solid_moving_mesh). The coupling moving_mesh_deformation hands the '
-    'deformed mesh to a coefficient_form_pde on the same mesh, which then assembles on the deformed elements (e.g. '
-    'electrostatics in a closing gap; pde_solid_electrostatic_force closes the MEMS loop). Quasi-static: the mesh '
-    'follows its inputs at every solve or time step (no mesh-velocity term in the PDE time derivatives). Every solve '
-    'raises on an inverted element. Fields: the displacement components and magnitude (nodal) and the deformed / '
-    'reference area ratio per element, shown on the reference mesh.')
+    'Moving / deforming mesh (ALE, 2D triangles and 3D tetrahedra): solves a nodal P1 mesh displacement d that carries '
+    'prescribed motion into the rest of the mesh by Laplace or pseudo-elastic smoothing (stiffened small elements), '
+    'with the outer boundary fixed by default, mesh_slip faces sliding, prescribed_deformation domains and '
+    'prescribed_mesh_displacement boundaries moving by expressions of parameters, x, y (z), t and the coupled solid '
+    'displacement coupled_x / coupled_y (/ coupled_z) (coupling solid_moving_mesh from solid_mechanics or '
+    'solid_mechanics_3d). The coupling moving_mesh_deformation hands the deformed mesh to a coefficient_form_pde, '
+    'electrostatics, electric_currents or heat on the same mesh, which then assembles on the deformed elements (e.g. '
+    'electrostatics in a closing gap; electrostatic_solid_force or pde_solid_electrostatic_force closes the MEMS '
+    'loop). Quasi-static: the mesh follows its inputs at every solve or time step; a time-dependent '
+    'coefficient_form_pde takes the mesh velocity (ALE convection of its d_a term), transient heat refuses a moving '
+    'mesh after its first step. Every solve raises on an inverted element. Fields: the displacement components and '
+    'magnitude (nodal) and the deformed / reference area (3D: volume) ratio per element, shown on the reference mesh. '
+    'Not here: pressure_acoustics on a deformed mesh; curved P2 geometry does not follow the motion (P2 edge nodes '
+    'move with the mean of their ends).')
 
 MOVING_MESH = PhysicsType(
     name=TYPE_NAME,
@@ -186,14 +233,14 @@ MOVING_MESH = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     state_fields=tuple(FIELD_INFOS.values()),
-    output_fields=tuple(FIELD_INFOS.values()),
+    output_fields=tuple(FIELD_INFOS.values()) + tuple(THREE_D_FIELD_INFOS.values()),   # z, volume_ratio: 3D only
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     create=_create,
     validate=_validate,
     memory_estimate=_memory_estimate,
     steps_in_time=lambda settings_values: False,
-    dimensions=(2,),
+    dimensions=(2, 3),
     solver_roles={'linear': MESH_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host numpy assembly and factor; state arrays on the Domain's xp
     grids=_GRIDS,
