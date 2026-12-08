@@ -127,6 +127,16 @@ class FEMHeatMixin:
             self.time = record_time
         self._record_probes(record_time)
 
+    def _before_mesh_motion(self) -> None:
+        """A moving mesh (set_mesh_displacement): a steady solve re-assembles on the deformed elements; a transient
+        run takes no mesh-velocity term, so a displacement change after its first step is refused (the nodal T would
+        be carried with the moving nodes)."""
+        if self.time_mode == 'transient' and self.time > 0.0:
+            raise RuntimeError(f"heat '{self.name}': the mesh moved at t = {self.time:.6g} s during a transient run; "
+                               'transient heat has no mesh-velocity (ALE convection) term, so it follows a moving '
+                               'mesh only before its first step (use a stationary study, or coefficient_form_pde '
+                               'with d_a = rho cp, c = k, which carries the mesh velocity)')
+
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         for probe, *_ in self.probes:

@@ -403,6 +403,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `DeformedMesh` is an immutable view (points and midside points moved; P2 geometry stays straight on tetrahedra):
   the geometry cache is keyed by the view object, so make a new view per displacement. `BoundaryTrace` sorts and
   de-duplicates its entities: index anything per entity by `trace.entities`, not the caller's order.
+- Diffusion systems on a moving mesh (`FEMDiffusionPhysicsCommon.set_mesh_displacement` -> `set_geometry(view)`):
+  2D keeps `full` / `element_map` on the reference mesh (state numbering, faces, PML ring) and builds the active
+  assembly map on the view; 3D swaps `full` to a Lagrange map on the view (same numbering; `reference_full` keeps
+  the PML shell locations). Both drop the KeptTerms: anything cached per dof map or per kept term follows the
+  geometry, anything cached on the system against the mesh must be dropped in set_geometry too. Indicators
+  (fem/indicators.py) and point probes stay on the reference geometry (probes follow the moving material point).
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh

@@ -192,6 +192,11 @@ class FEMPotentialMixin:
         """[mesh entities, condition, sequence] of the outline conditions (2D object edges)."""
         return self.system.edge_conditions
 
+    def operator_tensor(self):
+        """Host float64 (n_elements, d, d) coefficient of the last assembly (sigma_dc, or eps0 eps_dc for
+        electrostatics), None before it: the Maxwell stress of electrostatic_solid_force (physics/ale) reads it."""
+        return self._tensor
+
     def warm_start_fields(self) -> dict:
         return {'values': self.system.values.copy(), 'source': np.array(to_host(self.fields['source']))}
 

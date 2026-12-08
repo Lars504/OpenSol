@@ -235,6 +235,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._element_map = lagrange_dofs_3d(domain.mesh, 0)   # P0: inputs, materials, field_dofs
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                                     # [(mesh faces, (t_x, t_y, t_z))]
+        self._coupled_traction = None   # (mesh faces, (t_x, t_y, t_z) per mesh face) of set_coupled_traction
         self._stiffness = None                                   # host (n_elements, 6, 6) of the last assembly
         self._drop_host_inputs()
         self._solid = None
@@ -717,6 +718,24 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         elements = self._element_mask(mask, 'body force')
         for component, value in enumerate((f_x, f_y, f_z)):
             self._body_force[:, component] += np.where(elements, self._element_values(value, 'body force'), 0.0)
+        self._loads_dirty = True
+        if self.prestressed:   # as add_surface_traction
+            self._drop_prestress()
+
+    def set_coupled_traction(self, faces, t_x, t_y, t_z) -> None:
+        """Replace the coupled surface traction [Pa per reference area] (a coupling hook: the Maxwell stress of
+        electrostatic_solid_force, physics/ale): float64 t_x / t_y / t_z per mesh face (n_faces,) applied on mesh
+        `faces`; faces None clears it. Added to the feature tractions in every static load (faces beside a solid
+        element only)."""
+        if faces is None:
+            self._coupled_traction = None
+        else:
+            n_faces = int(self.domain.mesh.n_faces)
+            values = tuple(np.asarray(value, dtype=np.float64).reshape(-1) for value in (t_x, t_y, t_z))
+            if any(value.size != n_faces for value in values):
+                raise ValueError(f'{self._label()}: a coupled traction needs one value per mesh face ({n_faces}), '
+                                 f'got {[value.size for value in values]}')
+            self._coupled_traction = (np.asarray(faces, dtype=np.int64), values)
         self._loads_dirty = True
         if self.prestressed:   # as add_surface_traction
             self._drop_prestress()
@@ -1518,7 +1537,10 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         full = self.system.full
         load = np.zeros(COMPONENTS * full.n_dofs)
         pairs = self.domain.mesh.face_elements
-        for faces, traction in self._tractions:
+        tractions = list(self._tractions)
+        if self._coupled_traction is not None:
+            tractions.append(self._coupled_traction)
+        for faces, traction in tractions:
             first, second = pairs[faces, 0], pairs[faces, 1]
             beside_solid = self._solid[first] | ((second >= 0) & self._solid[np.maximum(second, 0)])
             load += assemble_face_traction_3d(full, faces[beside_solid], traction)

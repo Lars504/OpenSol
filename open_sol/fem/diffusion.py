@@ -21,6 +21,7 @@ from ..core.solver_base import PhysicsSolver
 from .assembly import (_element_groups, _lagrange_at, _weights, assemble_edge_load, assemble_edge_mass, assemble_load,
                        assemble_mass, assemble_stiffness, element_basis_integrals, element_gradient_integrals,
                        pattern_sum)
+from .coefficient_pde import DeformedMesh
 from .dofs import lagrange_dofs
 from .elements import element_geometry, lagrange_basis
 from .mesh import one_sided, side_members
@@ -203,6 +204,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         self.full = lagrange_dofs(mesh, self.order, geometry_order=self.geometry_order)   # state / display numbering
         self.element_map = lagrange_dofs(mesh, 0, geometry_order=self.geometry_order)     # P0 fields
         self.values = np.zeros(self.full.n_dofs)
+        self.geometry = mesh        # mesh view the assembly integrates on (set_geometry: a moving mesh's DeformedMesh)
         self.window_elements = mesh.pml_faces == 0
         self.face_conditions = {face: (EdgeCondition(), 0) for face in FACES}   # face -> (condition, sequence)
         self.edge_conditions = []   # [edges, EdgeCondition, sequence] of object outlines
@@ -213,6 +215,20 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
 
     def _full_ids(self, ids) -> np.ndarray:
         return self.dofs.global_ids[ids]
+
+    def set_geometry(self, view) -> None:
+        """Mesh view the next assembly integrates on: `mesh` itself or a fem.coefficient_pde.DeformedMesh of it (a
+        moving mesh). The assembly dof maps (with their cached integrals) and the kept terms are rebuilt on it; `full`
+        / `element_map` (state and display numbering), the face edges and the PML ring stay on the reference mesh.
+        A new deformation is a new view (a view is never mutated)."""
+        if view is self.geometry:
+            return
+        if view is not self.mesh and getattr(view, 'base', None) is not self.mesh:
+            raise ValueError(f'{self.label()}: set_geometry needs this mesh or a DeformedMesh of it')
+        self.geometry = view
+        self._dof_map_cache = None
+        self._terms = KeptTerms()
+        self.operator_dirty = True
 
     # ---- conditions and sources ----
     def add_edge_condition(self, edges, condition) -> int:
@@ -324,7 +340,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         cached = self._dof_map_cache
         if cached is not None and np.array_equal(cached[0], active):
             return cached[1]
-        dofs = lagrange_dofs(self.mesh, self.order, active, geometry_order=self.geometry_order)
+        dofs = lagrange_dofs(self.geometry, self.order, active, geometry_order=self.geometry_order)
         self._dof_map_cache = (active.copy(), dofs)
         return dofs
 
@@ -439,7 +455,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
     def element_integrals(self, tensor=None) -> dict:
         """Per mesh element (0 off the active ones) of the last solution: 'measure' (area; x r axisymmetric), 'value'
         (int u), 'gradient' (n, 2) (int grad u) and, with tensor, 'dissipation' (int grad u . C grad u)."""
-        mesh, dofs = self.mesh, self.dofs
+        mesh, dofs = self.geometry, self.dofs
         count = mesh.n_elements
         result = {'measure': np.zeros(count), 'value': np.zeros(count), 'gradient': np.zeros((count, 2))}
         if tensor is not None:
@@ -448,12 +464,14 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             return result
         u = self.values[dofs.global_ids]
         base_degree = 2 * self.order + int(self.axisymmetric)
-        if tensor is None:   # linear in u: cached per-element integrals of the full map (no geometry per call)
+        if tensor is None:   # linear in u: cached per-element integrals (no geometry per call)
+            # of the full map on the reference mesh; of the assembly map (built on the view) on a moved mesh
+            source = self.full if self.geometry is self.mesh else dofs
             elements = dofs.elements
             local = u[dofs.element_dofs]
-            positions = self.full.element_position[elements]
-            measure, value_integrals = element_basis_integrals(self.full, base_degree, self.axisymmetric)
-            gradient_integrals = element_gradient_integrals(self.full, base_degree, self.axisymmetric)
+            positions = source.element_position[elements]
+            measure, value_integrals = element_basis_integrals(source, base_degree, self.axisymmetric)
+            gradient_integrals = element_gradient_integrals(source, base_degree, self.axisymmetric)
             result['measure'][elements] = measure[positions]
             result['value'][elements] = np.einsum('mn,mn->m', value_integrals[positions], local)
             result['gradient'][elements] = np.einsum('mnc,mn->mc', gradient_integrals[positions], local)
@@ -824,6 +842,36 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
     def element_field(self, array) -> tuple:
         """(P0 DofMap, host float64 per-element values) of a per-element array."""
         return self.system.element_map, np.asarray(to_host(array), dtype=np.float64)
+
+    # ---- moving mesh (physics/ale coupling hook) ----
+    mesh_displacement = None   # host (n_points, d) displacement of the last set_mesh_displacement (None: reference)
+
+    def set_mesh_displacement(self, displacement) -> None:
+        """Nodal displacement (n_points, d) [m] of the moving mesh this physics lives on (None / zeros: the reference
+        mesh): the next solve re-assembles on the deformed elements and boundaries (fields stay on the reference
+        mesh); an unchanged displacement changes nothing."""
+        mesh = self.system.mesh
+        if displacement is not None:
+            displacement = np.asarray(to_host(displacement), dtype=np.float64)
+            if displacement.shape != mesh.points.shape:
+                raise ValueError(f'{type(self).__name__}: mesh displacement of shape {displacement.shape}, expected '
+                                 f'{mesh.points.shape}')
+            if not np.isfinite(displacement).all():
+                raise ValueError(f'{type(self).__name__}: the mesh displacement is not finite')
+            if not displacement.any():
+                displacement = None
+        previous = self.mesh_displacement
+        if displacement is None and previous is None:
+            return
+        if displacement is not None and previous is not None and np.array_equal(displacement, previous):
+            return
+        self._before_mesh_motion()
+        self.mesh_displacement = None if displacement is None else displacement.copy()
+        self.system.set_geometry(mesh if displacement is None else DeformedMesh(mesh, self.mesh_displacement))
+        self._rhs_changed()
+
+    def _before_mesh_motion(self) -> None:
+        """Hook before a new mesh displacement takes effect: a physics that cannot follow it raises."""
 
     # ---- hooks ----
     def _rhs_changed(self) -> None:

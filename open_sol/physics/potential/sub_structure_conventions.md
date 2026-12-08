@@ -47,6 +47,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   step). A change of those branches changes the repeat text; optimization studies declare no method yet.
 
 ## Element meshes
+- Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
+  (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.
+  `operator_tensor()` (sigma or eps0 eps_dc of the last assembly) feeds electrostatic_solid_force.
 - Tetrahedra: a voltage on an object that touches the window also holds the object's faces on the window planes, so
   draw conductors that meet the window as such (a coax outer conductor as 'window minus cylinder').
 - Direct back ends of the 'linear' role: `model.definition_helpers.CG_DIFFUSION_LINEAR_ROLE` /
