@@ -468,8 +468,9 @@ NONLINEAR_SOLID = PhysicsType(
 
 
 def _selftest_cases():
+    from .selftests_contact import CONTACT_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
-    return NONLINEAR_SOLID_CASES
+    return NONLINEAR_SOLID_CASES + CONTACT_CASES
 
 
 def register(registry):
