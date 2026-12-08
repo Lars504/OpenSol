@@ -205,6 +205,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Panels: every face between a body element and a non-body element, split 4^panel_refinement times on the P2 face map
   (surface3d; geometry_order 1 keeps flat faces), normals away from the body element. A body face on the window's
   outer boundary raises (open surface). Probes / points outside the mesh are fluid; the window is no boundary.
+- The volume mesh only carries the surface, but every tetrahedron is curved and checked (fem curved3d): gmsh can
+  leave a sliver inside a sphere with all four nodes on it, whose bent surface edges fold it (det J ratio -6 at air
+  6 cm / sphere 2.5 cm on the 0.1 m sphere; 8 cm gives >= 0.75). A sphere case picks its sizes by that ratio.
 - The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES per block) and factored in
   place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
   not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
