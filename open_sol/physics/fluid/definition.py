@@ -17,11 +17,15 @@ from ...solvers.explicit_kernels import stepper_precision
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                               coupling_writes, feature_path, solver_backend)
+from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, phase_arguments, phase_field_issues,
+                               phase_kinematic, phase_memory_items, phase_method_text, uses_phase_field)
 from .lattice import N_DIRECTIONS
+from .phase_field import PHASE_FIELD_LAUNCHES
 from .renderer import FluidRenderer
 from .selftests import HEATED_MICROCHANNEL_DESCRIPTION, HEATED_MICROCHANNEL_LABEL, heated_microchannel_spec
 from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
                      TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate, steady_march_steps)
+from .solver_phase import TwoPhaseFluidPhysics
 
 FLUID_TYPE_NAME = 'laminar_flow'   # = selftests.FLUID_TYPE_NAME (selftests never import the definition)
 # window float32 temporaries beside the lattice of one refresh / dt change, counted from the code (the largest of):
@@ -218,7 +222,7 @@ def _flow_probe_result(session, solver, probe, feature_spec, options):
 # ---- validation (CPU only) ----
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared mirror-feature rules (definition_helpers.mirror_feature_issues)."""
-    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS + PHASE_FIELD_SETTINGS)
 
 
 def _mirror_plane_issues(vctx, physics_spec, own_mirrors):
@@ -435,11 +439,19 @@ def _validate_flow(vctx, physics_spec, settings_values):
         issues.append(Issue('warning', path, 'velocity inlets without any pressure face: the inflow must balance the '
                                              'outflow exactly, else mass accumulates (add a pressure outlet)'))
     issues.extend(_mach_issues(vctx, physics_spec, settings_values, fluids, path))
+    issues.extend(phase_field_issues(vctx, physics_spec, settings_values, path, len(fluids),
+                                     _time_mode(vctx, settings_values)))
     return issues
 
 
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
+    if uses_phase_field(values):   # two fluids: the phase-field subclass (transient, single precision: it checks)
+        return TwoPhaseFluidPhysics(ctx.domain, time_mode=_time_mode(ctx, values),
+                                    relaxation_time=values['relaxation_time'], tolerance=values['tolerance'],
+                                    max_steps=values['max_steps'],
+                                    precision=stepper_precision(ctx.solvers(physics_spec.name)),
+                                    **phase_arguments(values))
     return FluidPhysics(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
                         tolerance=values['tolerance'], max_steps=values['max_steps'],
                         precision=stepper_precision(ctx.solvers(physics_spec.name)))
@@ -511,7 +523,9 @@ def _march_plan(settings_values, mesh, context):
     """Lattice sizes of a time / memory estimate context (spec, physics_spec, parameters): window_shape, dt_lattice [s]
     (relaxation_time on the most viscous fluid), the steady march's first / largest check interval, step limit and
     expected steps (march_steps). None without a fluid with numeric viscosity and density."""
-    kinematic = _kinematic_viscosities(context, fluid_materials(context))
+    fluids = fluid_materials(context)
+    # a phase field adds the second fluid's kinematic viscosity (dt_lbm follows the larger one)
+    kinematic = phase_kinematic(settings_values, context, _kinematic_viscosities(context, fluids), fluids)
     if mesh.kind != TENSOR_MESH or not kinematic:
         return None
     dx = _window_dx(mesh)
@@ -545,6 +559,9 @@ def _time_estimate(settings_values, mesh, context):
     transient = context.time_dependent and settings_values['time_mode'] == 'transient'
     if transient:
         # per runner step: the lattice step (lattice_to_physical fused into it), ring copies, probe samples
+        if uses_phase_field(settings_values):   # + the three phase-field launches; numpy twins on the cpu
+            return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=3 + PHASE_FIELD_LAUNCHES,
+                                          numba=False, counter=counter)
         return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=3, counter=counter)
     solves, kind, limit = context.static_solves()
     # a march step is one kernel launch (on the gpu fewer: solver.GRAPH_STEPS steps per CUDA graph replay)
@@ -557,7 +574,7 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
     time_dependent study whenever forces, faces or materials changed) or transient lattice steps."""
     wx, wy = plan['window_shape']
     lattice = (f'Every lattice step moves the {N_DIRECTIONS} populations of each of the {wx * wy:,} cells to its '
-               'neighbours and relaxes them towards the local flow.')
+               'neighbours and relaxes them towards the local flow.' + phase_method_text(settings_values))
     shown = MethodStep('fields', 'Write the fields back to the mesh',
                        'The lattice velocity and density become the velocity and pressure in SI units on the mesh: '
                        'the result you plot. The vorticity is computed when it is first shown.',
@@ -693,7 +710,8 @@ def _memory_estimate(settings_values, mesh, context):
     stationary = not (context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient')
     fluids = fluid_materials(context)
     kinematic = _kinematic_viscosities(context, fluids)
-    per_cell_rates = host or len(kinematic) < len(fluids) or len(set(kinematic)) > 1
+    phase_field = uses_phase_field(settings_values)   # the phase step computes its rates per cell (none kept)
+    per_cell_rates = not phase_field and (host or len(kinematic) < len(fluids) or len(set(kinematic)) > 1)
     physics_spec = context.physics_spec
     forced = host or any(feature.enabled and feature.type == 'body_force' for feature in physics_spec.features) or any(
         coupling.enabled and coupling.target == physics_spec.name for coupling in context.spec.couplings)
@@ -711,7 +729,8 @@ def _memory_estimate(settings_values, mesh, context):
          ('lattice macros, mass density (4 x float32 + bool)', (4 * FLOAT32_BYTES + BOOL_BYTES) * window_cells),
          ('saved velocity of the steady march (2 x float32)', 2 * FLOAT32_BYTES * window_cells if stationary else 0),
          *(cell_arrays if host else ()),
-         ('Bouzidi wall rows (int32)', 4 * window_cells if conformal else 0)),
+         ('Bouzidi wall rows (int32)', 4 * window_cells if conformal else 0),
+         *phase_memory_items(settings_values, window_cells)),
         build_extra=refresh_bytes,
         run_items=(vorticity_item, *(() if host else cell_arrays)),
         transient_items=(('fluid lattice refresh',
@@ -879,9 +898,14 @@ LAMINAR_FLOW = PhysicsType(
                 'lattice steps (L = longest window axis in cells; a 500-cell axis ~1e6), each one GPU kernel (cpu '
                 'backend: the numba twin when installed, else the far slower numpy twin; half_storage GPU only). '
                 'pressure is gauge pressure. Heat: fluid_heat_convection; buoyancy is a field_transfer of heat T into '
-                'body_force_y.',
-    settings=_SETTINGS,
-    features=_FEATURES,
+                'body_force_y. Two immiscible fluids (multiphase phase_field, transient only): conservative '
+                'Allen-Cahn phase field with the velocity-based phase-field LBM (density ratio, viscosity linear in '
+                'the phase), surface tension, gravity and a wetting contact angle on walls and solids (initial_phase '
+                'places them; output phase); with it: one fluid material, no pressure faces, no conformal_boundaries, '
+                'no half_storage, numpy twins on the cpu. Not here: VOF / level set, phase change, an axisymmetric '
+                'form (laminar_flow is planar).',
+    settings=_SETTINGS + PHASE_FIELD_SETTINGS,
+    features=_FEATURES + (INITIAL_PHASE_FEATURE,),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(FLUID_SCHEMA),
     state_fields=_STATE_FIELDS,
@@ -909,8 +933,9 @@ def _selftest_cases():
     """The laminar_flow SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import SELFTEST_CASES
     from .selftests_backend import FLUID_BACKEND_SELFTEST_CASES
+    from .selftests_phase import PHASE_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
-    return (*SELFTEST_CASES, *TIME_SELFTEST_CASES, *FLUID_BACKEND_SELFTEST_CASES)
+    return (*SELFTEST_CASES, *TIME_SELFTEST_CASES, *FLUID_BACKEND_SELFTEST_CASES, *PHASE_SELFTEST_CASES)
 
 
 def register(registry):
