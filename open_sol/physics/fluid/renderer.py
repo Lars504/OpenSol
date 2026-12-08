@@ -5,7 +5,8 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 
 class FluidRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a FluidPhysics: velocity (u = flow velocity here, displacement in solid_mechanics)
-    and its magnitude, pressure, vorticity, coupled body forces, viscosity; parities of the even (free-slip) mirror on
+    and its magnitude, pressure, vorticity, coupled body forces, viscosity, the phase of a two-fluid model (1 on the
+    fluid cells of one fluid; render-only); parities of the even (free-slip) mirror on
     every model mirror plane (core.mirror: the flow's own symmetry faces and the other physics' planes, sign +1 for
     laminar_flow): velocity / force polar, pressure even, vorticity axial_z (odd on x and y planes)."""
 
@@ -21,6 +22,7 @@ class FluidRenderer(PhysicsRenderer):
         'body_force_y': FieldInfo('body_force_y', 'Coupled body force y', unit='N/m^3', signed=True, cmap='RdBu_r',
                                   parity='polar_y'),
         'viscosity': FieldInfo('viscosity', 'Dynamic viscosity', unit='Pa s', cmap='cividis'),
+        'phase': FieldInfo('phase', 'Phase (1 = material fluid)', unit='1', cmap='cividis', parity='even'),
     }
 
     def __init__(self, physics):
@@ -31,6 +33,8 @@ class FluidRenderer(PhysicsRenderer):
         physics = self.physics
         if component == 'vorticity':
             return physics.vorticity_window()
+        if component == 'phase':
+            return physics.phase_window()
         if component == 'viscosity':
             return physics.domain.materials.viscosity[physics.window]
         return getattr(physics.fields, component)[physics.window]

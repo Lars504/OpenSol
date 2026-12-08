@@ -454,6 +454,10 @@ class FluidPhysics(PhysicsSolver):
         """bool window mask of the fluid cells on the Domain's array module (valid after finalize)."""
         return self._fluid
 
+    def phase_window(self):
+        """(wx, wy) float32 phase of the two-fluid model (solver_phase overrides it): one fluid, 1 on the fluid cells."""
+        return self._fluid.astype(DTYPE)
+
     def work_counters(self) -> dict:
         return {'lattice_steps': self.total_steps, 'solves': self.n_solves}
 
