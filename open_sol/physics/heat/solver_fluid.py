@@ -123,6 +123,18 @@ def convection_rows(velocity, capacity, conductivity, widths, flowing, held, dir
     return operator, drive.reshape(-1)
 
 
+def velocity_slot_parts(xp, array, n_axes, cell_shape, name) -> tuple:
+    """(n_axes float32 velocity components, bool flowing cells) of a 'velocity' slot value: one (n_axes + 1,
+    *cell_shape) array (the fluid_heat_fluid_velocity buffer: components, then a 0 / 1 row; a relaxed stationary loop
+    mixes it, so > 0.5 is flowing). ValueError naming the physics for any other shape."""
+    value = xp.asarray(array, dtype=DTYPE)
+    expected = (n_axes + 1,) + tuple(cell_shape)
+    if tuple(value.shape) != expected:
+        raise ValueError(f"heat_fluid '{name}': the velocity slot takes one {expected} array (u per axis, then 1 on "
+                         f'the flowing cells), got shape {tuple(value.shape)}')
+    return value[:n_axes], value[n_axes] > DTYPE(0.5)
+
+
 class ConvectionDirectSolver(DiffusionDirectSolver):
     """The DiffusionSystem's linear solver of heat_fluid: host SuperLU of A_solve + D_free C D_free (C the owner's
     convection rows, held / pinned rows and columns dropped as in the elimination), the rhs corrected by
@@ -207,20 +219,22 @@ class HeatFluidPhysics(HeatPhysics):
         self.velocity_given[window] |= mask_window
         self.system.operator_dirty = True
 
+    @property
+    def velocity_axes(self) -> int:
+        """Velocity components the 'velocity' slot takes (2 planar, 3 in 3D)."""
+        return self.system.dimensions
+
     def inject_source(self, name: str, array) -> None:
-        """'velocity': (u per axis full-grid arrays, full-grid bool of the cells carrying them) replace the velocity
-        and the flowing cells everywhere; 'volumetric_power' as heat."""
+        """'velocity': one (n_axes + 1, *full grid) array (u per axis [m/s], then > 0.5 on the cells carrying them:
+        velocity_slot_parts) replaces the velocity and the flowing cells everywhere; 'volumetric_power' as heat."""
         if name != 'velocity':
             super().inject_source(name, array)
             return
-        *components, given = array
-        if len(components) != len(self.velocity):
-            raise ValueError(f"heat_fluid '{self.name}': the velocity slot needs {len(self.velocity)} components, got "
-                             f'{len(components)}')
         xp = self.xp
+        components, given = velocity_slot_parts(xp, array, self.velocity_axes, self.velocity[0].shape, self.name)
         for axis, value in enumerate(components):
-            xp.copyto(self.velocity[axis], xp.asarray(value, dtype=DTYPE))
-        xp.copyto(self.velocity_given, xp.asarray(given, dtype=np.bool_))
+            xp.copyto(self.velocity[axis], value, casting='same_kind')
+        xp.copyto(self.velocity_given, given)
         self.system.operator_dirty = True
 
     def eliminated_convection(self) -> tuple:

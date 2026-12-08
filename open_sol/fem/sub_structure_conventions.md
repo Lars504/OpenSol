@@ -142,6 +142,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
   `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
   (also extends the ring / shell padding).
+- `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
+  -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
+  nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
+  It combines with the lumped capacity (heat_fluid phase change): both are terms of one assembly, so the reduced
+  operator, `reduced_residual` and the factor include it.
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the
   opposite). Object outlines = `BuildContext.boundary_edges`; a flux there is a line source feeding both sides (unlike
   tensor perimeter cells inside the object).

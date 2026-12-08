@@ -171,6 +171,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 terms.append(kept.term(f'robin {index}', (faces, condition.h),
                                        lambda: assemble_face_mass_3d(full, faces, condition.h)))
                 anchored_dofs[full.face_dofs(robin_anchoring(faces, condition))] = True
+        if self.extra_operator is not None:   # FEMDiffusionSystemCommon.extra_operator; zero row sums: no anchor
+            elements = np.flatnonzero(active)
+            terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
         kept.drop_unused()
         fixed_value, _ = self._fixed_values()
         held = ~np.isnan(fixed_value)

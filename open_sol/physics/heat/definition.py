@@ -724,7 +724,9 @@ def _validate_phase_change(vctx, physics_spec, feature_spec, values):
                                           "time_mode 'transient'); a steady solve ignores it"))
     if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
         settings_values = vctx.values(settings_params(physics_spec), physics_spec.settings)
-        if settings_values and element_order(settings_values) != 1:
+        # a type without the discretization setting (heat_fluid: always P1 on element meshes) is linear
+        if (settings_values and DISCRETIZATION_PARAM.name in settings_values
+                and element_order(settings_values) != 1):
             issues.append(Issue('error', path, "phase change on a triangle / tetrahedron mesh needs discretization "
                                                "'linear': each mesh node carries its own enthalpy on a lumped heat "
                                                'capacity, and quadratic elements have no positive lumped vertex '
