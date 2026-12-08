@@ -1540,5 +1540,7 @@ def register(registry):
     register_transient(registry)
     from .definition_bem import register as register_bem
     register_bem(registry)
+    from .definition_thermoviscous import register as register_thermoviscous   # shares the pressure_acoustics Params
+    register_thermoviscous(registry)
     from .definition_rays import register as register_rays
     register_rays(registry)
