@@ -555,8 +555,9 @@ class NonlinearMixing3D:
     def _point(self, fem, channels, inputs, prepared, store, physics, driven, loads, linear, shared, power, record,
                restarted) -> dict:
         """Outputs of one converged power (module header): port powers per channel, exchanged powers, the nonlinear
-        absorbed power, the nonlinear phases of the inputs, iteration counts."""
-        exchanged, port_powers, phases = {}, {}, {}
+        absorbed power, the nonlinear phases of the inputs, the term results per channel (n_eff, propagating, ...),
+        iteration counts."""
+        exchanged, port_powers, phases, term_results = {}, {}, {}, {}
         for index, channel in enumerate(channels):
             field = store.full(index)
             source = next((item for item in physics[index].sources if isinstance(item, MixingSource3D)), None)
@@ -569,7 +570,8 @@ class NonlinearMixing3D:
             if index in driven:
                 owner, amplitude = driven[index][0], loads[index].amplitude
             amplitudes = _port_amplitudes(prepared[index], field, owner, amplitude)
-            results = {term.label: dict(term.result(channel.omega)) for term in prepared[index].terms}
+            results = term_results[channel.name] = {term.label: dict(term.result(channel.omega))
+                                                    for term in prepared[index].terms}
             port_powers[channel.name] = {label: np.abs(values) ** 2 * _propagating(results[label], values.shape)
                                          for label, values in amplitudes.items()}
             if index in linear:
@@ -581,6 +583,7 @@ class NonlinearMixing3D:
         return {'power': float(power), 'second_power': self.second_power if self.second_pump is not None else None,
                 'port_powers': port_powers, 'exchanged_power': exchanged,
                 'nonlinear_absorbed_power': -float(sum(exchanged.values())), 'nonlinear_phase': phases,
+                'term_results': term_results,
                 'sweeps': int(record.sweeps), 'converged': bool(record.converged), 'residual': float(record.residual),
                 'channel_solves': int(record.channel_solves), 'jacobian_products': int(record.gmres_iterations),
                 'backtracks': int(record.backtracks), 'restarted': bool(restarted)}
