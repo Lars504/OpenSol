@@ -65,6 +65,36 @@ and docstrings; settings: their help texts.
 - Contact angle on wall faces and stair-stepped solids only; slip / symmetry faces are the exact mirror for the phase
   (zero-gradient clamp), so half-drop models on a symmetry face are exact. MAX_MOBILITY 1/4 (2D explicit limit).
 
+## laminar_flow models (turbulence / viscosity model / porous_medium: `definition_models.py`, `solver_models.py`, `lattice_models.py`)
+- The 2D port of fluid_flow_3d's closures, GNF models and Guo-Zhao porous medium (same settings, constants, closed
+  forms and refusals: `definition_models.model_issues` calls definition3d's `_turbulence_issues` / `_porous_issues`
+  lazily, definition3d imports definition). `FluidModelPhysics` subclasses `FluidPhysics` (definition._create_flow
+  picks it by `uses_models`); its `lbm_model_step` is its own twin compiled from `lattice.STEP_HELPERS_SOURCE` + its
+  global, and the numpy twin duplicates the base bulk gather (`_gather_host`) and reuses lattice3d's
+  `_local_rates_host`. A change of the bulk gather / collision of `lbm_trt_step` must be mirrored here by hand (as in
+  `lattice_phase`); a change of lattice3d's rate or porous arithmetic must be mirrored in both twins here.
+- Single precision only, no numba twin (cpu = numpy twin; the time estimate books numba=False). Not combinable with
+  multiphase 'phase_field' (validation error), nor a closure / viscosity model with porous_medium (kernel factory,
+  solver and validation refuse).
+- The step reads the base arguments unchanged; the extras follow (`_step_arguments`). `_counters` (4 uint32) holds the
+  three velocity-check maxima and the clamp count: one 16-byte read per check, one warning per march.
+- k_epsilon runs rans3d.ke_update on a one-cell-deep 3D box (wz = 1, face kinds = the 2D ones + slip on z, velocity
+  `_ke_velocity` (3, wx, wy) with u_z = 0): the lattice macros `_lattice_x` / `_lattice_y` are views of
+  `_ke_velocity[0]` / `[1]`, the step's force arguments are `_ke_force` (body + wall-function force, stride 1), and the
+  step's wall faces are written as slip in place (the wall function carries the wall stress). One ke_update before
+  every lattice step at STORE_LATTICE, so step graphs keep both launches. Pressure faces rebuild the neighbour
+  velocity with the previous step's wall-function force (steady state unaffected). Steady only, walls at rest, no
+  velocity inlets; interior solids stay no-slip.
+- Wall distance (mixing_length, k_epsilon): cKDTree over sampled wall points (`_wall_points`: Bouzidi fractions on
+  interpolated links, 1/2 on halfway links, half-cell samples on wall faces, slip faces mirrored, periodic copies at
+  +- the period), rebuilt with the lattice.
+- Porous cells within POROUS_PRESSURE_ROWS of a pressure face raise (`_check_porous_faces`, one host read per face
+  refresh): the face rule rebuilds the neighbour velocity as m - G / 2 without the porous drag. The published pressure
+  is eps p (Guo-Zhao), u the superficial velocity.
+- `effective_viscosity_window` lives on FluidPhysics (the materials' viscosity) so the renderer's
+  `effective_viscosity` output works for every laminar_flow; FluidModelPhysics returns the local one from
+  `_omega_effective`.
+
 ## fluid_flow_3d (`definition3d.py`, `solver3d.py`, kernels in `lattice3d.py`)
 - A separate type (the 3D face vocabulary: wall velocity (u_x, u_y, u_z), periodic z), registered from
   `definition.register` (definition3d imports definition: the shared material Params `FLUID_MATERIAL_PROPERTIES`, never

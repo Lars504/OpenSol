@@ -1,0 +1,64 @@
+{
+  "title": "Brinkman flow in a porous channel (2D lattice Boltzmann, Guo-Zhao porous medium)",
+  "description": "A force-driven planar channel filled with a porous medium (porous_medium feature of laminar_flow): Darcy flow in the core, Brinkman boundary layers of thickness sqrt(K / eps) at the walls. The 2D twin of `brinkman_channel_3d`.\n\n### Model\n- laminar_flow (D2Q9 lattice Boltzmann, steady march) between no-slip walls on y (`H_c` = 16 square cells of `dx_cell`), periodic on x, relaxation_time 1.\n- porous_medium on the whole channel: permeability `K_p` = 8 dx^2, porosity `eps_p` = 0.5, no Forchheimer term.\n- Body force `drive` of density `G_drive` (2e-4 in lattice units) along x.\n\n### Analytic (Brinkman, mu_eff = mu)\n- nu u'' - eps nu / K u + eps g = 0, g = G / rho, no slip at y = 0 and H\n- u(y) = g K / nu (1 - cosh(r (y - H/2)) / cosh(r H / 2)), r = sqrt(eps / K)\n- Darcy speed g K / nu in the core; the open channel would reach G H^2 / (8 mu) (~6 x more)\n- u is the superficial (Darcy) velocity; the stored pressure is eps p (the Guo-Zhao pressure)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | u_x in the cell next to the mid-line (probe) | ~1e-2: second order with 4-cell Brinkman layers |\n| `u_max` | largest u_x over the channel | ~1e-2 |\n\n### Line profile tab\n`u_profile`: u_x across the channel against u(y).",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity of the liquid [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "liquid density [kg/m^3]"},
+    {"name": "dx_cell", "expression": "1*mm", "description": "uniform square cell size [m]"},
+    {"name": "H_c", "expression": "16*dx_cell", "description": "channel height along y [m]"},
+    {"name": "L_c", "expression": "4*dx_cell", "description": "periodic length along x [m]"},
+    {"name": "dt_l", "expression": "0.5*dx_cell**2*rho_f/(3*mu_f)", "description": "lattice time step dt_lbm at relaxation_time 1 [s]"},
+    {"name": "G_drive", "expression": "2e-4*rho_f*dx_cell/dt_l**2", "description": "body force density along x [N/m^3] (2e-4 in lattice units)"},
+    {"name": "K_p", "expression": "8*dx_cell**2", "description": "permeability [m^2]"},
+    {"name": "eps_p", "expression": 0.5, "description": "porosity"},
+    {"name": "r_b", "expression": "sqrt(eps_p/K_p)", "description": "inverse Brinkman length [1/m]"},
+    {"name": "u_darcy", "expression": "G_drive*K_p/mu_f", "description": "Darcy speed g K / nu [m/s]"},
+    {"name": "y_probe", "expression": "H_c/2 - dx_cell/2", "description": "probe cell centre next to the mid-line [m]"},
+    {"name": "u_centre_ref", "expression": "u_darcy*(1 - cosh(r_b*(y_probe - H_c/2))/cosh(r_b*H_c/2))", "description": "Brinkman u_x at the probe [m/s]"},
+    {"name": "u_open_peak", "expression": "G_drive*H_c**2/(8*mu_f)", "description": "open-channel centre speed [m/s], for comparison"}
+  ],
+  "domain": {"size_x": "L_c", "size_y": "H_c"},
+  "geometry": [
+    {"name": "probe_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "y_probe"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "liquid", "library": null, "properties": {"viscosity": "mu_f", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "laminar_flow",
+      "settings": {"relaxation_time": 1.0},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "wall", "selection": ["y_lo", "y_hi"], "params": {"tangential_velocity": 0.0},
+         "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"],
+         "params": {"f_x": "G_drive", "f_y": 0.0}, "enabled": true},
+        {"name": "bed", "type": "porous_medium", "selection": ["all"],
+         "params": {"permeability": "K_p", "porosity": "eps_p", "forchheimer": 0.0}, "enabled": true},
+        {"name": "probe", "type": "flow_probe", "selection": ["probe_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["fluid.u_x", "fluid.pressure"], "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "operation": "last", "source": "fluid.probe",
+     "reference": "u_centre_ref", "tolerance": 2e-2},
+    {"name": "u_max", "expression": "fluid_u_x", "selection": [], "operation": "max", "reference": "u_centre_ref",
+     "tolerance": 2e-2}
+  ],
+  "analytic_curves": [
+    {"name": "u_profile", "target": "line",
+     "expression": "u_darcy*(1 - cosh(r_b*(y - H_c/2))/cosh(r_b*H_c/2))",
+     "tolerance": 3e-2, "line": ["dx_cell/2", 0.0, "dx_cell/2", "H_c"], "field": "fluid.u_x"}
+  ]
+}
