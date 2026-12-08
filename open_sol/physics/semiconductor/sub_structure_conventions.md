@@ -55,6 +55,22 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   flux and derivative arrays of those faces after the SG / lam blocks, and `_carrier_fluxes` does the same for
   `_scaled_fluxes` / `_face_fluxes`. A new consumer of the face currents must go through `_carrier_fluxes`, never the
   bare SG expression, or it disagrees with the Newton residual on interface faces.
+- Lagged terms (no Jacobian) share one re-solve loop in `solve`: `_lagged_terms` lists (name, update) in a fixed order
+  (surface_mobility, Schottky factors, non-local band-to-band sources); every update returns its change over its own
+  tolerance, all are updated after each converged state, Anderson-mixed per term (`_mixed`), and a cold start resets
+  them (`_reset_lagged`). A new lagged term appends there instead of adding a loop.
+- schottky_contact holds its cells at the metal equilibrium (`_schottky_equilibrium`, after the equilibrium densities)
+  and appends its faces (held, free) to the `_thermionic` parts behind the heterointerface faces
+  (`_schottky_offset`): the override, `_carrier_fluxes` and the Jacobian then treat them like any thermionic face; the
+  lagged image-force / thermionic-field factors only rescale those coefficients (`_apply_schottky_factor`), and
+  `contact_current_gross` adds the two thermionic flux directions of those faces.
+- Non-local band-to-band tunnelling enters `_coupled_system` as lagged per-site sources (`_lagged_sources`, (n, 2)
+  scaled area-integrated, subtracted from the n and p rows); paths are tensor-grid lines from `shape`, `dx/dy/dz` and
+  `site_permittivity` (set in `set_inputs`), so nonlocal_tunneling.py does not run on triangles. Electrons landing in a
+  held cell are not in the free residual: `contact_currents` subtracts the held-site sources, and `field_generation`
+  reports the mean of the electron and hole sources. Heterobarrier (intraband) tunnelling links between distant sites
+  and the interface-spike tunnelling delta are not implemented (they would need pattern entries beyond face
+  neighbours).
 - Any new Jacobian term: extend `selftests_statistics._check_jacobian` (central differences of the residual on a small
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks. Its error is on
   the column-scaled Jacobian (carrier columns times the carrier value): unscaled, round-off of the O(1) Poisson /
