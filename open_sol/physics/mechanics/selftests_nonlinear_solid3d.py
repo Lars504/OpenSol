@@ -13,7 +13,6 @@ from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, no_runs, scaled_worst_result, skip_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, StudySpec)
-from . import constitutive
 from .selftests_nonlinear_solid import (_creep_rate, _lateral_stretch, _mooney_nominal, _neo_hookean_nominal,
                                         uniaxial_j2)
 
@@ -176,22 +175,31 @@ _LAYER_MODELS = {
 }
 _LAYER_POINTS = 12
 _LAYER_STEP = 1e-6
-_REDUCED_ROWS = [3 * i + j for i, j in constitutive.PAIRS]
 
 
-def _layer_parameters(model, count) -> constitutive.Parameters:
+def _reduced_rows():
+    """Rows of the 9-row F layout that hold the 2D reduced pairs."""
+    from . import constitutive
+    return [3 * i + j for i, j in constitutive.PAIRS]
+
+
+def _layer_parameters(model, count):
+    from . import constitutive
     youngs = 10e6 if model in constitutive.HYPERELASTIC else _STEEL[0]
     return constitutive.Parameters(youngs_modulus=np.full(count, youngs), poisson_ratio=np.full(count, 0.3),
                                    **_LAYER_MODELS[model])
 
 
 def _evaluate(model, deformation):
+    from . import constitutive
     count = len(deformation)
     return constitutive.evaluate(model, deformation, _layer_parameters(model, count),
                                  constitutive.initial_history(model, count), 1.0)
 
 
 def _check_material_layer(results_by_name):
+    from . import constitutive
+    reduced_rows = _reduced_rows()
     rng = np.random.default_rng(2026)
     errors, details = {}, {}
     gamma = 0.5
@@ -208,16 +216,16 @@ def _check_material_layer(results_by_name):
         strain = 0.1 if model in constitutive.HYPERELASTIC else 0.01
         planar = constitutive.identity(constitutive.REDUCED, count) + strain * rng.uniform(-1.0, 1.0, (count, 5))
         full = constitutive.identity(constitutive.FULL, count)
-        full[:, _REDUCED_ROWS] = planar
+        full[:, reduced_rows] = planar
         first_r, moduli_r, _, cauchy_r = _evaluate(model, planar)
         first_f, moduli_f, _, cauchy_f = _evaluate(model, full)
         stress_scale = max(float(np.abs(first_r).max()), 1e-300)
         moduli_scale = max(float(np.abs(moduli_r).max()), 1e-300)
-        others = [row for row in range(constitutive.FULL) if row not in _REDUCED_ROWS]
-        model_layout = max(float(np.abs(first_f[:, _REDUCED_ROWS] - first_r).max()) / stress_scale,
+        others = [row for row in range(constitutive.FULL) if row not in reduced_rows]
+        model_layout = max(float(np.abs(first_f[:, reduced_rows] - first_r).max()) / stress_scale,
                            float(np.abs(first_f[:, others]).max()) / stress_scale,
                            float(np.abs(cauchy_f - cauchy_r).max()) / stress_scale,
-                           float(np.abs(moduli_f[:, _REDUCED_ROWS][:, :, _REDUCED_ROWS] - moduli_r).max())
+                           float(np.abs(moduli_f[:, reduced_rows][:, :, reduced_rows] - moduli_r).max())
                            / moduli_scale)
         general = constitutive.identity(constitutive.FULL, count) + strain * rng.uniform(-1.0, 1.0, (count, 9))
         moduli = _evaluate(model, general)[1]
