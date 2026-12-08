@@ -14,7 +14,7 @@ the solid. eps = penalty_factor x E_max / h (h the mean length of the contact ed
 # (k, 2 r, 2 r) are an extra group of the owner's FixedPatternCsr (fem.finite_strain extra_groups). No friction.
 import numpy as np
 
-from ...fem.elasticity import COMPONENTS, RING, vector_dofs
+from ...fem.elasticity import RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
 
 CONTACT_METHODS = ('penalty', 'augmented_lagrangian')
@@ -42,7 +42,7 @@ class RigidPlaneContact:
         if method not in CONTACT_METHODS:
             raise ValueError(f"contact '{name}': method must be one of {', '.join(CONTACT_METHODS)}, got {method!r}")
         normal = np.asarray(normal, dtype=np.float64)
-        length = float(np.hypot(*normal))
+        length = float(np.linalg.norm(normal))
         if not (np.all(np.isfinite(normal)) and length > 0.0):
             raise ValueError(f"contact '{name}': the plane normal must be a finite nonzero vector, got {tuple(normal)}")
         if not float(penalty_factor) > 0.0:
@@ -110,7 +110,7 @@ class RigidPlaneContact:
     def gap(self, displacement, t, motion_scale=1.0) -> np.ndarray:
         """(k, q) gap of the deformed points to the plane at time t, its motion x motion_scale (a stationary load
         ramp); negative: penetration."""
-        nodal = np.asarray(displacement, dtype=np.float64).reshape(-1, COMPONENTS)[self.local]   # (k, r, 2)
+        nodal = np.asarray(displacement, dtype=np.float64).reshape(-1, self.normal.size)[self.local]   # (k, r, d)
         current = self.reference + np.einsum('qr,krd->kqd', self.basis, nodal)
         plane = self.point + motion_scale * np.asarray(self.motion(t), dtype=np.float64)
         return np.einsum('kqd,d->kq', current - plane, self.normal)
@@ -127,7 +127,7 @@ class RigidPlaneContact:
         active = (trial > 0.0) * self.weights * self.penalty
         scalar = np.einsum('kq,qa,qb->kab', active, self.basis, self.basis)
         blocks = np.einsum('kab,de->kadbe', scalar, np.outer(self.normal, self.normal))
-        size = scalar.shape[1] * COMPONENTS
+        size = scalar.shape[1] * self.normal.size
         return force, blocks.reshape(len(scalar), size, size), gap, pressure
 
     def multiplier_change(self, pressure) -> float:
@@ -137,7 +137,7 @@ class RigidPlaneContact:
 
     def accept(self, gap, pressure, force) -> None:
         """Keep the converged state: gap, pressure (k, q) and this contact's force on the solid (n_vector,)."""
-        total = np.asarray(force, dtype=np.float64).reshape(-1, COMPONENTS).sum(axis=0)
+        total = np.asarray(force, dtype=np.float64).reshape(-1, self.normal.size).sum(axis=0)
         self.state = (np.array(gap), np.array(pressure), total)
 
     def table_row(self) -> list:
