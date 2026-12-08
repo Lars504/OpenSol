@@ -68,6 +68,26 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   floor (~1e-10 A/m at 1e23 1/m^3, 2.5 nm) as the DC currents do; a gate's displacement current has none. On triangles
   a gate also holds its semiconductor interface nodes, whose carrier charge is subtracted from the AC gate current
   (Gauss on the held nodes) while the DC gate_charge is the D flux alone.
+- Transient (`transient.py`, setting time_stepping 'transient'; quasi_static, the default, keeps the steady re-solves):
+  one Newton core for every mesh kind. `TransientIntegrator._stage` sets `core.time_term = (c, h)`, which adds c S(x) +
+  h to the carrier rows of `_coupled_system` and c dS/dx to their own-carrier diagonal (S = `carrier_storage`, the
+  small-signal M integrated, ionised dopants included); it must be None outside a stage (stationary solves, the
+  small-signal J, `_reactions`), so every stage resets it in a finally. A new storage term (traps, ...) goes into
+  `carrier_storage` only, so the transient, its Jacobian and M stay one definition. Poisson stays algebraic: the local
+  error is measured on the free carriers only (the potential jumps with a voltage step), and the first step after a
+  start or a waveform breakpoint is BDF1 with no history (a kink makes the old derivative wrong).
+- Transient terminal currents are the held-row reactions of the residual without the time term: conduction = carrier
+  rows of the contact sites, displacement = the SAME discrete time derivative (the stage's c and history weights)
+  applied to the area x Poisson reaction of each terminal's held sites. Any other derivative (a finite difference of
+  `gate_charge`) breaks Kirchhoff by the time error; the sum over terminals is zero to the Newton tolerance because
+  it equals D of the free charge from both sides. Contact cells hold equilibrium, so they store nothing.
+- Waveforms (contact / gate voltage, generation time_factor) are evaluated by the physics at every stage, not by
+  BuildContext.follow_time (implicit stages need values at any t); the generation waveforms keep their rates on the
+  host and rewrite generation_ext only when a factor changed. `site_generation` of the system maps a window /
+  element array to the per-site generation exactly as `set_inputs` does: a new mesh kind needs it for the transient.
+- An input change outside the waveforms during a transient (materials, the coupled generation slot) re-reads
+  `set_inputs` and restarts the history from the current state (`_advance_transient`); `reset_records` starts the
+  transient again from a stationary solve at the next step time.
 - frequency_response makes drift_diffusion a solved physics (FrequencyResponseSolver): it is not stepped by the
   background stage, so `reset_frequency_response` solves DC itself; couplings reading it are refused there, keep it a
   background physics with StudySpec.solved_physics. A new DC solve (`_solve`) frees the analysis (its state is gone).
@@ -108,5 +128,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Tensor-mesh physics is checked by the examples (examples/semiconductor, examples/multiphysics); cases cover only what
   no example does. Self-tests needing SuperLU pin a scipy_splu node (Automatic is cuDSS on the gpu). Solve cost grows
   with the y extent (flat index i * wy + j: band ~3 wy): keep self-test windows short in y.
+- Transient cases (`selftests_transient.py`) drive TransientIntegrator on host systems with `fixed_step` (no error
+  control) where they compare with closed forms; a perturbed start state is not a solved one, so its first record is
+  excluded from the Kirchhoff check.
 - Not covered: gates on triangles, and the EM couplings on triangles (sized per element by `materials.shape`) in a model
   run.
