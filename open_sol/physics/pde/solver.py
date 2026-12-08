@@ -30,9 +30,9 @@ from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...model.expressions import compile_expression
-from .coefficients import (AXES, COUPLED_SLOTS, MATRIX_COEFFICIENTS, VARIABLE_NAMES, compile_coefficients,
-                           evaluate, evaluate_with_derivatives, gradient_names, is_zero, solution_names,
-                           time_derivative_names)
+from .coefficients import (AXES, COUPLED_SLOTS, MATRIX_COEFFICIENTS, TIME_COEFFICIENTS, VARIABLE_NAMES,
+                           compile_coefficients, evaluate, evaluate_with_derivatives, gradient_names, is_zero,
+                           solution_names, time_derivative_names)
 from .renderer import RENDERER_NAME, pde_field_infos
 
 TIME_MODES = ('stationary', 'transient')
@@ -92,19 +92,22 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
     on the elements some coefficients feature covers (window elements only)."""
 
     name = 'pde'
+    type_name = 'coefficient_form_pde'   # physics type of messages and labels (FormPDEPhysics: per instance)
+    renderer_name = RENDERER_NAME
 
     def __init__(self, domain, n_variables=1, order=2, *, time_mode='stationary', time_step=math.inf,
                  time_scheme='bdf2', nonlinear_method='newton', tolerance=1e-8, max_iterations=25, damping=1.0,
                  eigen_shift=0.0, parameters=None, linear_solver=None, eigen_solver=None):
+        kind = self.type_name
         if not 1 <= int(n_variables) <= len(VARIABLE_NAMES):
-            raise ValueError(f'coefficient_form_pde: n_variables must be 1..{len(VARIABLE_NAMES)}, got {n_variables}')
+            raise ValueError(f'{kind}: n_variables must be 1..{len(VARIABLE_NAMES)}, got {n_variables}')
         if time_mode not in TIME_MODES or time_scheme not in TIME_SCHEMES or nonlinear_method not in NONLINEAR_METHODS:
-            raise ValueError(f'coefficient_form_pde: bad time_mode {time_mode!r}, time_scheme {time_scheme!r} or '
+            raise ValueError(f'{kind}: bad time_mode {time_mode!r}, time_scheme {time_scheme!r} or '
                              f'nonlinear_method {nonlinear_method!r}')
         if time_mode == 'transient' and not (math.isfinite(time_step) and time_step > 0.0):
-            raise ValueError(f'coefficient_form_pde: a transient time_mode needs a finite time_step > 0, got {time_step}')
+            raise ValueError(f'{kind}: a transient time_mode needs a finite time_step > 0, got {time_step}')
         if linear_solver is None:
-            raise ValueError("coefficient_form_pde: a 'linear' sparse_direct solver runtime is required")
+            raise ValueError(f"{kind}: a 'linear' sparse_direct solver runtime is required")
         self.domain = domain
         self.mesh = domain.mesh
         self.xp = domain.xp
@@ -162,27 +165,9 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         apply the initial values and publish them."""
         if self.space is not None:
             return
-        label = self.label
-        if not self._coefficient_inputs:
-            raise ValueError(f'{label}: no coefficients feature (add one per equation on the domains to solve)')
-        window = np.asarray(to_host(self.domain.window_elements()), dtype=bool)
-        covered = np.zeros(self.mesh.n_elements, dtype=bool)
-        per_equation = [np.zeros(self.mesh.n_elements, dtype=bool) for _ in range(self.n_variables)]
-        for name, equation, mask, _ in self._coefficient_inputs:
-            per_equation[equation] |= mask & window
-            covered |= mask & window
-        for equation, mask in enumerate(per_equation):
-            if not np.array_equal(mask, covered):
-                raise ValueError(f"{label}: equation {equation + 1} ({self.variables[equation]}) has coefficients on "
-                                 f'{int(mask.sum())} of the {int(covered.sum())} solved elements; every equation '
-                                 'needs coefficients on the same domains')
-        if not covered.any():
-            raise ValueError(f'{label}: the coefficients features cover no window element')
+        covered = self._covered_elements()
         space = self.space = CoefficientSpace(self.mesh, self.order, covered, self.n_variables)
-        self.coefficient_sets = []
-        for name, equation, mask, texts in self._coefficient_inputs:
-            positions = np.searchsorted(space.elements, np.flatnonzero(mask & covered))
-            self.coefficient_sets.append(compile_coefficients(name, equation, positions, texts, self.dimension))
+        self._compile_domain(covered)
         self._compile_boundaries()
         self._classify()
         n = space.n_unknowns
@@ -192,11 +177,9 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         self._previous = None              # BDF2: u_(n-1)
         self._last_dt = None
         self._apply_initial_values()
-        free = np.repeat(space.active_dofs, self.n_variables)
-        free[self._fixed_unknowns] = False
-        self.free = free
+        free = self.free = self._free_unknowns()
         if not free.any():
-            raise ValueError(f'{label}: every unknown is fixed by a Dirichlet boundary')
+            raise ValueError(f'{self.label}: every unknown is fixed by a Dirichlet boundary')
         space.build_pattern(free)
         self._set_dirichlet_values(0.0)
         self.fields = {}
@@ -254,12 +237,12 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         label = (lambda: f't = {self.time:.6g} s') if self.time_mode == 'transient' else (
             lambda: f'solve {self.n_solves}')
         if self.tetrahedral:
-            return LagrangeSampleRenderer(self, RENDERER_NAME, infos, label)
-        return FEMFieldRenderer(self, RENDERER_NAME, infos, label)
+            return LagrangeSampleRenderer(self, self.renderer_name, infos, label)
+        return FEMFieldRenderer(self, self.renderer_name, infos, label)
 
     @property
     def label(self) -> str:
-        return f"coefficient_form_pde '{self.name}'"
+        return f"{self.type_name} '{self.name}'"
 
     @property
     def state_revision(self) -> int:
@@ -385,6 +368,42 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         if self.space is None:
             raise RuntimeError(f'{self.label}: not finalized')
 
+    def _covered_elements(self) -> np.ndarray:
+        """Bool per element: the solved domain (window elements of the coefficients features); every equation must
+        have coefficients on all of it."""
+        label = self.label
+        if not self._coefficient_inputs:
+            raise ValueError(f'{label}: no coefficients feature (add one per equation on the domains to solve)')
+        window = np.asarray(to_host(self.domain.window_elements()), dtype=bool)
+        covered = np.zeros(self.mesh.n_elements, dtype=bool)
+        per_equation = [np.zeros(self.mesh.n_elements, dtype=bool) for _ in range(self.n_variables)]
+        for name, equation, mask, _ in self._coefficient_inputs:
+            per_equation[equation] |= mask & window
+            covered |= mask & window
+        for equation, mask in enumerate(per_equation):
+            if not np.array_equal(mask, covered):
+                raise ValueError(f"{label}: equation {equation + 1} ({self.variables[equation]}) has coefficients on "
+                                 f'{int(mask.sum())} of the {int(covered.sum())} solved elements; every equation '
+                                 'needs coefficients on the same domains')
+        if not covered.any():
+            raise ValueError(f'{label}: the coefficients features cover no window element')
+        return covered
+
+    def _compile_domain(self, covered) -> None:
+        """Domain terms of the space's elements: the coefficient sets (positions into space.elements)."""
+        space = self.space
+        self.coefficient_sets = []
+        for name, equation, mask, texts in self._coefficient_inputs:
+            positions = np.searchsorted(space.elements, np.flatnonzero(mask & covered))
+            self.coefficient_sets.append(compile_coefficients(name, equation, positions, texts, self.dimension))
+
+    def _free_unknowns(self) -> np.ndarray:
+        """Bool per unknown: the unknowns of active dofs not fixed by a Dirichlet boundary (after the initial
+        values)."""
+        free = np.repeat(self.space.active_dofs, self.n_variables)
+        free[self._fixed_unknowns] = False
+        return free
+
     def _compile_boundaries(self) -> None:
         space = self.space
         full = space.full
@@ -418,6 +437,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         """Time order per field, nonlinear and time / coupling dependences of the matrix and the residual."""
         count = self.n_variables
         self.field_order = np.zeros(count, dtype=np.int64)
+        self._mass_kinds = set()   # 'd_a' / 'e_a' present (an eigenvalue study takes one kind)
         matrix_names, all_names = set(), set()
         for coefficient_set in self.coefficient_sets:
             for coefficient, expression in coefficient_set.expressions.items():
@@ -425,6 +445,8 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
                     self.field_order[coefficient_set.equation] = 2
                 elif coefficient == 'd_a':
                     self.field_order[coefficient_set.equation] = max(self.field_order[coefficient_set.equation], 1)
+                if coefficient in TIME_COEFFICIENTS:
+                    self._mass_kinds.add(coefficient)
                 all_names |= expression.names
                 if coefficient in MATRIX_COEFFICIENTS:
                     matrix_names |= expression.names
@@ -498,90 +520,105 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         u_tt vectors or None) and rate_factors (du_t/du, du_tt/du per field: (N,), (N,)); derivatives: the
         finite-difference coefficient derivatives (Newton) or none (Picard)."""
         space, view = self.space, self.view
-        count, dimension = self.n_variables, self.dimension
         residual = np.zeros(space.n_unknowns)
         data = space.pattern.zeros() if jacobian else None
         scales = self._scales() if derivatives else {}
-        first, second = rate_factors
         for index, chunk in enumerate(space.chunks):
             geometry = space.geometry(view, index)
-            m, q = geometry.weights.shape
             values, gradients = space.interpolate(view, index, vector)
             u_t = u_tt = None
             if rates is not None:
                 u_t = space.interpolate_values(view, index, rates[0])
                 u_tt = space.interpolate_values(view, index, rates[1])
-            namespace = self._namespace(geometry.points, t)
-            for variable, name in enumerate(self.variables):
-                namespace[name] = values[:, :, variable]
-                for axis, gradient_name in enumerate(gradient_names(name, dimension)):
-                    namespace[gradient_name] = gradients[:, :, variable, axis]
-            elements = space.elements[chunk]
-            for slot in COUPLED_SLOTS:
-                namespace[slot] = self.coupled[slot][elements][:, None]
-            flux = np.zeros((m, q, count, dimension))
-            source = np.zeros((m, q, count))
-            dflux_dvalue = np.zeros((m, q, count, count, dimension)) if jacobian else None
-            dflux_dgradient = np.zeros((m, q, count, count, dimension, dimension)) if jacobian else None
-            dsource_dvalue = np.zeros((m, q, count, count)) if jacobian else None
-            dsource_dgradient = np.zeros((m, q, count, count, dimension)) if jacobian else None
-            start, stop = int(chunk[0]), int(chunk[-1]) + 1
-            for coefficient_set in self.coefficient_sets:
-                positions = coefficient_set.positions
-                low, high = np.searchsorted(positions, (start, stop))
-                if low == high:
-                    continue
-                rows = positions[low:high] - start
-                local = {name: (value[rows] if np.ndim(value) else value) for name, value in namespace.items()}
-                k = coefficient_set.equation
-                coefficients, slopes = evaluate_with_derivatives(
-                    coefficient_set.expressions, local, (len(rows), q), scales,
-                    f"{self.label} coefficients '{coefficient_set.name}'", derivatives=derivatives and jacobian)
-                terms = _equation_terms(coefficients, dimension, len(rows), q)
-                grad_k = gradients[rows, :, k, :]
-                value_k = values[rows, :, k]
-                flux[rows, :, k, :] = (np.einsum('rqab,rqb->rqa', terms['C'], grad_k) + terms['alpha'] * value_k[..., None]
-                                       - terms['gamma'])
-                s = np.einsum('rqa,rqa->rq', terms['beta'], grad_k) + terms['a'] * value_k - terms['f']
-                if u_t is not None:
-                    s = s + terms['d_a'] * u_t[rows, :, k] + terms['e_a'] * u_tt[rows, :, k]
-                source[rows, :, k] = s
-                if not jacobian:
-                    continue
-                dflux_dgradient[rows, :, k, k] = terms['C']
-                dflux_dvalue[rows, :, k, k] = terms['alpha']
-                dsource_dgradient[rows, :, k, k] = terms['beta']
-                dsource_dvalue[rows, :, k, k] = terms['a'] + terms['d_a'] * first[k] + terms['e_a'] * second[k]
-                for coefficient, per_name in slopes.items():
-                    for solution_name, slope in per_name.items():
-                        variable, axis = self.solution_names[solution_name]
-                        flux_term, source_term = _slope_terms(coefficient, slope, grad_k, value_k,
-                                                              None if u_t is None else u_t[rows, :, k],
-                                                              None if u_tt is None else u_tt[rows, :, k], dimension,
-                                                              coefficients)
-                        if axis < 0:
-                            if flux_term is not None:
-                                dflux_dvalue[rows, :, k, variable] += flux_term
-                            if source_term is not None:
-                                dsource_dvalue[rows, :, k, variable] += source_term
-                        else:
-                            if flux_term is not None:
-                                dflux_dgradient[rows, :, k, variable, :, axis] += flux_term
-                            if source_term is not None:
-                                dsource_dgradient[rows, :, k, variable, axis] += source_term
+            namespace = self._chunk_namespace(geometry.points, t, values, gradients, chunk)
+            flux, source, dflux_dvalue, dflux_dgradient, dsource_dvalue, dsource_dgradient = self._domain_terms(
+                chunk, namespace, values, gradients, u_t, u_tt, rate_factors, scales, jacobian, derivatives)
             space.scatter_vector(residual, index, space.residual_blocks(view, index, flux, source))
             if jacobian:
                 space.add_jacobian(data, index, space.jacobian_blocks(view, index, dflux_dvalue, dflux_dgradient,
                                                                       dsource_dvalue, dsource_dgradient))
-        self._assemble_fluxes(residual, data, vector, t, scales if derivatives else None)
+        self._assemble_fluxes(residual, data, vector, t, scales if derivatives else None, rates, rate_factors)
         self.counters['residual_assemblies'] += 1
         if jacobian:
             self.counters['jacobian_assemblies'] += 1
         return residual, data
 
-    def _assemble_fluxes(self, residual, data, vector, t, scales) -> None:
+    def _chunk_namespace(self, points, t, values, gradients, chunk) -> dict:
+        """Expression namespace of a chunk's quadrature points: parameters, coordinates, t, the variables and their
+        gradients (m, q) and the coupled slots (m, 1)."""
+        namespace = self._namespace(points, t)
+        for variable, name in enumerate(self.variables):
+            namespace[name] = values[:, :, variable]
+            for axis, gradient_name in enumerate(gradient_names(name, self.dimension)):
+                namespace[gradient_name] = gradients[:, :, variable, axis]
+        elements = self.space.elements[chunk]
+        for slot in COUPLED_SLOTS:
+            namespace[slot] = self.coupled[slot][elements][:, None]
+        return namespace
+
+    def _domain_terms(self, chunk, namespace, values, gradients, u_t, u_tt, rate_factors, scales, jacobian,
+                      derivatives) -> tuple:
+        """(flux (m, q, N, d), source (m, q, N), dflux_dvalue, dflux_dgradient, dsource_dvalue, dsource_dgradient;
+        the derivatives None without jacobian) of one chunk (CoefficientSpace.residual_blocks / jacobian_blocks
+        inputs): the coefficient sets, later sets overwriting earlier ones where they overlap."""
+        count, dimension = self.n_variables, self.dimension
+        m, q = values.shape[:2]
+        first, second = rate_factors
+        flux = np.zeros((m, q, count, dimension))
+        source = np.zeros((m, q, count))
+        dflux_dvalue = np.zeros((m, q, count, count, dimension)) if jacobian else None
+        dflux_dgradient = np.zeros((m, q, count, count, dimension, dimension)) if jacobian else None
+        dsource_dvalue = np.zeros((m, q, count, count)) if jacobian else None
+        dsource_dgradient = np.zeros((m, q, count, count, dimension)) if jacobian else None
+        start, stop = int(chunk[0]), int(chunk[-1]) + 1
+        for coefficient_set in self.coefficient_sets:
+            positions = coefficient_set.positions
+            low, high = np.searchsorted(positions, (start, stop))
+            if low == high:
+                continue
+            rows = positions[low:high] - start
+            local = {name: (value[rows] if np.ndim(value) else value) for name, value in namespace.items()}
+            k = coefficient_set.equation
+            coefficients, slopes = evaluate_with_derivatives(
+                coefficient_set.expressions, local, (len(rows), q), scales,
+                f"{self.label} coefficients '{coefficient_set.name}'", derivatives=derivatives and jacobian)
+            terms = _equation_terms(coefficients, dimension, len(rows), q)
+            grad_k = gradients[rows, :, k, :]
+            value_k = values[rows, :, k]
+            flux[rows, :, k, :] = (np.einsum('rqab,rqb->rqa', terms['C'], grad_k) + terms['alpha'] * value_k[..., None]
+                                   - terms['gamma'])
+            s = np.einsum('rqa,rqa->rq', terms['beta'], grad_k) + terms['a'] * value_k - terms['f']
+            if u_t is not None:
+                s = s + terms['d_a'] * u_t[rows, :, k] + terms['e_a'] * u_tt[rows, :, k]
+            source[rows, :, k] = s
+            if not jacobian:
+                continue
+            dflux_dgradient[rows, :, k, k] = terms['C']
+            dflux_dvalue[rows, :, k, k] = terms['alpha']
+            dsource_dgradient[rows, :, k, k] = terms['beta']
+            dsource_dvalue[rows, :, k, k] = terms['a'] + terms['d_a'] * first[k] + terms['e_a'] * second[k]
+            for coefficient, per_name in slopes.items():
+                for solution_name, slope in per_name.items():
+                    variable, axis = self.solution_names[solution_name]
+                    flux_term, source_term = _slope_terms(coefficient, slope, grad_k, value_k,
+                                                          None if u_t is None else u_t[rows, :, k],
+                                                          None if u_tt is None else u_tt[rows, :, k], dimension,
+                                                          coefficients)
+                    if axis < 0:
+                        if flux_term is not None:
+                            dflux_dvalue[rows, :, k, variable] += flux_term
+                        if source_term is not None:
+                            dsource_dvalue[rows, :, k, variable] += source_term
+                    else:
+                        if flux_term is not None:
+                            dflux_dgradient[rows, :, k, variable, :, axis] += flux_term
+                        if source_term is not None:
+                            dsource_dgradient[rows, :, k, variable, axis] += source_term
+        return flux, source, dflux_dvalue, dflux_dgradient, dsource_dvalue, dsource_dgradient
+
+    def _assemble_fluxes(self, residual, data, vector, t, scales, rates=None, rate_factors=None) -> None:
         """Residual -int (g - q u) phi and its Jacobian int (q - dg/du_l + u dq/du_l) phi phi of the flux
-        boundaries."""
+        boundaries (rates and rate_factors: the boundary terms of FormPDEPhysics read them)."""
         view = self.view
         for name, equation, trace, g, q in self.fluxes:
             points, _ = trace.geometry(view)
@@ -626,14 +663,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
             geometry = space.geometry(view, index)
             m, q = geometry.weights.shape
             values, gradients = space.interpolate(view, index, self.values)
-            namespace = self._namespace(geometry.points, self.time)
-            for variable, name in enumerate(self.variables):
-                namespace[name] = values[:, :, variable]
-                for axis, gradient_name in enumerate(gradient_names(name, self.dimension)):
-                    namespace[gradient_name] = gradients[:, :, variable, axis]
-            elements = space.elements[chunk]
-            for slot in COUPLED_SLOTS:
-                namespace[slot] = self.coupled[slot][elements][:, None]
+            namespace = self._chunk_namespace(geometry.points, self.time, values, gradients, chunk)
             coefficient = np.zeros((m, q, count, count))
             start, stop = int(chunk[0]), int(chunk[-1]) + 1
             for coefficient_set in self.coefficient_sets:
@@ -786,6 +816,10 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         kind = 'e_a' if (self.field_order == 2).any() else 'd_a'
         if not (self.field_order >= 1).all():
             raise ValueError(f'{self.label}: an eigenvalue study needs d_a or e_a on every equation (the mass M)')
+        if len(self._mass_kinds) > 1:
+            raise ValueError(f'{self.label}: an eigenvalue study takes d_a or e_a terms, not both (a damped or '
+                             'mixed-order system is a quadratic eigenvalue problem): remove the d_a terms for '
+                             'eigenfrequencies omega^2, or the e_a terms for decay rates')
         count = self.n_variables
         zeros = np.zeros(count)
         _, stiffness_data = self._assemble(self.values, self.time, None, (zeros, zeros), jacobian=True,
