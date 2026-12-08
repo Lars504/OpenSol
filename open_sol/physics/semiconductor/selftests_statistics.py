@@ -333,9 +333,12 @@ def _check_jacobian(results_by_name):
             system = _triangle_test_system(models, **options)
         else:
             system = _test_system(models, **options)
-        if time_coefficient is not None:
-            system.time_term = (time_coefficient, np.full((system.n_cells, 2), 0.1))
         state = _test_state(system)
+        if time_coefficient is not None:   # h of the size a step passes (-c S_n): a constant h above c S (tetrahedra:
+            # control volumes ~1e-27 m^3) would leave the carrier rows to the differences' round-off of h
+            terms = system._carrier_terms(state[:, 1], state[:, 2])
+            stored, _ = system.carrier_storage(state[:, 1], state[:, 2], terms)
+            system.time_term = (time_coefficient, -1.01 * time_coefficient * stored)
         generation = system.generation / system.scale
         pinned = system.pinned.ravel()
         _, values = system._coupled_system(state, generation)
@@ -405,7 +408,7 @@ STATISTICS_SELFTEST_CASES = (
                      '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the same on a 3 x 2 x 1 Kuhn '
                      'cube plate with every node jittered by up to 0.05 h (24 nodes, TetDriftDiffusionSystem, '
                      'Fermi-Dirac and Boltzmann, both with field-dependent mobility), and the transient step term '
-                     'c S(x) + h (c 1e12 1/s; Fermi-Dirac with incomplete ionisation on cells, triangles and '
+                     'c S(x) + h (c 1e12 1/s, h = -1.01 c S(x) as a step passes it; Fermi-Dirac with incomplete ionisation on cells, triangles and '
                      'tetrahedra, Boltzmann on cells). Error: max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
