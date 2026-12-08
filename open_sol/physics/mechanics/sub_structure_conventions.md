@@ -550,7 +550,20 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups, dynamics recomputes M / C); a node moving more than
   search margin / 2 within an increment raises ContactSearchStale, which `_newton` turns into a step cut, never a
   mid-Newton rebuild. m_A and eps_A count only slave edges with a candidate (a side edge at a corner adds nothing).
-  MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance.
+  MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance, and so does an
+  outline with long edges far from the contact (the default margin follows the longest outline edge).
+- Mortar segments: a slave segment is cut by the master segment ends projected along the averaged master vertex
+  normals, except at a master corner (normals more than 30 deg apart), which keeps each edge's own normal (an averaged
+  corner normal tilts the end and puts a 6e-5 relative pressure error on a patch). P2 corner basis functions are
+  negative on half their edge, so a partly covered P2 node can get a weighted gap of the wrong sign: such nodes are
+  active only when their master coverage is complete (`_COVER_TOLERANCE`) and open points are never cut from the
+  segment. Make the smaller (or more finely meshed) surface the slave.
+- Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
+  round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
+  penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with
+  contact), and a bisection line search on the potential's slope R . du (curvature condition LINE_SEARCH_CURVATURE,
+  at most LINE_SEARCH_BISECTIONS points, not counted as iterations, work counter line_search_steps) breaks the
+  two-cycles of frozen-bound friction and of a contact set flipping between iterations.
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
 - 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
@@ -659,6 +672,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - The drilling penalty integrates (theta_3 - omega)^2 with theta_3 P1 (edge-midpoint rule): a per-element mean of
   theta_3 would leave the three-colour checkerboard of a regular triangulation singular. alpha is small; a pure
   drilling mode in an eigen / buckling result means a support leaves theta_n free on a flat patch.
+- A closed seam removes the symmetry planes of a sector model: the in-plane rigid motions (two translations and the
+  rotation about the axis) need three tangential point holds (two only constrain two combinations). SuperLU does not
+  refuse the near-singular K that one free rigid motion leaves: the result carries an arbitrary rigid part. Thin
+  closed tubes (R / h = 100) on an unstructured mesh also pick up a few % of inextensional ring modes (n = 2, 3), which
+  a sector's symmetry planes suppress.
 - Symmetry needs an axis-aligned mirror plane on every node of the face (else ValueError); 'constraint' holds any
   global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
   (`selftests_shell` compares them to 1e-6).

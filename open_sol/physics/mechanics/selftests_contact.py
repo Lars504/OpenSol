@@ -218,13 +218,15 @@ def _check_tangent(results_by_name):
 
 
 # ---- nonlinear_solid_contact_patch: two blocks 10 x 5 mm (upper E 200 GPa, lower 70 GPa, nu 0.3) 0.2 mm apart,
-# non-matching meshes (upper 1 mm, lower 0.7 mm), rollers on x_lo, x_hi, y_lo, the top pushed down by the clearance
-# + 10 um (2 load steps), the upper block the slave. Uniaxial strain: sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 -
-# nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and min, float32 fields) and the contact pressure =
-# |sigma_yy| at every slave node (pressure_max, and pressure_max x contact_length = F_n: uniform), P1 and P2. Augmented
-# Lagrangian: the closed form within 1e-6; penalty (penetration p / eps adds compliance): uniform within 1e-6, its
-# level not compared.
-_PATCH = {'width': 10e-3, 'height': 5e-3, 'clearance': 0.2e-3, 'press': 10e-6}
+# non-matching meshes (upper 1 mm, lower 0.7 mm; both about 0.35 mm along the interface), rollers on x_lo, x_hi, y_lo,
+# the top pushed down by the clearance + 10 um (2 load steps), the upper block the slave, search_distance 0.5 mm (the
+# default, twice the longest edge of the outlines, would give 28 candidate pairs per interface node). Uniaxial strain:
+# sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 - nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and
+# min, float32 fields) and the contact pressure = |sigma_yy| at every slave node (pressure_max, and pressure_max x
+# contact_length = F_n: uniform), P1 and P2. Augmented Lagrangian (Newton tolerance 1e-9, rounds to 1e-8): the closed
+# form within 1e-6; penalty (penetration p / eps adds compliance): uniform within 1e-6, its level not compared (eps_A
+# follows the slave edge lengths, which the mesher leaves uneven by ~1e-4: ~2e-7).
+_PATCH = {'width': 10e-3, 'height': 5e-3, 'clearance': 0.2e-3, 'press': 10e-6, 'search': 0.5e-3}
 _PATCH_MATERIALS = {'upper': (200e9, 0.3), 'lower': (70e9, 0.3)}
 _PATCH_TOLERANCE = 1e-6
 _PATCH_RUNS = {f'{order}_{method}': (order, method) for order in ('linear', 'quadratic')
@@ -243,10 +245,10 @@ def _patch_specs():
                     FeatureSpec('push', 'displacement', ['y_hi'], {'u_x': None, 'u_y': -(clearance + _PATCH['press'])}),
                     FeatureSpec('interface', 'contact_pair', ['upper'],
                                 {'master': ['lower'], 'method': _AUGMENTED if method == 'augmented' else 'penalty',
-                                 'penalty_factor': 100.0})]
+                                 'penalty_factor': 100.0, 'search_distance': _PATCH['search']})]
         specs[run] = _spec(
             f'mortar contact patch test ({order}, {method})', (width, top),
-            {'discretization': order, 'load_steps': 2, 'tolerance': 1e-11, 'contact_tolerance': 1e-10,
+            {'discretization': order, 'load_steps': 2, 'tolerance': 1e-9, 'contact_tolerance': 1e-8,
              'contact_iterations': 40}, features,
             [(f'{body}_material', material, [body]) for body, material in _PATCH_MATERIALS.items()],
             MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=1e-3,
@@ -278,11 +280,14 @@ def _check_patch(results_by_name):
 
 
 # ---- nonlinear_solid_contact_two_cylinders (heavy): two plane-strain steel cylinders R = 10 mm (quarter disks,
-# symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart,
-# a mortar pair (augmented), P2 h 0.125 mm, 6 load steps. Hertz with the measured load P = 2 F_n per m: half-width
-# a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length (a of the half model)
-# within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the pair's F_y (1e-6).
-_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3}
+# symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart, a
+# mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge would give 22 candidate
+# pairs per node), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load
+# P = 2 F_n per m: half-width a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length
+# (a of the half model) within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the
+# pair's F_y (1e-6).
+_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'coarse': 1e-3, 'zone': 2e-3,
+              'search': 0.15e-3}
 _CYLINDER_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 
 
@@ -292,14 +297,18 @@ def _cylinder_specs():
     features = [FeatureSpec('rollers', 'roller', ['x_lo', 'y_lo']),
                 FeatureSpec('push', 'displacement', ['y_hi'], {'u_x': None, 'u_y': -_CYLINDERS['push']}),
                 FeatureSpec('interface', 'contact_pair', ['upper'],
-                            {'master': ['lower'], 'method': _AUGMENTED, 'penalty_factor': 100.0})]
+                            {'master': ['lower'], 'method': _AUGMENTED, 'penalty_factor': 100.0,
+                             'search_distance': _CYLINDERS['search']})]
     return {'augmented': _spec(
         'Hertz contact of two cylinders (mortar pair)', (radius, top),
         {'discretization': 'quadratic', 'load_steps': 6, 'tolerance': 1e-9, 'contact_tolerance': 1e-6,
          'contact_iterations': 30}, features, [('steel', _STEEL, ['lower', 'upper'])],
-        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CYLINDERS['cell']),
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_CYLINDERS['coarse'],
+                 refinements=[RefinementSpec('zone', _CYLINDERS['cell'])]),
         StudySpec(type=STATIONARY_STUDY),
-        geometry=[_circle('lower', 0.0, 0.0, radius), _circle('upper', 0.0, top, radius)])}
+        geometry=[_circle('lower', 0.0, 0.0, radius), _circle('upper', 0.0, top, radius),
+                  _rectangle('zone', 0.0, radius - _CYLINDERS['zone'], _CYLINDERS['zone'],
+                             radius + clearance + _CYLINDERS['zone'])])}
 
 
 def _check_cylinders(results_by_name):
@@ -322,7 +331,7 @@ def _check_cylinders(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- nonlinear_solid_contact_block_sliding: a 4 x 2 mm steel block (P2, h 0.25 mm) held at its top (u_y = 0, u_x
+# ---- nonlinear_solid_contact_block_sliding (heavy): a 4 x 2 mm steel block (P2, h 0.25 mm) held at its top (u_y = 0, u_x
 # = 8 um x max(t - 1, 0)) on a rigid plane rising 5 um x min(t, 1) under it, mu 0.3, augmented Lagrangian, steps of
 # 0.125 s. 'stick' (to t = 1.125 s, 1 um shift): |F_t| < 0.9 mu F_n and the centre half of the contact sticking
 # (stick_length >= contact_length / 2); 'slide' (to t = 3 s, 16 um: far past the ~4 um slip onset): gross sliding,
@@ -370,11 +379,11 @@ def _check_block(results_by_name):
 
 # ---- nonlinear_solid_contact_cattaneo_mindlin (heavy): a plane-strain half cylinder R = 10 mm (nu 0.49: the normal
 # and tangential problems nearly uncouple, Dundurs beta ~ 0.01) 0.05 mm above a rigid plane, pressed by 0.15 mm more
-# (min(t, 1)) and then shifted sideways 20 um (max(t - 1, 0)) at its flat top, mu 0.3, augmented, P2 refined to 75 um
+# (min(t, 1)) and then shifted sideways 40 um (max(t - 1, 0)) at its flat top, mu 0.3, augmented, P2 refined to 75 um
 # at the contact, steps of 0.1 s. Cattaneo-Mindlin: the centred stick zone c / a = sqrt(1 - Q / (mu P)), Q = |F_t|,
 # P = F_n: stick_length / contact_length within 8 % (lumped node lengths: about h / c); fails unless 0.2 < Q / (mu P)
 # < 0.8 (a partial-slip state).
-_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 20e-6, 'cell': 0.075e-3}
+_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 40e-6, 'cell': 0.075e-3}
 _MINDLIN_MATERIAL = (200e9, 0.49)
 _MINDLIN_TOLERANCE = 8e-2
 
@@ -467,8 +476,9 @@ CONTACT_CASES = (
         name='nonlinear_solid_contact_two_cylinders',
         label='Nonlinear solid contact: Hertz contact of two cylinders (mortar pair)',
         description=('Two plane-strain steel quarter disks R = 10 mm pushed together 0.3 mm (0.05 mm clearance, P2 h '
-                     '0.125 mm): contact half-width and peak pressure against Hertz (R* = R / 2, E* = E / (2 (1 - '
-                     'nu^2))) for the measured load (5 %, 3 %) and the top reaction balancing the contact force. '
+                     '0.125 mm at the contact): contact half-width and peak pressure against Hertz (R* = R / 2, E* = '
+                     'E / (2 (1 - nu^2))) for the measured load (5 %, 3 %) and the top reaction balancing the contact '
+                     'force. '
                      'measured = error in tolerance units, tolerance 1.'),
         specs=_cylinder_specs, check=_check_cylinders, heavy=True),
     SelfTestCase(
@@ -478,12 +488,12 @@ CONTACT_CASES = (
                      'a 1 um shift |F_t| < 0.9 mu F_n with the centre half sticking; at 16 um gross sliding with '
                      f'|F_t| = mu F_n within {_SLIDE_TOLERANCE:g} and no sticking node. error = number of failed '
                      'sub-checks (tolerance 0).'),
-        specs=_block_specs, check=_check_block),
+        specs=_block_specs, check=_check_block, heavy=True),
     SelfTestCase(
         name='nonlinear_solid_contact_cattaneo_mindlin',
         label='Nonlinear solid contact: Cattaneo-Mindlin partial slip of a cylinder on a rigid plane',
         description=('A plane-strain half cylinder R = 10 mm (nu 0.49) pressed 0.15 mm onto a rigid plane and then '
-                     'shifted 20 um (mu 0.3, augmented, P2 75 um at the contact): stick zone c / a = sqrt(1 - Q / '
+                     'shifted 40 um (mu 0.3, augmented, P2 75 um at the contact): stick zone c / a = sqrt(1 - Q / '
                      f'(mu P)) within {_MINDLIN_TOLERANCE:g}, Q / (mu P) required in (0.2, 0.8). measured = error in '
                      'tolerance units, tolerance 1.'),
         specs=_mindlin_specs, check=_check_mindlin, heavy=True),
