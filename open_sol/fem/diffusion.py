@@ -90,6 +90,10 @@ class FEMDiffusionSystemCommon:
         self._free = self._fixed = self._dof_owner = None
         self._coupling = None       # reduced rows x fixed columns of the last assembly (the lift)
         self._lift = self._static_load = self._load = self._solution = None
+        # optional extra operator term: extra_operator(element ids, their dofs (m, n_local) in the assembly numbering,
+        # n_dofs, the (n_elements, d, d) tensor) -> host CSR (n_dofs, n_dofs) added to every assembly (heat_fluid's
+        # edge-based convection rows; a nonsymmetric term needs a linear solver that does not assume symmetry)
+        self.extra_operator = None
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
@@ -303,6 +307,8 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
                 anchoring = robin_anchoring(edges, condition)
                 first, second = side_members(mesh.edge_elements[anchoring], inside)
                 anchored_dofs[dofs.edge_dofs(anchoring[first | second])] = True
+        if self.extra_operator is not None:   # zero row sums assumed: it anchors nothing
+            terms.append(self.extra_operator(dofs.elements, dofs.element_dofs, dofs.n_dofs, tensor))
         kept.drop_unused()
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         fixed_value, _ = self._fixed_values(dofs)

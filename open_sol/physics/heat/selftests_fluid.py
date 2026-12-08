@@ -1,6 +1,7 @@
 """Self-tests of heat_fluid (definition_fluid.py): heat_fluid_advection_diffusion (velocity feature, 1D channels along
 +x and -y against the exact exponential profile and the exact discrete upwind solution) and heat_fluid_plug_flow
-(laminar_flow plug flow through fluid_heat_fluid_velocity); registered by definition.register."""
+(laminar_flow plug flow through fluid_heat_fluid_velocity), plus the triangle / tetrahedron cases of
+selftests_fluid_fem.py; registered by definition.register."""
 import math
 
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
+from .selftests_fluid_fem import FEM_FLUID_SELFTEST_CASES
 
 HEAT_FLUID_TYPE_NAME = 'heat_fluid'   # = definition_fluid.HEAT_FLUID_TYPE_NAME (selftests never import definitions)
 FLUID_TYPE_NAME = 'laminar_flow'
@@ -173,4 +175,4 @@ FLUID_SELFTEST_CASES = (
                      f'{PLUG_PECLET:g} in every cell; tolerance {PLUG_TOLERANCE:g} of the rise (the float32 lattice '
                      'velocity).'),
         specs=lambda: {'run': _plug_spec()}, check=_check_plug),
-)
+) + FEM_FLUID_SELFTEST_CASES   # triangles / tetrahedra (selftests_fluid_fem.py)
