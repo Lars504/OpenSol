@@ -177,6 +177,36 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
+## pressure_acoustics_bem_3d (`surface3d.py`, `bem3d.py`, `solver_bem3d.py`, `definition_bem3d.py`)
+- A separate type from the 2D one (tetrahedra only; vocabulary: panel_refinement, far_field plane); it reuses
+  bem2d.KINDS / boundary_coefficients and solver_bem's FIELD_INFOS / STATE_NAMES, so a new body kind or field goes into
+  the 2D files first. Formulation, sign conventions and the singular / near-singular treatment: bem3d header.
+- Panels: every face between a body element and a non-body element, split 4^panel_refinement times on the P2 face map
+  (surface3d; geometry_order 1 keeps flat faces), normals away from the body element. A body face on the window's
+  outer boundary raises (open surface). Probes / points outside the mesh are fluid; the window is no boundary.
+- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES per block) and factored in
+  place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
+  not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
+- The far field is about the area-weighted panel centroid (result extra reference_point): its phase changes with the
+  reference, magnitudes do not. FarFieldRecord.result takes option frequency_index (default the last).
+- The hypersingular self term is the Hadamard finite part of the flat panel (bem3d._laplace_parts); the panel diameter
+  must stay << wavelength (work counter min_panels_per_wavelength; ~6 or more).
+
+## ray_acoustics_3d (`ray_trace3d.py`, `solver_rays3d.py`, `definition_rays3d.py`)
+- Energies in J and J/m^3 (2D: per metre of depth). Ledger, receivers (spheres, chord E l / (c V)) and the
+  energy_decay record follow the 2D rules; the trace formulas are in the ray_trace3d header.
+- Walls are triangles (fluid/non-fluid faces, the window, wall / open_boundary faces inside the fluid as thin
+  two-sided walls), optionally split on the P2 face (surface_refinement). Thin walls count twice in the decay record's
+  surface area (both sides absorb).
+- Acceleration: a uniform grid (about GRID_TARGET_PER_WALL cells per wall, cell >= the median wall edge, at most
+  GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as a padded int32 table cells x width; rays
+  advance in lock-step cell by cell (Amanatides-Woo) and accept a hit only up to the current cell's exit. One crowded
+  cell (many small walls next to large cells) widens the table for every cell (memory and per-step work cells x
+  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics).
+- Directions: a Fibonacci sphere (deterministic specular parts); diffuse reflections draw from
+  xp.random.RandomState(seed) (cpu and gpu differ). air attenuation x c x duration > 600 raises (exp overflow of the
+  room-energy difference array).
+
 ## ray_acoustics (`ray_trace.py`, `solver_rays.py`, `definition_rays.py`)
 - Energy rays, no phase; per metre of depth (J/m, J/m^3). The trace and its receiver / ledger formulas: ray_trace
   header. One trace per step() (stationary study: a sink, traced once); a repeated step re-traces the same rays
@@ -217,12 +247,15 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   solid, reduced sweeps of the monolithic pencil, a coupled power- / energy-balance conservation record, a calibrated
   estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh
   or loss), a solid initial state, a staggered (partitioned) variant, restoring the coupled state from a snapshot.
-- pressure_acoustics_bem: 3D / axisymmetric kernels, higher-order panels, a fast multipole or H-matrix (dense only),
-  interior or half-space problems (a ground plane by image kernels), coupling to pressure_acoustics FEM or to a solid,
-  reduced sweeps, a far-field / directivity output.
-- ray_acoustics: 3D, frequency bands (absorption per octave), source directivity and time signals, beam / cone
-  tracing or image-source hybrids, a spatial acceleration grid for many walls, edge diffraction, transmission through
-  thin walls, room-acoustic parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study.
+- pressure_acoustics_bem (2D) / pressure_acoustics_bem_3d: higher-order panels, a fast multipole or H-matrix (dense
+  only: 3D memory 16 n^2 bytes), interior or half-space problems (a ground plane by image kernels), coupling to
+  pressure_acoustics FEM or to a solid, reduced sweeps; a 2D far-field output. Axisymmetric (r, z) BEM: refused (ring
+  kernels need elliptic integrals per azimuthal order and their own singular treatment, not cheap next to the full 3D
+  body); open surfaces (zero-thickness screens) in 3D.
+- ray_acoustics / ray_acoustics_3d: frequency bands (absorption per octave), source directivity and time signals,
+  beam / cone tracing or image-source hybrids, edge diffraction, transmission through thin walls, room-acoustic
+  parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study; 2D: an acceleration grid for many walls;
+  3D: an adaptive (BVH / octree) structure for very uneven wall sizes, a gpu kernel twin of the traversal.
 - elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
   would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
   eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case
