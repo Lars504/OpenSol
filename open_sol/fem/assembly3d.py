@@ -660,13 +660,30 @@ def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     weights = _volume_weights(geometry, rule)
     if dofs.family == 'lagrange':
         basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-        values = np.einsum('qn,mn->mq', basis, local)
-        gradients = np.einsum('mqni,mn->mqi', piola_vectors_3d(reference_gradients, geometry), local)
+        values = np.einsum('mn,qn->mq', local, basis)
+        gradients = _rows_mapped(_reference_sum(reference_gradients, local), geometry.inverse)
         return values, gradients, weights
     reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, rule.points)
-    vectors = np.einsum('mqni,mn->mqi', piola_vectors_3d(reference_vectors, geometry), local)
-    curls = np.einsum('mqni,mn->mqi', piola_curls_3d(reference_curls, geometry), local)
+    vectors = _rows_mapped(_reference_sum(reference_vectors, local), geometry.inverse)
+    curls = _rows_mapped(_reference_sum(reference_curls, local), geometry.jacobian.swapaxes(1, 2))
+    curls /= geometry.determinant[:, None, None]
     return vectors, curls, weights
+
+
+def _reference_sum(reference, local) -> np.ndarray:
+    """(m, q, 3) sum_n local[m, n] reference[q, n, :]: the reference-frame field, mapped once per point afterwards
+    (the Piola maps are linear, so the (m, q, n, 3) physical basis is never formed). einsum, not a BLAS GEMM: the
+    product is thin (n <= 20 columns), and a threaded BLAS spins on it (10x slower on a loaded machine)."""
+    count, n_local = local.shape
+    flat = np.ascontiguousarray(reference.transpose(1, 0, 2)).reshape(n_local, -1)
+    return np.einsum('mn,nk->mk', local, flat).reshape(count, reference.shape[0], 3)
+
+
+def _rows_mapped(rows, matrices) -> np.ndarray:
+    """(m, q, 3) rows (m, q, 3) @ matrices (m, 3, 3) per element, written out by component (no batched 3 x 3
+    matmul)."""
+    return (rows[..., 0, None] * matrices[:, None, 0, :] + rows[..., 1, None] * matrices[:, None, 1, :]
+            + rows[..., 2, None] * matrices[:, None, 2, :])
 
 
 # ---- Lagrange face terms (Robin / Neumann on outer or interface faces) ----

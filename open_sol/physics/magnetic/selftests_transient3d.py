@@ -445,5 +445,6 @@ TRANSIENT_3D_SELFTEST_CASES = (
                      f'{_BAR_STEPS} steps of {_BAR_STEP:g} s against V / R; current drive {_BAR_CURRENT:g} A: the '
                      f'current held ({_BAR_CURRENT_TOLERANCE:g}) and the voltage against I R '
                      f'({_BAR_STEADY_TOLERANCE:g}).'),
-        specs=lambda: {drive: _bar_spec(drive) for drive in ('voltage', 'current')}, check=_check_bar),
+        specs=lambda: {drive: _bar_spec(drive) for drive in ('voltage', 'current')}, check=_check_bar,
+        heavy=True),
 )
