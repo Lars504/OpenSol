@@ -66,8 +66,9 @@ _SETTINGS = (
           tip='Small number that makes the vector potential unique in insulators. Keep the default.'),
     Param('nonlinear_tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           max=1e-2,
-          help='Relative residual and relative change that end a step (saturating models only; a linear model solves '
-               'each step once).',
+          help='Relative residual and relative change of B (largest |B| change / largest |B| on the saturating '
+               'elements) that end a step (saturating models only; a linear model solves each step once). A itself '
+               'is not measured: its gradient part moves with the gauge, not with the field.',
           tip='Accuracy of each nonlinear step; keep the default.'),
     Param('nonlinear_max_iterations', 'int', 30, label='Newton iteration limit', unit='1', min=1,
           help='A step that has not converged by then stops the run (error): use a smaller time_step.',

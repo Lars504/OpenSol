@@ -307,7 +307,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   density) per quadrature point. Index -1 is the saturation_polarization law, k is bh curve k. A new law (hysteresis)
   goes there, not into Newton.
 - Newton minimises W_nl + z C z / 2 - load z with an Armijo line search (system_fem constants). Port currents stay
-  frozen in the line search. Non-convergence raises.
+  frozen in the line search. Non-convergence raises. The step measure is the change of B at the saturating elements'
+  rule points, never of A: A's gradient part is fixed only by the gauge mass, so each solve of the full state moves
+  it by ~ cond x eps |A| (measured 4e-3 relative at gauge 1e-9, steady across iterations) while B is unchanged.
 - Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
   conductor). The terminal potential phi0 is solved once on G^T M_sigma G (a real Cholesky factor, released after).
   Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`).
