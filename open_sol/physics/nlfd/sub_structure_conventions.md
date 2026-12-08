@@ -50,6 +50,10 @@ change of the FDFD assembly's ops reaches nlfd through it.
   item found by `_CHANNEL_SOLUTION_ITEM`, which raises when em's fdfd estimator renames it). The em_fdfd estimator
   gives a channel part no method of its own (it checks the physics type). A new branch of the iteration (iteration.py)
   or a new run-time item of `_time_estimate` (label constants in solve_method.py) changes its step.
+- `iteration.solve_pump_depleted` / `solve_newton_krylov` have a second, duck-typed caller: em3d `fem_mixing3d`
+  (Nedelec channels on their own factors; it uses channel .sources / ._solve / .record_monitors / .omega, store blocks /
+  vector / write / capture / read / xp / versions / key and the linearisation's tangent_context / source). A new
+  attribute the loops read must be added there too (em3d sub file "Coupled nonlinear mixing").
 
 Sheets: a `SheetMedium` lives in `solver.sheets`, never `solver.media` (poling_map, Miller, carriers and Kerr boxes
 iterate media). Its table entry is the host representative tensor (validation and build compute it alike); the values

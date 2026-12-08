@@ -1,0 +1,122 @@
+{
+  "title": "Depleted second-harmonic generation in a poled waveguide (3D frequency domain, analytic tanh law)",
+  "description": "Pump depletion of phase-matched SHG in a poled chi2 PEC waveguide over a sweep of pump powers, solved as coupled pump and harmonic channels with the beam envelope, against the coupled-mode tanh / sech law.\n\n### Model\n- PEC rectangular waveguide, 20 x 5 mm, 0.4 m long along x, filled with a chi2 medium (only d33 along z: the TE_m0 fields have E_z only) poled sign(a / 2 - y): the TE10 pump at omega drives TE20 at 2 omega, which is exactly phase matched (k0 = 1.25 pi / a: 2 beta_10(omega) = beta_20(2 omega) = 1.5 pi / a); TE10 at 2 omega is not generated (odd overlap).\n- em_fdfd_3d frequency_domain study at one wavelength on builtin `tetrahedra`, quadratic edge elements, 40 cells along x, 8 x 2 across (the mesh has a node plane at y = a / 2, so the poling is exact per element).\n- `x_lo` / `x_hi` are wave ports `port1` / `port2` with two modes (TE10, TE20); `port1:1` pumps.\n- `envelope` (beam_envelope from `port1`): the pump channel uses beta_10, the harmonic channel 2 beta_10.\n- `depletion` (nonlinear_mixing, process shg, newton): the pump and harmonic fields are solved together (each on its own factor, the polarisations P(2 omega) = eps0 d33 E^2 and its back-action P(omega) = 2 eps0 d33 E(2 omega) E* in the right-hand sides) at each pump power of `power_sweep` (natural continuation).\n\n### Analytic\nCoupled modes normalised to 1 W: dA_2/dx = -j kappa A_1^2, dA_1/dx = -j kappa A_2 A_1^*, kappa = (2 omega eps0 d33) E_20 E_10^2 (a b / pi) / 4, |E|^2 = 4 Z_TE / (a b), Z_TE = omega mu0 / beta. With no harmonic at the input:\n- P_SH(L) = P tanh^2(kappa sqrt(P) L), P_pump(L) = P sech^2(kappa sqrt(P) L)\nThe sweep reaches kappa sqrt(P) L = 1.5 (82 % conversion).\n\n### Spectra tab\n- `em.depletion` versus pump power: `port_power_sh_port2_2` (forward TE20 at 2 omega) against the dashed `sh_tanh`, `port_power_pump_port2_1` (transmitted pump) against `pump_sech`, `exchanged_power_sh` / `exchanged_power_pump` (equal and opposite: the chi2 tensor is real and Kleinman symmetric), `sweeps`.\n\n### Derived values\n- `P_sh_P0`: the forward harmonic at P0 (kappa sqrt(P0) L = 1.2) against P0 tanh^2(1.2) (3e-2).",
+  "version": 2,
+  "parameters": [
+    {"name": "a_wg", "expression": "20*mm", "description": "broad side of the guide, along y [m]"},
+    {"name": "b_wg", "expression": "5*mm", "description": "narrow side of the guide, along z [m]: TE01 cutoff above 2 f0"},
+    {"name": "L_wg", "expression": "0.4", "description": "guide length along x [m]"},
+    {"name": "d33", "expression": "2.5e-11", "description": "nonlinear coefficient d33 [m/V] (lithium-niobate-like)"},
+    {"name": "f0", "expression": "1.25*c_const/(2*a_wg)", "description": "pump frequency [Hz] (k0 = 1.25 pi / a)"},
+    {"name": "lambda0", "expression": "c_const/f0", "description": "pump vacuum wavelength [m]"},
+    {"name": "k_0", "expression": "2*pi/lambda0", "description": "pump vacuum wavenumber [1/m]"},
+    {"name": "omega0", "expression": "2*pi*f0", "description": "pump angular frequency [rad/s]"},
+    {"name": "beta_10", "expression": "sqrt(k_0**2 - (pi/a_wg)**2)", "description": "TE10 propagation constant at the pump [1/m]"},
+    {"name": "beta_20", "expression": "sqrt(4*k_0**2 - (2*pi/a_wg)**2)", "description": "TE20 propagation constant at 2 omega [1/m] (= 2 beta_10)"},
+    {"name": "E10_sq", "expression": "4*omega0*mu0_const/beta_10/(a_wg*b_wg)", "description": "|E|^2 of a 1 W TE10 pump [V^2/m^2]"},
+    {"name": "E20_sq", "expression": "4*2*omega0*mu0_const/beta_20/(a_wg*b_wg)", "description": "|E|^2 of a 1 W TE20 harmonic [V^2/m^2]"},
+    {"name": "kappa", "expression": "2*omega0*eps0_const*d33*sqrt(E20_sq)*E10_sq*(a_wg*b_wg/pi)/4", "description": "SHG coupling [1/(sqrt(W) m)]"},
+    {"name": "P0", "expression": "(1.2/(kappa*L_wg))**2", "description": "pump power with kappa sqrt(P0) L = 1.2 [W] (69 % conversion)"},
+    {"name": "P_sh_P0_analytic", "expression": "P0*tanh(1.2)**2", "description": "analytic forward harmonic power at P0 [W]"}
+  ],
+  "domain": {"size_x": "L_wg", "size_y": "a_wg", "size_z": "b_wg"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "settings": {
+        "bc_x_lo": "pmc",
+        "bc_x_hi": "pmc",
+        "bc_y_lo": "pec",
+        "bc_y_hi": "pec",
+        "bc_z_lo": "pec",
+        "bc_z_hi": "pec",
+        "wavelength": "lambda0",
+        "discretization": "quadratic"
+      },
+      "features": [
+        {"name": "port1", "type": "wave_port", "selection": [], "params": {"face": "x_lo", "extent": "whole_face", "n_modes": 2}, "enabled": true},
+        {"name": "port2", "type": "wave_port", "selection": [], "params": {"face": "x_hi", "extent": "whole_face", "n_modes": 2}, "enabled": true},
+        {"name": "envelope", "type": "beam_envelope", "selection": [], "params": {"wave_vector_source": "port", "port": "port1", "port_mode": 1}, "enabled": true},
+        {
+          "name": "crystal",
+          "type": "chi2_medium",
+          "selection": ["all"],
+          "params": {"crystal_class": "general", "d33": "d33", "orientation": "z_cut", "poling": "sign(a_wg/2 - y)"},
+          "enabled": true
+        },
+        {
+          "name": "depletion",
+          "type": "nonlinear_mixing",
+          "selection": [],
+          "params": {
+            "process": "shg",
+            "pump": "port1:1",
+            "power_sweep": ["0.05*P0", "0.25*P0", "0.5*P0", "P0", "1.25*P0", "(1.5/1.2)**2*P0"],
+            "method": "newton",
+            "tolerance": 1e-9,
+            "max_iterations": 40,
+            "show": "sh"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {
+    "kind": "tetrahedra",
+    "mode": "nonuniform",
+    "dx": "L_wg/40",
+    "mesher": "builtin",
+    "max_ratio": 1.3,
+    "refinements": [],
+    "axes": [
+      {"axis": "y", "max_ratio": null, "edges": [], "segments": [], "bands": [{"lo": 0.0, "hi": "a_wg", "dx": "a_wg/8"}]},
+      {"axis": "z", "max_ratio": null, "edges": [], "segments": [], "bands": [{"lo": 0.0, "hi": "b_wg", "dx": "b_wg/2"}]}
+    ]
+  },
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {
+    "type": "frequency_domain",
+    "settings": {"wavelengths": ["lambda0"]},
+    "stored_fields": [],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "P_sh_P0",
+      "expression": "port_power_sh_port2_2",
+      "selection": [],
+      "operation": "at",
+      "source": "em.depletion",
+      "at": "P0",
+      "reference": "P_sh_P0_analytic",
+      "tolerance": 0.03
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "sh_tanh",
+      "target": "em.depletion",
+      "series": "port_power_sh_port2_2",
+      "expression": "x*tanh(kappa*sqrt(x)*L_wg)**2",
+      "tolerance": 0.03
+    },
+    {
+      "name": "pump_sech",
+      "target": "em.depletion",
+      "series": "port_power_pump_port2_1",
+      "expression": "x/cosh(kappa*sqrt(x)*L_wg)**2",
+      "tolerance": 0.03
+    }
+  ]
+}
