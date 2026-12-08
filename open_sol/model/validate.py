@@ -62,9 +62,10 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
-# physics types whose assembly honours geometry_order 2 (TetrahedronMesh.edge_midpoints: the Nedelec path of
-# fem.assembly3d); every Lagrange assembler (heat, potential, elasticity, magnetostatics, ...) stays affine
-_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d',)
+# physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, and
+# the boundary panels / ray walls of acoustics.surface3d (sub-triangles on the P2 faces); every Lagrange assembler
+# (heat, potential, elasticity, magnetostatics, ...) stays affine
+_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
 
 
 def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
@@ -1194,7 +1195,7 @@ class _Validator:
             affine = [physics.name for physics in self.spec.physics_on(mesh_spec.name)
                       if physics.type not in _CURVED_GEOMETRY_TYPES]
             if affine:
-                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} assemble on the "
+                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} use the "
                                    f"curved elements; {', '.join(map(repr, affine))} on this mesh run on the straight "
                                    'elements (the node polyhedron) and pay for the curved mesh for nothing')
         if mesh_spec.face_sizes:

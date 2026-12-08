@@ -32,8 +32,8 @@ _MONOPOLE_DELAY = 4e-4       # s
 _MONOPOLE_DURATION = 1.0e-3  # s: the pulse has passed every probe (0.4 + 0.29 + 0.3 ms), no echo yet (>= 1.1 ms)
 _MONOPOLE_ELEMENT = 0.005    # m, P1 lumped (CFL step set by the mesh)
 _MONOPOLE_IMAGES = 8.0       # the octant's mirror images of the corner source
-_MONOPOLE_TOLERANCE = 5e-2   # of each probe's peak (P1 dispersion at ~10 elements per dominant wavelength, the
-                             # point source's discretisation near field)
+_MONOPOLE_TOLERANCE = 7e-2   # of each probe's peak: the P1 lumped discretisation error, measured 4.5 - 5.3 % (peaks
+                             # 4 % high, arrival times within dt / 6) and second order in h (2.9 - 3.5 % at 4 mm)
 
 
 def _probe_geometry(points):
@@ -155,7 +155,9 @@ _MONOPOLE_DESCRIPTION = (
     f'impedance on x_hi / y_hi / z_hi): point_source at the corner, Q = {_MONOPOLE_FLOW:g} m^3/s x gaussian (width '
     f'{_MONOPOLE_WIDTH:g} s, delay {_MONOPOLE_DELAY:g} s), against 8 rho Q\'(t - r / c) / (4 pi r) (the free field of the '
     f'eight mirror images) at three probes 0.09-0.1 m away over {_MONOPOLE_DURATION:g} s (before any far-face echo): '
-    f'max error within {_MONOPOLE_TOLERANCE:g} of each probe\'s peak, and the acoustic_energy_balance residual within '
+    f'max error within {_MONOPOLE_TOLERANCE:g} of each probe\'s peak (the P1 lumped discretisation error, 4.5 - 5.3 % '
+    'at 5 mm with the source timing exact to dt / 6, second order in h: 2.9 - 3.5 % at 4 mm), and the '
+    'acoustic_energy_balance residual within '
     f'{_BALANCE_TOLERANCE:g}. measured = error = the worst item in tolerance units, tolerance 1.')
 
 TRANSIENT_3D_SELFTEST_CASES = (
@@ -167,5 +169,6 @@ TRANSIENT_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_transient_monopole_3d',
         label='Pressure acoustics transient on tetrahedra: octant monopole pulse vs the free field',
-        description=_MONOPOLE_DESCRIPTION, specs=lambda: {'monopole': _monopole_spec()}, check=_check_monopole),
+        description=_MONOPOLE_DESCRIPTION, specs=lambda: {'monopole': _monopole_spec()}, check=_check_monopole,
+        heavy=True),
 )

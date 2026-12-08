@@ -205,6 +205,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Panels: every face between a body element and a non-body element, split 4^panel_refinement times on the P2 face map
   (surface3d; geometry_order 1 keeps flat faces), normals away from the body element. A body face on the window's
   outer boundary raises (open surface). Probes / points outside the mesh are fluid; the window is no boundary.
+- The volume mesh only carries the surface, but every tetrahedron is curved and checked (fem curved3d): gmsh can
+  leave a sliver inside a sphere with all four nodes on it, whose bent surface edges fold it (det J ratio -6 at air
+  6 cm / sphere 2.5 cm on the 0.1 m sphere; 8 cm gives >= 0.75). A sphere case picks its sizes by that ratio.
 - The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES per block) and factored in
   place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
   not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
@@ -223,7 +226,13 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as a padded int32 table cells x width; rays
   advance in lock-step cell by cell (Amanatides-Woo) and accept a hit only up to the current cell's exit. One crowded
   cell (many small walls next to large cells) widens the table for every cell (memory and per-step work cells x
-  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics).
+  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics). The pair test is
+  memory-bound numpy on (rays, width) arrays: keep its per-pair temporaries few (the packed `wall_planes` rows, no
+  per-pair cross products).
+- Receiver accuracy: the chord-weighted Fibonacci directions integrate a ball far better than hit counting: ~100 rays
+  through a receiver (N R^2 / (4 d^2)) give ~1 % (measured over random directions), 800 give ~0.1 %; size image-source
+  checks by that, not by Monte Carlo statistics. A receiver's arrival windows (d +- R) merge into one cluster beyond
+  ~4 m in a 6 x 4 x 3 m room, so image checks use early arrivals and short durations.
 - Directions: a Fibonacci sphere (deterministic specular parts); diffuse reflections draw from
   xp.random.RandomState(seed) (cpu and gpu differ). air attenuation x c x duration > 600 raises (exp overflow of the
   room-energy difference array).

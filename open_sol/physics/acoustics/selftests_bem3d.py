@@ -164,7 +164,9 @@ def _check_kernels(_):
 # ---- model path on gmsh tetrahedra ----
 _BOX = 0.6                    # m, cube window (display only)
 _CENTRE = (0.3, 0.3, 0.3)
-_SIZES = (0.06, 0.025)        # m: element size, on the sphere (~470 faces, 1880 panels)
+_SIZES = (0.08, 0.025)        # m: element size, on the sphere (~470 faces, 1880 panels; curved det J >= 0.75 of
+#                               the straight one: at 0.06 gmsh left a sliver with four nodes on the sphere, which
+#                               folds under the P2 snap)
 _MODEL_FREQUENCIES = {'pulsating': (_C / (2.0 * math.pi * _RADIUS),),
                       'hard': (_C / (2.0 * math.pi * _RADIUS), _C / (2.0 * _RADIUS))}   # k a = 1, pi
 _MODEL_POLAR = (0.0, 60.0, 90.0, 180.0)   # deg in the xz plane, r = 2 a

@@ -18,8 +18,8 @@ _TOLERANCE = 1e-10               # iteration tolerance of the checks (channel-so
 _SHG_LENGTH = 0.4                # [m] depleted SHG guide
 _SHG_CELLS = (40, 8, 2)          # 8 y cells: TE20 at 2 omega resolved (phase matching 2 beta_1 = beta_20 exact)
 _SHG_STRENGTH = 1.2              # kappa sqrt(P0) L: P_SH = P0 tanh^2(1.2) = 0.69 P0
-_KERR_LENGTH = 0.25              # [m] Kerr / TPA guide (nonlinear dbeta / beta ~ 3 %: port reflections ~1e-3 rad)
-_KERR_CELLS = (16, 4, 2)
+_KERR_LENGTH = 1.0               # [m] Kerr / TPA guide: the closed forms are first order in the nonlinear dbeta / beta
+_KERR_CELLS = (32, 4, 2)         # (= phase / (beta L) = 0.85 % at 1 rad): measured 1.2 % low (0.25 m: 4.5 %)
 _MIX_CELLS = (12, 4, 2)          # SFG / DFG over three coherence lengths (as the undepleted SHG test)
 _ANALYTIC_TOLERANCE = 3e-2       # tanh law, Kerr / XPM phase, TPA transmission and phase
 _LOW_POWER_TOLERANCE = 5e-2      # SFG at low power vs the coupled-mode closed form (mesh)
@@ -371,21 +371,27 @@ FEM_MIXING_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_kerr_phase',
         label='em3d FEM: Kerr self- and cross-phase modulation in a waveguide',
-        description='CPU: isotropic real chi3 in the guide (0.25 m, beam envelope), TE10 pump with gamma P L = 1 rad, '
-                    'gamma = (9/8) omega eps0 chi3 Z^2 / (a b): the nonlinear transmission phase (3e-2); a weak probe '
-                    'at k2 = 1.5 pi / a: XPM phase (9/4) omega_s eps0 chi3 Z_s Z_p P L / (a b) (3e-2); lossless port '
-                    'balance (1e-8). error = number of failed sub-checks, tolerance 0.',
+        description='CPU: isotropic real chi3 in the guide (1 m, 32 x 4 x 2 cells, beam envelope), TE10 pump with '
+                    'gamma P L = 1 rad, gamma = (9/8) omega eps0 chi3 Z^2 / (a b): the nonlinear transmission phase '
+                    '(3e-2); a weak probe at k2 = 1.5 pi / a: XPM phase (9/4) omega_s eps0 chi3 Z_s Z_p P L / (a b) '
+                    '(3e-2); lossless port balance (1e-8). Both phases are first-order perturbation results: the '
+                    'self-consistent solve lies ~1.4 dbeta / beta below them (dbeta / beta = 0.85 % here: the field '
+                    'per watt drops with Z = omega mu0 / beta and the dispersion is concave). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_kerr,
+        heavy=True,
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_two_photon_absorption',
         label='em3d FEM: two-photon absorption in a waveguide',
-        description='CPU: complex chi3 with Re gamma = 2 |Im gamma| and 2 |Im gamma| P0 L = 1: transmission 1 / 2 '
+        description='CPU: the Kerr guide (1 m), complex chi3 with Re gamma = 2 |Im gamma| and 2 |Im gamma| P0 L = 1: '
+                    'transmission 1 / 2 '
                     'and nonlinear phase ln 2 (3e-2), absorbed power -sum W = incident - outgoing (1e-8). error = '
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tpa,
+        heavy=True,
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_mixing_tangent',

@@ -268,6 +268,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   tetrahedron_rule(degree) points (default 2 x the Nedelec degree; `rule_values_3d` at that degree gives the curls). These are the Newton tangents of magnetic_fields_transient_3d.
   Affine only: it raises on a curved mesh, so it is not on the curved-tetrahedra list below. With a diagonal
   tensor it equals `nedelec_blocks_3d` (self-test fem_nedelec_tangent_blocks).
+- Field values at rule points (`rule_values_3d`, called per step by the 3D post-processing) contract the coefficients
+  with the REFERENCE basis first and map the (m, q, 3) result per point (the Piola maps are linear): forming the
+  (m, q, n, 3) physical basis cost 6x on P2. Thin products like (m, n <= 20) x (n, q 3) go through einsum, not a
+  BLAS matmul: a threaded BLAS spins on them (measured 10x slower on a loaded 4-core machine).
 
 ## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
 - Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local

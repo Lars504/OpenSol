@@ -716,13 +716,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self.circuit.operator_changed()
 
     def _nonlinear_terms(self, values, tangents=False, forces=True) -> tuple:
-        """(internal force int H . curl W_i (n_dofs,) or None, energy int w dV, per-group tangents D (m, q, 6) or None)
-        of the saturating elements at A = values."""
+        """(internal force int H . curl W_i (n_dofs,) or None, energy int w dV, per-group tangents D (m, q, 6) or None,
+        largest |B| at the rule points) of the saturating elements at A = values."""
         mesh = self.domain.mesh
         dofs = self.dofs
         degree = 2 * self.order
         force = np.zeros(dofs.n_dofs) if forces else None
-        energy = 0.0
+        energy = peak = 0.0
         stored = [] if tangents else None
         _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
         for start in range(0, self._nonlinear.size, NONLINEAR_CHUNK):
@@ -732,12 +732,22 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             field, tangent, density = constitutive_points(flux, self._nonlinear_curve[part], self._nonlinear_mu[part],
                                                           self._nonlinear_polarization[part], self._curves)
             energy += float(np.einsum('mq,mq->', density, weights))
+            peak = max(peak, float(np.sqrt(np.einsum('mqc,mqc->mq', flux, flux).max(initial=0.0))))
             if forces:
                 curls = piola_curls_3d(reference_curls, tetrahedron_geometry(mesh, chunk))
                 scatter_add(force, dofs.element_dofs[chunk], np.einsum('mqnc,mqc,mq->mn', curls, field, weights))
             if tangents:
                 stored.append(tangent)
-        return force, energy, stored
+        return force, energy, stored, peak
+
+    def _flux_peak(self, values) -> float:
+        """Largest |curl values| at the rule points of the saturating elements (the Newton step measure)."""
+        degree = 2 * self.order
+        peak = 0.0
+        for start in range(0, self._nonlinear.size, NONLINEAR_CHUNK):
+            _, flux, _ = rule_values_3d(self.dofs, values, self._nonlinear[start:start + NONLINEAR_CHUNK], degree)
+            peak = max(peak, float(np.sqrt(np.einsum('mqc,mqc->mq', flux, flux).max(initial=0.0))))
+        return peak
 
     def _tangent_operator(self, constant_data, tangents, scale):
         """Bordered reduced matrix of the constant data plus the saturating elements' tangent blocks."""
@@ -843,7 +853,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def _newton(self, state, rhs, constant_data, constant, scale, time, dt) -> tuple:
         """Newton on Phi(x) = W(A) + x^T C x / 2 - (rhs + port loads) . x (C the constant operator): exact tangent,
         Armijo backtracking (halving down to MIN_STEP), stop when the relative residual max |R| / max(|loads|,
-        |internal force|) and the relative change max |s d| / max |x| are both <= tolerance; RuntimeError otherwise."""
+        |internal force|) and the relative flux change max |curl s d| / max |B| (rule points of the saturating
+        elements) are both <= tolerance; RuntimeError otherwise. Never a change of A itself: its gradient part is
+        fixed only by the tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without
+        changing B; the nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
         free = self._free
         n_border = len(self._bordered)
         log = active_log()
@@ -851,10 +864,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                  'curves', 'Newton with an Armijo line search on the step energy',
                                  'largest residual / largest load', tolerance=self.tolerance, solve_label='time step')
         port_load = np.zeros_like(rhs)
-        change = math.inf
+        change = step_flux = math.inf
         iterations = 0
         while True:
-            force, energy, tangents = self._nonlinear_terms(self._full(state), tangents=True)
+            force, energy, tangents, flux_peak = self._nonlinear_terms(self._full(state), tangents=True)
+            if iterations:
+                change = step_flux / max(flux_peak, 1e-300)
             internal = np.concatenate((force[free], np.zeros(n_border)))
             loads = rhs + port_load
             residual = internal + constant @ state - loads
@@ -866,7 +881,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 return state, iterations
             if iterations >= self.max_iterations:
                 raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge '
-                                   f'in {self.max_iterations} iterations (relative residual {relative:.3g}, change '
+                                   f'in {self.max_iterations} iterations (relative residual {relative:.3g}, flux change '
                                    f'{change:.3g}); use a smaller time_step or raise nonlinear_max_iterations')
             self._set_matrix(self._tangent_operator(constant_data, tangents, scale))
             solution = self._solve_system(self._matrix @ state - residual - port_load, time, dt)
@@ -881,7 +896,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if slope < 0.0:
                 while True:
                     trial = state + step * direction
-                    _, trial_energy, _ = self._nonlinear_terms(self._full(trial), forces=False)
+                    _, trial_energy, _, _ = self._nonlinear_terms(self._full(trial), forces=False)
                     trial_phi = (trial_energy + 0.5 * float(state @ constant_state)
                                  + step * float(direction @ constant_state)
                                  + 0.5 * step * step * float(direction @ constant_direction) - float(loads @ trial))
@@ -892,8 +907,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                     raise RuntimeError(f'{self._label()}: the line search of Newton step {iterations + 1} (t = '
                                        f'{time:.6g} s) found no energy decrease down to step {MIN_STEP:g}')
             state = state + step * direction
-            change = step * float(np.abs(direction).max(initial=0.0)) / max(float(np.abs(state).max(initial=0.0)),
-                                                                            1e-300)
+            step_flux = step * self._flux_peak(self._full(direction))
             iterations += 1
 
     def _finish_step(self, values, border, history, scale, time, dt):
