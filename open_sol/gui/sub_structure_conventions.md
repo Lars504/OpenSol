@@ -227,3 +227,10 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `model.app.app_run_spec`, then on `study_finished` one `bridge.call` of `model.app_outputs.collect_app_outputs`
   writing PNGs into a fresh folder per run (the GUI thread only loads them as QPixmaps); the GUI thread itself calls
   only `model.app` (light). The form ignores bridge signals while it is not running a job of its own.
+  With a layout the form is built from `model.app_layout.app_layout` (`_build` rebuilds the central widget after
+  App > Edit layout saves; controls register a value getter in `_inputs`, outputs their labels in `_value_labels` /
+  `_image_labels`, which `run` / `_show_outputs` read whatever the arrangement). Markdown blocks are
+  QTextDocument Markdown through `forms.set_markdown`, shown as a rich-text QLabel (Qt 6 always has Markdown, so
+  there is no plain-text fallback). Edit layout writes the whole spec back with `io.model_io.save_model` into the
+  file the form opened (normalised JSON; a main window holding the same file does not notice) and is refused while
+  a run is going.

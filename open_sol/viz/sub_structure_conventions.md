@@ -107,3 +107,12 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   (so no package-data entry). It writes its data at `/*__APP_DATA__*/` with every '<' escaped like render_page and
   sets every model text (titles, labels, errors) through `textContent`, never innerHTML. Runs are precomputed:
   `runs` follow the grid order of `model.app.app_grid` (the last input varies fastest), which `runIndex` assumes.
+- Laid-out page: the skeleton at `<!--__APP_BODY__-->` is HTML written in Python (`_node_html`) with every text
+  `html.escape`d; the only HTML it does not escape is a Markdown block's, made safe by the caller
+  (`app_state.markdown_html` through `model.app.app_page_data`; viz never imports it). The data replaces its marker
+  before the body does (model text in the skeleton may spell the data marker; the '<'-escaped data never spells the
+  body marker). The script puts each control / output into the slot `app-input-<parameter>` / `app-output-<name>`,
+  else into the flat page's containers, so write_app_page refuses a layout without exactly one slot per input and
+  output. A new layout kind is one `_node_html` branch (plus its CSS); the flat body (`_FLAT_BODY`) stays as it was.
+- Input kinds: 'slider' and 'number' are both range sliders over the grid values (a page holds only grid runs),
+  'combo' a select, 'checkbox' a check box over the values [0, 1] (its position is the value).
