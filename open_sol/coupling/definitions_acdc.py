@@ -144,8 +144,9 @@ MAGNETIC_3D_HEAT_INDUCTION = CouplingType(
     summary='Turns the eddy-current and magnetic losses of the 3D alternating magnetic field into a heat source of the '
             'heat physics. It adds up with the other heating couplings of that heat physics.',
     description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac_3d solve (period averages per tetrahedron) '
-                'become the heat source. ' + HEAT_SOURCE_SUM_TEXT + ' Its integral is eddy_loss + magnetic_loss. '
-                'Stranded coils carry no eddy current, and their resistive loss is not transferred. Transfers right '
+                'become the heat source. ' + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is eddy_loss '
+                '+ magnetic_loss (those count the mirror images too). Solid conductors are part of q_eddy; stranded '
+                'coils carry no eddy current, and their resistive loss is not transferred. Transfers right '
                 'after each magnetic solve, which repeats only when a material or source changed.',
     create=_create_magnetic_3d_induction,
     writes=writes_heat_source,

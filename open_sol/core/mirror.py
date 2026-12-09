@@ -29,16 +29,26 @@ PARITIES = ('even', 'scalar', *_VECTOR_KINDS, *(_PHASE_PREFIX + kind for kind in
 # magnetostatics_3d (scalar potential phi_m): the opposite face kinds, so the opposite signs: insulation (Neumann,
 # every unset face) keeps phi_m even, symmetry (phi_m = 0) makes it odd; phi_m scalar, B / H polar (its gradient).
 # membrane (w scalar): symmetry and a free (unset) face keep w even, antisymmetry and the w = 0 holds make it odd.
+# The 3D vector-potential types (A, J polar; B, H axial): symmetry and perfect_magnetic_conductor (n x H = 0) keep
+# tangential A even, antisymmetry and magnetic_insulation (n x A = 0, every unset face) make it odd; an applied
+# magnetic_field face is no mirror (their validation and solvers refuse it on a plane).
 FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetostatics', 'magnetic_fields_ac')},
+                      **{type_name: ({'symmetry': 1, 'perfect_magnetic_conductor': 1, 'antisymmetry': -1,
+                                      'magnetic_insulation': -1}, -1)
+                         for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                       'magnetostatics_3d': ({'symmetry': -1, 'magnetic_insulation': 1}, 1),
                       'membrane': ({'symmetry': 1, 'antisymmetry': -1, 'clamped': -1, 'simply_supported': -1}, 1)}
 # Face features that make their selected outer faces model mirror planes ({type: {feature type: sign}}); parity
 # sectors swap them like the EM bc settings (sector_specs; a feature selecting several sector faces is split per face;
 # a type without a feature of the other sign, e.g. heat, refuses: ValueError). Each 'symmetry' feature is the type's
 # natural even face (heat insulated, potential / drift_diffusion zero normal flux, solid roller, acoustic sound hard,
-# fluid free slip); the magnetic ones are their existing face features, signed as in FACE_FEATURE_SIGNS.
+# fluid free slip); the magnetic ones are their existing face features, signed as in FACE_FEATURE_SIGNS (the 3D
+# vector-potential types: symmetry n x H = 0, antisymmetry n x A = 0; their perfect_magnetic_conductor /
+# magnetic_insulation stay plain faces, signed only for planes of other physics).
 MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
+                   **{type_name: {'symmetry': 1, 'antisymmetry': -1}
+                      for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
                        'heat', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics',
                        'magnetic_fields_ac', 'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},

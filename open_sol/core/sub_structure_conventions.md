@@ -177,7 +177,9 @@ A new accepted sync joins this list.
 - Model mirror planes = the EM bc_<face> 'symmetric' / 'antisymmetric' faces, elastic_waves bc 'symmetric'
   (`EVEN_ONLY_BC_TYPES`: no odd face, so sector_specs refuses it) plus the faces of the enabled `MIRROR_FEATURES`: the
   `symmetry` feature of every non-EM type (its natural even face; magnetostatics_3d -1), membrane / pressure_acoustics
-  also `antisymmetry` (-1). magnetic_insulation never is (it is also the far boundary). A new mirror feature validates
+  and the 3D vector-potential magnetic types (magnetic_fields_ac_3d / _transient_3d: symmetry n x H = 0, antisymmetry
+  n x A = 0; their validation refuses parity sectors) also `antisymmetry` (-1). magnetic_insulation /
+  perfect_magnetic_conductor never are (far boundary, face next to ideal iron). A new mirror feature validates
   through `definition_helpers.mirror_feature_issues` (Cartesian domain, not the axisymmetric axis, EM partners mirror
   the face) and `own_mirror_face_conflicts` (no other face feature of the type there). Per physics
   (`mirror_faces(spec, physics)`) a face the physics does not set itself unfolds even, so its own face there must be

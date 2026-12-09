@@ -359,18 +359,32 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
                                  axis_rule=False)
 
 
-def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=False):
+_CHOOSE_PARITY = 'Set a magnetic_insulation or symmetry feature there to choose the image parity explicitly'
+
+
+def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=False,
+                        mirror_feature_types=frozenset({'symmetry'}), refused_face_types=frozenset(),
+                        choose_text=_CHOOSE_PARITY):
     """Model mirror planes (core.mirror.mirror_faces) seen by a magnetic physics (2D and 3D): no other face feature on
-    its own symmetry faces (error), no external_field with any mirror plane (error: its held outer ring replaces the
-    face there), never another physics' mirror on the axisymmetric axis x_lo or the r_max cylinder x_hi (error), and a
-    warning per mirror plane of another physics on a face no magnetic face feature sets (the default insulation then
-    fixes the image parity)."""
+    its own mirror-feature faces (mirror_feature_types; error), no refused_face_types feature (no mirror condition,
+    e.g. an applied magnetic_field) on any other mirror plane (error), no external_field with any mirror plane (error:
+    its held outer ring replaces the face there), never another physics' mirror on the axisymmetric axis x_lo or the
+    r_max cylinder x_hi (error), and a warning per mirror plane of another physics on a face no magnetic face feature
+    sets (the default insulation then fixes the image parity; choose_text: the type's sentence on choosing it)."""
     path = ('physics', physics_spec.name)
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
-    issues = own_mirror_face_conflicts(vctx, physics_spec, face_feature_types - {'symmetry'}, own_mirrors)
+    issues = own_mirror_face_conflicts(vctx, physics_spec, face_feature_types - mirror_feature_types, own_mirrors)
     faces = mirror_faces(vctx.spec)
     if not faces:
         return issues
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, refused_face_types):
+        on_plane = [face for face in sorted(faces) if face in entities and face not in own_mirrors]
+        if on_plane:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f"{', '.join(on_plane)} {'is a' if len(on_plane) == 1 else 'are'} model mirror "
+                                f"plane{'' if len(on_plane) == 1 else 's'}, but a {feature.type} feature is no mirror "
+                                'condition (its applied field has no image of either parity): remove it from the '
+                                'plane, or model the full window'))
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'external_field':
             issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -400,8 +414,7 @@ def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=Fal
                                              f"plane{'' if len(unset) == 1 else 's'} of another physics, where "
                                              f"'{physics_spec.name}' keeps its default magnetic insulation: its "
                                              'fields unfold as the image of that face kind and its totals count the '
-                                             'image. Set a magnetic_insulation or symmetry feature there to choose '
-                                             'the image parity explicitly'))
+                                             f'image. {choose_text}'))
     return issues
 
 

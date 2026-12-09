@@ -13,7 +13,8 @@ Stranded coils driven by a current waveform, a voltage waveform (internal Schur 
 responses) or an external circuit (core.circuit transient ports, backward Euler only); solid conductors with two
 terminal faces (E = -dA/dt - V grad phi0, phi0 the DC potential: 1 on the plus face, 0 on the minus face) driven by a
 voltage, a net current (bordered unknown V dt / c0) or an external circuit. Outer faces: insulation (n x A = 0, the
-default), perfect magnetic conductor or an applied tangential H(t) (natural load). Element fields at the latest step;
+default), perfect magnetic conductor or an applied tangential H(t) (natural load); model mirror planes (MirrorTotals:
+energies, coils and conductors unfolded, the drives belong to the unfolded devices). Element fields at the latest step;
 heat-coupling port take_loss_power (ohmic loss). The nonlinear constitutive seam is constitutive_points (B -> H, the
 tangent, w): a vector hysteresis model would replace it."""
 import math
@@ -29,7 +30,7 @@ from ...fem.assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d,
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import FixedPatternCsr, scatter_add
-from ...fem.mesh3d import sliver_warnings, window_faces
+from ...fem.mesh3d import sliver_warnings
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
@@ -103,7 +104,9 @@ class TransientCoil3D:
     """Stranded coil on tetrahedra (coils3d edge drive T): axis index, turns, fill factor, host bool winding, T per
     ampere (Nedelec-1 edge dofs), its load int T . curl W per ampere (n_dofs,), drive 'current' (amplitude [A] x
     waveform), 'voltage' (amplitude [V] x waveform at the terminals) or 'circuit' (an external circuit); R_dc [Ohm];
-    current / voltage / flux_linkage of the latest step (circuit_current: the last solved port current)."""
+    current / voltage / flux_linkage of the latest step (circuit_current: the last solved port current), all of the
+    DRAWN winding; mirror_factor: 2 per model mirror plane the winding reaches (its images in series: a voltage drive
+    belongs to the unfolded coil, terminal_voltage / _flux_linkage / _resistance unfold the drawn values)."""
     name: str
     axis_index: int
     turns: int
@@ -121,13 +124,28 @@ class TransientCoil3D:
     current: float = 0.0
     voltage: float = 0.0
     flux_linkage: float = 0.0
+    mirror_factor: float = 1.0
 
     def prescribed(self, time) -> float:
-        return waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        """The drive at `time` on the drawn winding (a voltage drive: the unfolded value / mirror_factor)."""
+        value = waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        return value / self.mirror_factor if self.drive == 'voltage' else value
 
     @property
     def solved_current(self) -> float:
         return self.current
+
+    @property
+    def terminal_voltage(self) -> float:
+        return self.mirror_factor * self.voltage
+
+    @property
+    def terminal_flux_linkage(self) -> float:
+        return self.mirror_factor * self.flux_linkage
+
+    @property
+    def terminal_resistance(self) -> float:
+        return self.mirror_factor * self.resistance
 
 
 @dataclass(eq=False)
@@ -150,7 +168,10 @@ class SolidConductor3D:
     """Solid conductor with two terminal faces (window sides plus_face / minus_face; current I enters at plus, V = phi
     plus - phi minus): E = -dA/dt - V grad phi0 on its elements. Drive 'voltage' (amplitude [V] x waveform), 'current'
     (amplitude [A] x waveform: V a bordered unknown) or 'circuit'. Build data: elements, phi0 (Lagrange of the Nedelec
-    degree), g = G phi0 (n_dofs), coupling c = M_sigma,k g, conductance G_c = g . c [S] (DC resistance 1 / G_c)."""
+    degree), g = G phi0 (n_dofs), coupling c = M_sigma,k g, conductance G_c = g . c [S] of the drawn part. current /
+    voltage: the DRAWN part's values of the latest step; current_factor / voltage_factor: 2 per even mirror plane it
+    reaches (images in parallel) / per odd plane holding a terminal (in series): the drive values belong to the
+    unfolded conductor, terminal_current / _voltage and resistance (DC) unfold."""
     name: str
     mask: np.ndarray
     plus_face: str
@@ -168,13 +189,26 @@ class SolidConductor3D:
     circuit_current: complex = 0j
     current: float = 0.0
     voltage: float = 0.0
+    current_factor: float = 1.0
+    voltage_factor: float = 1.0
 
     def prescribed(self, time) -> float:
-        return waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        """The drive at `time` on the drawn part: the unfolded voltage / voltage_factor or current / current_factor."""
+        value = waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        return value / (self.voltage_factor if self.drive == 'voltage' else self.current_factor)
+
+    @property
+    def terminal_current(self) -> float:
+        return self.current_factor * self.current
+
+    @property
+    def terminal_voltage(self) -> float:
+        return self.voltage_factor * self.voltage
 
     @property
     def resistance(self) -> float:
-        return 1.0 / self.conductance
+        """DC resistance [Ohm] of the unfolded conductor."""
+        return self.voltage_factor / (self.current_factor * self.conductance)
 
 
 class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
@@ -259,6 +293,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if self.circuit is not None and any(coil.drive == 'voltage' for coil in self.coils):
             raise ValueError(f"{self._label()}: a coil with drive 'voltage' beside an external circuit: drive it "
                              'from the circuit (a V source)')
+        self._check_mirror_face_kinds()
         self._build()
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
@@ -343,22 +378,24 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def scalars(self) -> dict:
         """energy [J] (int w dV at the latest step), eddy_loss [W] (ohmic loss int sigma |E|^2 dV of eddy currents and
-        solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt per step), per coil
-        <coil>_current / _voltage / _flux_linkage, per solid conductor <conductor>_current / _voltage; {} before a
-        step."""
+        solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt per step), every _energies
+        entry x window_mirror_factor (its images on the model mirror planes; _energies itself holds the drawn
+        window); per coil <coil>_current / _voltage / _flux_linkage, per solid conductor <conductor>_current /
+        _voltage (the unfolded terminal values); {} before a step."""
         if self.n_steps == 0:
             return {}
-        values = dict(self._energies)
+        factor = self.window_mirror_factor
+        values = {key: factor * value for key, value in self._energies.items()}
         for coil in self.coils:
-            values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.voltage,
-                           f'{coil.name}_flux_linkage': coil.flux_linkage})
+            values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
+                           f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
         for conductor in self.conductors:
-            values.update({f'{conductor.name}_current': conductor.current,
-                           f'{conductor.name}_voltage': conductor.voltage})
+            values.update({f'{conductor.name}_current': conductor.terminal_current,
+                           f'{conductor.name}_voltage': conductor.terminal_voltage})
         return values
 
     def field_energy(self) -> float:
-        return self._energies['energy']
+        return self.window_mirror_factor * self._energies['energy']
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
@@ -413,7 +450,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                                          f"coil '{name}'", self.domain.locate)
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
                                self._curl_load(per_ampere), drive, float(amplitude), waveform, float(frequency),
-                               float(phase))
+                               float(phase),
+                               mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         return coil
@@ -435,6 +473,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                      minus_face, drive, float(amplitude), waveform, float(frequency), float(phase))
         if not conductor.mask.any():
             raise ValueError(f"{self._label()}: solid conductor '{name}' selects no window element")
+        conductor.current_factor, conductor.voltage_factor = self._conductor_mirror_factors(
+            name, conductor.mask, plus_face, minus_face)
         self.conductors.append(conductor)
         self._host_dirty = True
         return conductor
@@ -490,8 +530,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(target, column, voltage_scale, series, offset)] of the circuit-driven coils and conductors in the current
-        step (s = c0 / dt): coil V = R I + s load . A - load . history / dt (column load[free], border rows 0);
-        conductor V = s q (column the unit vector of its border row)."""
+        step (s = c0 / dt), unfolded over the model mirror planes: coil V = m (R I + s load . A - load . history / dt)
+        (column load[free], border rows 0; m its mirror_factor); conductor V = voltage_factor s q (column
+        1 / current_factor on its border row: the drawn share of the unfolded current)."""
         scale, dt, history = self._step_context
         n_free = self._free.size
         size = n_free + len(self._bordered)
@@ -500,12 +541,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if coil.drive == 'circuit':
                 column = np.zeros(size)
                 column[:n_free] = coil.load[self._free]
-                ports.append((coil, column, scale, coil.resistance, -float(coil.load @ history) / dt))
+                factor = coil.mirror_factor
+                ports.append((coil, column, factor * scale, factor * coil.resistance,
+                              -factor * float(coil.load @ history) / dt))
         for position, conductor in enumerate(self._bordered):
             if conductor.drive == 'circuit':
                 column = np.zeros(size)
-                column[n_free + position] = 1.0
-                ports.append((conductor, column, scale, 0.0, 0.0))
+                column[n_free + position] = 1.0 / conductor.current_factor
+                ports.append((conductor, column, scale * conductor.voltage_factor * conductor.current_factor, 0.0,
+                              0.0))
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
@@ -622,69 +666,6 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = False
         self._built = True
 
-    def _terminal_faces(self, conductor, side, conductor_faces) -> np.ndarray:
-        """Mesh faces of the window side `side` on the conductor's elements; ValueError when none or one is not an
-        insulation face."""
-        faces = np.intersect1d(window_faces(self.domain.mesh, side), conductor_faces)
-        if faces.size == 0:
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' does not reach the window side "
-                             f"'{side}' (its terminal)")
-        positions = self._face_positions(faces, 'insulation')
-        if (self._face_kind[positions] != 0).any():
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}': its terminal faces on '{side}' "
-                             'must be magnetic insulation (an electrode: n x A = 0)')
-        return faces
-
-    def _bind_conductor(self, index, conductor, sigma_eddy, winding, gradient_matrix, lagrange) -> None:
-        """Elements, phi0 (G^T M_sigma,k G phi0 = 0 with phi0 = 1 / 0 on the plus / minus terminal faces, through the
-        role's real factorisation), g = G phi0, c = M_sigma,k g and G_c = g . c of one conductor."""
-        mesh = self.domain.mesh
-        dofs = self.dofs
-        elements = np.flatnonzero(conductor.mask)
-        if (winding[elements]).any() or (self._conductor_of[elements] >= 0).any():
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' overlaps a coil winding or another "
-                             'solid conductor')
-        if not (sigma_eddy[elements] > 0.0).all():
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' needs sigma_dc > 0 on every axis in "
-                             'every element')
-        self._conductor_of[elements] = index
-        conductor_faces = np.unique(mesh.element_faces[elements])
-        plus = lagrange.face_dofs(self._terminal_faces(conductor, conductor.plus_face, conductor_faces))
-        minus = lagrange.face_dofs(self._terminal_faces(conductor, conductor.minus_face, conductor_faces))
-        if np.intersect1d(plus, minus).size:
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}': its plus and minus terminal faces "
-                             'touch')
-        data = self._pattern.zeros()
-        for start in range(0, elements.size, ASSEMBLY_CHUNK):
-            chunk = elements[start:start + ASSEMBLY_CHUNK]
-            _, _, blocks = nedelec_blocks_3d(dofs, None, sigma_eddy, chunk)
-            self._pattern.add_elements(data, dofs.element_dofs[chunk], blocks)
-        mass = self._pattern.full(data)
-        stiffness = (gradient_matrix.T @ (mass @ gradient_matrix)).tocsr()   # int sigma grad phi_i . grad phi_j
-        nodes = np.unique(lagrange.element_dofs[elements])
-        interior = np.setdiff1d(nodes, np.union1d(plus, minus))
-        potential = np.zeros(lagrange.n_dofs)
-        potential[plus] = 1.0
-        if interior.size:
-            rows = stiffness[interior]
-            rhs = -np.asarray(rows[:, plus].sum(axis=1)).ravel()
-            factor = self.host_solver.factorize_host(rows[:, interior].tocsr(), real=True, symmetric=True,
-                                                     positive_definite=True)
-            try:
-                potential[interior] = np.real(factor.solve_host(rhs))
-            finally:
-                release = getattr(factor, 'release', None)
-                if release is not None:
-                    release()
-        gradient = gradient_matrix @ potential
-        coupling = mass @ gradient
-        conductance = float(gradient @ coupling)
-        if not (math.isfinite(conductance) and conductance > 0.0):
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' has no conductance between its "
-                             f'terminals (got {conductance})')
-        conductor.elements, conductor.potential = elements, potential
-        conductor.gradient, conductor.coupling, conductor.conductance = gradient, coupling, conductance
-
     # --- operator -------------------------------------------------------------------
     def _bordered_matrix(self, reduced, scale):
         """The reduced operator bordered by one row / column per current- or circuit-driven conductor (unknown q = V /
@@ -783,7 +764,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 load[:n_free] += float(np.real(coil.circuit_current)) * coil.load[self._free]
         for position, conductor in enumerate(self._bordered):
             if conductor.drive == 'circuit':
-                load[n_free + position] += float(np.real(conductor.circuit_current))
+                load[n_free + position] += float(np.real(conductor.circuit_current)) / conductor.current_factor
         return load
 
     def _solve_system(self, rhs, time, dt) -> np.ndarray:

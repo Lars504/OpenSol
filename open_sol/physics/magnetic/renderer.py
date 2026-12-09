@@ -80,16 +80,18 @@ MAGNETIC_3D_FIELD_INFOS = {info.name: info for info in (
 )}
 
 
-# magnetic_fields_ac_3d: B = curl A is an axial vector, J a polar one (the type refuses mirror planes; the parities
-# only label the components).
+# magnetic_fields_ac_3d: B = curl A is an axial vector, J a polar one (unfolded over the model mirror planes with
+# the plane signs of core.mirror.FACE_FEATURE_SIGNS: symmetry / perfect magnetic conductor +1, antisymmetry /
+# magnetic insulation -1).
 MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('B_abs', 'Magnetic flux density amplitude', unit='T', cmap='viridis', primary=True),
     *(info for axis in 'xyz'
       for info in _phasor_infos(f'B_{axis}', f'Magnetic flux density {axis}', 'T', f'axial_{axis}')),
-    FieldInfo('J_abs', 'Current density amplitude (coils and eddy currents)', unit='A/m^2', cmap='inferno'),
+    FieldInfo('J_abs', 'Current density amplitude (coils, eddy currents, solid conductors)', unit='A/m^2',
+              cmap='inferno'),
     *(info for axis in 'xyz'
-      for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (coils and eddy currents)', 'A/m^2',
-                                f'polar_{axis}')),
+      for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (coils, eddy currents, solid conductors)',
+                                'A/m^2', f'polar_{axis}')),
     FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
@@ -168,8 +170,8 @@ class MagneticACRenderer(MagneticRenderer):
         return f"f = {self.physics.frequency:.4g} Hz, solve {self.physics.n_solves}"
 
 
-# magnetic_fields_transient_3d: values at the latest step; B = curl A axial, J polar (the type refuses mirror planes;
-# the parities only label the components).
+# magnetic_fields_transient_3d: values at the latest step; B = curl A axial, J polar (unfolded over the model mirror
+# planes with the magnetic_fields_ac_3d plane signs).
 MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('B_abs', 'Magnetic flux density magnitude', unit='T', cmap='viridis', primary=True),
     *(FieldInfo(f'B_{axis}', f'Magnetic flux density {axis}', unit='T', signed=True, cmap='RdBu_r',

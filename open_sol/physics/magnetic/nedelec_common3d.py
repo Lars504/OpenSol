@@ -1,9 +1,11 @@
 """NedelecMagnetics3D: the shared space and helpers of the tetrahedron vector-potential solvers (Nedelec first kind
 degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T .
-curl W, coil resistance and current density, conductivities, constraints, probes and the P0 display map. Subclasses
-set type_label, material_schema, value_dtype (float64 time domain, complex128 harmonic), probe_components and keep
-self._element_values (name -> host per-element values) and self._host_dirty. Used by magnetic_fields_transient_3d;
-magnetic_fields_ac_3d (solver_ac_fem3d) still holds its own copies of the same code (to be switched to this base)."""
+curl W, coil resistance and current density, conductivities, constraints, probes and the P0 display map, the
+solid-conductor terminal potentials (phi0 of two terminal faces) and the model mirror planes (MirrorTotals: face kinds
+on the planes, coil and conductor image factors). Subclasses set type_label, material_schema, value_dtype (float64
+time domain, complex128 harmonic), probe_components and keep self._element_values (name -> host per-element values),
+self._host_dirty and self.conductors. Used by magnetic_fields_ac_3d (solver_ac_fem3d) and
+magnetic_fields_transient_3d (solver_transient_fem3d)."""
 import math
 
 import numpy as np
@@ -12,24 +14,28 @@ from ...core.backend import to_host
 from ...core.constants import FACES_3D
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
-from ...fem.assembly3d import rule_values_3d
+from ...fem.assembly import pattern_sum
+from ...fem.assembly3d import assemble_nedelec_3d, rule_values_3d
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_degree_prolongation, nedelec_dofs_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import scatter_add
 from ...fem.mesh3d import window_faces
 from ...fem.nedelec_faces3d import assemble_tangential_load, region_faces
 from ...fem.quadrature3d import tetrahedron_rule
+from .mirror_totals import MirrorTotals, element_touched_faces
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Nedelec degree
 POST_CHUNK = 20_000        # elements per post-processing / load block (bounds the (m, q, n, 3) rule temporaries)
+CONDUCTOR_CHUNK = 50_000   # conductor elements per sigma-mass assembly block (bounds the (m, n, n) block stacks)
 FACE_KINDS = ('insulation', 'perfect_magnetic_conductor', 'magnetic_field')
 AXES = 'xyz'
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 CONDUCTIVITY_NAMES = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
 
 
-class NedelecMagnetics3D(PhysicsSolver):
-    """Base of the Nedelec vector-potential solvers on a fem.domain3d.TetrahedronDomain (affine elements only)."""
+class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
+    """Base of the Nedelec vector-potential solvers on a fem.domain3d.TetrahedronDomain (affine elements only); every
+    total of the subclasses counts the model mirror images (MirrorTotals: set_mirror_faces before the features)."""
 
     name = 'magnetic'
     type_label = ''
@@ -57,7 +63,8 @@ class NedelecMagnetics3D(PhysicsSolver):
         self.edge_map = self.dofs if self.order == 1 else nedelec_dofs_3d(mesh, 1)
         self._prolongation = None if self.order == 1 else nedelec_degree_prolongation(self.dofs)
         self.element_map = lagrange_dofs_3d(mesh, 0)
-        self.outer_faces = np.unique(np.concatenate([window_faces(mesh, face) for face in FACES_3D]))
+        self._side_faces = {face: window_faces(mesh, face) for face in FACES_3D}   # mesh faces per window side
+        self.outer_faces = np.unique(np.concatenate(list(self._side_faces.values())))
         self._face_kind = np.zeros(self.outer_faces.size, dtype=np.int8)   # FACE_KINDS index, 0 insulation
         x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
         self._centre = np.array([0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)])
@@ -189,3 +196,139 @@ class NedelecMagnetics3D(PhysicsSolver):
                 _, curls, _ = rule_values_3d(self.edge_map, coil.per_ampere, chunk, 1)
                 density[chunk] += current * curls[:, 0, :]
         return density
+
+    # --- model mirror planes (core.mirror; MirrorTotals) ------------------------------------------------------------
+    def set_mirror_faces(self, faces) -> None:
+        """MirrorTotals.set_mirror_faces ({face: sign}, the sign of A: +1 = tangential A even, the perfect magnetic
+        conductor / symmetry face n x H = 0; -1 = tangential A odd, the insulation / antisymmetry face n x A = 0);
+        before any coil or solid conductor (their image factors are fixed when they are added)."""
+        if getattr(self, 'conductors', None):
+            raise ValueError(f'{self._label()}: set the mirror faces before adding solid conductors (their image '
+                             'factors are fixed when they are added)')
+        super().set_mirror_faces(faces)
+
+    def _touched_mirror_faces(self, elements) -> set:
+        """Model mirror faces on which an element of the host bool (n_elements,) mask has a face."""
+        owners = self.domain.mesh.face_elements
+        return element_touched_faces(elements, {face: owners[self._side_faces[face]] for face in self.mirror_faces})
+
+    def _check_mirror_face_kinds(self) -> None:
+        """ValueError unless every outer face on a model mirror plane carries the face kind of the plane's sign: odd
+        (-1) insulation (n x A = 0), even (+1) perfect magnetic conductor (n x H = 0); an applied tangential H is no
+        mirror condition."""
+        wanted = {-1: FACE_KINDS.index('insulation'), 1: FACE_KINDS.index('perfect_magnetic_conductor')}
+        for face, sign in sorted(self.mirror_faces.items()):
+            positions = np.searchsorted(self.outer_faces, self._side_faces[face])
+            kinds = self._face_kind[positions]
+            if (kinds != wanted[sign]).any():
+                found = ', '.join(sorted({FACE_KINDS[kind] for kind in kinds.tolist()}))
+                raise ValueError(f'{self._label()}: {face} is a model mirror plane of sign {sign:+d} (tangential A '
+                                 f"{'even' if sign > 0 else 'odd'}), which needs "
+                                 f'{FACE_KINDS[wanted[sign]]} on all its faces, but it has {found}: set the matching '
+                                 'face feature there (symmetry / perfect_magnetic_conductor for an even plane, '
+                                 'antisymmetry / magnetic_insulation for an odd one)')
+
+    def _conductor_mirror_factors(self, name, elements, plus_face, minus_face) -> tuple:
+        """(current_factor, voltage_factor) of a solid conductor on the host bool element mask: 2 per even (+1) mirror
+        plane it reaches (its image carries the same current in parallel) into current_factor, 2 per odd (-1) plane
+        holding one of its terminals (the plane is the equipotential middle of the unfolded conductor: its image is in
+        series) into voltage_factor. ValueError for an odd plane it reaches elsewhere (its current would be odd), an
+        even plane at a terminal (a terminal needs n x A = 0) or terminals on two mirror planes (no finite unfolded
+        conductor)."""
+        reached = self._touched_mirror_faces(elements)
+        terminals = (plus_face, minus_face)
+        current_factor = voltage_factor = 1.0
+        if all(face in reached for face in terminals):
+            raise ValueError(f"{self._label()}: solid conductor '{name}' has both terminals ({plus_face}, {minus_face}) "
+                             'on model mirror planes: its unfolded image is an endless chain of conductors. Put one '
+                             'terminal on a window side that is no mirror plane')
+        for face in sorted(reached):
+            sign = self.mirror_faces[face]
+            if face in terminals and sign > 0:
+                raise ValueError(f"{self._label()}: solid conductor '{name}' has its terminal {face} on an even mirror "
+                                 'plane (n x H = 0), but a terminal needs n x A = 0 (an electrode): put the terminal on '
+                                 'an odd mirror plane (antisymmetry), or on a window side that is no mirror plane')
+            if face in terminals:
+                voltage_factor *= 2.0
+            elif sign < 0:
+                raise ValueError(f"{self._label()}: solid conductor '{name}' reaches the odd mirror plane {face} (n x A "
+                                 '= 0) along its current: its image would carry the opposite current, which one '
+                                 'conductor cannot. Use an even mirror plane there (symmetry), keep the conductor off '
+                                 'the plane, or make the plane one of its terminals')
+            else:
+                current_factor *= 2.0
+        return current_factor, voltage_factor
+
+    # --- solid conductors (terminal potentials) -----------------------------------------------------------------
+    def _terminal_faces(self, conductor, side, conductor_faces) -> np.ndarray:
+        """Mesh faces of the window side `side` on the conductor's elements; ValueError when none or one is not an
+        insulation face."""
+        faces = np.intersect1d(self._side_faces[side], conductor_faces)
+        if faces.size == 0:
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' does not reach the window side "
+                             f"'{side}' (its terminal)")
+        positions = self._face_positions(faces, 'insulation')
+        if (self._face_kind[positions] != 0).any():
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}': its terminal faces on '{side}' "
+                             'must be magnetic insulation (an electrode: n x A = 0)')
+        return faces
+
+    def _bind_conductor(self, index, conductor, sigma_eddy, winding, gradient_matrix, lagrange) -> None:
+        """Elements, phi0 (G^T M_sigma,k G phi0 = 0 with phi0 = 1 / 0 on the plus / minus terminal faces, through the
+        role's real factorisation, released after), g = G phi0, c = M_sigma,k g and G_c = g . c of one conductor
+        (sigma_eddy: (n_elements, 3) conductivities without the coil windings; the mass on the operator's rule);
+        marks self._conductor_of."""
+        mesh = self.domain.mesh
+        dofs = self.dofs
+        elements = np.flatnonzero(conductor.mask)
+        if elements.size == 0:
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' selects no window element")
+        if (winding[elements]).any() or (self._conductor_of[elements] >= 0).any():
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' overlaps a coil winding or another "
+                             'solid conductor')
+        if not (sigma_eddy[elements] > 0.0).all():
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' needs sigma_dc > 0 on every axis in "
+                             'every element')
+        self._conductor_of[elements] = index
+        conductor_faces = np.unique(mesh.element_faces[elements])
+        plus = lagrange.face_dofs(self._terminal_faces(conductor, conductor.plus_face, conductor_faces))
+        minus = lagrange.face_dofs(self._terminal_faces(conductor, conductor.minus_face, conductor_faces))
+        if np.intersect1d(plus, minus).size:
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}': its plus and minus terminal faces "
+                             'touch')
+        mass = pattern_sum([assemble_nedelec_3d(dofs, None, sigma_eddy, elements[start:start + CONDUCTOR_CHUNK])[1]
+                            for start in range(0, elements.size, CONDUCTOR_CHUNK)])
+        stiffness = (gradient_matrix.T @ (mass @ gradient_matrix)).tocsr()   # int sigma grad phi_i . grad phi_j
+        nodes = np.unique(lagrange.element_dofs[elements])
+        interior = np.setdiff1d(nodes, np.union1d(plus, minus))
+        potential = np.zeros(lagrange.n_dofs)
+        potential[plus] = 1.0
+        if interior.size:
+            rows = stiffness[interior]
+            rhs = -np.asarray(rows[:, plus].sum(axis=1)).ravel()
+            factor = self.host_solver.factorize_host(rows[:, interior].tocsr(), real=True, symmetric=True,
+                                                     positive_definite=True)
+            try:
+                potential[interior] = np.real(factor.solve_host(rhs))
+            finally:
+                release = getattr(factor, 'release', None)
+                if release is not None:
+                    release()
+        gradient = gradient_matrix @ potential
+        coupling = mass @ gradient
+        conductance = float(gradient @ coupling)
+        if not (math.isfinite(conductance) and conductance > 0.0):
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' has no conductance between its "
+                             f'terminals (got {conductance})')
+        conductor.elements, conductor.potential = elements, potential
+        conductor.gradient, conductor.coupling, conductor.conductance = gradient, coupling, conductance
+
+    def _subtract_conductor_fields(self, field, chunk, degree, voltages) -> np.ndarray:
+        """field (m, q, 3) at the tetrahedron_rule(degree) points of chunk minus V_k grad phi0_k on the elements of
+        solid conductor k (voltages: the drawn terminal voltage per conductor, in self.conductors order); in place."""
+        owners = self._conductor_of[chunk]
+        for index in np.unique(owners[owners >= 0]):
+            rows = owners == index
+            gradient, _, _ = rule_values_3d(self.dofs, self.conductors[index].gradient, chunk[rows], degree)
+            field[rows] -= voltages[index] * gradient
+        return field

@@ -1,17 +1,20 @@
 """Model-layer definition of the 'magnetic_fields_ac_3d' physics type (3D time-harmonic eddy currents by the vector
-potential A on Nedelec edge elements, tetrahedra only: settings, faces, applied fields, stranded coils, material
-vocabulary, validation, estimates, scalars) and its selftest loader; registered through definition.py. The create
-builds MagneticACFEMPhysics3D (solver_ac_fem3d.py). Imports no cupy at module level."""
+potential A on Nedelec edge elements, tetrahedra only: settings, faces, mirror planes, applied fields, stranded coils,
+solid conductors, material vocabulary, validation, estimates, scalars) and its selftest loader; registered through
+definition.py. The create builds MagneticACFEMPhysics3D (solver_ac_fem3d.py). Also the pieces magnetic_fields_
+transient_3d shares (the symmetry / antisymmetry feature types, the mirror and solid-conductor validation). Imports no
+cupy at module level."""
 from ...core import time_estimate as te
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
-                                         coupling_target, element_order, face_conflicts, linear_solver_cudss,
-                                         material_follows_state, optional_material_param, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
+                                         coupling_target, element_order, enabled_feature_entities, face_conflicts,
+                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
+                                         optional_material_param, reports_model_checks, selected_material_data,
+                                         validate_points_inside)
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
@@ -21,14 +24,20 @@ from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
-from .definition_magnetostatics import validate_whole_window
+from .definition_magnetostatics import mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'   # = selftests_ac_fem3d.MAGNETIC_AC_3D_TYPE_NAME (not imported)
 _GRIDS = (TETRAHEDRON_MESH,)
-_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor', 'magnetic_field'})
+# public: the mirror features of both 3D vector-potential types (core.mirror.MIRROR_FEATURES) and their face features
+NEDELEC_MIRROR_FEATURES = frozenset({'symmetry', 'antisymmetry'})
+NEDELEC_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor', 'magnetic_field',
+                                   *NEDELEC_MIRROR_FEATURES})
+_FACE_FEATURES = NEDELEC_FACE_FEATURES
+_DEVICE_FEATURES = ('coil', 'solid_conductor')
+_ELECTRODE_FEATURES = frozenset({'magnetic_insulation', 'antisymmetry'})   # n x A = 0 faces (terminals)
 # The 'linear' job: one complex symmetric factor per operator (circuit.RecycledFactor: LDL^T); Automatic on the gpu
 # backend with nvmath-python a double cuDSS factor, else host SuperLU (or the host direct back ends of the 2D type).
 MAGNETIC_AC_3D_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
@@ -106,6 +115,145 @@ def _coil_result(session, solver, coil, feature_spec, options):
             **result}
 
 
+def _apply_solid_conductor(ctx, solver, feature_spec, values, selection):
+    return solver.add_solid_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['plus_face'],
+                                      values['minus_face'], values['drive'], values['voltage'], values['current'],
+                                      values['phase'])
+
+
+_CONDUCTOR_COLUMNS = (*COIL_RESULT_KEYS, 'loss')
+_CONDUCTOR_UNITS = (*_COIL_UNITS, 'W')
+
+
+def _conductor_result(session, solver, conductor, feature_spec, options):
+    """One table row [feature, COIL_RESULT_KEYS..., loss] of the latest solve (unfolded conductor)."""
+    result = solver.conductor_results(conductor)
+    return {'kind': 'table', 'columns': ['feature', *_CONDUCTOR_COLUMNS], 'units': ['', *_CONDUCTOR_UNITS],
+            'rows': [[conductor.name, *(result[key] for key in _CONDUCTOR_COLUMNS)]], 'energy': solver.field_energy(),
+            **result}
+
+
+# ---- shared with magnetic_fields_transient_3d: mirror features, solid-conductor and mirror validation ----
+def _mirror_setter(kind):
+    """apply of a mirror feature: the plane's face kind ('perfect_magnetic_conductor' even, 'insulation' odd); the
+    create gave the solver the plane itself (set_mirror_faces)."""
+    def apply_faces(ctx, solver, feature_spec, values, selection):
+        solver.set_boundary(ctx.boundary_faces(selection.entities), kind)
+        return None
+    return apply_faces
+
+
+_SYMMETRY_DESCRIPTION = (
+    'n x H = 0 on the selected outer faces, which become model mirror planes with tangential A and J even (B normal to '
+    'the face even): a plane containing the current paths, e.g. the midplane of a coil normal to its axis or the '
+    'plane along a bar through the middle of its cross-section. Only one side is drawn: fields unfold across the face, '
+    'energy and losses count every image (x 2 per plane), a coil winding reaching the plane joins its image in series '
+    '(voltage, flux linkage, inductance x 2) and a solid conductor reaching it joins its image in parallel (current x '
+    '2, impedance / 2). A solid-conductor terminal cannot lie on it (an electrode needs n x A = 0). Errors: another '
+    'face feature on the face, an applied magnetic_field or an external_field with any mirror plane, parity sectors.')
+_ANTISYMMETRY_DESCRIPTION = (
+    'n x A = 0 on the selected outer faces, which become model mirror planes with tangential A and J odd (current '
+    'crosses at right angles, B along the face): e.g. the cross-section through the middle of a straight bar. A solid '
+    'conductor may reach it only with a terminal there: the plane is then the equipotential middle of the unfolded '
+    'conductor, whose image joins in series (voltage x 2, impedance x 2); reaching it elsewhere is an error (its image '
+    'would carry the opposite current). A coil winding reaching it joins its oppositely wound image in series. Energy '
+    'and losses count every image. Errors as for symmetry.')
+
+
+def mirror_feature_types(settings, grids) -> tuple:
+    """The symmetry (+1, n x H = 0) and antisymmetry (-1, n x A = 0) FeatureTypes of a 3D vector-potential type
+    (settings: its settings Params for definition_helpers.mirror_feature_issues)."""
+    def validate(vctx, physics_spec, feature_spec, values):
+        return mirror_feature_issues(vctx, physics_spec, feature_spec, settings)
+    return (FeatureType('symmetry', 'Symmetry (field normal)', 'boundary_condition', 'boundary', allow_interior=False,
+                        summary='Mirror plane where the magnetic field crosses at right angles and currents run '
+                                'along the face: only one side needs to be drawn; totals count both.',
+                        description=_SYMMETRY_DESCRIPTION, apply=_mirror_setter('perfect_magnetic_conductor'),
+                        validate=validate, grids=grids),
+            FeatureType('antisymmetry', 'Antisymmetry (field tangential)', 'boundary_condition', 'boundary',
+                        allow_interior=False,
+                        summary='Mirror plane where the magnetic field runs along the face and currents cross it at '
+                                'right angles: only one side needs to be drawn; totals count both.',
+                        description=_ANTISYMMETRY_DESCRIPTION, apply=_mirror_setter('insulation'), validate=validate,
+                        grids=grids))
+
+
+def _face_kinds(vctx, physics_spec) -> dict:
+    """Window side -> the face feature type setting it last (unset: magnetic_insulation, the default)."""
+    kinds = dict.fromkeys(FACES_3D, 'magnetic_insulation')
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, NEDELEC_FACE_FEATURES):
+        for face in FACES_3D:
+            if face in entities:
+                kinds[face] = feature.type
+    return kinds
+
+
+def validate_solid_conductor(vctx, physics_spec, feature_spec, values):
+    """solid_conductor of both 3D vector-potential types: validate_circuit_drive, two different terminal sides, each an
+    n x A = 0 face (magnetic_insulation or antisymmetry), at most one on a model mirror plane, no object shared with a
+    coil or another conductor (errors; literal values)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = list(validate_circuit_drive(vctx, physics_spec, feature_spec, values))
+    plus, minus = values.get('plus_face'), values.get('minus_face')
+    if plus == minus:
+        issues.append(Issue('error', path, f"plus_face and minus_face are both '{plus}': give two different window "
+                                           'sides'))
+        return issues
+    kinds = _face_kinds(vctx, physics_spec)
+    for side in (plus, minus):
+        if side in kinds and kinds[side] not in _ELECTRODE_FEATURES:
+            issues.append(Issue('error', path, f"terminal side {side} is set by a {kinds[side]} feature, but a terminal "
+                                               'needs n x A = 0 (an electrode): magnetic_insulation (the default) or '
+                                               'antisymmetry there'))
+    planes = mirror_faces(vctx.spec, physics_spec.name)
+    if plus in planes and minus in planes:
+        issues.append(Issue('error', path, f'both terminals ({plus}, {minus}) lie on model mirror planes: the unfolded '
+                                           'conductor would be an endless chain of images. Put one terminal on a '
+                                           'window side that is no mirror plane'))
+    entities = {feature.name: set(selected) for feature, selected in
+                enabled_feature_entities(vctx, physics_spec, frozenset(_DEVICE_FEATURES))}
+    mine = entities.pop(feature_spec.name, set()) - set(FACES_3D)
+    for name, selected in entities.items():
+        shared = mine & (selected - set(FACES_3D))
+        if shared or (mine and 'all' in selected) or 'all' in mine:
+            issues.append(Issue('error', path, f"shares {', '.join(sorted(shared)) or 'all'} with '{name}': a solid "
+                                               'conductor may not overlap a coil winding or another conductor'))
+    if not any(conducts(properties, vctx.parameters, 'sigma_dc')
+               for _, properties, _ in selected_material_data(vctx.spec)):
+        issues.append(Issue('error', path, 'no selected material sets sigma_dc > 0: a solid conductor needs a '
+                                           'conducting material on every axis'))
+    return issues
+
+
+def _parity_sectors_on(vctx) -> bool:
+    """True when the study setting parity_sectors resolves on."""
+    study = vctx.spec.study
+    try:
+        params = vctx.registry.study_type(study.type).params
+    except (KeyError, ValueError):   # reported at the study
+        return False
+    values = vctx.values(params, study.settings or {})
+    return bool(values and values.get('parity_sectors'))
+
+
+def nedelec_mirror_issues(vctx, physics_spec, type_name) -> list:
+    """Model mirror planes seen by a 3D vector-potential type (definition_magnetostatics.mirror_plane_issues with the
+    symmetry / antisymmetry features; an applied magnetic_field on a plane and an external_field with any plane are
+    errors) and parity sectors (error: coil and conductor results have no sector rule)."""
+    issues = mirror_plane_issues(vctx, physics_spec, NEDELEC_FACE_FEATURES,
+                                 mirror_feature_types=NEDELEC_MIRROR_FEATURES,
+                                 refused_face_types=frozenset({'magnetic_field'}),
+                                 choose_text='Set a magnetic_insulation (odd: tangential A = 0) or '
+                                             'perfect_magnetic_conductor (even: n x H = 0) feature there to choose '
+                                             'the image parity explicitly')
+    if mirror_faces(vctx.spec) and _parity_sectors_on(vctx):
+        issues.append(Issue('error', ('physics', physics_spec.name),
+                            f'{type_name} does not run parity sectors (its coil and conductor results have no sector '
+                            'combination): switch parity_sectors off; the mirror planes keep the parity their face '
+                            'features give'))
+    return issues
+
+
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"magnetic probe '{feature_spec.name}' needs exactly one point object, got "
@@ -145,14 +293,18 @@ def _unknowns(mesh, settings_values, order=None) -> int:
     return 2 * (edges + faces)
 
 
+def _bordered_rows(physics_spec) -> int:
+    """Enabled solid conductors with drive 'current' or 'circuit' (raw params): one border row each."""
+    return sum(1 for feature in physics_spec.features
+               if feature.enabled and feature.type == 'solid_conductor' and isinstance(feature.params, dict)
+               and feature.params.get('drive') in ('current', 'circuit'))
+
+
 def _validate_ac_3d(vctx, physics_spec, settings_values):
-    """Mirror planes (error: not supported), at most one external field, face conflicts, scipy, a cusolver_qr node
+    """Mirror planes (nedelec_mirror_issues), at most one external field, face conflicts, scipy, a cusolver_qr node
     (error), the host direct size limits; once per model an info without conductors."""
     path = ('physics', physics_spec.name)
-    issues = []
-    if mirror_faces(vctx.spec, physics_spec.name):
-        issues.append(Issue('error', path, f"{MAGNETIC_AC_3D_TYPE_NAME} does not unfold over model mirror planes (a "
-                                           "symmetry face of another physics): draw the whole model"))
+    issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME)
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics'))
@@ -167,7 +319,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
-        unknowns = _unknowns(mesh, settings_values)
+        unknowns = _unknowns(mesh, settings_values) + _bordered_rows(physics_spec)
         if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '
                                                'limit of the host direct solver: coarsen the mesh away from the '
@@ -184,13 +336,13 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticACFEMPhysics3D with the build's 'linear' runtime; model mirror planes are refused."""
-    if mirror_faces(ctx.spec, physics_spec.name):
-        raise ValueError(f"{MAGNETIC_AC_3D_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror planes")
+    """MagneticACFEMPhysics3D with the build's 'linear' runtime and the model mirror planes in this physics' signs
+    (before the features: coil and conductor image factors)."""
     from .solver_ac_fem3d import MagneticACFEMPhysics3D   # lazy: the solver imports cupy
     solver = MagneticACFEMPhysics3D(ctx.domain, values['frequency'], discretization=values['discretization'],
                                     gauge_regularization=values['gauge_regularization'],
                                     host_solver=ctx.solvers(physics_spec.name)['linear'])
+    solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
@@ -203,12 +355,14 @@ _CSR_COPIES = 5      # complex host CSR copies: curl, mass, their pattern sum, i
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex CSR copies of one assembly, the element blocks of assemble_nedelec_3d (two complex stacks),
-    the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the
-    element results and materials, dof maps, one post-processing chunk; device: the float32 element state
-    (uncalibrated)."""
+    the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the
+    unknowns include the conductor border rows), the element results and materials, dof maps, one post-processing
+    chunk, with solid conductors their potentials and couplings, the bordered copy of the free block and the kept
+    eddy conductivities; device: the float32 element state (uncalibrated)."""
     from .solver_ac_fem3d import POST_CHUNK   # lazy: the solver imports cupy
     order = element_order(settings_values)
-    dofs = _unknowns(mesh, settings_values)
+    rows = _bordered_rows(context.physics_spec)
+    dofs = _unknowns(mesh, settings_values) + rows
     elements = int(mesh.n_elements)
     entries = int(round(_ROW_ENTRIES[order] * dofs))
     local = _LOCAL_DOFS[order]
@@ -221,11 +375,17 @@ def _memory_estimate(settings_values, mesh, context):
                     + 4 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64 / complex128)',
                     (_N_FIELDS + 9) * FLOAT64_BYTES * elements + 3 * COMPLEX128_BYTES * elements))
+    conductors = sum(1 for feature in context.physics_spec.features
+                     if feature.enabled and feature.type == 'solid_conductor')
+    if conductors:   # phi0, g, c per conductor; the bordered copy of the free block; the kept sigma_eddy (n, 3)
+        built_items += (('solid-conductor potentials, couplings and the bordered matrix (host)',
+                         3 * conductors * FLOAT64_BYTES * dofs + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0)
+                         + 3 * FLOAT64_BYTES * elements),)
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     method = harmonic_direct_method(settings_values, context,
-                                    (dofs, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), 0,
+                                    (dofs - rows, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), rows,
                                     {'assembled': [label for label, _ in built_items],
                                      'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
                                      'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, True,
@@ -239,13 +399,14 @@ def _time_estimate(settings_values, mesh, context):
     refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here); assembly and post-processing are
     not estimated."""
     order = element_order(settings_values)
-    unknowns = float(_unknowns(mesh, settings_values))
+    unknowns = float(_unknowns(mesh, settings_values) + _bordered_rows(context.physics_spec))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
-    ports = circuit_port_count(context.physics_spec)   # one field solve per circuit port column and operator
+    # one field solve per circuit port column and operator
+    ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=16,
                                  dimensions=3, solves=solves + ports * (solves if rebuilds else 1.0),
                                  solves_kind=kind, per_step=False,
@@ -256,11 +417,14 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <feature>_loss per core_loss."""
+    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <conductor>_<key> and
+    <conductor>_loss per enabled solid_conductor, <feature>_loss per core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
+        elif feature.enabled and feature.type == 'solid_conductor':
+            names.extend(f'{feature.name}_{key}' for key in _CONDUCTOR_COLUMNS)
     return tuple(names + core_loss_scalar_names(physics_spec))
 
 
@@ -273,10 +437,13 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 # ---- texts ----
 _INSULATION_DESCRIPTION = (
     'n x A = 0 on the selected outer faces (with an external_field: n x A = n x A0 of the applied field): B . n = 0, '
-    'field lines run along the face; a distant boundary. The default of every outer face no other feature sets.')
+    'field lines run along the face; a distant boundary. The default of every outer face no other feature sets; '
+    'solid-conductor terminals lie on such faces. Not a mirror plane of this physics (antisymmetry is); on a mirror '
+    "plane of another physics it makes this physics' image odd.")
 _PMC_DESCRIPTION = (
-    'n x H = 0 on the selected outer faces (natural condition): field lines cross the face at right angles; the '
-    'mirror plane of a field normal to it, or a face next to ideal iron. Totals are not unfolded.')
+    'n x H = 0 on the selected outer faces (natural condition): field lines cross the face at right angles, e.g. a '
+    'face next to ideal iron. Not a mirror plane of this physics (symmetry is: the same condition with every total '
+    "unfolded); on a mirror plane of another physics it makes this physics' image even.")
 _FIELD_DESCRIPTION = (
     'Applied tangential magnetic field n x H = n x H0 on the selected outer faces (phase 0, peak amplitude), the '
     'natural condition with the load -int W . (n x H0) dS: e.g. a uniform field H0 parallel to a slab on the faces '
@@ -293,27 +460,48 @@ _COIL_DESCRIPTION = (
     '<feature>_<key>): current, terminal voltage V = R_dc I + j omega flux linkage (flux linkage = int T / I . B dV, '
     'every source included), Z = V / I: resistance Re Z, inductance Im Z / omega, power Re(V I*) / 2; R_dc = int |J|^2 '
     '/ (fill_factor sigma_dc) per A^2 over the winding (0 where sigma_dc is unset). drive circuit: an '
-    'external_circuit feature sets the current (the circuit names the coil).')
+    'external_circuit feature sets the current (the circuit names the coil). A winding reaching model mirror planes '
+    'is the unfolded coil (its images in series: voltage, flux linkage and R_dc x 2 per plane; result extra '
+    'mirror_factor).')
+_CONDUCTOR_DESCRIPTION = (
+    'Solid (massive) conductor on the selected domains between two terminals: its faces on the window sides plus_face '
+    'and minus_face (n x A = 0 faces: magnetic_insulation or antisymmetry; electrodes). E = -j omega A - V grad phi0, '
+    'phi0 the DC potential (1 on the plus terminal, 0 on the minus one, solved once per build), so the current I = j '
+    'omega int sigma A . grad phi0 dV + V G_c enters at plus (G_c = int sigma |grad phi0|^2 dV). drive voltage: the '
+    'complex V = voltage e^(j phase); current: I = current e^(j phase) (V a bordered unknown); circuit: an '
+    'external_circuit feature naming the conductor. sigma_dc > 0 on every axis in every element; not on a coil or '
+    "another conductor. Result 'table': one row [feature, " + ', '.join(_CONDUCTOR_COLUMNS) + '] of the latest solve '
+    '(also scalars <feature>_<key>): Z = V / I -> resistance, inductance Im Z / omega, power Re(V I*) / 2 = loss + '
+    'the magnetic loss of its field (exactly); loss = int sigma |E|^2 / 2 dV over the conductor (part of q_eddy and '
+    'eddy_loss); extras dc_resistance, current_factor, voltage_factor. Mirror planes: voltage, current and results '
+    'belong to the unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a '
+    'terminal on an antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane '
+    'elsewhere, a terminal on a symmetry plane or both terminals on mirror planes are errors.')
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
     'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV; eddy_loss [W]: time-averaged ohmic loss int '
-    'sigma_dc |E|^2 / 2 dV of the eddy currents (windings excluded); magnetic_loss [W]: (omega / 2) Im int B* . nu B '
-    'dV (mu_dc_loss); per enabled coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; '
-    + CORE_LOSS_SCALARS_HELP + ' [W].')
+    'sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors (windings excluded); magnetic_loss [W]: (omega / '
+    '2) Im int B* . nu B dV (mu_dc_loss); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
+    + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
+    + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + CORE_LOSS_SCALARS_HELP + ' [W].')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '
     'E = -j omega A (no electric scalar potential: the eddy currents close inside each conductor; a conductor cut by '
-    'the window face sees n x A = 0 there). Edge (Nedelec first kind) elements of degree 2 (quadratic) or 1 on '
-    'affine tetrahedra (setting discretization); in insulators A is fixed by a small regularisation (setting '
-    'gauge_regularization). Stranded coils only (no solid conductors with terminals). B, J, q_eddy, q_magnetic and '
-    'w_mag are element means. Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti '
-    'from the local peak B per rule point, field q_core). Outer faces default to magnetic insulation; mirror planes are refused. One complex '
-    'symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with '
-    'nvmath-python, else host SuperLU); a material change recycles the old factor by GMRES.')
-_PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses and coil '
-                    'impedances on tetrahedron meshes.')
+    'the window face sees n x A = 0 there), except in solid_conductor features (E = -j omega A - V grad phi0, with '
+    'terminals; driven by a voltage, a current or an external circuit). Edge (Nedelec first kind) elements of degree '
+    '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
+    'regularisation (setting gauge_regularization). B, J, q_eddy, q_magnetic and w_mag are element means. Iron loss of '
+    'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B per rule point, '
+    'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
+    'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
+    "other physics' mirror planes, with the parity of this physics' face kind there. One complex symmetric LDL^T per "
+    'operator, bordered by one row per current- or circuit-driven solid conductor, through the linear solver '
+    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change recycles '
+    'the old factor by GMRES.')
+_PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses, coil and '
+                    'busbar impedances on tetrahedron meshes.')
 
 
 # ---- type ----
@@ -329,6 +517,7 @@ _FEATURES = (
                 allow_interior=False,
                 summary='Makes the magnetic field cross the selected domain faces at right angles.',
                 description=_PMC_DESCRIPTION, apply=_face_setter('perfect_magnetic_conductor'), grids=_GRIDS),
+    *mirror_feature_types(_SETTINGS, _GRIDS),
     FeatureType('magnetic_field', 'Applied magnetic field', 'boundary_condition', 'boundary', allow_interior=False,
                 params=_H_PARAMS,
                 summary='Applies a given alternating magnetic field along the selected domain faces.',
@@ -366,6 +555,33 @@ _FEATURES = (
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
                 validate=validate_circuit_drive,
                 grids=_GRIDS),
+    FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
+                params=(Param('plus_face', 'choice', 'x_lo', label='Plus terminal', choices=FACES_3D,
+                              help="Window side of the plus terminal (the conductor's faces there; current enters "
+                                   'here); a magnetic_insulation or antisymmetry face.',
+                              tip='Window side where the current enters the conductor.'),
+                        Param('minus_face', 'choice', 'x_hi', label='Minus terminal', choices=FACES_3D,
+                              help='Window side of the minus terminal.', tip='Window side where the current leaves.'),
+                        Param('drive', 'choice', 'voltage', label='Drive', choices=('voltage', 'current', 'circuit'),
+                              choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
+                                             ('circuit', 'External circuit')),
+                              help="'voltage': V between the terminals; 'current': the net current I; 'circuit': an "
+                                   'external_circuit feature naming this conductor. Values of the unfolded conductor '
+                                   '(all its mirror images).',
+                              tip='Whether the voltage, the current or a circuit drives the conductor.'),
+                        Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V',
+                              visible_if=(('drive', ('voltage',)),), help='Peak, phi plus - phi minus.',
+                              tip='Peak voltage between the plus and minus terminals.'),
+                        Param('current', 'float', 1.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),), help='Peak, entering at the plus terminal.',
+                              tip='Peak net current through the conductor.'),
+                        Param('phase', 'float', 0.0, label='Phase', unit='deg',
+                              visible_if=(('drive', ('voltage', 'current')),),
+                              help='Of the voltage / current phasor.', tip='Phase shift in degrees.')),
+                summary='A massive conductor between two terminal faces (a busbar, a plate with leads) with skin and '
+                        'proximity effect; reports its current, voltage, impedance and loss.',
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
+                validate=validate_solid_conductor, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)
@@ -375,7 +591,7 @@ _FEATURES = (
                 summary='Records the flux density or current density amplitude at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('coil',), _GRIDS),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
 )
 
