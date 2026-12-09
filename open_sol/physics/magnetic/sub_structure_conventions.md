@@ -146,7 +146,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   nvmath-python, else host SuperLU. Constraints by `add_fixed_dofs` handles re-set per full assembly: no release
   ordering (unlike the tensor anchor).
 - Coil results carry 'energy' (also tensor): the identity self-test reads it there, since field derived values raise
-  on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display, Lorentz force.
+  on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display.
+- Lorentz force (both 3D layouts; `lorentz3d`): only the coils carry J (no eddy currents), so the totals per coil are
+  int J x B dV of its own J (tensor: J from the centre gradient of T, moments about the cell centres, cached per
+  n_solves; tetrahedra: current x curl(T per ampere) x B at the rule points in `_coil_linkages`) and
+  `lorentz_force_density()` is J x B per cell / element (tensor: persistent full-grid buffers, one component at a
+  time). Scalars `<coil>_force_x .. _torque_z` (about the model origin) unfold over the mirror planes the coil reaches
+  (`CoilRegion*.touched`).
 - cuDSS (unmeasured): saturation refactors per iteration (15-50), so plan reuse (`CudssFactorization.refactorize`) is
   the win; cudss_mixed and the mixed host back ends are risky at mu contrasts 1e3-1e5 (measure single_residual on an
   iron-core model first).
@@ -326,8 +332,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
   (`fem.assembly3d.nedelec_curl_tangent_blocks_3d`) every Newton iteration.
 - Constitutive seam: `constitutive_points(flux, curve_index, ...)` returns (H, dH/dB as 6 pair entries, energy
-  density) per quadrature point. Index -1 is the saturation_polarization law, k is bh curve k. A new law (hysteresis)
-  goes there, not into Newton.
+  density) per quadrature point of the single-valued laws (index -1 the saturation_polarization law, k bh curve k);
+  `_points` sends curve index HYSTERETIC (-3) to `hysteresis3d.HysteresisPoints3D`. A new law goes there, not into
+  Newton.
 - Newton minimises W_nl + z C z / 2 - load z with an Armijo line search (system_fem constants). Port currents stay
   frozen in the line search. Non-convergence raises. The step measure is the change of B at the saturating elements'
   rule points, never of A: A's gradient part is fixed only by the gauge mass, so each solve of the full state moves
@@ -340,10 +347,45 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
   A voltage-driven coil beside a circuit is refused for the same reason.
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
-  q_eddy) like the planar type.
+  q_eddy plus the hysteretic work rate) like the planar type.
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
   better (the default 1e-6 shifts the energy at that level). The backward-Euler slab loss tolerance is 5e-2
   (numerical damping, about 3.5 %).
+- Hysteresis (Jiles-Atherton where ja_ms > 0; `hysteresis.JilesAtherton` with components=3, explicit sub-increments):
+  one state row per element at degree 1 (constant curl), per point of tetrahedron_rule(2 x order) at degree 2
+  (`HysteresisPoints3D`, parameters repeated per point). Every `_nonlinear_terms` pass is a trial (`begin`,
+  `evaluate`); `_advance` commits the last pass, which is the converged A; `commit` raises unless every row is
+  covered. `JilesAtherton.accept_rows` builds new arrays, never in place: solution_state holds the state by
+  reference. Tangent: the diagonal end slope floored at MIN_TANGENT_FRACTION / mu0 (solver_transient_fem). Newton
+  globalises by the residual norm (`_residual_step`): the trapezoid JA energy matches H(B) only to the sub-increment
+  size, so Armijo on Phi stalls. Refused: ja_ms beside J_s or a bh_curve, JA parameters changed after the first step
+  (materials_changed), a changed JA element set during a run. The gauge takes the initial JA permeability 1 +
+  chi_an(0) / (1 - alpha chi_an(0)). Component-wise along x, y, z: no rotational (vector) hysteresis.
+- Energy bookkeeping (`_bookkeeping`; scalars input_energy, numerical_dissipation, energy_balance_error): the step
+  equation dotted with dA, input = int H_n+1 . dB (right-point work) + dA . M_alpha A_n+1 + dt (eddy + mechanical
+  power) + (dA - dt rate) . (M_sigma rate + sum V c - C A_n+1) (the BDF2 remainder). `energy` / w_mag count the
+  single-valued materials; the JA elements' work goes to w_hyst (cumulative), hysteresis_energy (trapezoid int (H_n
+  + H_n+1) / 2 . dB) and the heat port. It closes to the Newton residual for both schemes only while the matrices
+  and the post-processing share tetrahedron_rule(2 x order) (the motion term is assembled on it for that reason); a
+  new energy term must enter the dotted step equation and one named total. `_energies` hold the drawn window;
+  `scalars()` multiplies them by `window_mirror_factor`.
+- Lorentz: `lorentz_force_density()` (`model.solver_hooks.LorentzForceSolver`, the magnetic_solid_lorentz_force_3d
+  source hook) = element means of rule-point J x B, J = coil + sigma E (+ sigma v x B on moving conductors).
+  `lorentz_scalars`: totals per coil, conductor and moving region and of the window (`lorentz_*`) about the model
+  origin, unfolded over the mirror planes each body reaches (`lorentz3d.unfold_totals`: the image under x' = L x + t
+  has F' = L F, M' = det(L) L M + t x F'; two planes on one axis raise).
+- Moving conductors (`motion3d`, feature moving_conductor): Eulerian only, J = sigma (E + v x B) with a prescribed
+  rigid translation or rotation; the operator gains -C, C_ij = int sigma (v x curl W_j) . W_i (nonsymmetric:
+  `RecycledFactor(symmetric=False)`, LU; Newton uses the residual search). The conductor must be invariant under its
+  motion, which is NOT checked: a finite plate translating across the window or a non-round rotor gives a wrong
+  answer without an error. Build refusals: overlap with a coil, solid conductor, JA element or another moving region;
+  an element without sigma_dc; element Peclet mu sigma |v| h / 2 above max_peclet (no upwinding); a mirror plane the
+  motion does not map onto itself (translation needs v parallel to it, rotation an axis normal to it). Outputs
+  `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
+  balance). Not done: a moving mesh (the 3D moving band: a non-matching sliding interface on tetrahedra, mortar or
+  Nitsche, and the meshers give no sliding / periodic interface), a speed from the equation of motion (C scales with
+  omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
+  edge elements here), JA or solid conductors in moving material.
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
@@ -351,6 +393,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
   (`selftests_fem.py`) use the CONTINUOUS closed forms (P2 holds piecewise-quadratic A exactly). No tensor
   flux-driven saturation case; Anderson deep saturation is the example `bh_curve_table_core.json`.
+- 3D extras: `selftests_lorentz3d.py` (registered by coupling/definitions_magnetic3d: a tensor coil's torque in a
+  transverse field against I x the flux-linkage change of an axial field, and the solid_mechanics_3d body force it
+  receives; a transient-3D solid-conductor bar: F = I L x B and its moment),
+  `selftests_transient3d_hysteresis.py` (a JA layer in a uniform sine field against the scalar JA model solved for
+  H(t); heavy), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag torque
+  -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance).
 - `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
   (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in

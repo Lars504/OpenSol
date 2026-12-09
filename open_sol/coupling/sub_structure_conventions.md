@@ -87,6 +87,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   magnetic_transient_3d_heat_loss share `_create_transient_loss` (the source's `take_loss_power`, one reader per
   source physics). `_transient_loss_issues` counts the readers per coupling type, so one physics of each type
   may have its own reader.
+- 3D Lorentz force (`definitions_magnetic3d.py`): magnetic_solid_lorentz_force_3d, magnetostatics_3d /
+  magnetic_fields_ac_3d / magnetic_fields_transient_3d -> solid_mechanics_3d body_force_x / _y / _z, one CouplingGroup
+  of three 'sum' terms (other body-force contributors add) with mesh_transfer 'value'. The transform
+  (`physics/magnetic/couplings3d.LorentzForceDensity3D`) reads the source's `lorentz_force_density()`
+  (`model.solver_hooks.LorentzForceSolver`; a source without it raises TypeError), cached per `n_solves`.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

@@ -15,8 +15,15 @@ terminal faces (E = -dA/dt - V grad phi0, phi0 the DC potential: 1 on the plus f
 voltage, a net current (bordered unknown V dt / c0) or an external circuit. Outer faces: insulation (n x A = 0, the
 default), perfect magnetic conductor or an applied tangential H(t) (natural load); model mirror planes (MirrorTotals:
 energies, coils and conductors unfolded, the drives belong to the unfolded devices). Element fields at the latest step;
-heat-coupling port take_loss_power (ohmic loss). The nonlinear constitutive seam is constitutive_points (B -> H, the
-tangent, w): a vector hysteresis model would replace it."""
+heat-coupling port take_loss_power (ohmic loss + hysteretic work). Constitutive seam: constitutive_points (single-valued
+B -> H, the tangent, w) and hysteresis3d.HysteresisPoints3D (Jiles-Atherton where ja_ms > 0, component-wise, state per
+element at degree 1 / per Newton rule point at degree 2; Newton then globalises by a residual-norm line search, the
+trapezoid JA energy being only sub-increment consistent). Energy bookkeeping (_bookkeeping): input = stored + hysteresis
++ eddy + numerical dissipation, closed to the Newton residual for either time scheme. Lorentz force density: element
+means of J x B (lorentz_force_density, the 3D Lorentz coupling). Moving conductors (motion3d, Eulerian): J = sigma (E +
+v x B) with a prescribed rigid translation / rotation, the operator term -C (nonsymmetric: RecycledFactor then factors
+LU, and Newton globalises by the residual-norm search), drag force / torque and the mechanical power in the
+bookkeeping."""
 import math
 from dataclasses import dataclass
 
@@ -39,8 +46,12 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor
 from .coils3d import coil_edge_drive_per_ampere
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
+from .hysteresis import JA_PARAMETERS
+from .hysteresis3d import HysteresisPoints3D
+from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA, PERMEABILITY_3D_ARRAYS,
                         SATURATION_ARRAY)
+from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, velocity_blocks
 from .nedelec_common3d import AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
@@ -53,6 +64,10 @@ COIL_DRIVES = ('current', 'voltage', 'circuit')
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
 ASSEMBLY_CHUNK = 50_000     # elements per block stack of the linear assembly (bounds the (m, n, n) temporaries)
 NONLINEAR_CHUNK = 20_000    # saturating elements per tangent group (one FixedPatternCsr slot map each)
+HYSTERETIC = -3             # curve index of a Jiles-Atherton element (-2 linear, -1 J_s curve, k >= 0 bh_curve k)
+ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
+                'input_energy', 'numerical_dissipation')
+RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
 
 
 def bdf_coefficients(dt, dt_previous, scheme) -> tuple:
@@ -71,8 +86,8 @@ def constitutive_points(flux, curve_index, permeability, polarization, curves) -
     """(H (m, q, 3) [A/m], tangent D (m, q, 6) [m/H] in fem.assembly3d pair order (xx, yy, zz, xy, xz, yz), energy
     density w (m, q) [J/m^3]) of rule-point flux densities B (m, q, 3) on saturating elements: curve_index (m,) -1 the
     J_s curve of permeability (m,) mu_dc and polarization (m,) J_s (saturation.saturation_curve_terms), k >= 0 the
-    BHCurve curves[k] (tabulated_curve_terms); H = nu B, D = nu I + (nu_d - nu) e e^T (e = B / |B|). The constitutive
-    seam of the Newton loop (a vector hysteresis model would replace it)."""
+    BHCurve curves[k] (tabulated_curve_terms); H = nu B, D = nu I + (nu_d - nu) e e^T (e = B / |B|). The single-valued
+    half of the Newton loop's constitutive seam (_points; the Jiles-Atherton elements go to HysteresisPoints3D)."""
     magnitude = np.sqrt(np.einsum('mqc,mqc->mq', flux, flux))
     secant = np.empty_like(magnitude)
     differential = np.empty_like(magnitude)
@@ -257,6 +272,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._face_group = np.full(self.outer_faces.size, -1, dtype=np.int64)   # FieldFaces3D index per outer face
         self.boundaries = []
         self.conductors = []
+        self.moving = []             # MovingConductor3D regions (motion3d)
         self._bh_curves = []         # (host element mask, BHCurve)
         self.values = np.zeros(self.dofs.n_dofs)   # A at self.time (full numbering)
         self._previous = None        # A one step earlier (BDF2 history), None before the second step
@@ -265,12 +281,16 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.time = 0.0
         self.n_steps = 0
         self._newton_iterations = 0
-        self._energies = {'energy': 0.0, 'eddy_loss': 0.0, 'eddy_energy': 0.0}
+        self._energies = dict.fromkeys(ENERGY_NAMES, 0.0)
         self._loss_energy = np.zeros(n_elements)
         self._loss_time = 0.0
         self._coil_current_density = np.zeros((n_elements, 3))
         self._element_values = {name: np.zeros(n_elements) for name in TRANSIENT_3D_FIELD_NAMES}
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in TRANSIENT_3D_FIELD_NAMES}
+        self._lorentz = np.zeros((n_elements, 3))   # element mean of J x B [N/m^3] at the latest step
+        self._lorentz_totals = {}    # body name -> (int J x B dV, int r x (J x B) dV) of the latest step (drawn bodies)
+        self._hysteresis = None      # HysteresisPoints3D of the ja_ms > 0 elements (kept over rebuilds), None without
+        self._velocity_data = None   # pattern data of the motion term C (motion3d), None without moving conductors
         self._host_dirty = True
         self._built = False
         self._matrix = None          # the reduced (bordered) operator of the factor
@@ -298,7 +318,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
-        if set(names) & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {SATURATION_ARRAY}):
+        names = set(names)
+        if names & set(JA_PARAMETERS):
+            if self.n_steps:
+                raise ValueError(f'{self._label()}: Jiles-Atherton parameters cannot change during a run (the '
+                                 'hysteresis state would lose its meaning)')
+            self._hysteresis = None   # rebuilt from the new arrays (demagnetised) at the next build
+            self._host_dirty = True
+        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {SATURATION_ARRAY}):
             self._host_dirty = True
 
     def reset_records(self) -> None:
@@ -312,19 +339,25 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._rate = np.zeros(self.dofs.n_dofs)
         self.time = 0.0
         self.n_steps = 0
-        self._energies = {'energy': 0.0, 'eddy_loss': 0.0, 'eddy_energy': 0.0}
+        self._energies = dict.fromkeys(ENERGY_NAMES, 0.0)
         self._loss_energy[...] = 0.0
         self._loss_time = 0.0
         self._coil_current_density[...] = 0.0
         self._element_values = {name: np.zeros(self.window.size) for name in TRANSIENT_3D_FIELD_NAMES}
         for name in TRANSIENT_3D_FIELD_NAMES:
             self._state[name][...] = 0.0
+        self._lorentz[...] = 0.0
+        self._lorentz_totals = {}
+        if self._hysteresis is not None:
+            self._hysteresis.reset()
         for coil in self.coils:
             coil.current = coil.voltage = coil.flux_linkage = 0.0
             coil.circuit_current = 0j
         for conductor in self.conductors:
             conductor.current = conductor.voltage = 0.0
             conductor.circuit_current = 0j
+        for region in self.moving:
+            region.power = 0.0
         if self.circuit is not None:
             self.circuit.reset()
 
@@ -353,8 +386,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
 
     def take_loss_power(self, out) -> bool:
-        """Heat-coupling port (magnetic_transient_3d_heat_loss): write the mean ohmic loss density [W/m^3] per element
-        since the last call into out ((n_elements,) on the backend), then restart the window; False (out untouched)
+        """Heat-coupling port (magnetic_transient_3d_heat_loss): write the mean ohmic loss density plus the hysteretic
+        work rate (trapezoid int H . dB per step on the ja_ms elements: the loop loss over whole cycles) [W/m^3] per
+        element since the last call into out ((n_elements,) on the backend), then restart the window; False (out
+        untouched)
         when no step ran since. Each call restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
@@ -377,15 +412,25 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return self._factor.factor_bytes
 
     def scalars(self) -> dict:
-        """energy [J] (int w dV at the latest step), eddy_loss [W] (ohmic loss int sigma |E|^2 dV of eddy currents and
-        solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt per step), every _energies
-        entry x window_mirror_factor (its images on the model mirror planes; _energies itself holds the drawn
-        window); per coil <coil>_current / _voltage / _flux_linkage, per solid conductor <conductor>_current /
-        _voltage (the unfolded terminal values); {} before a step."""
+        """energy [J] (int w dV of the single-valued materials at the latest step), eddy_loss [W] (ohmic loss int sigma
+        |E|^2 dV of eddy currents and solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt
+        per step), hysteresis_energy [J] (cumulative trapezoid int H . dB over the hysteretic elements), the
+        mechanical_power [W] (int v . (J x B) dV over the moving conductors at the latest step: the field's work rate
+        on them) and mechanical_energy [J] (its cumulative dt sum), the bookkeeping input_energy, numerical_dissipation
+        and energy_balance_error = input - energy - hysteresis - eddy - mechanical - numerical [J] (_bookkeeping), the
+        _energies entries x the window mirror factor (2 per model mirror plane; 1 without), per coil <coil>_current /
+        _voltage / _flux_linkage, per solid conductor <conductor>_current / _voltage (the unfolded terminal values),
+        per moving conductor <region>_power [W] (with its joined mirror images) and, for a rotation,
+        <region>_axis_torque [N m] (about its axis); {} before a step."""
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
         values = {key: factor * value for key, value in self._energies.items()}
+        values['energy_balance_error'] = (values['input_energy'] - values['energy'] - values['hysteresis_energy']
+                                          - values['eddy_energy'] - values['mechanical_energy']
+                                          - values['numerical_dissipation'])
+        values.update(self.lorentz_scalars())
+        values.update(self._motion_scalars())
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
@@ -396,6 +441,55 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def field_energy(self) -> float:
         return self.window_mirror_factor * self._energies['energy']
+
+    def lorentz_force_density(self) -> tuple:
+        """(f_x, f_y, f_z) [N/m^3] (n_elements,) float32 on the backend: element means of J x B at the latest step (J
+        = coil + sigma E, rule-point products; 0 outside the window and before a step): the LorentzForceSolver
+        hook."""
+        xp = self.xp
+        return tuple(xp.asarray(self._lorentz[:, axis], dtype=DTYPE) for axis in range(3))
+
+    def lorentz_scalars(self) -> dict:
+        """<body>_force_x / _y / _z [N] and _torque_x / _y / _z [N m] (about the model origin) of each coil, solid
+        conductor and of the whole window ('lorentz') at the latest step: int J x B dV and int r x (J x B) dV, unfolded
+        over the model mirror planes the body reaches (lorentz3d; none without mirror planes)."""
+        mirror = getattr(self, 'mirror_faces', {}) or {}
+        window = self.domain.mesh.window
+        values = {}
+        for name, (force, moment) in self._lorentz_totals.items():
+            planes = reached_planes(mirror, self._body_touched(name), window) if mirror else []
+            values.update(totals_scalars(name, *unfold_totals(force, moment, planes)))
+        return values
+
+    def _motion_scalars(self) -> dict:
+        """<region>_power (x 2 per model mirror plane the region reaches: its joined images move with it) and, for a
+        rotation, <region>_axis_torque of the unfolded Lorentz totals about the axis."""
+        mirror = getattr(self, 'mirror_faces', {}) or {}
+        window = self.domain.mesh.window
+        values = {}
+        for region in self.moving:
+            planes = reached_planes(mirror, self._body_touched(region.name), window) if mirror else []
+            values[f'{region.name}_power'] = 2.0 ** len(planes) * region.power
+            if region.motion == 'rotation' and region.name in self._lorentz_totals:
+                values[f'{region.name}_axis_torque'] = region.axis_torque(
+                    *unfold_totals(*self._lorentz_totals[region.name], planes))
+        return values
+
+    def _body_touched(self, name) -> set:
+        """Window sides an element of body `name` (a coil, a conductor, a moving region, 'lorentz' = the window) has a
+        face on."""
+        mesh = self.domain.mesh
+        if name == 'lorentz':
+            mask = self.window
+        else:
+            item = next(item for item in (*self.coils, *self.conductors, *self.moving) if item.name == name)
+            mask = item.winding if isinstance(item, TransientCoil3D) else item.mask
+        touched = set()
+        for side in FACES_3D:
+            owners = mesh.face_elements[self._side_faces[side], 0]
+            if mask[owners[owners >= 0]].any():
+                touched.add(side)
+        return touched
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
@@ -479,6 +573,22 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
         return conductor
 
+    def add_moving_conductor(self, name, mask, motion='translation', velocity=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0),
+                             centre=(0.0, 0.0, 0.0), speed=0.0, max_peclet=1.0):
+        """Prescribed rigid motion of the conductor on the masked window elements (motion3d, Eulerian: the mesh stays,
+        J = sigma (E + v x B) there): 'translation' at velocity (3,) [m/s] or 'rotation' about the unit axis through
+        centre [m] at speed [rpm] (right-handed about +axis). The region must be invariant under its motion (not
+        checked); refused at the build: a coil winding, solid conductor, Jiles-Atherton element or another moving
+        region in it, an element without sigma_dc, an element Peclet number above max_peclet."""
+        self._refuse_duplicate(name)
+        region = moving_conductor(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, motion,
+                                  velocity, axis, centre, speed, max_peclet, self._label())
+        if not region.mask.any():
+            raise ValueError(f"{self._label()}: moving conductor '{name}' selects no window element")
+        self.moving.append(region)
+        self._host_dirty = True
+        return region
+
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] on the masked window elements (isotropic, mu_dc ignored there;
         a later curve wins shared elements). False when the mask covers no window element."""
@@ -502,7 +612,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
                            for coil in self.coils],
                  'conductors': [(conductor.current, conductor.voltage, conductor.circuit_current)
-                                for conductor in self.conductors]}
+                                for conductor in self.conductors],
+                 'lorentz': (self._lorentz.copy(), dict(self._lorentz_totals)),
+                 'moving': [region.power for region in self.moving],
+                 'hysteresis': None if self._hysteresis is None else self._hysteresis.state}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -522,6 +635,17 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
         for conductor, values in zip(self.conductors, state['conductors']):
             conductor.current, conductor.voltage, conductor.circuit_current = values
+        lorentz, totals = state['lorentz']
+        self._lorentz, self._lorentz_totals = lorentz.copy(), dict(totals)
+        for region, power in zip(self.moving, state['moving']):
+            region.power = power
+        if state['hysteresis'] is not None and self._hysteresis is None and self._host_dirty:
+            self._build()   # the JA rows exist from the build on
+        if (state['hysteresis'] is None) != (self._hysteresis is None):
+            raise ValueError(f'{self._label()}: a saved state and this build disagree on hysteresis (a saved state '
+                             'of another material set)')
+        if self._hysteresis is not None:
+            self._hysteresis.restore(state['hysteresis'])
         for name in TRANSIENT_3D_FIELD_NAMES:
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
         if 'materials' in state:
@@ -558,16 +682,17 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     # --- build ----------------------------------------------------------------------
     def _refuse_duplicate(self, name) -> None:
-        if any(item.name == name for item in (*self.coils, *self.conductors)):
-            raise ValueError(f"{self._label()}: duplicate coil / conductor name '{name}'")
+        if any(item.name == name for item in (*self.coils, *self.conductors, *self.moving)):
+            raise ValueError(f"{self._label()}: duplicate coil / conductor / moving conductor name '{name}'")
 
     def _material_arrays(self) -> dict:
         materials = self.domain.materials
         return {name: getattr(materials, name) for name in (*PERMEABILITY_NAMES, *CONDUCTIVITY_NAMES)}
 
     def _saturation(self, permeability):
-        """(curve index per element (n,) int64: -2 linear, -1 the J_s curve, k the k-th bh_curve; J_s (n,) float64)
-        with the refusals: J_s beside a bh_curve, J_s with differing mu_dc axes."""
+        """(curve index per element (n,) int64: -2 linear, -1 the J_s curve, k the k-th bh_curve, HYSTERETIC a
+        Jiles-Atherton element; J_s (n,) float64) with the refusals: J_s beside a bh_curve, J_s with differing mu_dc
+        axes, ja_ms beside J_s or a bh_curve."""
         n_elements = self.window.size
         polarization = np.zeros(n_elements)
         if SATURATION_ARRAY in self.domain.materials.property_names():
@@ -586,7 +711,41 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if (mask & (polarization > 0.0)).any():
                 refuse_curve_conflicts(self._label(), 'element', curve_and_polarization=True)
             curve_index[mask] = index
+        hysteretic = self._hysteretic_mask()
+        if (hysteretic & ((polarization > 0.0) | (curve_index >= 0))).any():
+            raise ValueError(f'{self._label()}: an element sets ja_ms beside {SATURATION_ARRAY} or a bh_curve: give '
+                             'one magnetisation law per material')
+        curve_index[hysteretic] = HYSTERETIC
         return curve_index, polarization
+
+    def _hysteretic_mask(self) -> np.ndarray:
+        """(n,) bool: window elements with ja_ms > 0 (all False without the optional array)."""
+        if 'ja_ms' not in self.domain.materials.property_names():
+            return np.zeros(self.window.size, dtype=bool)
+        ms = self._host_material('ja_ms')
+        if not np.isfinite(ms[self.window]).all():
+            raise ValueError(f'{self._label()}: ja_ms must be finite in every window element')
+        return self.window & (ms > 0.0)
+
+    def _bind_hysteresis(self, curve_index) -> None:
+        """Keep the HysteresisPoints3D of the same hysteretic elements, else build it demagnetised (refused after the
+        first step: the state would be lost); ja_c / ja_alpha default to 0 without their arrays, ja_a / ja_k are NaN
+        then (JilesAtherton refuses them)."""
+        elements = np.flatnonzero(curve_index == HYSTERETIC)
+        if self._hysteresis is not None and np.array_equal(self._hysteresis.elements, elements):
+            return
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: the set of Jiles-Atherton elements changed during a run')
+        if elements.size == 0:
+            self._hysteresis = None
+            return
+        names = self.domain.materials.property_names()
+        defaults = {'ja_c': 0.0, 'ja_alpha': 0.0}
+        parameters = [self._host_material(name)[elements] if name in names
+                      else np.full(elements.size, defaults.get(name, math.nan)) for name in JA_PARAMETERS]
+        # degree 1: the curl is constant per element (one JA row); degree 2: one row per Newton rule point
+        points = 1 if self.order == 1 else tetrahedron_rule(2 * self.order).points.shape[0]
+        self._hysteresis = HysteresisPoints3D(elements, parameters, points, f'{self._label()} Jiles-Atherton')
 
     def _build(self):
         """Operator data on the window elements: linear curl (non-saturating elements), gauge and eddy masses summed
@@ -604,13 +763,19 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             winding |= coil.winding
         sigma_eddy = np.where(winding[:, None], 0.0, sigma)
         curves = [curve for _, curve in self._bh_curves]
-        nonlinear = np.flatnonzero(curve_index >= -1)
+        self._bind_hysteresis(curve_index)
+        nonlinear = np.flatnonzero((curve_index >= -1) | (curve_index == HYSTERETIC))
         initial = permeability.max(axis=1)
         for index, curve in enumerate(curves):
             initial[curve_index == index] = 1.0 / (MU0 * curve.initial_reluctivity)
+        if self._hysteresis is not None:   # the initial JA permeability 1 + chi_an(0) / (1 - alpha chi_an(0))
+            model = self._hysteresis.model
+            susceptibility = model.ms[::self._hysteresis.points, 0] / (3.0 * model.a[::self._hysteresis.points, 0])
+            initial[self._hysteresis.elements] = 1.0 + susceptibility / np.maximum(
+                1.0 - model.alpha[::self._hysteresis.points, 0] * susceptibility, 1e-12)
         alpha = self.gauge_regularization / (MU0 * initial * self._diagonal ** 2)
         reluctivity = 1.0 / (MU0 * permeability)
-        linear_reluctivity = np.where((curve_index >= -1)[:, None], 0.0, reluctivity)
+        linear_reluctivity = np.where((curve_index != -2)[:, None], 0.0, reluctivity)
         fixed = self._held_dofs()
         free_mask = np.ones(dofs.n_dofs, dtype=bool)
         free_mask[fixed] = False
@@ -641,9 +806,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._pattern = pattern
         self._curl_data, self._gauge_data, self._sigma_data = curl_data, gauge_data, sigma_data
         self._sigma_matrix = pattern.full(sigma_data)
+        self._gauge_matrix = pattern.full(gauge_data)   # the bookkeeping's gauge work dA . M_alpha A
         self._free, self._free_mask = free, free_mask
         self._nonlinear = nonlinear
         self._nonlinear_curve = curve_index[nonlinear]
+        self._linear_elements = curve_index == -2   # (n,) bool: H = nu B (w_mag and the stored energy exact)
+        self._hysteretic_position = np.full(self.window.size, -1, dtype=np.int64)   # index in the JA element list
+        if self._hysteresis is not None:
+            self._hysteretic_position[self._hysteresis.elements] = np.arange(self._hysteresis.size)
         self._nonlinear_mu = permeability[nonlinear, 0]
         self._nonlinear_polarization = polarization[nonlinear]
         self._curves = curves
@@ -656,15 +826,64 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)
+        self._body_of = np.full(self.window.size, -1, dtype=np.int64)   # Lorentz totals: coil k, conductor n + k
+        for index, coil in enumerate(self.coils):
+            self._body_of[coil.winding] = index
+        for index, conductor in enumerate(self.conductors):
+            self._body_of[conductor.mask] = len(self.coils) + index
         if self.conductors:
             gradient_matrix = nedelec_gradient_matrix(dofs)
             lagrange = lagrange_dofs_3d(mesh, self.order)
             for index, conductor in enumerate(self.conductors):
                 self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
+        self._bind_motion(sigma_eddy, winding, curve_index, initial)
         self._operator_key = None
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
+
+    def _bind_motion(self, sigma_eddy, winding, curve_index, initial) -> None:
+        """Elements, refusals (overlaps, an element without sigma_dc, the Peclet limit, a mirror-plane misfit) and the
+        motion term C (motion3d.velocity_blocks, on the post-processing rule) of the moving regions: pattern data
+        self._velocity_data and the full self._velocity_matrix (the bookkeeping), None without; the factor turns LU
+        with motion (C is nonsymmetric). initial: (n,) the initial relative permeability (the Peclet number's)."""
+        self._moving_of = np.full(self.window.size, -1, dtype=np.int64)
+        self._velocity_data = self._velocity_matrix = None
+        self._factor.symmetric = not self.moving
+        if not self.moving:
+            return
+        mesh = self.domain.mesh
+        mirror = getattr(self, 'mirror_faces', {}) or {}   # MirrorTotals (the mirror-plane base), else none
+        data = self._pattern.zeros()
+        for index, region in enumerate(self.moving):
+            elements = np.flatnonzero(region.mask)
+            clash = (winding[elements] | (self._conductor_of[elements] >= 0) | (curve_index[elements] == HYSTERETIC)
+                     | (self._moving_of[elements] >= 0))
+            if clash.any():
+                raise ValueError(f"{self._label()}: moving conductor '{region.name}' overlaps a coil winding, a solid "
+                                 'conductor, a Jiles-Atherton material (its state would have to move with it) or '
+                                 'another moving conductor')
+            if not sigma_eddy[elements].any(axis=1).all():
+                raise ValueError(f"{self._label()}: moving conductor '{region.name}' has elements without sigma_dc > "
+                                 '0: select only the conductor')
+            peclet = element_peclet(mesh, elements, region, initial[elements], sigma_eddy[elements])
+            region.peclet = float(peclet.max())
+            if region.peclet > region.max_peclet:
+                raise ValueError(f"{self._label()}: moving conductor '{region.name}': the element Peclet number mu "
+                                 f'sigma |v| h / 2 reaches {region.peclet:.3g} > max_peclet {region.max_peclet:g} '
+                                 '(the Galerkin motion term has no upwinding and oscillates there): refine the mesh in '
+                                 'the region, lower the speed, or raise max_peclet knowingly')
+            if mirror:
+                refuse_mirror_misfit(region, self._body_touched(region.name) & set(mirror), self._label())
+            region.elements = elements
+            self._moving_of[elements] = index
+            self._body_of[elements] = len(self.coils) + len(self.conductors) + index
+            for start in range(0, elements.size, ASSEMBLY_CHUNK):
+                chunk = elements[start:start + ASSEMBLY_CHUNK]
+                self._pattern.add_elements(data, self.dofs.element_dofs[chunk],
+                                           velocity_blocks(self.dofs, sigma_eddy, chunk, region, 2 * self.order))
+        self._velocity_data = data
+        self._velocity_matrix = self._pattern.full(data)
 
     # --- operator -------------------------------------------------------------------
     def _bordered_matrix(self, reduced, scale):
@@ -679,10 +898,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return scipy.sparse.bmat([[reduced, columns], [columns.T, diagonal]], format='csr')
 
     def _constant_operator(self, scale):
-        """(data, bordered reduced matrix) of the constant part K_linear + M_alpha + s M_sigma (+ border), rebuilt
-        when s = c0 / dt changes."""
+        """(data, bordered reduced matrix) of the constant part K_linear + M_alpha + s M_sigma - C (the motion term;
+        + border), rebuilt when s = c0 / dt changes."""
         if self._operator_key != scale:
             data = self._curl_data + self._gauge_data + scale * self._sigma_data
+            if self._velocity_data is not None:
+                data -= self._velocity_data
             self._constant = (data, self._bordered_matrix(self._pattern.reduced(data), scale))
             self._operator_key = scale
             if self._nonlinear.size == 0:
@@ -696,9 +917,31 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if self.circuit is not None:
             self.circuit.operator_changed()
 
+    def _points(self, chunk, part, flux) -> tuple:
+        """(H (m, q, 3), tangent D (m, q, 6), energy density w (m, q); 0 on hysteretic elements) at the rule-point flux
+        of the nonlinear elements chunk = self._nonlinear[part]: constitutive_points on the single-valued curves, the
+        Jiles-Atherton rows (a trial of the current pass) on the hysteretic ones."""
+        curve = self._nonlinear_curve[part]
+        hysteretic = curve == HYSTERETIC
+        if not hysteretic.any():
+            return constitutive_points(flux, curve, self._nonlinear_mu[part], self._nonlinear_polarization[part],
+                                       self._curves)
+        field = np.empty_like(flux)
+        tangent = np.empty(flux.shape[:2] + (6,))
+        density = np.zeros(flux.shape[:2])
+        single = ~hysteretic
+        if single.any():
+            field[single], tangent[single], density[single] = constitutive_points(
+                flux[single], curve[single], self._nonlinear_mu[part][single],
+                self._nonlinear_polarization[part][single], self._curves)
+        field[hysteretic], tangent[hysteretic] = self._hysteresis.evaluate(
+            self._hysteretic_position[chunk[hysteretic]], flux[hysteretic])
+        return field, tangent, density
+
     def _nonlinear_terms(self, values, tangents=False, forces=True) -> tuple:
-        """(internal force int H . curl W_i (n_dofs,) or None, energy int w dV, per-group tangents D (m, q, 6) or None,
-        largest |B| at the rule points) of the saturating elements at A = values."""
+        """(internal force int H . curl W_i (n_dofs,) or None, energy int w dV of the single-valued elements, per-group
+        tangents D (m, q, 6) or None, largest |B| at the rule points) of the nonlinear elements at A = values; one
+        hysteresis pass (its trial is the state the step commits when this is the converged A)."""
         mesh = self.domain.mesh
         dofs = self.dofs
         degree = 2 * self.order
@@ -706,12 +949,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         energy = peak = 0.0
         stored = [] if tangents else None
         _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
+        if self._hysteresis is not None:
+            self._hysteresis.begin()
         for start in range(0, self._nonlinear.size, NONLINEAR_CHUNK):
             chunk = self._nonlinear[start:start + NONLINEAR_CHUNK]
             part = slice(start, start + chunk.size)
             _, flux, weights = rule_values_3d(dofs, values, chunk, degree)
-            field, tangent, density = constitutive_points(flux, self._nonlinear_curve[part], self._nonlinear_mu[part],
-                                                          self._nonlinear_polarization[part], self._curves)
+            field, tangent, density = self._points(chunk, part, flux)
             energy += float(np.einsum('mq,mq->', density, weights))
             peak = max(peak, float(np.sqrt(np.einsum('mqc,mqc->mq', flux, flux).max(initial=0.0))))
             if forces:
@@ -821,10 +1065,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             state, iterations = self._newton(state, rhs, constant_data, constant, scale, time, dt)
         if self.circuit is not None:
             self.circuit.commit()
+        old_hysteresis = None
+        if self._hysteresis is not None:   # the last Newton pass was at the converged A
+            old_hysteresis = self._hysteresis.state
+            self._hysteresis.commit()
         self._newton_iterations += iterations
         values = np.zeros(self.dofs.n_dofs)
         values[free] = state[:n_free]
-        self._finish_step(values, state[n_free:], history, scale, time, dt)
+        self._finish_step(values, state[n_free:], history, scale, time, dt, old_hysteresis)
 
     def _full(self, state) -> np.ndarray:
         values = np.zeros(self.dofs.n_dofs)
@@ -833,16 +1081,18 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def _newton(self, state, rhs, constant_data, constant, scale, time, dt) -> tuple:
         """Newton on Phi(x) = W(A) + x^T C x / 2 - (rhs + port loads) . x (C the constant operator): exact tangent,
-        Armijo backtracking (halving down to MIN_STEP), stop when the relative residual max |R| / max(|loads|,
-        |internal force|) and the relative flux change max |curl s d| / max |B| (rule points of the saturating
+        Armijo backtracking (halving down to MIN_STEP; with Jiles-Atherton elements the residual-norm search
+        _residual_step and the JA end-slope tangent instead; with moving conductors also that search: the motion term
+        is nonsymmetric, so Phi does not exist), stop when the relative residual max |R| / max(|loads|, |internal
+        force|) and the relative flux change max |curl s d| / max |B| (rule points of the saturating
         elements) are both <= tolerance; RuntimeError otherwise. Never a change of A itself: its gradient part is
         fixed only by the tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without
         changing B; the nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
         free = self._free
         n_border = len(self._bordered)
         log = active_log()
-        stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the saturating B-H '
-                                 'curves', 'Newton with an Armijo line search on the step energy',
+        stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the nonlinear B-H '
+                                 'laws', 'Newton with a line search on the step energy (hysteresis: on the residual)',
                                  'largest residual / largest load', tolerance=self.tolerance, solve_label='time step')
         port_load = np.zeros_like(rhs)
         change = step_flux = math.inf
@@ -874,7 +1124,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             start = energy + 0.5 * float(state @ constant_state) - float(loads @ state)
             slack = ENERGY_ROUNDING * (abs(start) + abs(float(loads @ state)) + abs(slope))
             step = 1.0
-            if slope < 0.0:
+            if self._hysteresis is not None or self._velocity_data is not None:   # no step energy Phi
+                step = self._residual_step(state, direction, constant, loads, internal + constant_state - loads,
+                                           ENERGY_ROUNDING * (float(np.linalg.norm(loads))
+                                                              + float(np.linalg.norm(internal))),
+                                           iterations, time)
+            elif slope < 0.0:
                 while True:
                     trial = state + step * direction
                     _, trial_energy, _, _ = self._nonlinear_terms(self._full(trial), forces=False)
@@ -891,10 +1146,33 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             step_flux = step * self._flux_peak(self._full(direction))
             iterations += 1
 
-    def _finish_step(self, values, border, history, scale, time, dt):
-        """Terminal values, element fields, energies and the loss window of an accepted step; the BDF history moves
-        on."""
+    def _residual_step(self, state, direction, constant, loads, residual, floor, iteration, time) -> float:
+        """Step length of a hysteretic Newton update: halve from 1 until ||R(x + t d)|| <= (1 - RESIDUAL_DECREASE t)
+        ||R(x)|| + floor (R the step residual at the frozen loads, floor the rounding level), down to MIN_STEP;
+        RuntimeError when even that does not decrease the residual. The trapezoid JA energy is consistent with H(B)
+        only to the sub-increment size, so the Armijo search on Phi would stall: the residual norm is the merit."""
+        free = self._free
+        border = np.zeros(len(self._bordered))
+        start = float(np.linalg.norm(residual))
+        step = 1.0
+        while True:
+            trial_state = state + step * direction
+            force, _, _, _ = self._nonlinear_terms(self._full(trial_state))
+            trial = float(np.linalg.norm(np.concatenate((force[free], border)) + constant @ trial_state - loads))
+            if trial <= (1.0 - RESIDUAL_DECREASE * step) * start + floor or step <= MIN_STEP:
+                break
+            step *= 0.5
+        if trial > start + floor:
+            raise RuntimeError(f'{self._label()}: the residual line search of Newton step {iteration + 1} (t = '
+                               f'{time:.6g} s) found no residual decrease down to step {MIN_STEP:g}; use a smaller '
+                               'time_step')
+        return step
+
+    def _finish_step(self, values, border, history, scale, time, dt, old_hysteresis=None):
+        """Terminal values, element fields, energies, the bookkeeping and the loss window of an accepted step
+        (old_hysteresis: the JA state before it); the BDF history moves on."""
         rate = scale * values - history / dt
+        change = values - self.values
         bordered = {id(conductor): position for position, conductor in enumerate(self._bordered)}
         for conductor in self.conductors:
             if conductor.drive == 'voltage':
@@ -910,13 +1188,49 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.values, self._rate = values, rate
         self.time = time
         self.n_steps += 1
-        self._publish(dt)
+        right_work, hysteresis_work = self._publish(dt, old_hysteresis)
+        self._bookkeeping(change, rate, time, dt, right_work, hysteresis_work)
 
-    def _electric_field(self, chunk, degree) -> np.ndarray:
+    def _bookkeeping(self, change, rate, time, dt, right_work, hysteresis_work) -> None:
+        """Energy bookkeeping of the step just published. Dotting the step equation with dA = A_n+1 - A_n: input =
+        sum_coils I dlambda + sum_faces f(t) load . dA + sum_conductors V I dt equals the right-point work int H_n+1 .
+        dB dV (right_work) + dA . M_alpha A_n+1 + eddy_loss dt + (dA - dt rate) . (M_sigma rate + sum V c) (the BDF2
+        remainder; 0 for backward Euler). Split: the stored energy change (energy, exact on the single-valued
+        elements), hysteresis_energy (the trapezoid int (H_n + H_n+1) / 2 . dB on the hysteretic elements), eddy_energy
+        and numerical_dissipation (the rest: (1/2) dH . dB of the right-point rule, the gauge and BDF2 terms), so
+        energy_balance_error closes to the Newton residual. Moving conductors add -C A_n+1 to the dissipative row
+        (dt rate . (M_sigma rate - C A_n+1) = dt (ohmic loss + int v . (J x B) dV) on the rule points: their eddy and
+        mechanical_energy shares) and C's share of the BDF2 remainder."""
+        supplied = 0.0
+        for coil in self.coils:
+            supplied += coil.current * float(coil.load @ change)
+        for boundary in self.boundaries:
+            if boundary.load is not None:
+                supplied += boundary.factor(time) * float(boundary.load @ change)
+        coupled = self._sigma_matrix @ rate
+        if self._velocity_matrix is not None:
+            coupled = coupled - self._velocity_matrix @ self.values
+        for conductor in self.conductors:
+            supplied += dt * conductor.voltage * conductor.current
+            coupled = coupled + conductor.voltage * conductor.coupling
+        remainder = float((change - dt * rate) @ coupled) + float(change @ (self._gauge_matrix @ self.values))
+        energies = self._energies
+        stored_change = energies['energy'] - self._stored_before
+        energies['input_energy'] += supplied
+        energies['hysteresis_energy'] += hysteresis_work
+        energies['numerical_dissipation'] += right_work - stored_change - hysteresis_work + remainder
+
+    def _electric_field(self, chunk, degree, flux=None, positions=None) -> np.ndarray:
         """E (m, q, 3) = -dA/dt - V_k grad phi0_k at the rule points of chunk (the solid conductors' term on their
-        elements)."""
+        elements), plus v x B on moving conductors (flux B (m, q, 3) and the points (m, q, 3) given: the field that
+        drives J there)."""
         rate_values, _, _ = rule_values_3d(self.dofs, self._rate, chunk, degree)
         field = -rate_values
+        if flux is not None and self.moving:
+            moving = self._moving_of[chunk]
+            for index in np.unique(moving[moving >= 0]):
+                rows = moving == index
+                field[rows] += np.cross(self.moving[index].velocity_at(positions[rows]), flux[rows])
         owners = self._conductor_of[chunk]
         for index in np.unique(owners[owners >= 0]):
             conductor = self.conductors[index]
@@ -925,33 +1239,81 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             field[rows] -= conductor.voltage * gradient
         return field
 
-    def _publish(self, dt):
-        """Element means of B, H, J (coils + sigma E), q_eddy, w_mag; energy, eddy_loss and eddy_energy; the loss
-        window; float32 state copies."""
+    def _publish(self, dt, old_hysteresis=None) -> tuple:
+        """Element means of B, H, J (coils + sigma E), q_eddy, w_mag (single-valued materials), w_hyst (cumulative,
+        hysteretic elements) and the Lorentz density J x B (rule-point products); energy (single-valued materials),
+        eddy_loss and eddy_energy; the moving regions' mechanical power int v . (J x B) dV (and mechanical_power /
+        _energy); the loss window (ohmic + hysteretic work); float32 state copies. Returns the step's
+        (right-point work int H_n+1 . (B_n+1 - B_n) dV, hysteretic trapezoid work) for _bookkeeping (old_hysteresis:
+        the JA state before the step)."""
         count = self.window.size
         values = {name: np.zeros(count) for name in TRANSIENT_3D_FIELD_NAMES}
+        values['w_hyst'] = self._element_values['w_hyst'].copy()
+        lorentz = np.zeros((count, 3))
+        bodies = [item.name for item in (*self.coils, *self.conductors, *self.moving)]
+        powers = np.zeros(len(self.moving))   # int v . (J x B) dV per moving region
+        body_force, body_moment = np.zeros((len(bodies), 3)), np.zeros((len(bodies), 3))
+        window_force, window_moment = np.zeros(3), np.zeros(3)
+        reference_points = tetrahedron_rule(2 * self.order).points
         coil_density = self._coil_density()
         self._coil_current_density = coil_density
         degree = 2 * self.order
-        energy = eddy = 0.0
+        energy = eddy = right_work = hysteresis_work = 0.0
+        self._stored_before = self._energies['energy']
+        hysteresis = self._hysteresis
+        work_density = np.zeros(count)   # hysteretic trapezoid work density [J/m^3] of this step
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             _, flux, weights = rule_values_3d(self.dofs, self.values, chunk, degree)
+            _, old_flux, _ = rule_values_3d(self.dofs, self._previous, chunk, degree)
+            volume = weights.sum(axis=1)
             field = self._reluctivity[chunk][:, None, :] * flux
             density = 0.5 * np.einsum('mqc,mqc->mq', flux, field)
-            saturating = np.flatnonzero(np.isin(chunk, self._nonlinear, assume_unique=True))
-            if saturating.size:
-                part = np.searchsorted(self._nonlinear, chunk[saturating])
-                field[saturating], _, density[saturating] = constitutive_points(
-                    flux[saturating], self._nonlinear_curve[part], self._nonlinear_mu[part],
+            nonlinear = np.flatnonzero(~self._linear_elements[chunk])
+            hysteretic_rows = self._hysteretic_position[chunk[nonlinear]] >= 0
+            single = nonlinear[~hysteretic_rows]
+            if single.size:
+                part = np.searchsorted(self._nonlinear, chunk[single])
+                field[single], _, density[single] = constitutive_points(
+                    flux[single], self._nonlinear_curve[part], self._nonlinear_mu[part],
                     self._nonlinear_polarization[part], self._curves)
-            electric = self._electric_field(chunk, degree)
+            rows = nonlinear[hysteretic_rows]
+            if rows.size:
+                slots = self._hysteretic_position[chunk[rows]]
+                new_B, new_H = hysteresis.accepted(hysteresis.state, slots)
+                old_B, old_H = hysteresis.accepted(old_hysteresis, slots)
+                shape = (rows.size, flux.shape[1])
+                field[rows] = np.broadcast_to(new_H, shape + (3,))
+                density[rows] = 0.0
+                trapezoid = np.broadcast_to(0.5 * np.einsum('mpc,mpc->mp', new_H + old_H, new_B - old_B), shape)
+                element_work = np.einsum('mq,mq->m', trapezoid, weights[rows])
+                work_density[chunk[rows]] = element_work / volume[rows]
+                hysteresis_work += float(element_work.sum())
+            right_work += float(np.einsum('mqc,mqc,mq->', field, flux - old_flux, weights))
+            positions = rule_positions(self.domain.mesh, chunk, reference_points)
+            electric = self._electric_field(chunk, degree, flux, positions)
             sigma = self._sigma_eddy[chunk]
             loss = np.einsum('mqc,mc,mqc->mq', electric, sigma, electric)
-            volume = weights.sum(axis=1)
+            current = coil_density[chunk][:, None, :] + sigma[:, None, :] * electric
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
-            mean_current = (coil_density[chunk]
-                            + sigma * np.einsum('mqc,mq->mc', electric, weights) / volume[:, None])
+            mean_current = np.einsum('mqc,mq->mc', current, weights) / volume[:, None]
+            force_density = np.cross(current, flux)
+            element_force = np.einsum('mqc,mq->mc', force_density, weights)
+            element_moment = np.einsum('mqc,mq->mc', np.cross(positions, force_density), weights)
+            if self.moving:
+                moving = self._moving_of[chunk]
+                for index in np.unique(moving[moving >= 0]):
+                    rows = moving == index
+                    powers[index] += float(np.einsum('mqc,mqc,mq->', self.moving[index].velocity_at(positions[rows]),
+                                                     force_density[rows], weights[rows]))
+            lorentz[chunk] = element_force / volume[:, None]
+            owners = self._body_of[chunk]
+            kept = owners >= 0
+            if kept.any():
+                np.add.at(body_force, owners[kept], element_force[kept])
+                np.add.at(body_moment, owners[kept], element_moment[kept])
+            window_force += element_force.sum(axis=0)
+            window_moment += element_moment.sum(axis=0)
             for axis, name in enumerate(AXES):
                 values[f'B_{name}'][chunk] = mean_flux[:, axis]
                 values[f'J_{name}'][chunk] = mean_current[:, axis]
@@ -965,18 +1327,28 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             values['q_eddy'][chunk] = element_loss / volume
             energy += float(element_energy.sum())
             eddy += float(element_loss.sum())
+        values['w_hyst'] += work_density
         self._element_values = values
+        self._lorentz = lorentz
+        self._lorentz_totals = {name: (body_force[index], body_moment[index]) for index, name in enumerate(bodies)}
+        self._lorentz_totals['lorentz'] = (window_force, window_moment)
         self._energies['energy'] = energy
         self._energies['eddy_loss'] = eddy
         self._energies['eddy_energy'] += eddy * dt
-        self._loss_energy += dt * values['q_eddy']
+        for region, power in zip(self.moving, powers):
+            region.power = float(power)
+        self._energies['mechanical_power'] = float(powers.sum())
+        self._energies['mechanical_energy'] += float(powers.sum()) * dt
+        self._loss_energy += dt * values['q_eddy'] + work_density
         self._loss_time += dt
         xp = self.xp
         for name in TRANSIENT_3D_FIELD_NAMES:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
+        return right_work, hysteresis_work
 
     def _record_probes(self, time) -> None:
-        """B components / |B| or |J| (coil density + sigma E) at the probe points, one sample per call."""
+        """B components / |B| or |J| (coil density + sigma E, E with v x B on a moving conductor) at the probe points,
+        one sample per call."""
         for probe, element, reference in self.probes:
             component = probe.field_component
             if component == 'J_abs':
@@ -988,6 +1360,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                     gradient, _ = evaluate_nedelec_3d(self.dofs, conductor.gradient, np.array([element]),
                                                       reference[None, :])
                     electric = electric - conductor.voltage * gradient[0]
+                moving = self._moving_of[element] if self._built else -1
+                if moving >= 0:
+                    _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+                    point = rule_positions(self.domain.mesh, [element], reference[None, :])[0, 0]
+                    electric = electric + np.cross(self.moving[moving].velocity_at(point), flux[0])
                 current = self._coil_current_density[element] + self._sigma_eddy[element] * electric \
                     if self._built else self._coil_current_density[element]
                 value = float(np.sqrt(np.sum(current ** 2)))

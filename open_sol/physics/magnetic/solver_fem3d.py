@@ -2,7 +2,8 @@
 by Lagrange P1 / P2 (fem.diffusion3d) with C = mu_dc per axis; the drive w = mu0 T + B_r / mu_dc enters as the gradient
 load int grad v . mu w (coil T as Nedelec-1 edge integrals, coils3d), symmetry (u = 0) / insulation faces, ideal-iron
 held elements, a uniform external field on the window faces' dofs, a corner anchor, a saturation loop on ln mu per
-element; energy and coil flux linkage by exact quadrature. State per element (D12), phi_m nodal."""
+element; energy, coil flux linkage and the coils' Lorentz force / torque (lorentz3d) by exact quadrature. State per
+element (D12), phi_m nodal."""
 import math
 from dataclasses import dataclass
 
@@ -18,12 +19,14 @@ from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, rule_values_3d
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.dofs3d import nedelec_dofs_3d
 from ...fem.mesh3d import sliver_warnings
+from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
 from .coils3d import coil_edge_drive_per_ampere
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
@@ -42,8 +45,8 @@ _ELEMENT_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_x', 'H_y', 'H_z', 'w_mag')
 @dataclass(frozen=True, eq=False)
 class CoilRegionFEM3D:
     """Stranded coil on tetrahedra: axis index, turns, current [A] (> 0 counter-clockwise seen from +axis), axial
-    length h [m], the host float64 Nedelec-1 dofs of T per ampere (n_edges,) [1] and mirror_factor (2 per model mirror
-    plane its winding reaches: its image joins it in series)."""
+    length h [m], the host float64 Nedelec-1 dofs of T per ampere (n_edges,) [1], mirror_factor (2 per model mirror
+    plane its winding reaches: its image joins it in series) and the window sides its winding touches."""
     name: str
     axis_index: int
     turns: int
@@ -51,6 +54,7 @@ class CoilRegionFEM3D:
     axial_length: float
     per_ampere: np.ndarray
     mirror_factor: float = 1.0
+    touched: frozenset = frozenset()
 
 
 class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
@@ -101,6 +105,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._values = {}               # host float64 per-element fields (_ELEMENT_FIELDS, J_*, 'B_rms')
         self._energy = math.nan
         self._linkages = {}             # coil name -> flux linkage [Wb] of the last solve
+        self._coil_forces = {}          # coil name -> (int J x B dV, int r x (J x B) dV) of the last solve (drawn)
         # total-T rule values per element chunk (mesh- and current-constant): {'key': (element set, currents), chunk
         # key -> (m, q, 3)}; cleared at every full assembly (the active / held sets may change)
         self._coil_field_cache = {}
@@ -194,7 +199,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return {name: getattr(materials, name) for name in _PERMEABILITY_NAMES}
 
     def scalars(self) -> dict:
-        """energy [J], per coil <name>_flux_linkage [Wb] / <name>_inductance [H]; {} before a solve."""
+        """energy [J], per coil <name>_flux_linkage [Wb] / <name>_inductance [H] and the Lorentz totals
+        <name>_force_x / _y / _z [N], _torque_x / _y / _z [N m] (about the model origin; lorentz_totals); {} before a
+        solve."""
         if self.system.n_solves == 0:
             return {}
         values = {'energy': self.field_energy()}
@@ -202,7 +209,31 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             result = self.coil_results(coil)
             values[f'{coil.name}_flux_linkage'] = result['flux_linkage']
             values[f'{coil.name}_inductance'] = result['inductance']
+            values.update(totals_scalars(coil.name, *self.lorentz_totals(coil)))
         return values
+
+    def lorentz_force_density(self) -> tuple:
+        """(f_x, f_y, f_z) [N/m^3] (n_elements,) float32 on the backend: J x B element means of the last solve (J =
+        curl T constant per element, so J x mean B is exact); 0 without a coil, before a solve, in held and shell
+        elements (the LorentzForceSolver hook). Coil currents only: no magnetisation force."""
+        count = self.domain.mesh.n_elements
+        xp = self.xp
+        if not self.coils or self.system.n_solves == 0:
+            return tuple(xp.zeros(count, dtype=DTYPE) for _ in range(3))
+        values = self._values
+        current = np.stack([values[name] for name in MAGNETIC_3D_CURRENT_NAMES], axis=1)
+        flux = np.stack([values[f'B_{axis}'] for axis in _AXES], axis=1)
+        density = np.cross(current, flux)
+        return tuple(xp.asarray(density[:, axis], dtype=DTYPE) for axis in range(3))
+
+    def lorentz_totals(self, coil: CoilRegionFEM3D) -> tuple:
+        """(F, M) (3,) [N], [N m] of a coil at the last solve: int J x B dV and int r x (J x B) dV over its winding
+        (its own J, the total B, exact quadrature), unfolded over the model mirror planes it reaches (lorentz3d)."""
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.type_label} '{self.name}': coil '{coil.name}' needs a solve first")
+        force, moment = self._coil_forces[coil.name]
+        planes = reached_planes(self.mirror_faces, coil.touched, self.domain.mesh.window) if self.mirror_faces else []
+        return unfold_totals(force, moment, planes)
 
     def work_counters(self) -> dict:
         """The saturation loop's counters once it ran, else {}."""
@@ -243,7 +274,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         owners = self.domain.mesh.face_elements
         touched = element_touched_faces(winding, {face: owners[self.system.face_faces(face)] for face in FACES_3D})
         coil = CoilRegionFEM3D(name, _AXES.index(axis), int(turns), float(current), axial_length, per_ampere,
-                               self._coil_mirror_factor(name, touched))
+                               self._coil_mirror_factor(name, touched), frozenset(touched))
         self.coils.append(coil)
         self._write_current_density()
         self._source_dirty = True
@@ -538,11 +569,22 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             chunk = elements[start:start + POST_CHUNK]
             yield (chunk, *self._chunk_flux(chunk, coil_dofs, remanence))
 
-    def _coil_linkages(self, chunk, flux, weights, linkages) -> None:
-        """linkages[coil] += int T / I . B dV over the chunk (one Nedelec evaluation per coil)."""
+    def _coil_linkages(self, chunk, flux, weights, linkages, forces) -> None:
+        """linkages[coil] += int T / I . B dV and forces[coil] += (int J x B dV, int r x (J x B) dV) over the chunk (J
+        = current curl T per ampere: one Nedelec evaluation per coil)."""
+        positions = None
         for coil in self.coils:
-            per_ampere, _, _ = rule_values_3d(self.edge_map, coil.per_ampere, chunk, RULE_DEGREE)
+            per_ampere, curls, _ = rule_values_3d(self.edge_map, coil.per_ampere, chunk, RULE_DEGREE)
             linkages[coil.name] += float(np.einsum('mqc,mqc,mq->', per_ampere, flux, weights))
+            rows = np.flatnonzero(np.abs(curls[:, 0, :]).max(axis=1) > 0.0)   # the winding elements in the chunk
+            if rows.size and coil.current != 0.0:
+                if positions is None:
+                    positions = rule_positions(self.domain.mesh, chunk, tetrahedron_rule(RULE_DEGREE).points)
+                density = np.cross(coil.current * curls[rows], flux[rows])
+                force, moment = forces[coil.name]
+                forces[coil.name] = (force + np.einsum('mqc,mq->c', density, weights[rows]),
+                                     moment + np.einsum('mqc,mq->c', np.cross(positions[rows], density),
+                                                        weights[rows]))
 
     def _update_fields(self):
         """Per free element at the rule points: B = mu (mu0 T - grad u) + B_r; element means of B, H = (B - B_r) / (mu0
@@ -553,6 +595,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         values = {name: np.zeros(count) for name in (*_ELEMENT_FIELDS, 'B_rms')}
         energy = 0.0
         coil_linkages = {coil.name: 0.0 for coil in self.coils}
+        coil_forces = {coil.name: (np.zeros(3), np.zeros(3)) for coil in self.coils}
         for chunk, flux, weights, mu, residual in self._field_chunks():
             volume = weights.sum(axis=1)
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
@@ -565,11 +608,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             values['w_mag'][chunk] = np.einsum('mqc,mqc,mc,mq->m', flux, flux, 0.5 / (MU0 * mu), weights) / volume
             values['B_rms'][chunk] = np.sqrt(np.einsum('mqc,mqc,mq->m', flux, flux, weights) / volume)
             energy += float(np.einsum('mqc,mqc,mc,mq->', flux, flux, 0.5 / (MU0 * mu), weights))
-            self._coil_linkages(chunk, flux, weights, coil_linkages)
+            self._coil_linkages(chunk, flux, weights, coil_linkages, coil_forces)
         current_density = {name: self._values[name] for name in MAGNETIC_3D_CURRENT_NAMES if name in self._values}
         self._values = {**values, **current_density}
         self._energy = energy
         self._linkages = coil_linkages
+        self._coil_forces = coil_forces
         xp = self.xp
         self._state['phi_m'][...] = xp.asarray(system.centroid_values() / MU0, dtype=DTYPE)
         for name in _ELEMENT_FIELDS:

@@ -256,6 +256,15 @@ class ScatteringSolver(Protocol):
     def scattering_results(self): ...
 
 
+@runtime_checkable
+class LorentzForceSolver(Protocol):
+    """3D magnetic solvers (coupling magnetic_solid_lorentz_force_3d): lorentz_force_density() -> (f_x, f_y, f_z)
+    [N/m^3] of the latest solve on the solver's backend (float32): full-grid (nx, ny, nz) cell values on a tensor
+    mesh, (n_elements,) element means on a tetrahedron mesh (0 outside the window and where no current flows); J x B
+    of the total current density (magnetic_fields_ac_3d: the time average Re(J B*) / 2)."""
+    def lorentz_force_density(self): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

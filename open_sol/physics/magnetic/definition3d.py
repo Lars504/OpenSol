@@ -32,6 +32,7 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
+from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -147,7 +148,11 @@ _SCALARS_HELP = (
     'their image). energy [J]: field energy of the free cells, the sum over faces of B_n^2 / (2 mu0 mu_face) times '
     'the face volume (held cells and the external-field ring excluded, held-free faces count their free half cell; '
     'with remanence the energy of B alone; saturating: the secant value; tetrahedra: exact integrals of the element '
-    'fields); <coil>_flux_linkage [Wb] and <coil>_inductance [H] of every enabled coil, as its table result.')
+    'fields); <coil>_flux_linkage [Wb] and <coil>_inductance [H] of every enabled coil, as its table result; '
+    '<coil>_force_x / _y / _z [N] and <coil>_torque_x / _y / _z [N m]: the Lorentz force int J x B dV on the coil '
+    'current (its own J, the total B; no magnetisation force) and its moment int r x (J x B) dV about the model origin '
+    '(about a point p: torque - p x force); tensor mesh from the cell-centre J and B, tetrahedra by exact quadrature. '
+    'The coupling magnetic_solid_lorentz_force_3d hands the density J x B to solid_mechanics_3d.')
 _PHYSICS_DESCRIPTION = (
     '3D magnetostatics by the reduced scalar potential, finite volumes (7-point stencil): H = T - grad phi_m (T the '
     'coil fields), B = mu0 mu_dc H + B_r, div B = 0, solved for u = mu0 phi_m with per-axis mu_dc (no cross terms) '
@@ -155,8 +160,9 @@ _PHYSICS_DESCRIPTION = (
     'the face fluxes to the cell centres, H = (B - B_r) / (mu0 mu_dc) per axis, w_mag = sum of B^2 / (2 mu0 mu_dc) '
     'per axis (not B . H / 2 in magnets), J = curl T. Outer faces default to magnetic insulation. Saturating materials '
     '(isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
-    "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. No Lorentz force yet, no eddy "
-    'currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
+    "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. Lorentz force on the coils: "
+    'scalars <coil>_force_* / _torque_*, density J x B into solid_mechanics_3d (magnetic_solid_lorentz_force_3d). No '
+    'eddy currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
     'saturation or a remanence changed. Fields are edge-extended into an EM PML shell. Tetrahedron mesh (3D '
     'Cartesian): phi_m elements (setting discretization) on affine tetrahedra, sparse direct solver (Automatic: cuDSS '
     'on the gpu backend with nvmath-python, else host SuperLU; one factorisation per saturation iteration); B, H, '
@@ -165,6 +171,16 @@ _PHYSICS_DESCRIPTION = (
 _PHYSICS_SUMMARY = ('Static magnetic fields of coils, permanent magnets, magnetic (also saturating) materials and an '
                     'applied field in 3D, by the magnetic scalar potential. Gives the flux density, the field energy '
                     'and coil inductances.')
+
+
+def _scalar_outputs_3d(settings_values, physics_spec):
+    """energy, then per enabled coil <coil>_flux_linkage / _inductance and the Lorentz totals <coil>_force_x / _y /
+    _z, _torque_x / _y / _z (lorentz3d.FORCE_SUFFIXES)."""
+    names = list(_scalar_outputs(settings_values, physics_spec))
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'coil':
+            names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
+    return tuple(names)
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -603,7 +619,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     validate=_validate_magnetostatics_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
+    scalar_outputs=_scalar_outputs_3d,
     scalar_outputs_help=_SCALARS_HELP,
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
 )
