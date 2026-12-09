@@ -568,8 +568,9 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
 
 def _selftest_cases():
     """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_mirror3d import MIRROR_TRANSIENT_3D_CASES
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
-    return TRANSIENT_3D_SELFTEST_CASES
+    return TRANSIENT_3D_SELFTEST_CASES + MIRROR_TRANSIENT_3D_CASES
 
 
 def register(registry):

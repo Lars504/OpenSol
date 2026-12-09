@@ -1,7 +1,9 @@
 """Self-tests of magnetic_fields_ac_3d (MagneticACFEMPhysics3D on builtin Kuhn tetrahedra): the skin effect of a
-conducting slab in a tangential applied field against the 1D phasor solution, and a coil around a permeable core (no
+conducting slab in a tangential applied field against the 1D phasor solution, a coil around a permeable core (no
 conductor): the energy identity W = L I^2 / 4, the inductance against magnetostatics_3d on the same mesh and the cpu
-vs gpu backends. Specs built fresh; registered by definition_ac3d."""
+vs gpu backends, the coil in an external circuit, and a solid-conductor busbar (DC resistance, drives, skin-effect
+impedance, the Poynting identity, a circuit). Specs built fresh; registered by definition_ac3d (the busbar builders
+are reused by selftests_mirror3d)."""
 import cmath
 import math
 
@@ -177,6 +179,111 @@ def _check_circuit(results_by_name):
     return checks.result(coil_impedance=[impedance.real, impedance.imag])
 
 
+# ---- magnetic_ac_3d_solid_conductor ----
+# A copper busbar filling the window: current along x between the terminals x_lo (plus) / x_hi (minus), width W along y
+# (perfect magnetic conductor sides: no y dependence), thickness d along z (insulation faces: A_x = 0, the isolated
+# sheet): the 1D field J_x(z) = J0 cosh(k z) / cosh(k d / 2), Z = L k / (2 sigma W tanh(k d / 2)), k = (1 + j) / delta
+BUS_CELL = 2.5e-4                      # m, Kuhn cubes
+BUS_SIZE = (1e-3, 5e-4, 4e-3)          # m: length L (x), width W (y), thickness d (z): 4 x 2 x 16 cubes
+BUS_SIGMA = 5.8e7                      # S/m
+BUS_FREQUENCY = 1e3                    # Hz: skin depth 2.09 mm, d / delta = 1.9
+_BUS_LOW_FREQUENCY = 1.0               # Hz: Re Z / R - 1 = Re(y / 3 - y^2 / 45 ...) ~ 7.5e-8 (y = j omega mu0 sigma d^2 / 4)
+BUS_VOLTAGE, BUS_CURRENT = 1e-3, 10.0  # V, A (peak)
+_BUS_MAGNETIC_LOSS = 0.5               # mu_dc_loss of the lossy run (mu_dc 1)
+_BUS_DC_TOLERANCE = 1e-6               # uniform current: exact in the space; gauge x omega mu0 sigma d^2 terms ~ 1e-7
+_BUS_DRIVE_TOLERANCE = 1e-8            # voltage vs current drive: one linear system, round-off of the bordered factor
+_BUS_SKIN_TOLERANCE = 5e-3             # quadratic edge elements, 16 cells over d = 1.9 skin depths
+_BUS_POYNTING_TOLERANCE = 1e-9         # Re(V I*) / 2 = int sigma |E|^2 / 2 + (omega / 2) int Im(nu) |B|^2 exactly
+_BUS_CIRCUIT_SERIES = 1e-5             # Ohm
+_BUS_CIRCUIT_NETLIST = 'V1 a 0 AC 1m\nR1 a b 10u\nX1 b 0 bus'
+_BUS_CIRCUIT_TOLERANCE = 1e-8
+_POWER_VALUE, _MAGNETIC_LOSS_VALUE = 'P_eddy', 'P_magnetic'
+
+
+def bus_spec(drive, frequency=BUS_FREQUENCY, size=BUS_SIZE, faces=None, terminals=('x_lo', 'x_hi'),
+             magnetic_loss=0.0, title=''):
+    """The busbar (quadratic): solid_conductor 'bus' (box 'bus' filling the window of `size`) driven by BUS_VOLTAGE /
+    BUS_CURRENT / a circuit between `terminals`, faces {feature type: [window sides]} (default:
+    perfect_magnetic_conductor on the y sides), eddy_loss and magnetic_loss as derived values."""
+    faces = {'perfect_magnetic_conductor': ['y_lo', 'y_hi']} if faces is None else faces
+    features = [FeatureSpec(f'{kind}_faces', kind, list(sides)) for kind, sides in faces.items()]
+    features.append(FeatureSpec('bus', 'solid_conductor', ['bus'],
+                                {'plus_face': terminals[0], 'minus_face': terminals[1], 'drive': drive,
+                                 'voltage': BUS_VOLTAGE, 'current': BUS_CURRENT, 'phase': 0.0}))
+    properties = {'sigma_dc': BUS_SIGMA}
+    if magnetic_loss:
+        properties.update({'mu_dc': 1.0, 'mu_dc_loss': magnetic_loss})
+    spec = _ac_spec(title or f'3D busbar ({drive} drive, {frequency:g} Hz)', size, features, BUS_CELL,
+                    materials=[MaterialSpec('copper', properties=properties, selection=['bus'])],
+                    geometry=[_box('bus', (0.0, 0.0, 0.0), size)],
+                    settings={'discretization': 'quadratic', 'frequency': frequency})
+    spec.derived_values = [DerivedValueSpec(_POWER_VALUE, f'{_MAGNETIC}_eddy_loss', [], GLOBAL_DERIVED_OPERATION),
+                           DerivedValueSpec(_MAGNETIC_LOSS_VALUE, f'{_MAGNETIC}_magnetic_loss', [],
+                                            GLOBAL_DERIVED_OPERATION)]
+    return spec
+
+
+def bus_impedance(frequency, size=BUS_SIZE) -> complex:
+    """Z = L k / (2 sigma W tanh(k d / 2)) of the isolated sheet (the busbar's 1D solution)."""
+    wavenumber = (1.0 + 1.0j) * math.sqrt(math.pi * frequency * MU0 * BUS_SIGMA)
+    return size[0] * wavenumber / (2.0 * BUS_SIGMA * size[1] * cmath.tanh(0.5 * wavenumber * size[2]))
+
+
+def complex_result(result, key) -> complex:
+    return complex(float(result[f'{key}_re']), float(result[f'{key}_im']))
+
+
+def result_impedance(result) -> complex:
+    """V / I of a coil / conductor result."""
+    return complex_result(result, 'voltage') / complex_result(result, 'current')
+
+
+def _bus_runs():
+    return {'dc': bus_spec('voltage', _BUS_LOW_FREQUENCY), 'voltage': bus_spec('voltage'),
+            'current': bus_spec('current'), 'lossy': bus_spec('voltage', magnetic_loss=_BUS_MAGNETIC_LOSS),
+            'circuit': _bus_circuit_spec()}
+
+
+def _bus_circuit_spec():
+    spec = bus_spec('circuit', title='3D busbar in an external circuit')
+    spec.physics[0].features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _BUS_CIRCUIT_NETLIST}))
+    return spec
+
+
+def _check_bus(results_by_name):
+    """DC resistance, voltage vs current drive, the skin-effect impedance, the Poynting identity (with and without
+    mu_dc_loss), the circuit current."""
+    checks = SubChecks()
+    results = {run: item.result(_MAGNETIC, 'bus') for run, item in results_by_name.items()}
+    resistance = BUS_SIZE[0] / (BUS_SIGMA * BUS_SIZE[1] * BUS_SIZE[2])
+    checks.add_relative('dc_resistance', float(results['dc']['dc_resistance']), resistance, _BUS_DC_TOLERANCE)
+    checks.add_relative('low_frequency_resistance', result_impedance(results['dc']).real,
+                        bus_impedance(_BUS_LOW_FREQUENCY).real, _BUS_DC_TOLERANCE)
+    by_voltage, by_current = result_impedance(results['voltage']), result_impedance(results['current'])
+    checks.add_error('voltage_vs_current_drive', abs(by_voltage - by_current) / abs(by_current), _BUS_DRIVE_TOLERANCE)
+    checks.add_error('current_held', abs(complex_result(results['current'], 'current') - BUS_CURRENT) / BUS_CURRENT,
+                     _BUS_DRIVE_TOLERANCE)
+    expected = bus_impedance(BUS_FREQUENCY)
+    checks.add_error('skin_impedance', abs(by_current - expected) / abs(expected), _BUS_SKIN_TOLERANCE,
+                     measured=[by_current.real, by_current.imag], expected=[expected.real, expected.imag])
+    for run in ('voltage', 'current', 'lossy'):
+        power = float(results[run]['power'])
+        magnetic = _derived(results_by_name[run], _MAGNETIC_LOSS_VALUE)
+        checks.add_error(f'{run}_poynting', abs(power - float(results[run]['loss']) - magnetic) / power,
+                         _BUS_POYNTING_TOLERANCE)
+        checks.add_error(f'{run}_loss_is_eddy_loss',
+                         abs(float(results[run]['loss']) - _derived(results_by_name[run], _POWER_VALUE)) / power,
+                         _BUS_POYNTING_TOLERANCE)
+    # the lossy run must exercise the magnetic term: at least 1 % of its terminal power
+    checks.add_bound('lossy_magnetic_share', _derived(results_by_name['lossy'], _MAGNETIC_LOSS_VALUE)
+                     / float(results['lossy']['power']), 1e-2, at_least=True)
+    source = 1e-3 / (_BUS_CIRCUIT_SERIES + by_current)
+    current = complex_result(results['circuit'], 'current')
+    checks.add_error('circuit_current', abs(current - source) / abs(source), _BUS_CIRCUIT_TOLERANCE,
+                     measured=[current.real, current.imag], expected=[source.real, source.imag])
+    return checks.result(resistance=resistance, impedance=[by_current.real, by_current.imag])
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -187,6 +294,22 @@ AC_FEM_3D_SELFTEST_CASES = (
                      f'KVL V_coil + R1 I = 1 V; tolerance {_CIRCUIT_TOLERANCE:g} (the Schur complement of the field '
                      'factor is exact).'),
         specs=_circuit_runs, check=_check_circuit),
+    SelfTestCase(
+        name='magnetic_ac_3d_solid_conductor',
+        label='Magnetic fields AC 3D: solid conductor (busbar) impedance, skin effect and power',
+        description=(f'A copper busbar (sigma_dc {BUS_SIGMA:g} S/m) filling a {BUS_SIZE[0] * 1e3:g} x '
+                     f'{BUS_SIZE[1] * 1e3:g} x {BUS_SIZE[2] * 1e3:g} mm window on Kuhn tetrahedra of '
+                     f'{BUS_CELL * 1e3:g} mm, quadratic: terminals x_lo (plus) / x_hi (minus), perfect magnetic '
+                     'conductor on the y sides, insulation on the z faces (the 1D sheet: Z = L k / (2 sigma W tanh(k d '
+                     '/ 2)), k = (1 + j) / delta). DC resistance 1 / G_c and Re Z at '
+                     f'{_BUS_LOW_FREQUENCY:g} Hz against L / (sigma W d) and the closed form ({_BUS_DC_TOLERANCE:g}); '
+                     f'at {BUS_FREQUENCY:g} Hz the voltage-driven ({BUS_VOLTAGE:g} V) against the current-driven '
+                     f'({BUS_CURRENT:g} A) impedance ({_BUS_DRIVE_TOLERANCE:g}), the skin-effect Z against the closed '
+                     f'form ({_BUS_SKIN_TOLERANCE:g}), Re(V I*) / 2 = conductor loss + magnetic_loss (also with '
+                     f'mu_dc_loss {_BUS_MAGNETIC_LOSS:g}) and conductor loss = eddy_loss ({_BUS_POYNTING_TOLERANCE:g}); '
+                     f"the bar in the external_circuit '{_BUS_CIRCUIT_NETLIST.replace(chr(10), '; ')}' against 1 mV / "
+                     f'(R1 + Z) ({_BUS_CIRCUIT_TOLERANCE:g}).'),
+        specs=_bus_runs, check=_check_bus),
     SelfTestCase(
         name='magnetic_ac_3d_slab_skin_effect',
         label='Magnetic fields AC 3D: skin effect in a conducting slab',
