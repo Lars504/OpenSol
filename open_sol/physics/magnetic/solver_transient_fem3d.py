@@ -44,6 +44,7 @@ from .coils3d import coil_edge_drive_per_ampere
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .hysteresis3d import HysteresisPoints3D
+from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA, PERMEABILITY_3D_ARRAYS,
                         SATURATION_ARRAY)
 from .nedelec_common3d import AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D
@@ -247,6 +248,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._element_values = {name: np.zeros(n_elements) for name in TRANSIENT_3D_FIELD_NAMES}
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in TRANSIENT_3D_FIELD_NAMES}
         self._lorentz = np.zeros((n_elements, 3))   # element mean of J x B [N/m^3] at the latest step
+        self._lorentz_totals = {}    # body name -> (int J x B dV, int r x (J x B) dV) of the latest step (drawn bodies)
         self._hysteresis = None      # HysteresisPoints3D of the ja_ms > 0 elements (kept over rebuilds), None without
         self._host_dirty = True
         self._built = False
@@ -303,6 +305,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for name in TRANSIENT_3D_FIELD_NAMES:
             self._state[name][...] = 0.0
         self._lorentz[...] = 0.0
+        self._lorentz_totals = {}
         if self._hysteresis is not None:
             self._hysteresis.reset()
         for coil in self.coils:
@@ -341,7 +344,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def take_loss_power(self, out) -> bool:
         """Heat-coupling port (magnetic_transient_3d_heat_loss): write the mean ohmic loss density plus the hysteretic
         work rate (trapezoid int H . dB per step on the ja_ms elements: the loop loss over whole cycles) [W/m^3] per
-        element since the last call into out ((n_elements,) on the backend), then restart the window; False (out untouched)
+        element since the last call into out ((n_elements,) on the backend), then restart the window; False (out
+        untouched)
         when no step ran since. Each call restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
@@ -375,6 +379,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         values = dict(self._energies)
         values['energy_balance_error'] = (values['input_energy'] - values['energy'] - values['hysteresis_energy']
                                           - values['eddy_energy'] - values['numerical_dissipation'])
+        values.update(self.lorentz_scalars())
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.voltage,
                            f'{coil.name}_flux_linkage': coil.flux_linkage})
@@ -385,6 +390,40 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def field_energy(self) -> float:
         return self._energies['energy']
+
+    def lorentz_force_density(self) -> tuple:
+        """(f_x, f_y, f_z) [N/m^3] (n_elements,) float32 on the backend: element means of J x B at the latest step (J
+        = coil + sigma E, rule-point products; 0 outside the window and before a step): the LorentzForceSolver
+        hook."""
+        xp = self.xp
+        return tuple(xp.asarray(self._lorentz[:, axis], dtype=DTYPE) for axis in range(3))
+
+    def lorentz_scalars(self) -> dict:
+        """<body>_force_x / _y / _z [N] and _torque_x / _y / _z [N m] (about the model origin) of each coil, solid
+        conductor and of the whole window ('lorentz') at the latest step: int J x B dV and int r x (J x B) dV, unfolded
+        over the model mirror planes the body reaches (lorentz3d; none without mirror planes)."""
+        mirror = getattr(self, 'mirror_faces', {}) or {}
+        window = self.domain.mesh.window
+        values = {}
+        for name, (force, moment) in self._lorentz_totals.items():
+            planes = reached_planes(mirror, self._body_touched(name), window) if mirror else []
+            values.update(totals_scalars(name, *unfold_totals(force, moment, planes)))
+        return values
+
+    def _body_touched(self, name) -> set:
+        """Window sides an element of body `name` (a coil, a conductor, 'lorentz' = the window) has a face on."""
+        mesh = self.domain.mesh
+        if name == 'lorentz':
+            mask = self.window
+        else:
+            item = next(item for item in (*self.coils, *self.conductors) if item.name == name)
+            mask = item.winding if isinstance(item, TransientCoil3D) else item.mask
+        touched = set()
+        for side in FACES_3D:
+            owners = mesh.face_elements[window_faces(mesh, side), 0]
+            if mask[owners[owners >= 0]].any():
+                touched.add(side)
+        return touched
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
@@ -489,7 +528,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                            for coil in self.coils],
                  'conductors': [(conductor.current, conductor.voltage, conductor.circuit_current)
                                 for conductor in self.conductors],
-                 'lorentz': self._lorentz.copy(),
+                 'lorentz': (self._lorentz.copy(), dict(self._lorentz_totals)),
                  'hysteresis': None if self._hysteresis is None else self._hysteresis.state}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
@@ -510,7 +549,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
         for conductor, values in zip(self.conductors, state['conductors']):
             conductor.current, conductor.voltage, conductor.circuit_current = values
-        self._lorentz = state['lorentz'].copy()
+        lorentz, totals = state['lorentz']
+        self._lorentz, self._lorentz_totals = lorentz.copy(), dict(totals)
         if state['hysteresis'] is not None and self._hysteresis is None and self._host_dirty:
             self._build()   # the JA rows exist from the build on
         if (state['hysteresis'] is None) != (self._hysteresis is None):
@@ -581,8 +621,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             curve_index[mask] = index
         hysteretic = self._hysteretic_mask()
         if (hysteretic & ((polarization > 0.0) | (curve_index >= 0))).any():
-            raise ValueError(f'{self._label()}: an element sets ja_ms beside {SATURATION_ARRAY} or a bh_curve: give one '
-                             'magnetisation law per material')
+            raise ValueError(f'{self._label()}: an element sets ja_ms beside {SATURATION_ARRAY} or a bh_curve: give '
+                             'one magnetisation law per material')
         curve_index[hysteretic] = HYSTERETIC
         return curve_index, polarization
 
@@ -694,6 +734,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)
+        self._body_of = np.full(self.window.size, -1, dtype=np.int64)   # Lorentz totals: coil k, conductor n + k
+        for index, coil in enumerate(self.coils):
+            self._body_of[coil.winding] = index
+        for index, conductor in enumerate(self.conductors):
+            self._body_of[conductor.mask] = len(self.coils) + index
         if self.conductors:
             gradient_matrix = nedelec_gradient_matrix(dofs)
             lagrange = lagrange_dofs_3d(mesh, self.order)
@@ -1118,6 +1163,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         values = {name: np.zeros(count) for name in TRANSIENT_3D_FIELD_NAMES}
         values['w_hyst'] = self._element_values['w_hyst'].copy()
         lorentz = np.zeros((count, 3))
+        bodies = [item.name for item in (*self.coils, *self.conductors)]
+        body_force, body_moment = np.zeros((len(bodies), 3)), np.zeros((len(bodies), 3))
+        window_force, window_moment = np.zeros(3), np.zeros(3)
+        reference_points = tetrahedron_rule(2 * self.order).points
         coil_density = self._coil_density()
         self._coil_current_density = coil_density
         degree = 2 * self.order
@@ -1159,7 +1208,19 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             current = coil_density[chunk][:, None, :] + sigma[:, None, :] * electric
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
             mean_current = np.einsum('mqc,mq->mc', current, weights) / volume[:, None]
-            lorentz[chunk] = np.einsum('mqc,mq->mc', np.cross(current, flux), weights) / volume[:, None]
+            force_density = np.cross(current, flux)
+            element_force = np.einsum('mqc,mq->mc', force_density, weights)
+            element_moment = np.einsum('mqc,mq->mc', np.cross(rule_positions(self.domain.mesh, chunk,
+                                                                             reference_points), force_density),
+                                       weights)
+            lorentz[chunk] = element_force / volume[:, None]
+            owners = self._body_of[chunk]
+            kept = owners >= 0
+            if kept.any():
+                np.add.at(body_force, owners[kept], element_force[kept])
+                np.add.at(body_moment, owners[kept], element_moment[kept])
+            window_force += element_force.sum(axis=0)
+            window_moment += element_moment.sum(axis=0)
             for axis, name in enumerate(AXES):
                 values[f'B_{name}'][chunk] = mean_flux[:, axis]
                 values[f'J_{name}'][chunk] = mean_current[:, axis]
@@ -1176,6 +1237,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         values['w_hyst'] += work_density
         self._element_values = values
         self._lorentz = lorentz
+        self._lorentz_totals = {name: (body_force[index], body_moment[index]) for index, name in enumerate(bodies)}
+        self._lorentz_totals['lorentz'] = (window_force, window_moment)
         self._energies['energy'] = energy
         self._energies['eddy_loss'] = eddy
         self._energies['eddy_energy'] += eddy * dt

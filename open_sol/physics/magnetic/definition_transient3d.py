@@ -24,6 +24,7 @@ from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
+from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         SATURATION_ARRAY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
@@ -272,7 +273,8 @@ def _material_issues(vctx, physics_spec):
         if _sets(properties, 'ja_ms', vctx.parameters):
             if _sets(properties, SATURATION_ARRAY, vctx.parameters) or properties.get(BH_CURVE_PROPERTY) is not None:
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms beside {SATURATION_ARRAY} "
-                                                   f'or a {BH_CURVE_PROPERTY}: give one magnetisation law (remove one)'))
+                                                   f'or a {BH_CURVE_PROPERTY}: give one magnetisation law (remove '
+                                                   'one)'))
             missing = [name for name in ('ja_a', 'ja_k') if not _sets(properties, name, vctx.parameters)]
             if missing:
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms but not "
@@ -442,15 +444,19 @@ def _steps_in_time(settings_values):
 
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, eddy_energy, hysteresis_energy and the bookkeeping input_energy, numerical_dissipation,
-    energy_balance_error, then <coil>_current / _voltage / _flux_linkage per enabled coil and <conductor>_current /
-    _voltage per enabled solid_conductor."""
+    energy_balance_error, the window's Lorentz totals lorentz_force_x .. lorentz_torque_z, then <coil>_current /
+    _voltage / _flux_linkage per enabled coil and <conductor>_current / _voltage per enabled solid_conductor, each
+    with its Lorentz totals <feature>_force_x .. _torque_z (lorentz3d.FORCE_SUFFIXES)."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'input_energy', 'numerical_dissipation',
-             'energy_balance_error']
+             'energy_balance_error', *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
+        else:
+            continue
+        names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
     return tuple(names)
 
 
@@ -499,7 +505,10 @@ _SCALARS_HELP = (
     'numerical_dissipation [J]: what the time scheme dissipates (the right-point rule (1/2) dH . dB, the gauge and '
     'the BDF2 remainder); energy_balance_error [J] = input - energy - hysteresis - eddy - numerical (closes to the '
     'Newton tolerance); per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
-    '<conductor>_current, _voltage.')
+    '<conductor>_current, _voltage; Lorentz totals at the latest step per coil and solid_conductor and of the whole '
+    'window (prefix lorentz_): _force_x / _y / _z [N] = int J x B dV (J = coil + eddy + conductor current, '
+    'instantaneous) and _torque_x / _y / _z [N m] = int r x (J x B) dV about the model origin (about a point p: '
+    'torque - p x force); the coupling magnetic_solid_lorentz_force_3d hands the density to solid_mechanics_3d.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '

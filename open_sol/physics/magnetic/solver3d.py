@@ -3,7 +3,8 @@ unknown u = mu0 Omega [T m] with c = mu_dc per axis, so the physical face flux c
 mu0 T + B_r / mu_dc enters as face terms (stranded coils by T-Omega: T along the coil axis, J = curl T), symmetry (u =
 0) / insulation (Neumann) faces, ideal-iron held regions, a uniform external field on the held outer ring and a corner
 anchor for all-Neumann models; saturating materials (J_s curve, B-H tables) by a fixed point on ln mu; energy and coil
-flux linkage from the face flows. Cartesian Domain3D only."""
+flux linkage from the face flows; the coils' Lorentz force density and force / torque totals from the cell-centre J
+and B (lorentz3d). Cartesian Domain3D only."""
 import math
 from dataclasses import dataclass
 
@@ -20,6 +21,7 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
 from .coils3d import coil_drive_per_ampere
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
+from .lorentz3d import reached_planes, totals_scalars, unfold_totals
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS, MagneticFields3D)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -38,8 +40,8 @@ _AXES = 'xyz'
 class CoilRegion3D:
     """Runtime object of a stranded coil: axis index (0, 1, 2), turns, current [A] (> 0 counter-clockwise seen from
     +axis), axial length h [m], T per ampere [1/m] (HOST float64 window array along the axis: read once per assembly
-    and per scalars read, so it stays off the device peak; its readers upload it) and mirror_factor (2 per model
-    mirror plane its winding reaches: its image joins it in series)."""
+    and per scalars read, so it stays off the device peak; its readers upload it), mirror_factor (2 per model
+    mirror plane its winding reaches: its image joins it in series) and the window sides its winding touches."""
     name: str
     axis_index: int
     turns: int
@@ -47,6 +49,7 @@ class CoilRegion3D:
     axial_length: float
     per_ampere: object
     mirror_factor: float = 1.0
+    touched: frozenset = frozenset()
 
 
 class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
@@ -204,7 +207,9 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         return {name: getattr(materials, name) for name in _PERMEABILITY_NAMES}
 
     def scalars(self) -> dict:
-        """energy [J], per coil <name>_flux_linkage [Wb] / <name>_inductance [H]; {} before a solve."""
+        """energy [J], per coil <name>_flux_linkage [Wb] / <name>_inductance [H] and the Lorentz totals
+        <name>_force_x / _y / _z [N], _torque_x / _y / _z [N m] (about the model origin; lorentz_totals); {} before a
+        solve."""
         if self.system.n_solves == 0:
             return {}
         totals = self._flow_totals()
@@ -213,7 +218,92 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             result = self.coil_results(coil, totals)
             values[f'{coil.name}_flux_linkage'] = result['flux_linkage']
             values[f'{coil.name}_inductance'] = result['inductance']
+            values.update(totals_scalars(coil.name, *self.lorentz_totals(coil)))
         return values
+
+    def lorentz_force_density(self) -> tuple:
+        """(f_x, f_y, f_z) = J x B [N/m^3] full-grid float32 (persistent buffers, rewritten per call) of the last solve:
+        the cell-centre coil J = curl T and B on the window, 0 in the PML shell, before a solve and without a coil (the
+        LorentzForceSolver hook). Coil currents only: no magnetisation force. One component at a time (one window
+        temporary)."""
+        fields = self.fields
+        xp = self.xp
+        buffers = getattr(self, '_lorentz_buffers', None)
+        if buffers is None or buffers[0].shape != fields.B_abs.shape:
+            buffers = self._lorentz_buffers = tuple(xp.zeros(fields.B_abs.shape, dtype=DTYPE) for _ in range(3))
+        if not fields.has_current_density or self.system.n_solves == 0:
+            for buffer in buffers:
+                buffer[...] = 0.0
+            return buffers
+        window = self.system.window
+        current = (fields.J_x[window], fields.J_y[window], fields.J_z[window])
+        flux = (fields.B_x[window], fields.B_y[window], fields.B_z[window])
+        for axis in range(3):
+            first, second = (axis + 1) % 3, (axis + 2) % 3
+            view = buffers[axis][window]
+            xp.multiply(current[first], flux[second], out=view)
+            view -= current[second] * flux[first]
+        return buffers
+
+    def lorentz_totals(self, coil: CoilRegion3D) -> tuple:
+        """(F, M) (3,) [N], [N m] of a coil at the last solve: the cell sums of its own J = curl(I T) times the total
+        cell-centre B (int J x B dV, int r x (J x B) dV, r the cell centre from the window corner = the model origin),
+        unfolded over the model mirror planes it reaches (lorentz3d); cached per solve. Two window arrays of J beside
+        one force component at a time."""
+        system = self.system
+        if system.n_solves == 0:
+            raise RuntimeError(f"{self.type_label} '{self.name}': coil '{coil.name}' needs a solve first")
+        cache = getattr(self, '_lorentz_cache', None)
+        if cache is None or cache[0] != system.n_solves:
+            cache = self._lorentz_cache = (system.n_solves, {})
+        if coil.name not in cache[1]:
+            cache[1][coil.name] = self._coil_lorentz(coil)
+        force, moment = cache[1][coil.name]
+        window = tuple(float(faces[0]) for faces in self._faces) + tuple(float(faces[-1]) for faces in self._faces)
+        planes = reached_planes(self.mirror_faces, coil.touched, window) if self.mirror_faces else []
+        return unfold_totals(force, moment, planes)
+
+    def _coil_lorentz(self, coil) -> tuple:
+        """(int J x B dV, int r x (J x B) dV) (3,) of one coil's cells (unreduced over mirror planes)."""
+        xp = self.xp
+        system = self.system
+        window = system.window
+        fields = self.fields
+        flux = (fields.B_x[window], fields.B_y[window], fields.B_z[window])
+        potential = xp.asarray(coil.per_ampere) * coil.current
+        axis = coil.axis_index
+        current = [None, None, None]
+        for gradient_axis in range(3):
+            if gradient_axis == axis:
+                continue
+            component = 3 - axis - gradient_axis
+            sign = 1.0 if (gradient_axis - component) % 3 == 1 else -1.0   # as _write_current_density
+            current[component] = sign * centre_gradient_3d(potential, gradient_axis, system.geometry_3d)
+        del potential
+        widths = (system.dx_window, system.dy_window, system.dz_window)
+        shapes = ((-1, 1, 1), (1, -1, 1), (1, 1, -1))
+        volume = 1.0
+        for width, shape in zip(widths, shapes):
+            volume = volume * xp.asarray(np.asarray(width, dtype=np.float64).reshape(shape))
+        centres = [xp.asarray(centre.reshape(shape)) for centre, shape in zip(self._centres, shapes)]
+        force, moment = np.zeros(3), np.zeros(3)
+        for component in range(3):
+            first, second = (component + 1) % 3, (component + 2) % 3
+            density = 0.0
+            if current[first] is not None:
+                density = density + current[first] * flux[second]
+            if current[second] is not None:
+                density = density - current[second] * flux[first]
+            if isinstance(density, float):
+                continue
+            weighted = density * volume
+            del density
+            force[component] = float(xp.sum(weighted, dtype=xp.float64))
+            # r x f: f_c enters M_first with +r_second and M_second with -r_first ((c, first, second) cyclic)
+            moment[first] += float(xp.sum(weighted * centres[second], dtype=xp.float64))
+            moment[second] -= float(xp.sum(weighted * centres[first], dtype=xp.float64))
+            del weighted
+        return force, moment
 
     def work_counters(self) -> dict:
         """The saturation loop's counters (nonlinear_runs / _iterations / _unconverged) and its kept-preconditioner
@@ -260,9 +350,10 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         mask_host = to_host(mask_window)
         per_ampere, axial_length = coil_drive_per_ampere(
             mask_host, axis, (system.dx_window, system.dy_window, system.dz_window), int(turns), f"coil '{name}'")
+        touched = tensor_touched_faces(mask_host)
         coil = CoilRegion3D(name, _AXES.index(axis), int(turns), float(current), axial_length,
-                            np.asarray(per_ampere, dtype=np.float64),
-                            self._coil_mirror_factor(name, tensor_touched_faces(mask_host)))
+                            np.asarray(per_ampere, dtype=np.float64), self._coil_mirror_factor(name, touched),
+                            frozenset(touched))
         self.coils.append(coil)
         self._write_current_density()
         self._drive_stale = True
