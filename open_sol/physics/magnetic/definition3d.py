@@ -442,8 +442,8 @@ _WORDS_3D = DiffusionWords(
     sources_title='Add the coils, magnets and applied field',
     sources='The source field of the coils, magnet remanence and the applied field become the right-hand side.',
     solution='One solve gives the scalar potential everywhere; H follows from its gradient.',
-    fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages and '
-           'inductances are summed.',
+    fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages, inductances '
+           'and Lorentz forces and torques are summed.',
     equation=(r'\nabla \cdot \mathbf{B} &= 0, \quad \mathbf{B} = \mu_{r} \left( \mathbf{w} - \nabla u \right) \\ '
               r'u &= \mu_{0} \Omega, \quad \mathbf{w} = \mu_{0} \mathbf{T} + \frac{\mathbf{B}_{r}}{\mu_{r}}, \quad '
               r'\nabla \times \mathbf{T} = \mathbf{J}'),
@@ -459,12 +459,14 @@ _WORDS_3D = DiffusionWords(
     source_text='drive: what the coils, magnets and the applied field push through the faces, per volume',
     flux_text='',
     fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
-                     r'\mu_{0} \mu_{r, c}}'),
+                     r'\mu_{0} \mu_{r, c}}, \quad \mathbf{F} = \int \mathbf{J} \times \mathbf{B} \, dV'),
     fields_symbols=((r'\mathbf{H}', 'magnetic field'),
                     ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
                           'present value); summed over the cells it gives the field energy. Exact for linear '
                           'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
-                          'co-energy) or saturation (the secant value, not the area under the B-H curve)')))
+                          'co-energy) or saturation (the secant value, not the area under the B-H curve)'),
+                    (r'\mathbf{F}', 'Lorentz force on a coil current (with its moment about the origin; the density J '
+                                    'x B is what a coupled solid_mechanics_3d receives)')))
 
 
 def _memory_estimate(settings_values, mesh, context):

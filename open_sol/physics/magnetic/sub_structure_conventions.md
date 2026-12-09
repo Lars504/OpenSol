@@ -59,6 +59,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition's private helpers; shared Params / checks go through public aliases (`MAGNETIC_AC_MATERIAL_PROPERTIES`,
   `FREQUENCY_PARAM`, `MAGNETOSTATICS_MATERIAL_PROPERTIES`, `validate_whole_window`,
   `circuit_feature.validate_circuit_drive`).
+  3D A types: magnetic_fields_ac_3d = harmonic_direct_method with `ac3d_teaching` and, with solid conductors,
+  `conductor_potential_step` (its `before=`); magnetic_fields_transient_3d = `_transient_method` (assemble,
+  terminals, time_steps, factorise, solve, fields: a change of the step loop, Newton or the post-processing changes
+  its texts and item lists). Both book the cuDSS factor on the 3D fill law (`cudss_ldlt_items(dimensions=3)`) with
+  the bordered conductor rows in the unknowns (`bordered_conductor_rows`), the transient one an LU
+  (`symmetric=False`, as RecycledFactor) with moving conductors; the conductor's terminal-potential Cholesky is the
+  solid_conductor feature's build extra (`conductor_memory_3d`). The planar magnetic_fields_transient declares no
+  solve method yet (the flow shows its plain item tables).
 
 ## MagneticPhysics (2D tensor)
 - Axisymmetric unknown psi = r A_phi on the PLANAR DiffusionSystem (`axisymmetric=False`, c = nu / r_c): never the

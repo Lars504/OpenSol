@@ -28,8 +28,11 @@ def _value_label(value_bytes) -> str:
     raise ValueError(f'harmonic_direct: value_bytes must be {COMPLEX128_BYTES} or {FLOAT64_BYTES}, got {value_bytes}')
 
 
-def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES) -> dict:
+def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES, dimensions=2,
+                     symmetric=True) -> dict:
     """from_items groups of the 'linear' cuDSS LDL^T of the complex symmetric host system (value_bytes 8: a real one;
+    dimensions 3: the 3D fill law of direct_estimates.factor_device_bytes, tetrahedra; symmetric False: a general LU,
+    RecycledFactor(symmetric=False), the whole pattern copied and CUDSS_LU_OVER_LDLT of the factor;
     RecycledFactor: factorize_host at the first solve, so run items; refactorised on its plan when a material of operator_properties
     follows a state: index maps kept, refresh peak transient), its solve vectors (transient) and the factor outside
     the pool, with the labels of its solve-method steps ('factor', 'solve'); empty groups on another back end."""
@@ -42,21 +45,23 @@ def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_by
                 'solve': []}
     mixed = back_end == 'cudss_mixed'
     kind = _value_label(value_bytes)
-    run_items = [(f'cuDSS lower-triangle CSR copies ({kind})',
-                  operator_copy_bytes(n_unknowns, entries, value_bytes, symmetric=True, mixed=mixed)),
+    run_items = [(f"cuDSS {'lower-triangle ' if symmetric else ''}CSR copies ({kind})",
+                  operator_copy_bytes(n_unknowns, entries, value_bytes, symmetric=symmetric, mixed=mixed)),
                  ('cuDSS rhs buffer and row scale', solve_buffer_bytes(n_unknowns, value_bytes, mixed))]
     solve_items = [(CUDSS_SOLVE_PHASE, f'cuDSS solve vectors ({kind}; mixed: the GMRES basis)',
                     solve_peak_bytes(n_unknowns, value_bytes, mixed))]
     refactor_items = []
     if material_follows_state(context, tuple(operator_properties)):   # refactorize on the plan: the device route
-        run_items.append(('cuDSS index maps of the refactorisations', index_map_bytes(n_unknowns, entries)))
+        run_items.append(('cuDSS index maps of the refactorisations',
+                          index_map_bytes(n_unknowns, entries, symmetric=symmetric)))
         refactor_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
                                refresh_peak_bytes(entries, value_bytes, symmetry_check=True,
                                                   n_unknowns=n_unknowns, mixed=mixed)))
-    permanent, extra = factor_device_bytes(n_unknowns, entries, value_bytes, 2, mixed)
+    permanent, extra = factor_device_bytes(n_unknowns, entries, value_bytes, dimensions, mixed, symmetric=symmetric)
     run_items, solve_items, refactor_items = (solver_items('linear', group)
                                               for group in (run_items, solve_items, refactor_items))
-    external_items = [(solver_item('linear', f"cuDSS LDL^T factor ({kind}, {'mixed' if mixed else 'double'})"),
+    external_items = [(solver_item('linear', f"cuDSS {'LDL^T' if symmetric else 'LU'} factor ({kind}, "
+                                             f"{'mixed' if mixed else 'double'})"),
                        permanent)]
     return {'run_items': run_items, 'transient_items': solve_items + refactor_items, 'external_items': external_items,
             'external_extra': extra,
@@ -65,19 +70,21 @@ def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_by
             'solve': [HeldObject(label, until='solve') for _, label, _ in solve_items]}
 
 
-def cudss_ldlt_estimate_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES) -> dict:
+def cudss_ldlt_estimate_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES,
+                              dimensions=2, symmetric=True) -> dict:
     """cudss_ldlt_items without the solve-method labels: the keyword groups of MemoryEstimate.from_items."""
-    items = cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes)
+    items = cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes, dimensions, symmetric)
     items.pop('factor')
     items.pop('solve')
     return items
 
 
 def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, entries,
-                           value_bytes=COMPLEX128_BYTES) -> tuple:
+                           value_bytes=COMPLEX128_BYTES, symmetric=True) -> tuple:
     """Host items of the 'linear' factor: SuperLU at its heuristic; a MUMPS / PARDISO back end (double only, the role)
     that heuristic x host_direct.superlu_bytes_scale (complex symmetric LDL^T: RecycledFactor asks symmetric=True;
-    uncalibrated) + its own copies (host_direct.solver_host_bytes); none on cuDSS (cudss_ldlt_items)."""
+    symmetric False: its LU; uncalibrated) + its own copies (host_direct.solver_host_bytes); none on cuDSS
+    (cudss_ldlt_items)."""
     if linear_solver_cudss(context.solvers):
         return ()
     back_end = host_direct_back_end(context.solvers)
@@ -85,21 +92,23 @@ def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, en
         return ((superlu_label, int(superlu_bytes)),)
     label = factor_label(back_end)
     complex_values = _value_label(value_bytes) == 'complex128'
-    return ((f'{label} LDL^T factor ({_value_label(value_bytes)}, SuperLU heuristic scaled, uncalibrated)',
-             int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=True, complex_values=complex_values))),
+    kind = 'LDL^T' if symmetric else 'LU'
+    return ((f'{label} {kind} factor ({_value_label(value_bytes)}, SuperLU heuristic scaled, uncalibrated)',
+             int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=symmetric, complex_values=complex_values))),
             (f'{label} solver copies (equilibrated operator, row scale)',
-             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=True)))
+             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric)))
 
 
 def harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, operator_properties,
-                           teaching=None) -> SolveMethod:
+                           teaching=None, before=()) -> SolveMethod:
     """SolveMethod of a harmonic re-solve mirroring RecycledFactor: one complex factor, re-solves on it; an operator
     following a state (operator_properties) rebuilds the system and solves by GMRES on the old factor (cuDSS:
     refactorises on its plan). sites = (count, where the unknowns sit), rows: circuit rows, labels: the memory labels
     per step ('assembled', 'factor', 'solve', 'fields'); triangles True: an element system built by finalize (no
     assemble step; triangles False: the finite-volume tensor window). settings_values['frequency'] names the
     frequency. teaching: the caller's teaching fields {'method': SolveMethod kwargs, 'assemble' / 'fields': MethodStep
-    kwargs} (equation, symbols, diagram); None: none."""
+    kwargs} (equation, symbols, diagram); None: none. before: the physics' own MethodSteps between the assembly and the
+    factorisation (what the build computes for the system besides the matrix, e.g. solid-conductor potentials)."""
     count, where = sites
     frequency = float(settings_values['frequency'])
     from ..model.schema import solver_backend
@@ -124,7 +133,7 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
     steps = [] if triangles else [MethodStep('assemble', 'Balance each cell with its neighbours (finite volumes)',
                                              built, creates=tuple(labels['assembled']), work=(HOST_BUILD_ITEM,),
                                              terms=('finite_volume_balance',), **teaching.get('assemble', {}))]
-    steps += [factorise, solved]
+    steps += [*before, factorise, solved]
     if rebuilds and not on_cudss:
         steps.append(MethodStep(
             'recycle', 'Re-solve after a material change (GMRES on the old factors)',

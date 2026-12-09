@@ -7,7 +7,8 @@ cupy at module level."""
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes)
+from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          coupling_target, element_order, enabled_feature_entities, face_conflicts,
@@ -270,7 +271,7 @@ _LATTICE_POINT_BYTES = 80   # coil lattice per point (coils3d: points, element, 
 _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per located point
 
 
-def _coil_memory(values, n_selected_cells, mesh):
+def coil_memory_3d(values, n_selected_cells, mesh):
     """Host: T per ampere (float64 edge dofs), its load on the solve map (float64 dofs) and the winding mask; build
     extra: the winding lattice at its cap."""
     from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
@@ -279,6 +280,73 @@ def _coil_memory(values, n_selected_cells, mesh):
         host_items=(('coil T per ampere and its load (float64 edge / solve dofs, host)',
                      FLOAT64_BYTES * (int(mesh.n_edges) + _unknowns(mesh, None, order=2))),
                     ('coil winding mask (host)', int(mesh.n_elements))))
+
+
+_NODES_PER_ELEMENT = {1: 0.2, 2: 1.4}   # Lagrange nodes per tetrahedron of a conductor (vertices; + edge midpoints)
+
+
+def conductor_memory_3d(values, n_selected_cells, mesh, context):
+    """Build extra of a solid conductor of the 3D A types: its terminal potential phi0 is solved once in finalize on
+    the conductor's Lagrange nodes (degree of the physics' discretization) by a real Cholesky factor of the role's
+    host solver, freed after (the 3D SuperLU real heuristic, an upper figure; uncalibrated)."""
+    order = element_order(context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {})
+    nodes = max(int(_NODES_PER_ELEMENT[order] * int(n_selected_cells)), 2)
+    return MemoryEstimate.from_items(build_extra=host_real_lu_bytes(nodes, dimensions=3))
+
+
+def conductor_potential_step(conductors, creates=()) -> MethodStep:
+    """The MethodStep of the solid conductors' terminal potentials (both 3D A types, finalize): one real Lagrange
+    solve per conductor between its terminal faces, whose gradient is the conductor's applied-field shape."""
+    return MethodStep(
+        'terminals', 'Find the current path of each solid conductor (Cholesky)',
+        f'For each of the {conductors} solid conductor(s), a static potential is solved once between its two terminal '
+        'faces: 1 on the plus face, 0 on the minus face. Its gradient is the shape of the applied electric field, so a '
+        'terminal voltage or current needs no further unknown per element.',
+        terms=('cholesky', 'galerkin_elements'), creates=tuple(creates),
+        equation=(r'\nabla \cdot \left( \sigma \nabla \phi_{0} \right) = 0, \quad \phi_{0} = 1 \text{ on the plus '
+                  r'face}, \quad \phi_{0} = 0 \text{ on the minus face} \\ G = \int \sigma \left| \nabla \phi_{0} '
+                  r'\right|^{2} dV'),
+        symbols=((r'\phi_{0}', 'terminal potential of one conductor, per volt'),
+                 (r'\sigma', 'electrical conductivity'),
+                 ('G', "the conductor's DC conductance (1 / G its DC resistance)")))
+
+
+def ac3d_teaching(frequency, conductors) -> dict:
+    """Teaching fields of the magnetic_fields_ac_3d solve method ('method', 'fields'): the eddy-current equation of
+    the vector potential on edge elements with the gauge term, the solid conductors' applied field, the losses and
+    the Lorentz force density."""
+    applied = r' - \sigma V_{k} \nabla \phi_{0, k}' if conductors else ''
+    symbols = ((r'\mathbf{A}', 'complex amplitude of the magnetic vector potential (on the mesh edges)'),
+               (r'\nu', 'reluctivity, 1 / (vacuum permeability times relative permeability) per axis; complex with a '
+                        'magnetic loss'),
+               (r'\sigma', 'electrical conductivity'),
+               (r'\omega', f'angular frequency: 2 pi times {frequency:.6g} Hz'),
+               (r'\mathrm{j}', 'imaginary unit: the fields are complex amplitudes (peak values) of exp(j omega t)'),
+               (r'\alpha', 'small gauge term that fixes A in insulators (setting gauge_regularization)'),
+               (r'\mathbf{J}_{c}', 'current density of the stranded coils'),
+               (r'\mathbf{B}', 'magnetic flux density'),
+               (r'\delta', 'skin depth: the eddy currents push the field out of a conductor, which it reaches only '
+                           'about this deep'),
+               (r'\mu', 'permeability'))
+    if conductors:
+        symbols += (('V_{k}', 'terminal voltage of solid conductor k; a set current or a circuit makes it one more '
+                              'unknown'),
+                    (r'\phi_{0, k}', 'terminal potential of conductor k (1 on its plus face, 0 on its minus face)'))
+    method = dict(equation=(r'\nabla \times \left( \nu \nabla \times \mathbf{A} \right) + \mathrm{j} \omega \sigma '
+                            r'\mathbf{A} + \alpha \mathbf{A} &= \mathbf{J}_{c}' + applied + r' \\ \mathbf{B} &= '
+                            r'\nabla \times \mathbf{A}, \quad \delta = \sqrt{\frac{2}{\omega \mu \sigma}}'),
+                  symbols=symbols, diagram=f'eddy_skin:f={frequency:.6g}')
+    fields = dict(equation=(r'\mathbf{J}_{e} = -\mathrm{j} \omega \sigma \mathbf{A}' + applied + r', \quad p = '
+                            r'\frac{\left| \mathbf{J}_{e} \right|^{2}}{2 \sigma} + \frac{\omega}{2} '
+                            r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}, \quad \mathbf{f} = '
+                            r'\frac{1}{2} \mathrm{Re}\left( \mathbf{J} \times \mathbf{B}^{*} \right)'),
+                  symbols=((r'\mathbf{J}_{e}', 'eddy current density (with the applied part in solid conductors)'),
+                           ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
+                                 'heat physics receives'),
+                           (r'\mathbf{f}', 'time-averaged Lorentz force density on the currents (coils included): '
+                                           'what a coupled solid_mechanics_3d receives'),
+                           (r'\mathbf{J}', 'total current density: coils, eddy currents and solid conductors')))
+    return {'method': method, 'fields': fields}
 
 
 # ---- validation (CPU only) ----
@@ -293,8 +361,9 @@ def _unknowns(mesh, settings_values, order=None) -> int:
     return 2 * (edges + faces)
 
 
-def _bordered_rows(physics_spec) -> int:
-    """Enabled solid conductors with drive 'current' or 'circuit' (raw params): one border row each."""
+def bordered_conductor_rows(physics_spec) -> int:
+    """Enabled solid conductors with drive 'current' or 'circuit' (raw params): one border row each (both 3D A
+    types)."""
     return sum(1 for feature in physics_spec.features
                if feature.enabled and feature.type == 'solid_conductor' and isinstance(feature.params, dict)
                and feature.params.get('drive') in ('current', 'circuit'))
@@ -319,7 +388,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
-        unknowns = _unknowns(mesh, settings_values) + _bordered_rows(physics_spec)
+        unknowns = _unknowns(mesh, settings_values) + bordered_conductor_rows(physics_spec)
         if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '
                                                'limit of the host direct solver: coarsen the mesh away from the '
@@ -361,7 +430,7 @@ def _memory_estimate(settings_values, mesh, context):
     eddy conductivities; device: the float32 element state (uncalibrated)."""
     from .solver_ac_fem3d import POST_CHUNK   # lazy: the solver imports cupy
     order = element_order(settings_values)
-    rows = _bordered_rows(context.physics_spec)
+    rows = bordered_conductor_rows(context.physics_spec)
     dofs = _unknowns(mesh, settings_values) + rows
     elements = int(mesh.n_elements)
     entries = int(round(_ROW_ENTRIES[order] * dofs))
@@ -377,21 +446,27 @@ def _memory_estimate(settings_values, mesh, context):
                     (_N_FIELDS + 9) * FLOAT64_BYTES * elements + 3 * COMPLEX128_BYTES * elements))
     conductors = sum(1 for feature in context.physics_spec.features
                      if feature.enabled and feature.type == 'solid_conductor')
+    conductor_items = ()
     if conductors:   # phi0, g, c per conductor; the bordered copy of the free block; the kept sigma_eddy (n, 3)
-        built_items += (('solid-conductor potentials, couplings and the bordered matrix (host)',
-                         3 * conductors * FLOAT64_BYTES * dofs + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0)
-                         + 3 * FLOAT64_BYTES * elements),)
+        conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
+                            3 * conductors * FLOAT64_BYTES * dofs
+                            + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0) + 3 * FLOAT64_BYTES * elements),)
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
-    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
+    fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
+    cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3)
+    before = (conductor_potential_step(conductors, [label for label, _ in conductor_items]),) if conductors else ()
     method = harmonic_direct_method(settings_values, context,
                                     (dofs - rows, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), rows,
                                     {'assembled': [label for label, _ in built_items],
                                      'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
-                                     'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, True,
-                                    _OPERATOR_PROPERTY_NAMES)
-    return MemoryEstimate.from_items(((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),),
-                                     host_items=factor_items + built_items + (shown_item,), methods=(method,), **cudss)
+                                     'solve': cudss.pop('solve'), 'fields': [shown_item[0], fields_item[0]]}, True,
+                                    _OPERATOR_PROPERTY_NAMES,
+                                    teaching=ac3d_teaching(float(settings_values['frequency']), conductors),
+                                    before=before)
+    return MemoryEstimate.from_items((fields_item,),
+                                     host_items=factor_items + built_items + conductor_items + (shown_item,),
+                                     methods=(method,), **cudss)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -399,7 +474,7 @@ def _time_estimate(settings_values, mesh, context):
     refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here); assembly and post-processing are
     not estimated."""
     order = element_order(settings_values)
-    unknowns = float(_unknowns(mesh, settings_values) + _bordered_rows(context.physics_spec))
+    unknowns = float(_unknowns(mesh, settings_values) + bordered_conductor_rows(context.physics_spec))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
@@ -413,7 +488,10 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)
-    return te.combine((te.TimeEstimate(not_estimated=('tetrahedron Nedelec assembly and post-processing',)), linear))
+    conductors = any(feature.enabled and feature.type == 'solid_conductor' for feature in context.physics_spec.features)
+    not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
+        ('solid-conductor terminal potentials (one Cholesky solve each in the build)',) if conductors else ())
+    return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -552,7 +630,7 @@ _FEATURES = (
                               tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
                 summary='A winding of many thin turns carrying an alternating current; reports its current, '
                         'voltage, resistance, inductance and loss.',
-                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
+                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=coil_memory_3d,
                 validate=validate_circuit_drive,
                 grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
@@ -581,7 +659,8 @@ _FEATURES = (
                 summary='A massive conductor between two terminal faces (a busbar, a plate with leads) with skin and '
                         'proximity effect; reports its current, voltage, impedance and loss.',
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
-                validate=validate_solid_conductor, grids=_GRIDS),
+                validate=validate_solid_conductor, memory_estimate=conductor_memory_3d, memory_estimate_context=True,
+                grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)

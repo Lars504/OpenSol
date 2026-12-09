@@ -10,6 +10,7 @@ from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
+from ...core.solve_method import MethodStep, SolveMethod
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          element_order, evaluates_to, face_conflicts, linear_solver_cudss,
                                          reports_model_checks, selected_material_data, validate_points_inside)
@@ -19,9 +20,10 @@ from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, external_circuit_feature,
                                validate_circuit_drive)
-from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
-from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, mirror_feature_types,
+from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, bordered_conductor_rows,
+                              coil_memory_3d, conductor_memory_3d, conductor_potential_step, mirror_feature_types,
                               nedelec_mirror_issues, validate_solid_conductor)
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
@@ -397,20 +399,139 @@ _JA_ARRAYS = 50        # float64 (rows, 3) arrays per JA row: state, trial piece
                        # (uncalibrated)
 
 
+def _transient_method(settings_values, context, dofs, rows, labels, moving, saturating, conductors) -> SolveMethod:
+    """SolveMethod of a magnetic_fields_transient_3d run, mirroring the solver: finalize assembles the pattern and the
+    constant curl / gauge / conductivity data (and the motion term) and solves the conductors' terminal potentials;
+    every time step (BDF2 after a backward-Euler first step, or backward Euler) solves c0 / dt M + K once on a kept
+    factor (refactorised when c0 / dt changes), or with saturating / hysteretic materials runs Newton, one new tangent
+    and factorisation per iteration; then the element fields, coil / conductor values, Lorentz and motion totals and
+    the energy bookkeeping. labels: the memory labels per step ('assembled', 'nonlinear', 'conductors', 'factor',
+    'solve', 'fields'); rows: bordered conductor rows."""
+    from ...model.schema import solver_backend
+    from ...solvers.solve_steps import direct_solve_steps
+    from ...solvers.sparse_direct import expected_back_end
+    linear = context.solvers.get('linear')
+    back_end = ('scipy_splu' if linear is None else
+                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                                  n_unknowns=int(dofs) + int(rows)))
+    order = element_order(settings_values)
+    bdf2 = settings_values.get('time_scheme') == 'bdf2'
+    scheme = 'BDF2' if bdf2 else 'backward Euler'
+    time_step = float(settings_values['time_step'])
+    where = 'mesh edges' + (' and faces (two each)' if order == 2 else '')
+    border = f' plus {rows} row(s) for the current- or circuit-driven solid conductors' if rows else ''
+    motion = r' + \sigma \mathbf{v} \times \mathbf{B}' if moving else ''
+    applied = r' - \sigma V_{k} \nabla \phi_{0, k}' if conductors else ''
+    assemble = MethodStep(
+        'assemble', 'Build the edge-element matrices (finite elements)',
+        f'The vector potential is one real unknown on each of the {int(dofs):,} {where}{border}. The build assembles '
+        'the curl matrix of the reluctivity, the small gauge mass and the conductivity mass once'
+        + (', and the motion term of the moving conductors (it makes the matrix unsymmetric)' if moving else '')
+        + '.',
+        terms=('galerkin_elements',), creates=tuple(labels['assembled']),
+        equation=(r'K_{ij} &= \int \nu \left( \nabla \times \mathbf{N}_{i} \right) \cdot \left( \nabla \times '
+                  r'\mathbf{N}_{j} \right) dV + \alpha \int \mathbf{N}_{i} \cdot \mathbf{N}_{j} \, dV \\ M_{ij} &= '
+                  r'\int \sigma \mathbf{N}_{i} \cdot \mathbf{N}_{j} \, dV'
+                  + (r' \\ C_{ij} &= \int \sigma \left( \mathbf{v} \times \nabla \times \mathbf{N}_{j} \right) \cdot '
+                     r'\mathbf{N}_{i} \, dV' if moving else '')),
+        symbols=((r'\mathbf{N}_{i}', 'edge shape function i: a small vector field along its mesh edge (or face)'),
+                 ('K_{ij}', 'the stiffness of the magnetic field between unknowns i and j'),
+                 ('M_{ij}', 'the conductivity mass: how the eddy currents of a change of A couple i and j'))
+        + (((r'C_{ij}', 'the motion term: currents driven by moving through the field'),) if moving else ()))
+    steps = [assemble]
+    if conductors:
+        steps.append(conductor_potential_step(conductors, labels['conductors']))
+    nonlinear_text = (' Saturating or hysteretic materials make each step a Newton iteration: every round '
+                      'linearises H(B) at the latest field, factorises the new matrix and solves for a correction, '
+                      'with a line search, until the change of B is small.' if saturating else
+                      ' All materials are linear, so the matrix stays the same for every step of one length.')
+    steps.append(MethodStep(
+        'time_steps', f'Step the field in time ({scheme}' + (', Newton)' if saturating else ')'),
+        f'Each time step of {time_step:g} s solves for the potential at its end, with the eddy currents from the '
+        'change of A over the step' + (' (BDF2 also uses the step before; the first step is backward Euler).'
+                                       if bdf2 else '.') + nonlinear_text,
+        terms=('implicit_euler',) + (('newton',) if saturating else ()),
+        creates=tuple(labels['nonlinear']),
+        equation=(r'\mathbf{K}\left( \mathbf{a}_{n+1} \right) + \frac{c_{0}}{\Delta t} \mathbf{M} \mathbf{a}_{n+1}'
+                  + (r' - \mathbf{C} \mathbf{a}_{n+1}' if moving else '')
+                  + r' = \mathbf{f}_{n+1} + \frac{1}{\Delta t} \mathbf{M} \left( c_{1} \mathbf{a}_{n} + c_{2} '
+                    r'\mathbf{a}_{n-1} \right)'),
+        symbols=((r'\mathbf{a}_{n}', 'the edge values of A after step n'),
+                 (r'\Delta t', 'the time step'),
+                 ('c_{0}', 'scheme weight of the new step: 1 for backward Euler, 3/2 for BDF2 at equal steps'),
+                 ('c_{1}', 'weight of the last step: 1 for backward Euler, 2 for BDF2 at equal steps'),
+                 ('c_{2}', 'weight of the step before: 0 for backward Euler, -1/2 for BDF2 at equal steps'),
+                 (r'\mathbf{f}_{n+1}', 'the coil, face and conductor sources at the end of the step'),
+                 (r'\mathbf{K}\left( \mathbf{a} \right)', 'the magnetic part, H(B) of every element'
+                  + ('; nonlinear in saturating and hysteretic materials' if saturating else '')))))
+    if saturating:
+        factorised = 'at every Newton iteration'
+    else:
+        factorised = 'once per step length' + (' (twice: the backward-Euler first step and BDF2)' if bdf2 else '')
+    factorise, solved = direct_solve_steps(
+        'linear', back_end, symmetric=not moving, factorised=factorised,
+        solution='One solve gives the potential on every edge at the end of the step' + (
+            ' (a Newton correction while the materials saturate).' if saturating else '.'),
+        factor=tuple(labels['factor']), solve=tuple(labels['solve']))
+    steps += [factorise, solved]
+    steps.append(MethodStep(
+        'fields', 'Write the fields back to the mesh and close the energy balance',
+        'B, H, the current density, the losses and the Lorentz force density become element fields; the coil and '
+        'conductor currents, voltages and flux linkages, the force and torque totals'
+        + (', the drag power of the moving conductors' if moving else '')
+        + ' and the energy balance (input = stored + losses + numerical dissipation) are summed after every step.',
+        creates=tuple(labels['fields']),
+        equation=(r'\mathbf{J} = \mathbf{J}_{c} - \sigma \frac{\partial \mathbf{A}}{\partial t}' + applied + motion
+                  + r', \quad p = \frac{\left| \mathbf{J}_{e} \right|^{2}}{\sigma}, \quad \mathbf{f} = \mathbf{J} '
+                    r'\times \mathbf{B}'),
+        symbols=((r'\mathbf{J}', 'total current density: coils, eddy currents and solid conductors'),
+                 (r'\mathbf{J}_{e}', 'the induced (eddy and conductor) part of J'),
+                 ('p', 'ohmic loss per volume: the heat a coupled heat physics receives (with the hysteresis work)'),
+                 (r'\mathbf{f}', 'Lorentz force density: what a coupled solid_mechanics_3d receives'))))
+    set_up = (f'The build assembles the edge-element matrices of the {int(dofs):,} unknowns once'
+              + (' and solves the terminal potential of each solid conductor' if conductors else '')
+              + '; the factorisation follows at the first time step.')
+    symbols = ((r'\mathbf{A}', 'magnetic vector potential (on the mesh edges)'),
+               (r'\mathbf{H}\left( \mathbf{B} \right)', 'magnetic field from the flux density: linear, a saturation '
+                                                       'curve or the Jiles-Atherton hysteresis model'),
+               (r'\mathbf{B}', 'magnetic flux density'),
+               (r'\sigma', 'electrical conductivity'),
+               (r'\alpha', 'small gauge term that fixes A in insulators (setting gauge_regularization)'),
+               (r'\mathbf{J}_{c}', 'current density of the stranded coils'),
+               (r'\nu', 'reluctivity: 1 / permeability (its tangent while saturating)'))
+    if conductors:
+        symbols += (('V_{k}', 'terminal voltage of solid conductor k (an unknown when its current is set)'),
+                    (r'\phi_{0, k}', 'terminal potential of conductor k (1 on its plus face, 0 on its minus face)'))
+    if moving:
+        symbols += ((r'\mathbf{v}', 'velocity of a moving conductor (prescribed translation or rotation)'),)
+    return SolveMethod(tuple(steps), set_up=set_up,
+                       equation=(r'\nabla \times \mathbf{H}\left( \mathbf{B} \right) + \sigma \frac{\partial '
+                                 r'\mathbf{A}}{\partial t} + \alpha \mathbf{A} &= \mathbf{J}_{c}' + applied + motion
+                                 + r' \\ \mathbf{B} &= \nabla \times \mathbf{A}'),
+                       symbols=symbols)
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU from the 3D curl-curl
-    heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct items at 8 B), one assembly chunk of element blocks, A
-    and its history, the element results, materials and loss window, the saturating elements' rule-point tangents
-    when a material saturates, the conductors' vectors; device: the float32 element state (uncalibrated)."""
+    heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
+    at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
+    the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
+    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors; device: the float32
+    element state (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
+    _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     order = element_order(settings_values)
+    rows = bordered_conductor_rows(context.physics_spec)
     dofs = _unknowns(mesh, settings_values)
+    unknowns = dofs + rows
     elements = int(mesh.n_elements)
-    entries = int(round(_ROW_ENTRIES[order] * dofs))
+    entries = int(round(_ROW_ENTRIES[order] * unknowns))
     local = _LOCAL_DOFS[order]
+    moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
-                                          'uncalibrated)', int(host_lu_bytes(dofs, dimensions=3) * _REAL_FACTOR_SHARE),
-                                          dofs, entries, value_bytes=FLOAT64_BYTES)
+                                          'uncalibrated)',
+                                          int(host_lu_bytes(unknowns, dimensions=3) * _REAL_FACTOR_SHARE),
+                                          unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
     built_items = (('operator pattern and its float64 data arrays (host)',
                     FLOAT64_CSR_ENTRY_BYTES * entries + _CSR_DATA * FLOAT64_BYTES * entries),
                    ('element blocks of one assembly chunk (float64 curl and mass stacks)',
@@ -419,22 +540,33 @@ def _memory_estimate(settings_values, mesh, context):
                     INT64_BYTES * (local + 6) * elements + 8 * FLOAT64_BYTES * dofs),
                    ('element results, Lorentz density, materials and loss window (host float64)',
                     (_N_FIELDS + 16) * FLOAT64_BYTES * elements))
-    if _enabled(context.physics_spec, 'moving_conductor'):   # the motion term's pattern data and full copy
+    if moving:   # the motion term's pattern data and full copy
         built_items += (('motion term data and its full matrix (host float64)',
                          2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
+    nonlinear_items = ()
     if _saturates(context):   # all elements counted (an upper figure)
-        built_items += (('rule-point tangents of the saturating elements (host float64)',
-                         _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
+        nonlinear_items += (('rule-point tangents of the saturating elements (host float64)',
+                             _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
     if _hysteretic(context):   # all elements counted (an upper figure)
-        built_items += (('Jiles-Atherton state and evaluation (host float64)',
-                         _JA_ARRAYS * 3 * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
+        nonlinear_items += (('Jiles-Atherton state and evaluation (host float64)',
+                             _JA_ARRAYS * 3 * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
+    conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
-        built_items += (('solid-conductor potentials, couplings and the bordered matrix (host)',
-                         3 * conductors * FLOAT64_BYTES * dofs + 2 * FLOAT64_CSR_ENTRY_BYTES * entries),)
-    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES)
+        conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
+                            3 * conductors * FLOAT64_BYTES * dofs + 2 * FLOAT64_CSR_ENTRY_BYTES * entries),)
+    cudss = cudss_ldlt_items(context, unknowns, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
+                             dimensions=3, symmetric=not moving)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
-    return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
+    method = _transient_method(
+        settings_values, context, dofs, rows,
+        {'assembled': [label for label, _ in built_items], 'nonlinear': [label for label, _ in nonlinear_items],
+         'conductors': [label for label, _ in conductor_items],
+         'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
+         'fields': [label for label, _ in fields]},
+        moving, _saturates(context), conductors)
+    return MemoryEstimate.from_items(fields, host_items=factor_items + built_items + nonlinear_items + conductor_items,
+                                     methods=(method,), **cudss)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -443,8 +575,9 @@ def _time_estimate(settings_values, mesh, context):
     factorised once per c0 / dt: twice per run with BDF2); assembly, the Newton tangents, Jiles-Atherton and
     post-processing are not estimated."""
     order = element_order(settings_values)
-    unknowns = float(_unknowns(mesh, settings_values))
+    unknowns = float(_unknowns(mesh, settings_values) + bordered_conductor_rows(context.physics_spec))
     saturating = _saturates(context)
+    moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES) + sum(
         1 for feature in _enabled(context.physics_spec, 'coil')
         if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
@@ -458,8 +591,13 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if saturating else 'exact',
                                  factorizations_per_step=saturating, **host)
-    return te.combine((te.TimeEstimate(not_estimated=('tetrahedron Nedelec assembly, Newton tangents, '
-                                                      'Jiles-Atherton and post-processing',),
+    not_estimated = ('tetrahedron Nedelec assembly, Newton tangents, Jiles-Atherton and post-processing',)
+    if _enabled(context.physics_spec, 'solid_conductor'):
+        not_estimated += ('solid-conductor terminal potentials (one Cholesky solve each in the build)',)
+    if moving and on_cudss:
+        not_estimated += ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the 3D '
+                          'cuDSS fit prices an LDL^T; host SuperLU is an LU either way)',)
+    return te.combine((te.TimeEstimate(not_estimated=not_estimated,
                                        dt_limit=float(settings_values['time_step'])), linear))
 
 
@@ -636,7 +774,7 @@ _FEATURES = (
                               tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=validate_circuit_drive,
-                grids=_GRIDS),
+                memory_estimate=coil_memory_3d, grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('plus_face', 'choice', 'x_lo', label='Plus terminal', choices=FACES_3D,
                               help='Window side of the plus terminal (the conductor\'s faces there; current enters '
@@ -660,7 +798,8 @@ _FEATURES = (
                 summary='A massive conductor between two terminal faces with eddy currents and a net current or '
                         'voltage; reports its current, voltage and resistance at every step.',
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
-                validate=validate_solid_conductor, grids=_GRIDS),
+                validate=validate_solid_conductor, memory_estimate=conductor_memory_3d, memory_estimate_context=True,
+                grids=_GRIDS),
     FeatureType('moving_conductor', 'Moving conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('motion', 'choice', 'translation', label='Motion', choices=('translation', 'rotation'),
                               choice_labels=(('translation', 'Translation'), ('rotation', 'Rotation about an axis')),
