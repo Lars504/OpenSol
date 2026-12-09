@@ -1,7 +1,8 @@
 """Model-layer definition of the 'magnetic_fields_transient_3d' physics type (3D time-domain magnetics with eddy
 currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded
 coils driven by a current / voltage waveform or an external circuit, solid conductors with terminals, saturating
-curves, material vocabulary, validation, estimates, scalars) and its selftest loader; registered through
+curves, Jiles-Atherton hysteresis, material vocabulary, validation, estimates, scalars) and its selftest loader;
+registered through
 definition.py. The create builds MagneticTransientFEMPhysics3D (solver_transient_fem3d.py). Imports no cupy at module
 level."""
 from ...core import time_estimate as te
@@ -22,6 +23,7 @@ from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
+from .hysteresis import JA_PARAMETERS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         SATURATION_ARRAY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
@@ -76,16 +78,45 @@ _SETTINGS = (
 )
 
 
-# ---- material vocabulary (the magnetostatics_3d mu_dc, J_s and bh_curve Params, the AC 3D sigma_dc Params) ----
+# ---- material vocabulary (the magnetostatics_3d mu_dc, J_s and bh_curve Params, the AC 3D sigma_dc Params, the
+# Jiles-Atherton set) ----
 def _named(params, name):
     return next(param for param in params if param.name == name)
 
 
+def _ja_param(name, label, unit, maximum, help_text, tip):
+    return Param(name, 'float', None, label=label, unit=unit, min=0.0, max=maximum, help=_JA_HELP + help_text, tip=tip,
+                 optional=True, expands_to=(name,))
+
+
+_JA_HELP = ('Inverse Jiles-Atherton model (hysteresis.py, component-wise along x, y and z: exact for fields along one '
+            'axis, an approximation for rotating fields); an element is hysteretic where ja_ms > 0 and then ignores '
+            'mu_dc (not beside saturation_polarization or a bh_curve). State per element (linear elements) or per '
+            'quadrature point (quadratic). ')
+_JA_PROPERTIES = (
+    _ja_param('ja_ms', 'Jiles-Atherton saturation magnetisation', 'A/m', None,
+              'Ms: mu0 Ms is the saturation polarisation (electrical steel ~1.6e6, ferrite ~3e5). Needs ja_a, ja_k > 0 '
+              'in the same material; ja_c and ja_alpha default to 0.',
+              'Saturation magnetisation of the hysteresis model; empty means no hysteresis.'),
+    _ja_param('ja_a', 'Jiles-Atherton anhysteretic shape', 'A/m', None,
+              'a: width of the anhysteretic curve Ms L(He / a); needs ja_alpha ja_ms / 3 < ja_a.',
+              'Field scale of the anhysteretic magnetisation curve.'),
+    _ja_param('ja_k', 'Jiles-Atherton pinning', 'A/m', None, 'k: domain-wall pinning, about the coercive field.',
+              'Pinning strength; roughly the coercive field of the loop.'),
+    _ja_param('ja_c', 'Jiles-Atherton reversibility', '1', 1.0,
+              'c in [0, 1): reversible share of the magnetisation change.',
+              'Share of reversible magnetisation, 0 to below 1.'),
+    _ja_param('ja_alpha', 'Jiles-Atherton coupling', '1', 1.0,
+              'alpha in [0, 1): inter-domain coupling of the effective field He = H + alpha M.',
+              'Inter-domain coupling; small, typically 1e-4 to 1e-3.'),
+)
+assert tuple(param.name for param in _JA_PROPERTIES) == JA_PARAMETERS
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
     _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, SATURATION_ARRAY),
     _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY),
     *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
+    *_JA_PROPERTIES,
 )
 _BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -226,15 +257,30 @@ def _drive_issues(physics_spec, settings_values, path):
     return issues
 
 
+def _sets(properties, name, parameters) -> bool:
+    return evaluates_to(properties.get(name), parameters, lambda value: value > 0.0)
+
+
 def _material_issues(vctx, physics_spec):
-    """Once per model, per selected material: J_s with a bh_curve, J_s with mu_dc differing between axes (errors)."""
+    """Once per model, per selected material: J_s with a bh_curve, J_s with mu_dc differing between axes, ja_ms beside
+    J_s or a bh_curve, ja_ms without ja_a / ja_k > 0 (errors)."""
     issues = []
     if not reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME):
         return issues
     for material, properties, _ in selected_material_data(vctx.spec):
+        path = ('material', material.name)
+        if _sets(properties, 'ja_ms', vctx.parameters):
+            if _sets(properties, SATURATION_ARRAY, vctx.parameters) or properties.get(BH_CURVE_PROPERTY) is not None:
+                issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms beside {SATURATION_ARRAY} "
+                                                   f'or a {BH_CURVE_PROPERTY}: give one magnetisation law (remove one)'))
+            missing = [name for name in ('ja_a', 'ja_k') if not _sets(properties, name, vctx.parameters)]
+            if missing:
+                issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms but not "
+                                                   f"{', '.join(missing)} (> 0): the Jiles-Atherton model is "
+                                                   'incomplete'))
+            continue
         if not evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0):
             continue
-        path = ('material', material.name)
         if properties.get(BH_CURVE_PROPERTY) is not None:
             issues.append(Issue('error', path, f"material '{material.name}' sets both {SATURATION_ARRAY} and "
                                                f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'))
@@ -307,14 +353,23 @@ def _create(ctx, physics_spec, values):
     return solver
 
 
+def _hysteretic(context) -> bool:
+    return context.material_sets('ja_ms')
+
+
 def _saturates(context) -> bool:
-    return context.material_sets(SATURATION_ARRAY) or context.material_sets(BH_CURVE_PROPERTY)
+    return (context.material_sets(SATURATION_ARRAY) or context.material_sets(BH_CURVE_PROPERTY)
+            or _hysteretic(context))
 
 
 _N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
-_CSR_DATA = 7          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced
+_CSR_DATA = 8          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced,
+                       # the bookkeeping's full gauge matrix
 _TANGENT_POINT_VALUES = 6 + 3 + 3 + 3   # float64 per rule point of a saturating element: D, B, H, direction
 _RULE_POINTS = {1: 4, 2: 11}            # tetrahedron_rule(2 x degree) points (uncalibrated: the rule's size)
+_JA_ROWS = {1: 1, 2: 11}                # Jiles-Atherton rows per hysteretic element (degree 1: one per element)
+_JA_ARRAYS = 50        # float64 (rows, 3) arrays per JA row: state, trial pieces, sub-increment temporaries
+                       # (uncalibrated)
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -337,11 +392,14 @@ def _memory_estimate(settings_values, mesh, context):
                     2 * FLOAT64_BYTES * local * local * min(elements, ASSEMBLY_CHUNK)),
                    ('Nedelec dof maps, A, its history, rate and loads (host)',
                     INT64_BYTES * (local + 6) * elements + 8 * FLOAT64_BYTES * dofs),
-                   ('element results, materials and loss window (host float64)',
-                    (_N_FIELDS + 13) * FLOAT64_BYTES * elements))
+                   ('element results, Lorentz density, materials and loss window (host float64)',
+                    (_N_FIELDS + 16) * FLOAT64_BYTES * elements))
     if _saturates(context):   # all elements counted (an upper figure)
         built_items += (('rule-point tangents of the saturating elements (host float64)',
                          _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
+    if _hysteretic(context):   # all elements counted (an upper figure)
+        built_items += (('Jiles-Atherton state and evaluation (host float64)',
+                         _JA_ARRAYS * 3 * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
         built_items += (('solid-conductor potentials, couplings and the bordered matrix (host)',
@@ -352,9 +410,10 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step): the 'linear' solves (saturating: a guess of NEWTON_ITERATIONS_GUESS, each
-    a new operator, plus one per circuit port; linear: one solve on the kept factor, factorised once per c0 / dt: twice
-    per run with BDF2); assembly, the Newton tangents and post-processing are not estimated."""
+    """Per time step (dt_limit = time_step): the 'linear' solves (saturating or hysteretic: a guess of
+    NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
+    factorised once per c0 / dt: twice per run with BDF2); assembly, the Newton tangents, Jiles-Atherton and
+    post-processing are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
     saturating = _saturates(context)
@@ -371,8 +430,8 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if saturating else 'exact',
                                  factorizations_per_step=saturating, **host)
-    return te.combine((te.TimeEstimate(not_estimated=('tetrahedron Nedelec assembly, Newton tangents and '
-                                                      'post-processing',),
+    return te.combine((te.TimeEstimate(not_estimated=('tetrahedron Nedelec assembly, Newton tangents, '
+                                                      'Jiles-Atherton and post-processing',),
                                        dt_limit=float(settings_values['time_step'])), linear))
 
 
@@ -382,9 +441,11 @@ def _steps_in_time(settings_values):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, eddy_energy, then <coil>_current / _voltage / _flux_linkage per enabled coil and
-    <conductor>_current / _voltage per enabled solid_conductor."""
-    names = ['energy', 'eddy_loss', 'eddy_energy']
+    """energy, eddy_loss, eddy_energy, hysteresis_energy and the bookkeeping input_energy, numerical_dissipation,
+    energy_balance_error, then <coil>_current / _voltage / _flux_linkage per enabled coil and <conductor>_current /
+    _voltage per enabled solid_conductor."""
+    names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'input_energy', 'numerical_dissipation',
+             'energy_balance_error']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
@@ -430,21 +491,30 @@ _CONDUCTOR_DESCRIPTION = (
     'Its ohmic loss is part of q_eddy, eddy_loss and eddy_energy.')
 _PROBE_DESCRIPTION = 'B components, |B| or |J| evaluated at the point after every step.'
 _SCALARS_HELP = (
-    'energy [J]: magnetic energy int w dV (w = int_0^B H dB) at the latest step; eddy_loss [W]: ohmic loss int sigma '
-    '|E|^2 dV of eddy currents and solid conductors at the latest step; eddy_energy [J]: cumulative eddy_loss x dt; '
-    'per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor <conductor>_current, _voltage.')
+    'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials at the latest step; '
+    'eddy_loss [W]: ohmic loss int sigma |E|^2 dV of eddy currents and solid conductors at the latest step; '
+    'eddy_energy [J]: cumulative eddy_loss x dt; hysteresis_energy [J]: cumulative magnetic work int H . dB on the '
+    'hysteretic (ja_ms) elements (trapezoids per step: the loop losses plus their reversible stored part); '
+    'input_energy [J]: cumulative work of the coils (I dlambda), applied-field faces and solid conductors (V I dt); '
+    'numerical_dissipation [J]: what the time scheme dissipates (the right-point rule (1/2) dH . dB, the gauge and '
+    'the BDF2 remainder); energy_balance_error [J] = input - energy - hysteresis - eddy - numerical (closes to the '
+    'Newton tolerance); per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
+    '<conductor>_current, _voltage.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
     'face sees n x A = 0 there), except in solid_conductor features (E = -dA/dt - V grad phi0, with terminals). H(B) '
-    'is linear (mu_dc per axis) or, where a material sets saturation_polarization or a bh_curve, an isotropic '
-    'single-valued saturating curve (Newton with an Armijo line search per step; no hysteresis). Edge (Nedelec first '
+    'is linear (mu_dc per axis), or, where a material sets saturation_polarization or a bh_curve, an isotropic '
+    'single-valued saturating curve (Newton with an Armijo line search per step), or, where a material sets ja_ms > '
+    '0, the inverse Jiles-Atherton hysteresis model (ja_ms, ja_a, ja_k, ja_c, ja_alpha; component-wise along x, y, z, '
+    'state per element at linear / per quadrature point at quadratic order; Newton with a residual line search; its '
+    'work in w_hyst, hysteresis_energy and the heat port). Edge (Nedelec first '
     'kind) elements of degree 2 (quadratic) or 1 on affine tetrahedra; in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Time: BDF2 (backward Euler on the first step) or backward Euler '
     '(setting time_scheme). Stranded coils with current or voltage waveforms or an external circuit (backward Euler '
     'only); applied tangential H(t) on outer faces. Outer faces default to magnetic insulation; mirror planes are '
     'refused. One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
-    'backend with nvmath-python, else host SuperLU). Not here: hysteresis, remanence, an external field, motion.')
+    'backend with nvmath-python, else host SuperLU). Not here: remanence, an external field, motion.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
 
@@ -568,7 +638,8 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
-    return TRANSIENT_3D_SELFTEST_CASES
+    from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
+    return (*TRANSIENT_3D_SELFTEST_CASES, *TRANSIENT_3D_HYSTERESIS_CASES)
 
 
 def register(registry):

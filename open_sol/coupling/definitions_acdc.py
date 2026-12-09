@@ -110,12 +110,15 @@ def _core_loss_issues(vctx, coupling_spec, values):
 MAGNETIC_TRANSIENT_3D_HEAT_LOSS = CouplingType(
     TRANSIENT_3D_LOSS_NAME, 'Eddy-current loss (magnetic fields transient 3D -> heat)', MAGNETIC_TRANSIENT_3D_TYPE_NAME,
     HEAT_TYPE_NAME,
-    summary='Turns the eddy-current and solid-conductor losses of the 3D transient magnetic field, averaged over the '
-            'time since the previous transfer, into a heat source of the heat physics.',
+    summary='Turns the eddy-current, solid-conductor and hysteresis losses of the 3D transient magnetic field, averaged '
+            'over the time since the previous transfer, into a heat source of the heat physics.',
     description='Per tetrahedron the mean of sigma |E|^2 (eddy currents and solid conductors, the q_eddy of each step) '
-                'over the steps since the previous transfer (take_loss_power) becomes the heat source; '
-                + HEAT_SOURCE_SUM_TEXT + ' Its window integral is the eddy_energy gained over the window / its '
-                'length. Each transfer restarts the window: one such coupling per magnetic physics (validation '
+                'plus the hysteretic work rate (the trapezoid int H . dB of each step on Jiles-Atherton elements: the '
+                'loop loss over whole cycles, the reversible part averaging out) over the steps since the previous '
+                'transfer (take_loss_power) becomes the heat source; '
+                + HEAT_SOURCE_SUM_TEXT + ' Its window integral is the eddy_energy plus hysteresis_energy gained over '
+                'the window / its length. Each transfer restarts the window: one such coupling per magnetic physics '
+                '(validation '
                 'error). No step since the last transfer: the heat keeps its last source. Stranded coils carry no eddy '
                 'current, and their resistive loss is not transferred.',
     create=_create_transient_loss,
