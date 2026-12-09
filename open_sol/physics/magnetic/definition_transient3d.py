@@ -210,6 +210,39 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
     return solver.add_probe_at(ctx.point_position(selection.objects[0]), values['component'])
 
 
+def _apply_moving_conductor(ctx, solver, feature_spec, values, selection):
+    return solver.add_moving_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['motion'],
+                                       tuple(values[f'velocity_{axis}'] for axis in 'xyz'),
+                                       tuple(values[f'axis_{axis}'] for axis in 'xyz'),
+                                       tuple(values[f'centre_{axis}'] for axis in 'xyz'), values['speed'],
+                                       values['max_peclet'])
+
+
+MOVING_RESULT_COLUMNS = ('power', *FORCE_SUFFIXES, 'axis_torque', 'peclet')
+_MOVING_UNITS = ('W', 'N', 'N', 'N', 'N m', 'N m', 'N m', 'N m', '1')
+
+
+def _moving_result(session, solver, region, feature_spec, options):
+    """One table row [feature, power, force_x .. torque_z, axis_torque (rotation; NaN for a translation), largest
+    element Peclet number] at the latest step (the scalars of the region)."""
+    scalars = solver.scalars()
+    row = tuple(float(scalars.get(f'{region.name}_{column}', float('nan'))) for column in MOVING_RESULT_COLUMNS[:-1])
+    row += (region.peclet,)
+    return {'kind': 'table', 'columns': ['feature', *MOVING_RESULT_COLUMNS], 'units': ['', *_MOVING_UNITS],
+            'rows': [[region.name, *row]], 'time': solver.time, **dict(zip(MOVING_RESULT_COLUMNS, row))}
+
+
+def _validate_moving(vctx, physics_spec, feature_spec, values):
+    """A zero rotation axis (literal values; error)."""
+    if values.get('motion') != 'rotation':
+        return []
+    axis = [values.get(f'axis_{axis}') for axis in 'xyz']
+    if all(isinstance(value, (int, float)) for value in axis) and not any(axis):
+        return [Issue('error', feature_path(physics_spec, feature_spec), 'the rotation axis (axis_x, axis_y, axis_z) '
+                                                                         'is zero: give its direction')]
+    return []
+
+
 def _probe_result(session, solver, probe, feature_spec, options):
     from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
     return probe_result(probe, unit=MAGNETIC_TRANSIENT_3D_FIELD_INFOS[probe.field_component].unit)
@@ -396,6 +429,9 @@ def _memory_estimate(settings_values, mesh, context):
                     INT64_BYTES * (local + 6) * elements + 8 * FLOAT64_BYTES * dofs),
                    ('element results, Lorentz density, materials and loss window (host float64)',
                     (_N_FIELDS + 16) * FLOAT64_BYTES * elements))
+    if _enabled(context.physics_spec, 'moving_conductor'):   # the motion term's pattern data and full copy
+        built_items += (('motion term data and its full matrix (host float64)',
+                         2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
     if _saturates(context):   # all elements counted (an upper figure)
         built_items += (('rule-point tangents of the saturating elements (host float64)',
                          _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
@@ -443,17 +479,23 @@ def _steps_in_time(settings_values):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, eddy_energy, hysteresis_energy and the bookkeeping input_energy, numerical_dissipation,
-    energy_balance_error, the window's Lorentz totals lorentz_force_x .. lorentz_torque_z, then <coil>_current /
-    _voltage / _flux_linkage per enabled coil and <conductor>_current / _voltage per enabled solid_conductor, each
-    with its Lorentz totals <feature>_force_x .. _torque_z (lorentz3d.FORCE_SUFFIXES)."""
-    names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'input_energy', 'numerical_dissipation',
-             'energy_balance_error', *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
+    """energy, eddy_loss, eddy_energy, hysteresis_energy, mechanical_power / _energy and the bookkeeping input_energy,
+    numerical_dissipation, energy_balance_error, the window's Lorentz totals lorentz_force_x .. lorentz_torque_z, then
+    <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
+    solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
+    Lorentz totals <feature>_force_x .. _torque_z (lorentz3d.FORCE_SUFFIXES)."""
+    names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
+             'input_energy', 'numerical_dissipation', 'energy_balance_error',
+             *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in ('current', 'voltage', 'flux_linkage'))
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
+        elif feature.enabled and feature.type == 'moving_conductor':
+            names.append(f'{feature.name}_power')
+            if isinstance(feature.params, dict) and feature.params.get('motion') == 'rotation':
+                names.append(f'{feature.name}_axis_torque')
         else:
             continue
         names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
@@ -495,6 +537,21 @@ _CONDUCTOR_DESCRIPTION = (
     'every element; not on a coil or another conductor. Result \'table\': [feature, current, voltage, resistance] at '
     'the latest step (also scalars <feature>_current / _voltage); resistance = 1 / int sigma |grad phi0|^2 dV (DC). '
     'Its ohmic loss is part of q_eddy, eddy_loss and eddy_energy.')
+_MOVING_DESCRIPTION = (
+    'Prescribed rigid motion of the selected conducting domains, Eulerian (the mesh does not move): J = sigma_dc (E + '
+    'v x B) there, v = the velocity (translation) or omega x (r - centre) about the axis through centre at speed '
+    '(rotation, right-handed about +axis). Valid only where the conductor is invariant under its own motion: a body '
+    'of revolution spinning about its own axis (a disc, a drum), a bar or plate translating along a direction in which '
+    'it and its conductivity do not change inside the window (an induction brake, a conveyor plate, a linear motor '
+    'secondary); the mesh-fixed material is not checked for that. No upwinding: the element Peclet number mu sigma '
+    '|v| h / 2 (h the longest edge, mu the initial permeability) must stay <= max_peclet (default 1; Galerkin '
+    'oscillates beyond), else the build refuses. Not on a coil, solid conductor, Jiles-Atherton material or another '
+    'moving conductor; every element needs sigma_dc > 0. The operator becomes nonsymmetric (an LU factor, a residual '
+    "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
+    'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
+    'drag the drive overcomes; the mechanical power delivered by the drive is its negative), <feature>_axis_torque '
+    '[N m] (rotation, about its axis), <feature>_force_x .. _torque_z. The motional currents\' ohmic loss is part of '
+    'q_eddy, eddy_loss, eddy_energy and the heat port.')
 _PROBE_DESCRIPTION = 'B components, |B| or |J| evaluated at the point after every step.'
 _SCALARS_HELP = (
     'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials at the latest step; '
@@ -504,7 +561,10 @@ _SCALARS_HELP = (
     'input_energy [J]: cumulative work of the coils (I dlambda), applied-field faces and solid conductors (V I dt); '
     'numerical_dissipation [J]: what the time scheme dissipates (the right-point rule (1/2) dH . dB, the gauge and '
     'the BDF2 remainder); energy_balance_error [J] = input - energy - hysteresis - eddy - numerical (closes to the '
-    'Newton tolerance); per enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
+    'Newton tolerance; with moving conductors also minus mechanical_energy); mechanical_power [W]: int v . (J x B) '
+    'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
+    'its cumulative dt sum; per moving_conductor <feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per '
+    'enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage; Lorentz totals at the latest step per coil and solid_conductor and of the whole '
     'window (prefix lorentz_): _force_x / _y / _z [N] = int J x B dV (J = coil + eddy + conductor current, '
     'instantaneous) and _torque_x / _y / _z [N m] = int r x (J x B) dV about the model origin (about a point p: '
@@ -523,7 +583,10 @@ _PHYSICS_DESCRIPTION = (
     '(setting time_scheme). Stranded coils with current or voltage waveforms or an external circuit (backward Euler '
     'only); applied tangential H(t) on outer faces. Outer faces default to magnetic insulation; mirror planes are '
     'refused. One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
-    'backend with nvmath-python, else host SuperLU). Not here: remanence, an external field, motion.')
+    'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
+    'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
+    'under their motion, below an element Peclet limit. Not here: remanence, an external field, moving meshes (a '
+    'sliding rotor interface; motion of non-invariant parts), a speed from the equation of motion.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
 
@@ -597,6 +660,34 @@ _FEATURES = (
                         'voltage; reports its current, voltage and resistance at every step.',
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
                 validate=_validate_conductor, grids=_GRIDS),
+    FeatureType('moving_conductor', 'Moving conductor', 'domain_condition', 'domain', result_kind='table',
+                params=(Param('motion', 'choice', 'translation', label='Motion', choices=('translation', 'rotation'),
+                              choice_labels=(('translation', 'Translation'), ('rotation', 'Rotation about an axis')),
+                              help="'translation': a uniform velocity; 'rotation': a spin about the axis through "
+                                   'centre.',
+                              tip='Whether the conductor slides or spins.'),
+                        *(Param(f'velocity_{axis}', 'float', 0.0, label=f'Velocity {axis}', unit='m/s',
+                                visible_if=(('motion', ('translation',)),), help='Of the translation.',
+                                tip=f'Speed of the conductor along {axis}.') for axis in 'xyz'),
+                        *(Param(f'axis_{axis}', 'float', 1.0 if axis == 'z' else 0.0, label=f'Axis direction {axis}',
+                              unit='1', visible_if=(('motion', ('rotation',)),),
+                              help='Rotation axis direction (normalised; right-handed spin about it).',
+                              tip=f'{axis} component of the rotation axis direction.') for axis in 'xyz'),
+                        *(Param(f'centre_{axis}', 'float', 0.0, label=f'Axis point {axis}', unit='m',
+                                visible_if=(('motion', ('rotation',)),), help='A point on the rotation axis.',
+                                tip=f'{axis} of a point on the rotation axis.') for axis in 'xyz'),
+                        Param('speed', 'float', 0.0, label='Speed', unit='rpm', visible_if=(('motion', ('rotation',)),),
+                              help='Prescribed rotation speed, right-handed about the axis direction.',
+                              tip='Rotation speed in revolutions per minute.'),
+                        Param('max_peclet', 'float', 1.0, label='Largest Peclet number', unit='1', min=0.0,
+                              min_exclusive=True,
+                              help='The build refuses an element with mu sigma |v| h / 2 above it (no upwinding: '
+                                   'Galerkin oscillates beyond 1). Raise it only knowingly.',
+                              tip='Mesh-fineness limit for the motion term; refine the mesh rather than raising it.')),
+                summary='Moves a conductor (a spinning disc, a sliding plate) through the field and reports the drag '
+                        'force, torque and power at every step.',
+                description=_MOVING_DESCRIPTION, apply=_apply_moving_conductor, result=_moving_result,
+                validate=_validate_moving, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=TRANSIENT_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_TRANSIENT_3D_FIELD_INFOS[name].label)
@@ -648,7 +739,8 @@ def _selftest_cases():
     """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
-    return (*TRANSIENT_3D_SELFTEST_CASES, *TRANSIENT_3D_HYSTERESIS_CASES)
+    from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
+    return (*TRANSIENT_3D_SELFTEST_CASES, *TRANSIENT_3D_HYSTERESIS_CASES, *TRANSIENT_3D_MOTION_CASES)
 
 
 def register(registry):

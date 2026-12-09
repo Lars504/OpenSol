@@ -1,0 +1,72 @@
+{
+  "title": "Conducting bar spinning in a transverse field: drag torque and power (magnetic fields transient 3D, analytic)",
+  "description": "An aluminium bar spins about its own axis in a uniform transverse field, like the rotor of an eddy-current brake. The motional currents brake it; the drag torque, power and ohmic loss are checked against the low-speed closed form.\n\n### Model\n- `magnetic_fields_transient_3d` on a builtin `tetrahedra` mesh (0.5 mm cube cells), quadratic edge elements, BDF2 time stepping.\n- `bar`: a 3 x 3 mm square bar (sigma 1e6 S/m) along z through the whole window, its ends on the `ends` insulation faces (n x A = 0: the bar ends are joined there, as if the bar were endless).\n- `rotor`: a `moving_conductor` feature spinning the bar at `rpm` about the z axis through its centre. The motion is Eulerian: the mesh stays where it is and the conductor carries J = sigma (E + v x B) with v = omega x (r - centre). This is exact only for a conductor that looks the same as it turns (a cylinder); a square bar is used because the Kuhn cube mesh cannot draw a cylinder, and the formulas below are those of the Eulerian model.\n- `applied`: H_x = `H0` on y_lo / y_hi from t = 0+; `sides`: perfect magnetic conductor on the x faces. Together they give a uniform B0 = mu0 H0 along x.\n- 20 steps of 5 us: the field step diffuses into the bar within about 1 us, then the currents are steady.\n\n### Analytic\n- At low magnetic Reynolds number Rm = mu0 sigma omega w^2 (here 6e-4: the currents barely change the field), v x B = -omega B0 (x - x_c) along z, so J_z = -sigma omega B0 (x - x_c).\n- Drag torque about the axis: T = -sigma omega B0^2 L w^4 / 12 (L the bar length, w its side); mechanical power int v . (J x B) dV = omega T; ohmic loss = -omega T (the drive's power all turns into heat).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_axis` | drag torque about the spin axis [N m] | closed form, 1e-4 |\n| `P_mech` | power the field does on the bar [W] (negative: braking) | omega T, 1e-4 |\n| `P_loss` | ohmic loss of the motional currents [W] | -omega T, 1e-4 |\n| `E_balance` | energy bookkeeping error [J] | about 0 (solve rounding) |\n\n### Probes tab\n`J_side`: |J| 1 mm off the axis against `J_exact` = sigma omega B0 x 1 mm, within 2e-3 after the field has diffused in.\n\n### Notes\nRaise `rpm` to see the drag grow linearly; above roughly Rm = 1 the field is pushed out of the bar and the closed form no longer holds. The `max_peclet` limit of `rotor` refuses meshes too coarse for the speed (here the element Peclet number is 6e-5).",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1e5, "description": "applied transverse field [A/m]"},
+    {"name": "sigma_al", "expression": 1e6, "description": "conductivity of the bar [S/m]"},
+    {"name": "rpm", "expression": 500.0, "description": "spin speed [rpm]"},
+    {"name": "omega", "expression": "rpm*2*pi/60", "description": "angular speed [rad/s]"},
+    {"name": "w_bar", "expression": "3*mm", "description": "side of the square bar [m]"},
+    {"name": "L_bar", "expression": "2*mm", "description": "bar length = window height [m]"},
+    {"name": "h_el", "expression": "0.5*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "dt_step", "expression": 5e-6, "description": "time step [s]"},
+    {"name": "t_end", "expression": "20*dt_step", "description": "run duration [s]"},
+    {"name": "T_drag", "expression": "-sigma_al*omega*(mu0_const*H0)**2*L_bar*w_bar**4/12", "description": "low-Rm drag torque about the axis [N m]"}
+  ],
+  "domain": {"size_x": "6*mm", "size_y": "6*mm", "size_z": "L_bar"},
+  "geometry": [
+    {"name": "bar", "kind": "box", "params": {"x0": "1.5*mm", "y0": "1.5*mm", "z0": 0.0, "x1": "4.5*mm", "y1": "4.5*mm",
+                                              "z1": "L_bar"}},
+    {"name": "side_point", "kind": "point", "params": {"x": "4*mm", "y": "3*mm", "z": "L_bar/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "aluminium", "library": null, "properties": {"sigma_dc": "sigma_al"}, "dispersion": null,
+     "selection": ["bar"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient_3d",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "discretization": "quadratic",
+                   "gauge_regularization": 1e-9},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "ends", "type": "magnetic_insulation", "selection": ["z_lo", "z_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "H0", "H_y": 0.0, "H_z": 0.0, "waveform": "constant", "frequency": 0.0, "phase": 0.0},
+         "enabled": true},
+        {"name": "rotor", "type": "moving_conductor", "selection": ["bar"],
+         "params": {"motion": "rotation", "axis_x": 0.0, "axis_y": 0.0, "axis_z": 1.0, "centre_x": "3*mm",
+                    "centre_y": "3*mm", "centre_z": 0.0, "speed": "rpm", "max_peclet": 1.0},
+         "enabled": true},
+        {"name": "J_side", "type": "probe", "selection": ["side_point"], "params": {"component": "J_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.J_z", "magnetic.q_eddy"], "sweep": null},
+  "derived_values": [
+    {"name": "T_axis", "expression": "magnetic_rotor_axis_torque", "selection": [], "operation": "mean",
+     "reference": "T_drag", "tolerance": 1e-4},
+    {"name": "P_mech", "expression": "magnetic_rotor_power", "selection": [], "operation": "mean",
+     "reference": "omega*T_drag", "tolerance": 1e-4},
+    {"name": "P_loss", "expression": "magnetic_eddy_loss", "selection": [], "operation": "mean",
+     "reference": "-omega*T_drag", "tolerance": 1e-4},
+    {"name": "E_balance", "expression": "magnetic_energy_balance_error", "selection": [], "operation": "mean"}
+  ],
+  "analytic_curves": [
+    {"name": "J_exact", "target": "magnetic.J_side",
+     "expression": "where(t > 2.5*dt_step, sigma_al*omega*mu0_const*H0*1*mm, sqrt(-1.0))", "tolerance": 2e-3}
+  ]
+}

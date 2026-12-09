@@ -117,11 +117,13 @@ class RecycledFactor:
     solves while the operator revision matches, after a change GMRES preconditioned by the old factor (recyclable
     SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan). real: a real symmetric system
     (factorize_host(real=True)): every change refactorises (the recycled GMRES works in complex128), solutions are
-    float64 for a real rhs."""
+    float64 for a real rhs. symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may
+    switch it between builds; the next factorisation follows)."""
 
-    def __init__(self, host_solver, real=False):
+    def __init__(self, host_solver, real=False, symmetric=True):
         self.host_solver = host_solver
         self.real = bool(real)
+        self.symmetric = bool(symmetric)
         self.factorization = None
         self.revision = None          # operator revision the factorisation belongs to
         self.last_solution = None     # GMRES start of the next recycled solve
@@ -139,9 +141,10 @@ class RecycledFactor:
                      else None)
             solution, _iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
         if solution is None:
-            # a cuDSS factor (has release) is refreshed on its plan (previous=); the system is complex symmetric: LDL^T
+            # a cuDSS factor (has release) is refreshed on its plan (previous=); a symmetric system (complex symmetric
+            # or real): LDL^T, else LU
             device_factor = factorization if getattr(factorization, 'release', None) is not None else None
-            self.factorization = self.host_solver.factorize_host(matrix, real=self.real, symmetric=True,
+            self.factorization = self.host_solver.factorize_host(matrix, real=self.real, symmetric=self.symmetric,
                                                                  previous=device_factor)
             if device_factor is not None and self.factorization is not device_factor:
                 device_factor.release()   # replaced (new options or a SuperLU fallback); release is idempotent
