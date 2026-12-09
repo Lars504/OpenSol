@@ -87,7 +87,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   raises once a coil exists, and on the axisymmetric x_lo / x_hi); energy and losses x `window_mirror_factor`, a coil
   reaching a plane gets `mirror_factor` at add_coil (stranded in series, solid in parallel; a solid conductor on an
   odd plane raises). A new total of these solvers multiplies by the same factors. Validation:
-  `definition_magnetostatics.mirror_plane_issues` (also 3D); parity sectors refuse (one sign only).
+  `definition_magnetostatics.mirror_plane_issues` (also 3D); parity sectors refuse (one sign only). The 3D
+  vector-potential types (AC 3D, transient 3D) have symmetry AND antisymmetry planes: see magnetic_fields_ac_3d.
 - RerunSolver (sweep reuse_build): MagneticPhysics follows current_source densities (`add_source` of the difference)
   and coil currents (`set_coil_current`; the live current is `_coil_currents`, CoilRegion.current stays the build
   value); magnetic_fields_ac follows `frequency` (`set_frequency`), not its coil values. The triangle and 3D
@@ -210,12 +211,34 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Dofs no window element touches (a PML shell) are held at 0; insulation faces hold the face dofs (n x A0 with an
   external field: A0 = B x (r - centre) / 2 lies in Nedelec degree 1, prolongated exactly to degree 2).
 - Affine elements only: a curved (P2 geometry) mesh raises in prepare (the coil load and post-processing use the
-  affine map). Mirror planes: validation error and a create-time raise (no unfolding of the totals).
-- Coils are stranded only (no solid conductors with an electric potential / terminals: needs an A-V formulation
-  with terminal faces; the planar transient type has them); drive circuit hands the
-  current to the external_circuit feature (core.circuit Schur complement: `circuit_ports` / `circuit_solve`; the
-  held-dof part of load . A is the port offset). A frequency change rebuilds
+  affine map). The solver is a `nedelec_common3d.NedelecMagnetics3D` like the transient 3D one (space, faces, probes,
+  material arrays, coil load, held dofs, Lagrange post-processing, conductor binding, mirror factors): change a
+  helper there, not in one solver.
+- Stranded coils: drive circuit hands the current to the external_circuit feature (core.circuit Schur complement:
+  `circuit_ports` / `circuit_solve`; the held-dof part of load . A is the port offset). A frequency change rebuilds
   the whole operator (no kept curl matrix as on triangles).
+- Solid conductors (feature solid_conductor, `ACSolidConductor3D`): terminals are window sides (insulation or
+  antisymmetry, the conductor's faces there); phi0 is solved once on G^T M_sigma G (`_bind_conductor`, real Cholesky,
+  released), g = G phi0, c = M_sigma g. A rows K a + j omega M_sigma a + alpha M a + V c = f; current I = j omega c . a
+  + V G_c. Current / circuit drive borders the system with q = V / (j omega) (A column j omega c[free], border row
+  [j omega c^T, j omega G_c]): complex SYMMETRIC, so the same LDL^T path; voltage drive is the load -V c. The held
+  dofs enter the current through j omega c[fixed] . fixed values. The Poynting identity Re(V I*) / 2 = conductor loss
+  + its magnetic loss is exact (the gauge term is real and only moves Im). A circuit port of a conductor: column
+  1 / current_factor on its border row, voltage scale j omega current_factor voltage_factor. `_bind_conductors`
+  caches on coil / conductor ids, sigma_eddy and the face kinds.
+- Mirror planes (both 3D A types; validation `definition_ac3d.nedelec_mirror_issues`, face-kind check
+  `_check_mirror_face_kinds` in finalize): symmetry = n x H = 0 (+1, PMC numerics), antisymmetry = n x A = 0 (-1,
+  insulation numerics); a plane declared by another physics takes the sign of THIS physics' face kind there (PMC +1,
+  insulation -1, magnetic_field refused). Refused: parity sectors, an external_field beside a plane (A0 is not
+  mirrored). Factors: coils `mirror_factor` 2 per plane reached (series: V, flux linkage, R_dc x m); conductors
+  `current_factor` 2 per even plane reached (parallel), `voltage_factor` 2 per odd plane holding a terminal (series);
+  an odd plane reached elsewhere, a terminal on an even plane or both terminals on planes raise. Drive values
+  belong to the UNFOLDED device (the drawn part gets V / voltage_factor, I / current_factor; coil voltage / m),
+  unlike the 2D types, whose solid-coil current is the drawn part's. Every total (`_energies`, `_totals`, core loss
+  through `set_totals(..., window_mirror_factor)`) is drawn-part internally and multiplied by
+  `window_mirror_factor` in `scalars()`: a new total or a new energy (e.g. hysteresis) must go the same way.
+- `lorentz_force_density()` -> (f_x, f_y, f_z) element means of Re(J x B*) / 2 (coil + eddy + conductor J) from the
+  solution_state data only (A, conductor voltages, circuit currents).
 - Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic
   (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
 
@@ -292,9 +315,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a core with sigma_dc or Jiles-Atherton also has that loss resolved, so the heat coupling would count it twice.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
-- `nedelec_common3d.NedelecMagnetics3D` holds the Nedelec helpers (space, faces, probes, material arrays, coil load,
-  held dofs, Lagrange post-processing). The AC 3D solver still has its own copies and has not been moved onto it.
-  Change both, or move AC 3D, when one of them changes.
+- On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
+  factors: see magnetic_fields_ac_3d; the same unfolded-drive and totals rules).
 - Unknown: real A on Nedelec degree 1 / 2 (`discretization`). The gauge alpha_e = gauge nu0 / (mu_e L^2) is per
   element, with the largest initial mu (bh_curve: 1 / (mu0 initial_reluctivity)). Time schemes: variable-step BDF2
   (backward Euler on the first step) or backward_euler. The factor is real (`RecycledFactor(real=True)`;
@@ -312,7 +334,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   it by ~ cond x eps |A| (measured 4e-3 relative at gauge 1e-9, steady across iterations) while B is unchanged.
 - Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
   conductor). The terminal potential phi0 is solved once on G^T M_sigma G (a real Cholesky factor, released after).
-  Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`).
+  Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`). Circuit
+  port of a conductor: column 1 / current_factor on its border row, scale s current_factor voltage_factor (a coil:
+  scale, R_dc and offset x mirror_factor).
 - The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
   A voltage-driven coil beside a circuit is refused for the same reason.
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
@@ -332,4 +356,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
   0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
   where the P1 band traces (~1e-2) would dominate.
+- `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
+  models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
+  mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
+  `selftests_transient3d.py`. The busbar (`selftests_ac_fem3d.bus_spec`) fills the window between PMC y sides and
+  insulation z faces: the 1D sheet Z = L k / (2 sigma W tanh(k d / 2)); its DC run at 1 Hz has a gauge error ~1e-7.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

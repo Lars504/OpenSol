@@ -1,0 +1,73 @@
+{
+  "title": "Copper busbar on a symmetry plane: skin effect, AC resistance and internal inductance (magnetic fields AC 3D, analytic)",
+  "description": "A solid-conductor busbar drawn as half its thickness on a symmetry plane: AC resistance, internal inductance and loss of the whole bar from 50 Hz to 5 kHz against the exact sheet solution.\n\n### Model\n- `magnetic_fields_ac_3d` on a builtin `tetrahedra` mesh (uniform 62.5 um cube cells cut into tetrahedra, a 4 x 2 x 32 cube column), quadratic edge elements, one direct solve per frequency.\n- `bus`: a copper bar (sigma 5.8e7 S/m) filling the window, `solid_conductor` feature with the current entering at `x_lo` and leaving at `x_hi` (the terminals), drive current I0 = 10 A peak.\n- The bar is d = 4 mm thick along z; only its lower half is drawn. `mid_plane` (feature type `symmetry`, n x H = 0) on `z_lo` is the bar's mid-plane, where the field of the two halves cancels.\n- `sides`: perfect magnetic conductor on `y_lo` / `y_hi`, so the column is a strip of an infinitely wide bar: the field has no y dependence.\n- `walls`: magnetic insulation (n x A = 0) on the terminals `x_lo` / `x_hi` and on the bar's outer surface `z_hi`. On `z_hi` it sets the reference of the vector potential, so the impedance is the internal impedance of the bar; the inductance of the return path lies outside the window.\n- The bar reaches the symmetry plane, so the solver joins it to its mirror image in parallel (result `current_factor` 2 in the `bus` table). Drive and results belong to the unfolded bar: I0 is the current of the whole bar, and the resistance, inductance and loss are those of the whole bar (the drawn half carries I0 / 2).\n- Sweep f = 50 Hz .. 5 kHz (skin depth delta = 9.3 .. 0.93 mm, d / delta = 0.43 .. 4.3).\n\n### Analytic\nThe current density follows J(z) ~ cosh(k z) from the mid-plane, k = (1 + j) / delta, and Z = R_dc (k d / 2) coth(k d / 2). In real arithmetic, with x = d / delta:\n- R_ac / R_dc = (x / 2) (sinh x + sin x) / (cosh x - cos x) (1.0002 at 50 Hz, 2.06 at 5 kHz; tends to x / 2, the current in one skin depth on each face).\n- L_int / L_int,dc = 3 (sinh x - sin x) / (x (cosh x - cos x)) (1 at low f, 0.70 at 5 kHz).\n- R_dc = L / (sigma W d), L_int,dc = mu0 L d / (12 W) of the whole bar (length L along x, width W along y).\n- Power balance: the terminal power Re(V I*) / 2 equals the ohmic loss int sigma |E|^2 / 2 exactly for the Galerkin solution, also on the half model.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_bus` | terminal current of the whole bar [A] | I0, tolerance 1e-9 |\n| `R_ratio` | bar resistance / R_dc | tolerance 5e-3 |\n| `L_int_ratio` | bar inductance / L_int,dc | tolerance 1e-2 |\n| `P_loss` | ohmic loss of the whole bar, `eddy_loss` = I0^2 R_ac / 2 [W] | tolerance 5e-3 |\n| `P_balance` | terminal power / ohmic loss | 1, tolerance 1e-6 |\n\nThe discretisation error is second order in the cell size over the skin depth (15 cells per skin depth at 5 kHz); the tolerances leave room for it.\n\n### Sweep tab\n`R_ratio` and `L_int_ratio` against f with the dashed formulas (log f axis).\n\n### Field tab\n`J_abs` crowds towards the outer surface `z_hi` as f rises; `B_abs` is 0 on the mid-plane and mu0 I0 / (2 W) on the outer surface.\n\n### Notes\nThe full bar is the same model with `mid_plane` replaced by insulation on `z_lo` and the window twice as high; it gives the same values at twice the unknowns.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 1000.0, "description": "frequency [Hz]; swept 50 Hz .. 5 kHz"},
+    {"name": "I0", "expression": 10.0, "description": "peak current of the whole bar, phase 0 [A]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper [S/m]"},
+    {"name": "h_el", "expression": "62.5*um", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "L_bar", "expression": "4*h_el", "description": "length of the bar slice between the terminals, along x [m]"},
+    {"name": "W_bar", "expression": "2*h_el", "description": "width of the strip of the bar in the window, along y [m]"},
+    {"name": "d_bar", "expression": "4*mm", "description": "thickness of the whole bar along z [m]; half of it is drawn"},
+    {"name": "delta", "expression": "1/sqrt(pi*f*mu0_const*sigma_cu)", "description": "skin depth sqrt(2 / (omega mu0 sigma)) [m]"},
+    {"name": "x_skin", "expression": "d_bar/delta", "description": "bar thickness in skin depths, x = d / delta"},
+    {"name": "D_x", "expression": "cosh(x_skin) - cos(x_skin)", "description": "common denominator cosh x - cos x"},
+    {"name": "R_dc", "expression": "L_bar/(sigma_cu*W_bar*d_bar)", "description": "DC resistance of the whole bar [Ohm]"},
+    {"name": "L_int_dc", "expression": "mu0_const*L_bar*d_bar/(12*W_bar)", "description": "DC internal inductance of the whole bar [H]"},
+    {"name": "R_ratio_ref", "expression": "x_skin/2*(sinh(x_skin) + sin(x_skin))/D_x", "description": "analytic R_ac / R_dc"},
+    {"name": "L_ratio_ref", "expression": "3*(sinh(x_skin) - sin(x_skin))/(x_skin*D_x)", "description": "analytic L_int / L_int,dc"}
+  ],
+  "domain": {"size_x": "L_bar", "size_y": "W_bar", "size_z": "d_bar/2"},
+  "geometry": [
+    {"name": "bus", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "L_bar", "y1": "W_bar",
+                                              "z1": "d_bar/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["bus"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac_3d",
+      "settings": {"frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "walls", "type": "magnetic_insulation", "selection": ["x_lo", "x_hi", "z_hi"], "params": {},
+         "enabled": true},
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "mid_plane", "type": "symmetry", "selection": ["z_lo"], "params": {}, "enabled": true},
+        {"name": "bus", "type": "solid_conductor", "selection": ["bus"],
+         "params": {"plus_face": "x_lo", "minus_face": "x_hi", "drive": "current", "current": "I0", "phase": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["magnetic.J_abs", "magnetic.B_abs", "magnetic.q_eddy"],
+            "sweep": {"parameter": "f", "values": [50.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0]}},
+  "derived_values": [
+    {"name": "I_bus", "expression": "magnetic_bus_current_re", "selection": [], "operation": "mean",
+     "reference": "I0", "tolerance": 1e-9},
+    {"name": "R_ratio", "expression": "magnetic_bus_resistance/R_dc", "selection": [], "operation": "mean",
+     "reference": "R_ratio_ref", "tolerance": 5e-3},
+    {"name": "L_int_ratio", "expression": "magnetic_bus_inductance/L_int_dc", "selection": [], "operation": "mean",
+     "reference": "L_ratio_ref", "tolerance": 1e-2},
+    {"name": "P_loss", "expression": "magnetic_eddy_loss", "selection": [], "operation": "mean",
+     "reference": "0.5*I0**2*R_dc*R_ratio_ref", "tolerance": 5e-3},
+    {"name": "P_balance", "expression": "magnetic_bus_power/magnetic_eddy_loss", "selection": [],
+     "operation": "mean", "reference": "1", "tolerance": 1e-6}
+  ],
+  "analytic_curves": [
+    {"name": "R_ratio_vs_f", "target": "sweep", "series": "R_ratio", "expression": "R_ratio_ref", "tolerance": 5e-3},
+    {"name": "L_int_ratio_vs_f", "target": "sweep", "series": "L_int_ratio", "expression": "L_ratio_ref",
+     "tolerance": 1e-2}
+  ]
+}
