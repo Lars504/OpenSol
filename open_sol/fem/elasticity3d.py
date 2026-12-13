@@ -223,11 +223,12 @@ def assemble_elastic_stiffness_3d(dofs, material, elements=None, degree=None, st
     return pattern.full(data, copy_pattern=True)
 
 
-def assemble_elastic_stiffness_groups_3d(dofs, materials, groups, n_groups, degree=None):
+def assemble_elastic_stiffness_groups_3d(dofs, materials, groups, n_groups, degree=None, stretch=None):
     """[[CSR (3 n, 3 n) of int B^T C_s B dV over the elements of group g for each material C_s (n_elements, 6, 6)] for
     each group g]; groups: int64 per mesh element (-1 = none). The rule and gradients once per chunk
     (element_chunks_3d, piola_vectors_3d), _symmetric_operator_blocks per set, a CsrAccumulator per (group, set):
-    never kept_pattern (group patterns would evict K's kept block pattern). Rule as assemble_elastic_stiffness_3d (the
+    never kept_pattern (group patterns would evict K's kept block pattern). Rule and PML stretch as
+    assemble_elastic_stiffness_3d (stretch: complex CSRs; the stretch callable is the identity outside its shell, the
     viscoelastic group terms of the mechanics frequency response)."""
     _require_vector(dofs, 'assemble_elastic_stiffness_groups_3d')
     mesh = dofs.mesh
@@ -239,11 +240,11 @@ def assemble_elastic_stiffness_groups_3d(dofs, materials, groups, n_groups, degr
     # booked (estimate): one CsrAccumulator per (group, set): COO batches up to COO_BATCH_ENTRIES each, then the CSRs
     accumulators = [[CsrAccumulator((n_vector, n_vector)) for _ in materials] for _ in range(int(n_groups))]
     elements = np.flatnonzero(groups >= 0).astype(np.int64)
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2, degree))
+    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree))
     _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
     for chunk, geometry in element_chunks_3d(mesh, elements):
-        gradients = piola_vectors_3d(reference_gradients, geometry)
-        weights = _volume_weights(geometry, rule)
+        gradients, weights = _stretched(piola_vectors_3d(reference_gradients, geometry), _volume_weights(geometry, rule),
+                                        stretch, geometry, rule, chunk)
         operator = strain_operator_3d(gradients)                                       # (m, q, 6, 3 n)
         chunk_groups = groups[chunk]
         selections = [(int(group), chunk_groups == group) for group in np.unique(chunk_groups)]

@@ -6,9 +6,11 @@ listed in `structure_conventions.md`; this file indexes them instead. Install no
 top-level `README.md`.
 
 Each script prepends the repo root to `sys.path` (redundant after `pip install -e .`) then runs from the repo root via
-`python examples/<folder>/<name>.py` (scripts exist in `em` and `multiphysics` and as `headless_run.py`; the other
-folders hold model files only). The scripts run on the GPU (cupy), except `multiphysics/quantum_lumped_modes.py`
-(CPU, numpy and scipy only, no field solve), and write their PNG figures to the current working directory.
+`python examples/<folder>/<name>.py` (scripts exist in `em`, `mechanics` and `multiphysics` and as `headless_run.py`;
+the other folders hold model files only). The scripts run on the GPU (cupy), except
+`multiphysics/quantum_lumped_modes.py` (CPU, numpy and scipy only, no field solve) and
+`mechanics/phononic_stub_resonator_ports.py` (3D tetrahedra, host sparse direct, needs scipy), and write their PNG
+figures to the current working directory.
 `thin_film.py`, `plasmonic_gold.py` and `tfln_ring_resonator.py` run a second, empty-domain or bus-only reference simulation. `ring_thermo_optic_sharkfin.py`
 steps the coupled FDTD + heat model at every wavelength of an up and a down sweep, and `tfln_ring_thermo_optic.py` needs scipy and runs
 the longest: several FDFD + heat solves per wavelength at each input power (the log gives each wavelength's iteration
@@ -173,6 +175,12 @@ values and how far to trust them.
 | [em/thin_film.py](em/thin_film.py) | Fabry-Pérot transmission and reflection of a dielectric slab under a normally incident plane wave (PML in x, periodic in y), normalised by an empty-domain reference run and compared to the analytic Fresnel formula. Validates the engine + flux monitors against a known answer. |
 | [em/plasmonic_gold.py](em/plasmonic_gold.py) | Gold cylinder LSPR via the Drude dispersive model (ADE), in **H_z polarisation** (in-plane E; with E_z along the axis a cylinder has no LSPR). TFSF plane-wave pulse; Q_sca / Q_abs / Q_ext from closed flux boxes, normalised by an empty-domain reference run, and near-field \|E\|² DFT maps on and off resonance. The quasi-static dipole is at omega_p / sqrt(eps_inf + 1) ~453 nm for the library Drude gold (no interband terms, so not the ~530 nm of real gold spheres); retardation red-shifts the measured peak. |
 | [em/tfln_ring_resonator.py](em/tfln_ring_resonator.py) | Thin-film lithium niobate bus waveguide side-coupled to a ring resonator (all-pass). Through-port transmission normalised to a bus-only reference run, resonance dips with FSR / loaded Q, ring-down from a probe in the ring, and DFT \|Ez\|² maps on and off resonance. Core and cladding are the library materials `lithium_niobate_z_cut` and `silica`; GUI version: [em/tfln_ring_resonator.json](em/tfln_ring_resonator.json). |
+
+## Mechanics
+
+| Script | What it shows |
+|---|---|
+| [mechanics/phononic_stub_resonator_ports.py](mechanics/phononic_stub_resonator_ports.py) | A silicon-like bar (0.4 x 0.25 um) between two `waveguide_port` features in front of elastic PMLs, with a 0.1 x 0.8 um cantilever stub standing on its side as a side-coupled resonator (solid_mechanics_3d, quadratic tetrahedra). An eigenfrequency run gives the damped stub mode (Re f, radiation Q). A frequency-response sweep placed at Re f +- 4 half-widths then gives S(f). One complex pole with a quadratic background, fitted to the transmission channel with the largest swing, must match the eigenvalue: centre within 0.05 FWHM, FWHM within 5 %. Prints both and raises when one is off. |
 
 ## Multi-physics
 

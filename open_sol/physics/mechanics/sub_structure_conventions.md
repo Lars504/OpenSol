@@ -29,7 +29,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   and the setting formulation (sections "Viscoelastic moduli ..." and "Mixed u-p formulation").
   `solid_mechanics_3d` (3D only, separate type like em_fdtd_3d; default 'solid'; same material Params incl. rho; tensor
   meshes: lowest modes only; tetrahedra: target_frequency / search targets / band, 21 c_IJ, piezoelectric (charges in
-  C, static on 'linear' sparse_direct, short / open modes on 'eigen'), frequency_response on 'linear').
+  C, static on 'linear' sparse_direct, short / open modes on 'eigen'), frequency_response on 'linear'; elastic PML in
+  eigenfrequency and frequency_response, waveguide ports: section "Waveguide ports").
 - Exact self-test cases (1e-8 .. 1e-9) need float32-exact material constants (`selftest_helpers.float32_value`); an
   isotropic E / nu pair is not exact even then (its float32 storage shifts frequencies ~7e-9), so exact roller boxes
   use orthotropic c_ij.
@@ -414,7 +415,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the ring reflects. FrequencyTerm X and the pencil's mass are then complex (DevicePencil term bytes (16, 16)). The
   axis rule continues through the y rings (`_axis_ids`, PML only: the window-only `face_edges` would leave the ring's
   axis free). Physics drives act on window elements only (`_drive_inputs`); modal reduced sweeps refused (complex
-  pencil), adaptive fine. Tetrahedra: still eigen only.
+  pencil), adaptive fine. Tetrahedra: the same rule (`pml3d.py` header, section "Tetrahedron meshes").
 
 ## Tetrahedron meshes (solid_mechanics_3d; `solver_fem3d.py`, `system_fem3d.py`, fem/elasticity3d.py)
 - `_create_solid_3d` builds SolidMechanicsFEMPhysics3D on 'tetrahedra' (every feature declares both grids); what runs
@@ -430,7 +431,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Piezoelectric: K_uu is the system's CSR (`system.assemble` still builds holds / active set / rigid check; its K
   factor is never made). Electric outputs are allocated per element on tetrahedra even without piezo (0); the tensor
   solid keeps them out of state_fields (its renderer returns zeros).
-- Not built: PML with piezo (G and its scaling are real) or in frequency response; static periodic solves.
+- Elastic PML shell: eigenfrequency and frequency_response (displacement formulation), one stretch at 2 pi
+  target_frequency in both. Every harmonic term of the shell is stretched: K and loss via `_stiffness_loss`, mass, the
+  viscoelastic groups (`assemble_elastic_stiffness_groups_3d(stretch=)`); a new harmonic term on the solid map takes
+  the stretch too, or the shell reflects. Mixed + PML stays refused (V22: `mixed_elasticity3d` has no stretched form);
+  modal reduced sweeps refused (complex pencil). The sweep reflection check is `definition_common.pml_sweep_issues`
+  (both definitions); the estimators count K / M complex with a PML (`_complex_response_factor`, `stretched=`).
+- Not built: PML with piezo (G and its scaling are real); static periodic solves.
 - mode_shapes (a GUI Compute adds one in the modal studies: model sub file "GUI run features") has no memory estimate:
   r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
   results.npz). A new derived quantity belongs on the page (viz mode_player), a new linear field (e.g. E / D) in
@@ -439,6 +446,30 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (`n_rigid_motions`) instead of refusing; static solves raise while any is free, the frequency response does not;
   mode solvers ask them on top of n + EXTRA_EIGENVALUES and drop them below RIGID_EIGENVALUE_FRACTION. Tensor meshes
   refuse free bodies.
+
+## Waveguide ports (feature waveguide_port; `driven_terms3d.py`, `safe_modes3d.py`, `ports_fem3d.py`, `definition_ports3d.py`)
+- Conventions (SAFE operators, pairing, 1 W reciprocity normalisation R(U_+, U_-) = 4 j / omega, phase rule,
+  ranking, launch, amplitudes, S = B A^-1): the module headers; `selftests_ports3d` pins them (a uniform bar gives S21 =
+  e^{-j k L} only because both ports use the same phase rule on translated trace meshes: change both or neither).
+- Contract: `driven_terms3d.ElasticBoundaryTerm3D` (prepare / load / wave_amplitudes per frequency, one solve column
+  per excitation on the frequency's factor: `HarmonicSystem.solve_block`). `matrix()` must stay None: a term adding to
+  the pencil (impedance boundaries, DtN) is not built and `_solve_boundary_terms` refuses it. Terms run only in the
+  direct elastic displacement sweep (no reduced sweep, piezo, mixed, prestress, periodic axes, harmonic coupling);
+  `definition_ports3d` validation twins those refusals.
+- A port needs pml_<face> on: the launched backward wave and the outgoing waves leave through it, and S = B A^-1
+  removes its residual reflection only when every channel of every port is excited (else leakage is reported).
+- The SAFE solve is dense (2N companion eig, N = 3 x plane dofs <= SAFE_DENSE_UNKNOWNS); its small-|k| accuracy comes
+  from the two-sided refinement, not the eig (K_FLOOR / PAIR_RTOL are loose on purpose). A sparse shift-invert SAFE is
+  the route for larger sections.
+- The 3D traction comes from the device-side slab rows (K + j eta K - omega^2 M, unstretched): a port plane inside a
+  PML or under a hold is refused. Runtime warnings (tracking, extra propagating modes, bi-orthogonality, leakage) go
+  to `solver.runtime_warnings` and the port result's `warnings`.
+- The launch zeroes every outgoing SAFE mode, evanescent ones included (`SectionModes.*_basis`, one N x N LU): a
+  min-norm launch over the propagating modes only leaves an evanescent near field on the launch plane, read through
+  the 3D-vs-SAFE mismatch at first order, which lifts |S_ii| above a 1e-3 PML target. A reorder of the kept pairs must
+  carry `forward_slots` / `backward_slots` (`ports_fem3d._reordered`).
+- Validation beyond the selftests: `examples/mechanics/phononic_stub_resonator_ports.py` (eigen pole of a side stub
+  against the pole fitted to S(f); two dependent runs, so a script, not a selftest: physics never imports api).
 
 ## Prestress, damped modes, complex records (triangles and tetrahedra only)
 - initial_stress_* (`materials.PRESTRESS_ARRAYS` / `_3D`, each allocated when set): static outputs add sigma0
@@ -767,6 +798,28 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Self-tests: `selftests_duffing.py` (clamped-clamped beam vs the Galerkin alpha; `fixed` on the whole end faces is an
   exact clamp, unlike the deflection-only face hold of "Geometric nonlinearity"); `pinned_duffing_fit` lives in
   duffing.py and the string / membrane cases import it from there.
+
+## Band dispersion and Kerr coefficients (`band_dispersion.py`, `kerr.py`, `definition_band_kerr.py`; tetrahedra)
+- Formulas, conventions and refusals: the module headers; the feature help texts are the user contract (keep both in
+  step). Both are tetrahedron-only post-processing of the last eigenfrequency solve, evaluated on the first result
+  read and cached per `eigen_solve` identity (no solve stage, no solver hook): a re-solve recomputes.
+- Bloch convention as `fem.dofs.bloch_prolongation`: an image crossing n periods is master x e^{-j n k L}, i.e.
+  e^{j(omega t - k x)}; group_velocity > 0 runs toward +axis. The k-derivatives are exact (commutators [N, K] with
+  N = crossed periods per dof from `crossings`, read from dof points; a mesh whose periodic sides are no whole period
+  apart raises). Only images crossing 0 / 1 periods are supported by kerr (a cell one element thick would cross more).
+- `modal_operators` is the one gate (piezo, elastic PML, mechanical_loss_factor, complex K refused). The pencil
+  stiffness is re-read at result time: a residual check (RESIDUAL_LIMIT) catches modes that no longer match it.
+- `BorderedFactor` equilibrates (1 / sqrt|a_ii|, border columns to unit max): K and M-weighted constraints differ by
+  ~1e20 in SI and SuperLU's pivot test fails unscaled. A real factor solves complex rhs as re / im blocks, so keep
+  real q-spaces real (`_Space.real`, `_in_space`): a complex mode in a real space raises.
+- Kerr is about the stress-free state: the pencil stiffness must equal `system.operator` (prestress refused). The
+  static condensation excludes rigid motions (from six candidates, RIGID_TOLERANCE) and the in-play modes; in-play
+  modes return as dynamic terms 1 / (m (omega_n^2 - Omega^2)) and warn near internal resonance. Degenerate pairs drop
+  the phase-sensitive terms (NaN phase_coefficient). Mirror planes unfold the energy (x 2 per plane), not kappa.
+- gamma_nls = -shift_per_energy / (|v_g,i| |v_g,j|) (Agrawal's sign: a hardening mode, kappa > 0, has gamma < 0).
+- Estimates: `band_kerr_time` adds the per-resonance bordered factors / per-q condensations to the modal time; memory
+  is a host item per feature (heuristic fill factors). Self-tests: `selftests_band_kerr.py` (rod analytic, exactness
+  vs centred differences, clamped beam vs ICE Duffing, travelling vs standing rod; the Kerr ones are heavy).
 
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and

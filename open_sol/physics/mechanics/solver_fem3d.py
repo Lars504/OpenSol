@@ -8,7 +8,10 @@ electrodes, the static coupled solve (piezo_fem3d + piezo.PiezoSystem on the 'li
 circuit modes of the coupled pencil (the 'eigen' role). Frequency response (elastic or piezoelectric, with losses): one
 complex symmetric factor per frequency by the 'linear' runtime (frequency_response.HarmonicSystem). Periodic axes (Bloch
 / Floquet unit cells, eigenfrequency only): the complex Hermitian pencil P^H K P of bloch3d, complex modes. PML faces
-(eigenfrequency only, elastic): the mesh's shell stretched (pml3d), complex symmetric pencil, radiation Q. A free body
+(elastic, no piezoelectric): the mesh's shell stretched (pml3d) at 2 pi target_frequency, complex symmetric pencil,
+radiation Q in the eigenfrequency study, the same stretch for every frequency of a response. Boundary terms
+(driven_terms3d.ElasticBoundaryTerm3D, e.g. the waveguide ports of ports_fem3d) add excitation columns to every
+frequency's factor and record a scattering matrix. A free body
 (target_frequency > 0 or a frequency response): rigid motions counted, their modes dropped, static solves refused.
 Prestress: initial_stress materials load every static solve; stress_stiffening adds K_sigma of the
 static state to every pencil. A mechanical_loss_factor damps the modes (complex). Complex probes / reactions per
@@ -48,6 +51,7 @@ from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
+from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
@@ -101,7 +105,7 @@ class _ElementFields:
 
 class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
     """3D static elasticity on a fem.domain3d.TetrahedronDomain (window elements; a PML shell is void unless pml_faces
-    make it an elastic PML, eigenfrequency only): host float64
+    make it an elastic PML: eigenfrequency and frequency response): host float64
     assembly, state() arrays per element (centroid values), display fields by lagrange_field (P1 / P2 nodal:
     displacement and potential exact, strain / stress averaged at each dof over the solid elements around it, E / D over
     the window elements); both computed per _OUTPUT_GROUPS group on first read after a solve or mode selection.
@@ -175,7 +179,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'pml_faces must be outer faces {FACES_3D}, got {unknown}')
         if pml_faces and (piezoelectric or any(periodic)):
             raise ValueError('an elastic PML shell runs with piezoelectric off and no periodic axis')
-        # elastic PML shell (pml3d): its faces and target reflection; the eigenfrequency study only
+        # elastic PML shell (pml3d): its faces and target reflection; stretched at 2 pi target_frequency (the eigen
+        # target and the frequency response reference)
         self.pml_faces = pml_faces
         self.pml_reflection = float(pml_reflection)
         target_frequency = float(target_frequency)
@@ -203,6 +208,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
+        self.boundary_terms = []         # driven_terms3d.ElasticBoundaryTerm3D (waveguide ports), apply order
+        self.scattering_records = []     # driven_terms3d.ScatteringRecord3D per solved frequency, in solve order
+        self.runtime_warnings = []       # append-only (boundary-term warnings per frequency); the studies log them
         self.finalize_warnings = []
         self.finalize_notes = []         # info lines the builder logs: the assembly time by part
         self._assembly_seconds = {}      # part -> wall s of the last _assemble
@@ -413,8 +421,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         dirty); ValueError for a Bloch cell, an elastic PML or a free body."""
         system = self.system
         if system.bloch is not None or self.pml_faces:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only, not by static solves')
+            what = ('periodic axes (Bloch cells) are solved by the eigenfrequency study only'
+                    if system.bloch is not None else
+                    'an elastic PML is solved by the eigenfrequency and frequency_response studies only')
+            raise ValueError(f'{self._label()}: {what}, not by static solves')
         self._refuse_mixed('a static solve')
         if system.operator_dirty:
             self._assemble()
@@ -1102,10 +1112,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         the elastic HarmonicSystem (kept as _harmonic; with the viscoelastic group terms; mixed: the u-p system); the
         load over every unknown (mixed: [f; 0])."""
         system = self.system
-        if system.bloch is not None or self.pml_faces:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only, not by a frequency '
-                             'response')
+        if system.bloch is not None:
+            raise ValueError(f'{self._label()}: periodic axes (Bloch cells) are solved by the eigenfrequency study '
+                             'only, not by a frequency response')
         if system.operator_dirty:
             self._assemble()
         if self._harmonic_operators is None:
@@ -1179,6 +1188,20 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             rows.append(np.flatnonzero(selected.ravel()))
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
+    def _refuse_reduced(self, method) -> None:
+        """plan_frequency_response hook: ValueError for sweep_method 'modal' with an elastic PML and for any reduced
+        sweep with boundary terms (waveguide ports: their excitation columns and per-frequency mode solves need the
+        factor of every frequency)."""
+        if method == 'modal' and self.pml_faces:
+            raise ValueError(f"{self._label()}: sweep_method 'modal' needs the real (K, M) modes of the solid, but an "
+                             'elastic PML stretches them complex (its PML modes would fill the basis): use '
+                             "sweep_method 'adaptive' or 'direct'")
+        if self.boundary_terms:
+            labels = ', '.join(term.label for term in self.boundary_terms)
+            raise ValueError(f"{self._label()}: sweep_method '{method}' is not available with boundary terms "
+                             f'({labels}): their excitation columns are solved on the factor of every frequency; use '
+                             "sweep_method 'direct'")
+
     def _plan_reduced(self, omegas, method, load, operators, reduced):
         """plan_frequency_response hook: the reduced model of the HarmonicSystem (piezo: the PiezoSystem's) over omegas
         [rad/s] with the record rows precomputed -> its info dict."""
@@ -1219,6 +1242,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         # mixed (x = [u; p]): the reactions are the u rows of A x - f, which hold the coupling -B^T p
         self._record_harmonic(frequency, solution[:n_vector].reshape(-1, COMPONENTS),
                               (product[:n_vector] - load[:n_vector]).reshape(-1, COMPONENTS))
+        if self.boundary_terms:   # the excitation columns on this frequency's factor, S = B A^-1
+            self._solve_boundary_terms(omega)
         if fields:
             self._show_frequency_response(solution, omega)
         self._unpublished_frequency = None if fields else frequency
@@ -1226,6 +1251,79 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         # coupled: kept here as well (the solid's own systems never saw it)
         self._unpublished_solution = (None if fields or not (coupled or (self.piezoelectric and not planned))
                                       else solution)
+
+    # --- boundary terms of the frequency response (driven_terms3d: waveguide ports) ---------------------------------
+
+    def add_boundary_term(self, term) -> ElasticBoundaryTerm3D:
+        """Attach a driven_terms3d.ElasticBoundaryTerm3D (feature apply: waveguide_port); ValueError for a duplicate
+        label or a solid that cannot carry one (piezoelectric, formulation mixed, periodic axes, a prestress)."""
+        if not isinstance(term, ElasticBoundaryTerm3D):
+            raise ValueError(f'{self._label()}: a boundary term must be an ElasticBoundaryTerm3D, got '
+                             f'{type(term).__name__}')
+        refused = [text for text, flag in (
+            ('piezoelectric', self.piezoelectric), ('formulation mixed', self.formulation == MIXED),
+            ('periodic axes', any(self.periodic)), ('stress_stiffening', self.stress_stiffening),
+            ('geometric_nonlinearity', self.geometric_nonlinearity)) if flag]
+        if refused:
+            raise ValueError(f"{self._label()}: boundary term '{term.label}' is not available with "
+                             f"{', '.join(refused)}")
+        if any(other.label == term.label for other in self.boundary_terms):
+            raise ValueError(f"{self._label()}: two boundary terms are labelled '{term.label}'")
+        self.boundary_terms.append(term)
+        return term
+
+    def reset_frequency_response(self):
+        """FEMSolidCommon.reset_frequency_response, then the scattering records and the boundary terms' sweep state
+        (mode tracking)."""
+        super().reset_frequency_response()
+        self.scattering_records = []
+        for term in self.boundary_terms:
+            term.reset()
+
+    def _boundary_term_inputs(self) -> ElasticTermInputs:
+        """driven_terms3d.ElasticTermInputs of the last assembly (read-only views of the solver's arrays)."""
+        system = self.system
+        frequency = self._frequency_elements
+        return ElasticTermInputs(
+            mesh=self.domain.mesh, dofs=system.full, solid=self._solid, window=self._window_elements,
+            stiffness=self._stiffness, loss_factor=self._loss_factors(),
+            density=self._solid_density('a waveguide port'),
+            frequency_dependent=None if frequency is None or not frequency.any() else frequency,
+            free=system.free, pml=system.pml, key=(system.full, self._solid))
+
+    def _solve_boundary_terms(self, omega) -> None:
+        """Every boundary term prepared at omega [rad/s], their excitation loads solved as one block on the factor of
+        this frequency's column-0 solve (HarmonicSystem.solve_block), the ScatteringRecord3D appended and its warnings
+        added to runtime_warnings (driven_terms3d header)."""
+        if self.piezoelectric or self.formulation == MIXED or self.harmonic_coupling is not None:
+            raise ValueError(f'{self._label()}: boundary terms (waveguide ports) need the elastic displacement '
+                             'frequency response solved alone (no piezoelectric, formulation mixed or acoustic '
+                             'coupling)')
+        if self.reduced_sweep is not None:
+            raise ValueError(f'{self._label()}: boundary terms need a direct sweep (a reduced model keeps no factor)')
+        terms = self.boundary_terms
+        inputs = self._boundary_term_inputs()
+        n_vector = COMPONENTS * self.system.n_dofs
+        for term in terms:
+            term.prepare(inputs, omega)
+            if term.matrix(omega) is not None:
+                raise ValueError(f"{self._label()}: boundary term '{term.label}' returns a matrix; boundary-term "
+                                 'matrices are not built in the elastic frequency response (ports have none)')
+        owners, loads = [], []
+        for index, term in enumerate(terms):
+            for excitation in range(int(term.n_excitations)):
+                load = np.asarray(term.load(omega, excitation))
+                if load.shape != (n_vector,) or load.dtype != np.complex128 or not np.all(np.isfinite(load)):
+                    raise ValueError(f"boundary term '{term.label}': load must be finite complex128 ({n_vector},), "
+                                     f'got {load.dtype} {load.shape}')
+                owners.append((index, excitation))
+                loads.append(load)
+        # booked (definition_ports3d): the (3 n, m) complex load block and its (3 n, m) solutions, per frequency
+        solutions = (self._harmonic.solve_block(omega, np.stack(loads, axis=1)) if loads
+                     else np.zeros((n_vector, 0), dtype=np.complex128))
+        record = scattering_record(terms, omega, solutions, owners)
+        self.scattering_records.append(record)
+        self.runtime_warnings.extend(record.warnings)   # each text names its frequency
 
     def _show_frequency_response(self, solution, omega):
         """Show a response over every unknown (mixed: x = [u; p], the pressure unknowns on the operators' space)."""
@@ -1310,8 +1408,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self.formulation == MIXED:
             return self._mixed_operators()
         system = self.system
-        mass = system.mass(self._solid_density('a frequency response'))
-        stiffness_loss = self._stiffness_loss(stretched=False)
+        mass = system.mass(self._solid_density('a frequency response'))   # stretched in an elastic PML shell
+        stiffness_loss = self._stiffness_loss()   # stretched as K in an elastic PML shell
         n_unknowns = COMPONENTS * system.n_dofs
         if not self.piezoelectric:
             terms, groups = self._viscoelastic_terms()
@@ -1360,12 +1458,15 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def _unit_group_stiffness(self, parts, indices, n_groups):
         """[per group [CSR per part]] of the unit-modulus stiffness ('shear': G = 1 deviatoric, 'bulk': K = 1) of each
         parameter group (indices: group per element, -1 outside), one gradient pass for every group (the viscoelastic
-        group terms, the mixed D_g)."""
+        group terms, the mixed D_g); an elastic PML shell (frequency response): stretched as K (the mixed formulation
+        and the time integration refuse a PML)."""
         n_elements = self.domain.n_elements
-        # booked (estimate): the group CSRs (float64, full numbering 3 n_u) of every (group, part), kept with the
-        # operators (mixed D_g: transient until embedded)
+        pml = self.system.pml
+        # booked (estimate): the group CSRs (float64; complex128 stretched with an elastic PML, as K; full numbering
+        # 3 n_u) of every (group, part), kept with the operators (mixed D_g: transient until embedded)
         return assemble_elastic_stiffness_groups_3d(
-            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts], indices, n_groups)
+            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts], indices, n_groups,
+            stretch=None if pml is None else pml.stretches)
 
     def _harmonic_pair(self, shear, bulk, loss, members, deviatoric=False):
         """FEMSolidCommon._harmonic_moduli hook: stiffness3d.harmonic_matrix_pair_3d of the last assembly."""

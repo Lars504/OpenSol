@@ -61,9 +61,10 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
-                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
-                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
-                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
+                                pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
+                                resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
+                                support_holders, support_result, symmetry_issues, thermoelastic_damping_feature,
+                                union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
@@ -909,7 +910,8 @@ def _tensor_probe_issues(physics_spec):
 def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
     """Elastic PML faces: errors on a rectangular-cell mesh, outside the eigenfrequency / frequency_response studies, at
     target_frequency 0, with sweep_method modal, on x_lo of an axisymmetric solid, and per support / load on a PML face;
-    frequency_response: the reflection at the lowest swept frequency below the target (_pml_sweep_issues)."""
+    frequency_response: the reflection at the lowest swept frequency below the target
+    (definition_common.pml_sweep_issues)."""
     faces = _pml_faces(settings_values)
     if not faces:
         return []
@@ -928,7 +930,7 @@ def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
                                                ' (in a frequency response: set it at or just below the lowest swept '
                                                'frequency)' if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')))
     elif vctx.study_type == FREQUENCY_RESPONSE_STUDY:
-        issues.extend(_pml_sweep_issues(vctx, settings_values, path, names))
+        issues.extend(pml_sweep_issues(vctx, settings_values, path, names, DEFAULT_PML_REFLECTION))
     if is_axisymmetric(settings_values) and 'x_lo' in faces:
         issues.append(Issue('error', path, 'pml_x_lo: an axisymmetric solid has its axis (r = 0) on x_lo, which takes no '
                                            'PML: turn pml_x_lo off'))
@@ -940,43 +942,6 @@ def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of "
                                 'the absorbing ring, a hold or load there would reflect the waves; select other faces'))
-    return issues
-
-
-# lowest-frequency reflection R^(f_min / target) of an elastic PML in a frequency sweep above which validation warns
-_PML_SWEEP_REFLECTION_WARNING = 1e-2
-
-
-def _pml_sweep_issues(vctx, settings_values, path, names):
-    """frequency_response with an elastic PML (target_frequency > 0): an error for sweep_method modal (complex stretched
-    K, M), an info when the lowest swept frequency f lies below target_frequency f_t (the theoretical round-trip
-    reflection R^(f / f_t) there), a warning above _PML_SWEEP_REFLECTION_WARNING; nothing when the study settings do
-    not resolve (validate reports them)."""
-    from ...model.definition_helpers import study_frequency_band
-    study = vctx.spec.study
-    settings = study.settings if isinstance(study.settings, dict) else {}
-    issues = []
-    if settings.get('sweep_method', 'direct') == 'modal':
-        issues.append(Issue('error', path, f"sweep_method 'modal' is not available with an elastic PML ({names}): the "
-                                           'stretched stiffness and mass are complex and their PML modes would fill '
-                                           "the modal basis; use sweep_method 'adaptive' or 'direct'"))
-    band = study_frequency_band(vctx.spec, vctx.registry, vctx.parameters)
-    if band is None:
-        return issues
-    lowest = band[0]
-    try:
-        target = float(settings_values['target_frequency'])
-        reflection = float(settings_values.get('pml_reflection') or DEFAULT_PML_REFLECTION)
-    except (KeyError, ValueError, TypeError):
-        return issues
-    if 0.0 < lowest < target:
-        effective = reflection ** (lowest / target)
-        level = 'warning' if effective > _PML_SWEEP_REFLECTION_WARNING else 'info'
-        issues.append(Issue(level, path, f'the lowest swept frequency {lowest:.6g} Hz lies below target_frequency '
-                                         f'{target:.6g} Hz, where the elastic PML strength is set: its theoretical '
-                                         f'round-trip reflection rises from pml_reflection {reflection:g} to '
-                                         f'{effective:.3g} there (R^(f / target)); lower target_frequency toward the '
-                                         'lowest swept frequency, or thicken the PML (pml_cells)'))
     return issues
 
 

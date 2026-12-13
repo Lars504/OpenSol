@@ -352,6 +352,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `elements3d.lagrange_basis_3d` returns memoised READ-ONLY arrays: never write into a basis / gradient table; the
   memo lookup stays inside the function (root "Selftest reuse"). Callers that need no gradients pass
   `gradients=False` (the P2 (p, 10, 3) table cost most of a located-sample evaluation).
+- Every elastic assembler a harmonic pencil uses takes `stretch=` (single and `_groups_3d`, rule degree + 2): a new
+  one without it leaves the PML shell unstretched (it reflects). physics/mechanics/safe_modes3d reads the private
+  `assembly3d._face_basis` / `_face_basis_derivatives` and `FaceSet.gradients[:, 1:3]` (the face-local order of
+  `DofMap3D.face_local_dofs`): a change there trips its section mass self-check.
 
 ## Complex scalar harmonic systems (`harmonic.py`, `harmonic3d.py`, `pml.py`, resonances)
 - Contract (operator, pencil and pattern reuse, cuDSS / MUMPS / PARDISO pencils, conditions, PML, resonances): the

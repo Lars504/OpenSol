@@ -689,6 +689,44 @@ def pml_crossing_issues(path, faces, pml_faces) -> list:
     return issues
 
 
+# lowest-frequency reflection R^(f_min / target) of an elastic PML in a frequency sweep above which validation warns
+PML_SWEEP_REFLECTION_WARNING = 1e-2
+
+
+def pml_sweep_issues(vctx, settings_values, path, names, default_reflection) -> list:
+    """frequency_response with an elastic PML (target_frequency > 0; triangles and tetrahedra): an error for
+    sweep_method modal (complex stretched K, M), an info when the lowest swept frequency f lies below target_frequency
+    f_t (the theoretical round-trip reflection R^(f / f_t) there), a warning above PML_SWEEP_REFLECTION_WARNING;
+    nothing when the study settings do not resolve (validate reports them). default_reflection: the pml_reflection
+    default of the caller's PML module."""
+    from ...model.definition_helpers import study_frequency_band
+    study = vctx.spec.study
+    settings = study.settings if isinstance(study.settings, dict) else {}
+    issues = []
+    if settings.get('sweep_method', 'direct') == 'modal':
+        issues.append(Issue('error', path, f"sweep_method 'modal' is not available with an elastic PML ({names}): the "
+                                           'stretched stiffness and mass are complex and their PML modes would fill '
+                                           "the modal basis; use sweep_method 'adaptive' or 'direct'"))
+    band = study_frequency_band(vctx.spec, vctx.registry, vctx.parameters)
+    if band is None:
+        return issues
+    lowest = band[0]
+    try:
+        target = float(settings_values['target_frequency'])
+        reflection = float(settings_values.get('pml_reflection') or default_reflection)
+    except (KeyError, ValueError, TypeError):
+        return issues
+    if 0.0 < lowest < target:
+        effective = reflection ** (lowest / target)
+        level = 'warning' if effective > PML_SWEEP_REFLECTION_WARNING else 'info'
+        issues.append(Issue(level, path, f'the lowest swept frequency {lowest:.6g} Hz lies below target_frequency '
+                                         f'{target:.6g} Hz, where the elastic PML strength is set: its theoretical '
+                                         f'round-trip reflection rises from pml_reflection {reflection:g} to '
+                                         f'{effective:.3g} there (R^(f / target)); lower target_frequency toward the '
+                                         'lowest swept frequency, or thicken the PML (pml_cells)'))
+    return issues
+
+
 def free_body_allowed(study_type, settings_values) -> bool:
     """A free body may be solved (triangles, tetrahedra): the eigenfrequency / optomechanics study at target_frequency >
     0 (its 0 Hz modes dropped) or the frequency_response study (K - omega^2 M is regular at f > 0)."""
