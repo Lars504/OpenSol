@@ -295,11 +295,17 @@ class CircuitNetwork:
         return s_ee + local[:, external][:, :, internal] @ np.linalg.solve(loop, transfer @ local[:, internal][:, :,
                                                                                                           external])
 
-    def _reduced(self, system, omega) -> tuple:
+    def _reduced(self, system, omega, offset=None) -> tuple:
         """(M0, B, direct, through) of the steady state at one omega (module header): R(a) = M0 a - j (X |a|^2) a - B
-        s, outputs = direct s + through a."""
+        s, outputs = direct s + through a. With `offset` the frequency is omega + offset and M0 is formed in the frame
+        of omega (offset - (H - omega)): a frequency continuation steps offsets of ~kappa on a carrier ~1e4 kappa,
+        where omega + offset alone rounds to eps omega (above its corrector tolerance at high Q)."""
         n = self.n_modes
-        m0 = 1j * (omega * np.eye(n) - system['H']) + np.diag(0.5 * system['gamma'])
+        if offset is None:
+            m0 = 1j * (omega * np.eye(n) - system['H']) + np.diag(0.5 * system['gamma'])
+        else:
+            m0 = 1j * (offset * np.eye(n) - (system['H'] - omega * np.eye(n))) + np.diag(0.5 * system['gamma'])
+            omega = omega + offset
         c_matrix, d_matrix = system['C'], system['D']
         external, internal = system['external'], system['internal']
         d_e = d_matrix[external]
@@ -400,16 +406,18 @@ class CircuitNetwork:
 
             def derivative(a, lam):
                 return -(fixed[1] @ unit) / (2.0 * root(lam))
-        else:
+        else:   # lam is the offset from the starting frequency (_reduced: frame of omega), reported as omega + lam
             start = omega
 
             def parts(lam):
-                reduced = self._reduced(system, lam)
+                reduced = self._reduced(system, omega, lam)
                 return reduced[0], reduced[1] @ s, reduced
         stop = _finite('stop', stop) if stop is not None else None
         if stop is None or stop == start or (vary == 'power' and stop <= 0.0):
             raise ValueError(f'continuation: stop must be a {vary} different from the start {start:.6g} (power > 0)')
         span = stop - start
+        base = start if vary == 'power' else 0.0   # lam = base + w[-1] span: frequency offsets stay exact
+        report = 0.0 if vary == 'power' else start
         if vary == 'frequency':
             step = _FD_STEP * abs(span)
 
@@ -418,13 +426,13 @@ class CircuitNetwork:
                     return 1j * a
                 upper, lower = parts(lam + step), parts(lam - step)
                 return ((upper[0] - lower[0]) @ a - (upper[1] - lower[1])) / (2.0 * step)
-        samples = np.linspace(start, stop, 9) if vary == 'frequency' else np.array([start, stop])
+        samples = np.linspace(0.0, span, 9) if vary == 'frequency' else np.array([start, stop])
         linear = [np.linalg.solve(*parts(lam)[:2]) for lam in samples]
         a_scale = max(max(float(np.linalg.norm(a)) for a in linear), 1e-300)
         r_scale = max(max(float(np.linalg.norm(parts(lam)[1])) for lam in samples), 1e-300)
 
         def unpack(w):
-            return (w[:n] + 1j * w[n:2 * n]) * a_scale, start + w[-1] * span
+            return (w[:n] + 1j * w[n:2 * n]) * a_scale, base + w[-1] * span
 
         def evaluate(w):
             a, lam = unpack(w)
@@ -482,7 +490,7 @@ class CircuitNetwork:
                 h *= 0.5
                 if h < min_step:
                     raise RuntimeError(f'continuation: step below {min_step:g} at {vary} '
-                                       f'{unpack(point)[1]:.8g}: the corrector fails (a branch point?)')
+                                       f'{report + unpack(point)[1]:.8g}: the corrector fails (a branch point?)')
                 continue
             new_direction = tangent(candidate, direction)
             if direction[-1] * new_direction[-1] < 0.0:   # the mu component changed sign: a fold in (0, h]
@@ -513,7 +521,7 @@ class CircuitNetwork:
                 guess[-1] = target
                 final, _ = correct(guess, None, fixed_mu=True)
                 if final is None:
-                    raise RuntimeError(f'continuation: Newton failed at the end point ({vary} {unpack(guess)[1]:.8g})')
+                    raise RuntimeError(f'continuation: Newton failed at the end point ({vary} {report + unpack(guess)[1]:.8g})')
                 path.append(final)
                 folds_at.append(False)
                 segments.append(segment)
@@ -529,7 +537,7 @@ class CircuitNetwork:
             a, lam = unpack(w)
             m0, rhs, reduced = parts(lam)
             s_here = math.sqrt(lam) * unit if vary == 'power' else s
-            parameters.append(lam)
+            parameters.append(report + lam)
             amplitudes.append(a)
             outputs.append(reduced[2] @ s_here + reduced[3] @ a)
             stable.append(self._stability(a, m0, has_lines))

@@ -376,7 +376,7 @@ BAND_KERR_3D_CASES = (
                      'bending dispersion_curvature against the second difference, within '
                      f'{_EXACT_TOLERANCE:g} (exact derivatives of the discrete band: truncation ~1e-7, round-off '
                      '~1e-9). measured = error in tolerance units, tolerance 1.'),
-        specs=_exact_specs, check=_check_band_exact),
+        specs=_exact_specs, check=_check_band_exact, heavy=True),   # 10 s on a 4-core cpu (three runs)
     SelfTestCase(
         name='solid_fem3d_kerr_beam',
         label='Solid mechanics 3D on tetrahedra: Kerr coefficient of a clamped beam against its Duffing backbone',

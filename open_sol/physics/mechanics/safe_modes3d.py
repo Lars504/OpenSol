@@ -198,8 +198,9 @@ class SectionOperators:
         if abs(float(scalar.sum()) - expected) > _MASS_RTOL * expected:
             raise RuntimeError(f'the SAFE section mass {float(scalar.sum()):.12g} != int rho dA {expected:.12g} (a bug '
                                'in the face basis)')
-        self.mass = _dense_sum(vector, np.einsum('kab,cd->kacbd', scalar, np.eye(3)).reshape(vector.shape[0], size,
-                                                                                               size), size)
+        blocks = np.einsum('kab,cd->kacbd', scalar, np.eye(3)).reshape(vector.shape[0], vector.shape[1],
+                                                                        vector.shape[1])   # (k, 3 n, 3 n)
+        self.mass = _dense_sum(vector, blocks, size)
         diagonal_mass = np.diag(self.mass).real
         self.slowest_speed = float(np.sqrt(np.min(np.abs(np.diag(self.k3))[diagonal_mass > 0.0]
                                                   / diagonal_mass[diagonal_mass > 0.0])))

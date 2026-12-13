@@ -315,7 +315,8 @@ class KerrResonator:
             u = scaled_roots(sign * delta / half, rate * abs(self.kerr) / half ** 3)
             energy = (u * (half / abs(self.kerr))).reshape(shape + (3,))
         detuned = delta[..., None] - self.kerr * energy
-        amplitude = np.sqrt(rate)[..., None] / (1j * detuned + half)
+        with np.errstate(invalid='ignore'):   # the NaN middle root of a single-root point
+            amplitude = np.sqrt(rate)[..., None] / (1j * detuned + half)
         product = detuned * (3.0 * self.kerr * energy - delta[..., None])   # (Delta - K n)(3 K n - Delta)
         growth = -half + np.sqrt(np.maximum(product, 0.0))
         return {'energy': energy, 'amplitude': amplitude, 'growth': growth,

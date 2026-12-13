@@ -202,8 +202,8 @@ class _Space:
 
     def _in_space(self, vector) -> np.ndarray:
         """vector, real in a real space (ValueError for a complex mode there)."""
-        if not self.real:
-            return vector
+        if not self.real or vector.size == 0:
+            return vector if not self.real else np.ascontiguousarray(np.real(vector))
         if np.max(np.abs(vector.imag)) > 1e-12 * np.max(np.abs(vector.real)):
             raise ValueError(f'{self.problem.label}: a complex mode in the real space q = {self.wavenumber:.6g} rad/m')
         return np.ascontiguousarray(vector.real)

@@ -10,7 +10,7 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+                           SolverDefaultsSpec, StudySpec)
 from .selftests import _elastic
 
 UM = 1e-6
@@ -145,7 +145,8 @@ def _port_spec():
         materials=[MaterialSpec('silicon', properties=_elastic(youngs, poisson, rho=density), selection=['bar'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings, features=features)],
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_STEP, mesher='builtin')],
-        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_PORT_FREQUENCIES)}))
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_PORT_FREQUENCIES)}),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))
 
 
 def _scattering(table):
@@ -245,5 +246,6 @@ PORTS_3D_CASES = (
                      f'wavenumbers equal within {_PORT_K_TOLERANCE:g}. Pins the PML frequency response, the SAFE '
                      'modes, the launch, the reciprocity amplitudes and S = B A^-1. measured = error = the worst '
                      'deviation in tolerance units, tolerance 1.'),
-        specs=lambda: {'bar': _port_spec()}, check=lambda results_by_name: _check_port_bar(results_by_name['bar'])),
+        specs=lambda: {'bar': _port_spec()}, check=lambda results_by_name: _check_port_bar(results_by_name['bar']),
+        heavy=True),   # 94 s on a 4-core cpu (build 25, study 69)
 )
