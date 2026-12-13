@@ -28,12 +28,17 @@ Model notes
   S = B A^-1 removes the PML's residual reflection.
 - Tolerances: centre within 0.05 FWHM, FWHM within 5 %. The eigenvalue sees the
   PML reflection Gamma (nominal 1e-3 for the fastest wave, more for the slow
-  flexural waves on 20 layers). The de-embedded S does not, so their poles
+  flexural waves on 12 layers). The de-embedded S does not, so their poles
   differ by ~|Gamma| linewidths. The complex fit absorbs the Fano background
   (the stub's non-resonant scattering). The quadratic background covers the
   e^{-j k L} phase over the 8 half-widths of the sweep.
 - The stub's Q is not set by hand: the run reads it. The design aims at
-  Q ~ 50-500; outside that the script still runs and prints a note.
+  Q ~ 50-500; outside that the script still runs and prints a note (the
+  present geometry gives Q ~ 27 at Re f ~ 196 MHz).
+- Cost on a 4-core CPU: ~1 min for the eigenvalue run, ~11 min for the sweep
+  (~27 s per frequency). The memory check estimates ~12.5 GiB of host memory
+  for the sweep (mostly the complex SuperLU factor), so it needs a 16 GiB
+  machine. The guide length and PML_CELLS are sized for that.
 """
 
 import math
@@ -52,13 +57,13 @@ from open_sol.model.spec import (DomainSpec, FeatureSpec, GeometrySpec, Material
 
 UM = 1e-6
 YOUNGS, POISSON, DENSITY = 170e9, 0.28, 2330.0   # silicon-like, isotropic
-GUIDE_LENGTH = 3.0 * UM                         # along x, between the ports (PMLs outside)
+GUIDE_LENGTH = 2.0 * UM                         # along x, between the ports (PMLs outside)
 GUIDE_WIDTH = 0.4 * UM                          # y
 THICKNESS = 0.25 * UM                           # z (guide and stub)
 STUB_WIDTH = 0.1 * UM                           # x: the in-plane bending thickness
 STUB_LENGTH = 0.8 * UM                          # y, standing on the guide's y_hi side
 STEP = 0.05 * UM
-PML_CELLS = 20
+PML_CELLS = 12
 PML_REFLECTION = 1e-3
 N_MODES = 4                                     # propagating modes of the bar below ~6 GHz
 N_RESONANCES = 8
