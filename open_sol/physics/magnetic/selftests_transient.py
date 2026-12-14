@@ -107,7 +107,11 @@ _JA_HYSTERETIC = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 400.0, 'ja_c': 0.2, 'j
 _JA_REVERSIBLE = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 1e9, 'ja_c': 0.5, 'ja_alpha': 0.0}
 _JA_NEWTON = 1e-11                 # nonlinear_tolerance of the runs
 _JA_LOOP_TOLERANCE = 1e-6          # FEM loop against the standalone inverse model (Newton convergence)
-_JA_REVERSIBLE_TOLERANCE = 1e-2    # first-order sub-increments (2e-3 mu0 Ms) against the closed-form curve
+# Explicit Euler in sub-increments h = 2e-3 mu0 Ms shifts B by (h / 2) ln(slope ratio) per branch; with mu_r 243 at H = 0
+# and 36 at the peak: largest B error h ln(243 / 36) = 9.7e-3 of B_max, spurious loop area 2 h <ln(mu_r(H) / 36)> =
+# 1.1e-2 of H0 B_max (both upper bounds: the remainder sub-increments are shorter)
+_JA_REVERSIBLE_TOLERANCE = 1e-2
+_JA_REVERSIBLE_AREA_TOLERANCE = 1.2e-2
 _JA_ENERGY_TOLERANCE = 1e-9        # the scalar sums the same trapezoids over the (uniform) elements
 _JA_PROBE_TOLERANCE = 1e-5         # float32 probe samples
 
@@ -212,7 +216,7 @@ def _check_ja(results_by_name):
             ms, a, c = (float(float32_value(properties[name])) for name in ('ja_ms', 'ja_a', 'ja_c'))
             error = max(abs(b - MU0 * (h + c * ms * _langevin(h / a))) for h, b in zip(H, B)) / scale
             checks.add_error('reversible_curve', error, _JA_REVERSIBLE_TOLERANCE)
-            checks.add_error('reversible_area', abs(area) / (_JA_FIELD * scale), _JA_REVERSIBLE_TOLERANCE)
+            checks.add_error('reversible_area', abs(area) / (_JA_FIELD * scale), _JA_REVERSIBLE_AREA_TOLERANCE)
     return checks.result(**details)
 
 
@@ -442,7 +446,8 @@ TRANSIENT_SELFTEST_CASES = (
                      f'standalone one, hysteresis_energy against the loop energy x volume ({_JA_ENERGY_TOLERANCE:g}) '
                      f'and the H_x probe against the applied field ({_JA_PROBE_TOLERANCE:g}, float32). Reversible '
                      f'({_JA_REVERSIBLE}: k so large that Mirr stays 0, so M = c Man): B against mu0 (H + c Ms L(H / '
-                     f'a)) and a vanishing loop area, tolerance {_JA_REVERSIBLE_TOLERANCE:g} (explicit Euler '
+                     f'a)), tolerance {_JA_REVERSIBLE_TOLERANCE:g} of the largest B, and a vanishing loop area, '
+                     f'{_JA_REVERSIBLE_AREA_TOLERANCE:g} of H0 B_max (both the first-order error of the explicit Euler '
                      'sub-increments); one evaluation past the sub-increment cap raises.'),
         specs=lambda: {'hysteretic': _ja_spec(_JA_HYSTERETIC), 'reversible': _ja_spec(_JA_REVERSIBLE)},
         check=_check_ja),

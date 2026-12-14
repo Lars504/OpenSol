@@ -26,12 +26,14 @@ vectorised over (pair, Gauss point)."""
 # outline wraps); weighted slip dT_A = sum_gp w N_A [S(u) - S(u_n)], u_n the committed displacement, the same Gauss
 # points projected onto the same master edge in the committed configuration (no converged projection: slip 0); ds =
 # J_ref dxi, Hs = J_ref Hxi + J_ref' dxi^T dxi; the return map and rounds as contact.py with dT_A / m_A for s - s_n.
-# Pattern: two extra groups, the pair blocks (n_pairs, L) and one padded row per slave node (its candidate pairs' dofs
-# concatenated, padded to W = P_max L by its own x dof with zero values: duplicates sum correctly). Candidates come from
+# Pattern: two extra groups, the pair blocks (n_pairs, L) and one row per slave node: the distinct dofs of its candidate
+# pairs (its slave edges share most master edges, neighbouring masters a node: far fewer than pairs x L), padded to the
+# widest row W by its own x dof with zero values (duplicates sum correctly). Candidates come from
 # contact_search at bind and at refresh_candidates (the start of every increment, margin search_distance or twice the
 # longest edge); evaluate raises contact.ContactSearchStale when a contact node moved more than margin / 2 since, so the
 # owner cuts the increment and searches again (never a pattern rebuild mid-Newton).
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -40,7 +42,7 @@ from ...fem.fixed_pattern import scatter_add
 from .contact import CONTACT_METHODS, ContactSearchStale, coulomb_return, edge_basis, edge_weights
 from .contact_search import candidate_pairs, chord_normals, edge_boxes, oriented_edges
 
-MAX_PAIRS_PER_NODE = 16          # candidate pairs of one slave node (row width W = P_max L); more: a smaller margin
+MAX_MASTERS_PER_NODE = 45        # candidate master edges of one slave node (row width W ~ 192 dofs P2, 98 P1)
 _GAUSS_POINTS = 4                # per mortar segment
 _ARC_POINTS = 5                  # Gauss points of the reference arc length int_0^xi |X'| of a P2 master edge
 _PROJECTION_STEPS = 5            # Newton steps of the P2 closest-point projection (P1: exact in one)
@@ -115,7 +117,7 @@ class MortarContactPair:
         """Oriented slave / master edges on the solid map, lumped slave weights, penalties, master chains and the
         candidates of the reference configuration; resets multipliers, friction history and state. ValueError for
         edges inside the solid, shared slave / master nodes (welded bodies), no edge on the solid or more than
-        MAX_PAIRS_PER_NODE candidate pairs at a slave node."""
+        MAX_MASTERS_PER_NODE candidate master edges at a slave node."""
         what = f"contact pair '{self.name}'"
         mesh = dofs.mesh
         solid = np.zeros(mesh.n_elements, dtype=bool)
@@ -199,7 +201,7 @@ class MortarContactPair:
         return self.slave_reference + nodal[self.slave_local], self.master_reference + nodal[self.master_local]
 
     def _search(self, displacement) -> None:
-        """Candidate pairs, the pair dofs and the padded slave node rows at a displacement."""
+        """Candidate pairs, the pair dofs and the slave node rows (distinct dofs, padded) at a displacement."""
         slave_nodes, master_nodes = self._positions(displacement)
         pair_slave, pair_master = candidate_pairs(edge_boxes(slave_nodes), edge_boxes(master_nodes),
                                                   chord_normals(slave_nodes), chord_normals(master_nodes), self.margin)
@@ -207,31 +209,27 @@ class MortarContactPair:
         n_pairs, n_nodes = len(pair_slave), self.slave_nodes.size
         scalar = np.concatenate([self.slave_local[pair_slave], self.master_local[pair_master]], axis=1)   # (n_p, 2 r)
         pair_dofs = vector_dofs(scalar) if n_pairs else np.zeros((0, 4 * r), dtype=np.int64)
-        width = pair_dofs.shape[1]
-        node = self.slave_node_of[pair_slave].ravel()                  # (n_p r,) entries (node, pair, local)
-        pair = np.repeat(np.arange(n_pairs, dtype=np.int64), r)
-        local = np.tile(np.arange(r, dtype=np.int64), n_pairs)
-        counts = np.bincount(node, minlength=n_nodes)
-        most = max(int(counts.max(initial=0)), 1)
-        if most > MAX_PAIRS_PER_NODE:
-            raise ValueError(f"contact pair '{self.name}': a slave node has {most} candidate pairs (at most "
-                             f'{MAX_PAIRS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or mesh '
-                             'the master side no finer than the slave side')
-        order = np.argsort(node, kind='stable')
-        rank = np.arange(node.size) - np.repeat(np.cumsum(counts) - counts, counts)
-        node_pairs = np.full((n_nodes, most), -1, dtype=np.int64)
-        node_local = np.zeros((n_nodes, most), dtype=np.int64)
-        node_pairs[node[order], rank] = pair[order]
-        node_local[node[order], rank] = local[order]
-        filler = COMPONENTS * self.slave_nodes[:, None, None]
-        picked = (pair_dofs[np.maximum(node_pairs, 0)] if n_pairs
-                  else np.zeros((n_nodes, most, width), dtype=np.int64))
-        rows = np.where(node_pairs[..., None] >= 0, picked, filler)
+        pair_nodes = self.slave_node_of[pair_slave]                                        # (n_p, r)
+        n_masters = len(self.master_local)
+        node_masters = np.unique(pair_nodes * n_masters + pair_master[:, None])
+        most = int(np.bincount(node_masters // n_masters, minlength=n_nodes).max())
+        if most > MAX_MASTERS_PER_NODE:
+            raise ValueError(f"contact pair '{self.name}': a slave node has {most} candidate master edges (at most "
+                             f'{MAX_MASTERS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or a '
+                             'coarser mesh on the master side')
+        keys = (pair_nodes[:, :, None] * self.n_vector + pair_dofs[:, None, :]).ravel()    # (n_p r L,) (node, dof)
+        row_keys, entry = np.unique(keys, return_inverse=True)
+        row_node, row_dof = np.divmod(row_keys, self.n_vector)
+        counts = np.bincount(row_node, minlength=n_nodes)
+        width = max(int(counts.max()), 1)
+        column = np.arange(row_keys.size) - np.repeat(np.cumsum(counts) - counts, counts)
+        row_dofs = np.repeat(COMPONENTS * self.slave_nodes[:, None], width, axis=1)        # padding: own x dof
+        row_dofs[row_node, column] = row_dof
         self._node_measures(pair_slave)
         self.pair_slave, self.pair_master = pair_slave, pair_master
         self.pair_dofs = np.ascontiguousarray(pair_dofs)
-        self.row_dofs = np.ascontiguousarray(rows.reshape(n_nodes, most * width))
-        self.node_pairs, self.node_local = node_pairs, node_local
+        self.row_dofs = row_dofs
+        self.row_slots = (row_node * width + column)[entry]   # flat row position of every (pair, slave node, dof)
         self._searched = (slave_nodes, master_nodes)
         self.frozen_segments = None
 
@@ -361,14 +359,15 @@ class MortarContactPair:
         record = {'pressure': zeros, 'traction': zeros, 'stick': np.zeros(n_nodes, dtype=bool),
                   'gap': np.full(n_nodes, np.inf), 'total': np.zeros(COMPONENTS), 'weight': zeros,
                   'length': zeros, 'u': displacement}
-        return (np.zeros(self.n_vector), [np.zeros((0, width, width)),
-                                          np.zeros((n_nodes,) + (self.row_dofs.shape[1],) * 2)], record)
+        nobody = np.zeros(0, dtype=np.int64)
+        row_width = self.row_dofs.shape[1]
+        return np.zeros(self.n_vector), lambda: [(nobody, np.zeros((0, width, width))),
+                                                 (nobody, np.zeros((0, row_width, row_width)))], record
 
     def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
-        """(contact force on the solid (n_vector,), [pair blocks (n_p, L, L), node row blocks (n_A, W, W)] of
-        d(-force) / du, record) with the current multipliers and friction bounds (contact protocol; t and
-        motion_scale unused: both sides deform). ContactSearchStale when a node moved more than margin / 2 since the
-        search."""
+        """(contact force on the solid (n_vector,), tangent() -> _tangent_blocks, record) with the current multipliers
+        and friction bounds (contact protocol; t and motion_scale unused: both sides deform). ContactSearchStale when
+        a node moved more than margin / 2 since the search."""
         displacement = np.asarray(displacement, dtype=np.float64)
         slave_nodes, master_nodes = self._positions(displacement)
         moved = max(float(np.abs(slave_nodes - self._searched[0]).max(initial=0.0)),
@@ -413,9 +412,6 @@ class MortarContactPair:
         dg = np.einsum('pqd,pqdl->pql', normal, a)
         n_first = np.einsum('pqd,pqdl->pql', normal, first)
         dxi = (np.einsum('pqd,pqdl->pql', tau, a) + gap[..., None] * n_first) / determinant[..., None]
-        n_dtau = n_first + normal_curvature[..., None] * dxi
-        hessian_g = ((gap / square)[..., None, None] * _outer(n_dtau, n_dtau) - _sym2(_outer(n_first, dxi))
-                     - normal_curvature[..., None, None] * _outer(dxi, dxi))
         node_index = self.slave_node_of[self.pair_slave]                                    # (n_p, r)
         n_nodes = self.slave_nodes.size
         weighted_basis = weights[..., None] * slave_values                                  # (n_p, q, r)
@@ -429,27 +425,21 @@ class MortarContactPair:
         pressure = np.where(active, trial, 0.0)
         normal_vectors = np.einsum('pqa,pql->pal', weighted_basis, dg)                     # v_A per pair (n_p, r, L)
         local_force = np.einsum('pa,pal->pl', pressure[node_index], normal_vectors)
-        gauss_pressure = np.einsum('pqa,pa->pq', slave_values, pressure[node_index])
-        pair_blocks = -np.einsum('pq,pqjk->pjk', weights * gauss_pressure, hessian_g)
-        row_scale = np.where(active, self.penalty, 0.0) * self._inverse_weight
-        row_vectors = self._rows(normal_vectors)
-        row_blocks = row_scale[:, None, None] * _outer(row_vectors, row_vectors)
         traction, stick = np.zeros(n_nodes), np.zeros(n_nodes, dtype=bool)
+        gauss_arrays = {'slave_values': slave_values, 'weights': weights, 'gap': gap, 'square': square,
+                        'normal_curvature': normal_curvature, 'n_first': n_first, 'dxi': dxi}
+        tangential_vectors = None
         if self.friction > 0.0:
-            slip, tangential_vectors, hessian_s = self._slip(slave_values, xibar, gap, tau, kap, normal, determinant,
-                                                             a, first, second, dxi)
+            slip, jacobian, jacobian_slope = self._slip(slave_values, xibar)
+            gauss_arrays.update(tau=tau, kap=kap, normal=normal, determinant=determinant, a=a, first=first,
+                                second=second, jacobian=jacobian, jacobian_slope=jacobian_slope)
             weighted_slip = np.bincount(node_index.ravel(), minlength=n_nodes,
                                         weights=np.einsum('pqa,pq->pa', weighted_basis, slip).ravel())
             traction, stick = coulomb_return(weighted_slip * self._inverse_weight, self.tangential,
                                              self.tangential_penalty, self.friction * self.bound_pressure)
             traction, stick = np.where(self.contributing, traction, 0.0), stick & self.contributing
-            tangential_vectors = np.einsum('pqa,pql->pal', weighted_basis, tangential_vectors)
+            tangential_vectors = np.einsum('pqa,pql->pal', weighted_basis, jacobian[..., None] * dxi)   # ds = J_ref dxi
             local_force = local_force + np.einsum('pa,pal->pl', traction[node_index], tangential_vectors)
-            gauss_traction = np.einsum('pqa,pa->pq', slave_values, traction[node_index])
-            pair_blocks = pair_blocks - np.einsum('pq,pqjk->pjk', weights * gauss_traction, hessian_s)
-            stick_scale = np.where(stick, self.tangential_penalty, 0.0) * self._inverse_weight
-            stick_vectors = self._rows(tangential_vectors)
-            row_blocks = row_blocks + stick_scale[:, None, None] * _outer(stick_vectors, stick_vectors)
         force = np.zeros(n_vector)
         scatter_add(force, self.pair_dofs, local_force)
         r = self.slave_local.shape[1]
@@ -458,16 +448,61 @@ class MortarContactPair:
             node_gap = np.where(covered > 0.0, weighted_gap / covered, np.inf)
         record = {'pressure': pressure, 'traction': traction, 'stick': stick, 'gap': node_gap, 'total': total,
                   'weight': self.node_weight, 'length': self.node_length, 'u': displacement}
-        return force, [pair_blocks, row_blocks], record
+        return force, lambda: self._tangent_blocks(gauss_arrays, pressure, traction, active, stick, normal_vectors,
+                                                   tangential_vectors), record
+
+    def _tangent_blocks(self, gauss_arrays, pressure, traction, active, stick, normal_vectors,
+                        tangential_vectors) -> list:
+        """[(loaded pairs, blocks (n, L, L)), (active or sticking slave nodes, row blocks (n, W, W))] of d(-force) / du;
+        every block left out is zero. gauss_arrays: evaluate's Gauss-point arrays (n_p, q, ...) by name."""
+        node_index = self.slave_node_of[self.pair_slave]                                    # (n_p, r)
+        node_pressure, node_traction = pressure[node_index], traction[node_index]
+        pairs = np.flatnonzero(np.any((node_pressure != 0.0) | (node_traction != 0.0), axis=1))
+        loaded = SimpleNamespace(**{name: values[pairs] for name, values in gauss_arrays.items()})
+        gauss_pressure = np.einsum('pqa,pa->pq', loaded.slave_values, node_pressure[pairs])
+        pair_blocks = -np.einsum('pq,pqjk->pjk', loaded.weights * gauss_pressure, self._gap_hessian(loaded))
+        nodes = np.flatnonzero(active | stick)
+        row_scale = (np.where(active, self.penalty, 0.0) * self._inverse_weight)[nodes]
+        row_vectors = self._rows(normal_vectors)[nodes]
+        row_blocks = row_scale[:, None, None] * _outer(row_vectors, row_vectors)
+        if tangential_vectors is not None:
+            gauss_traction = np.einsum('pqa,pa->pq', loaded.slave_values, node_traction[pairs])
+            pair_blocks -= np.einsum('pq,pqjk->pjk', loaded.weights * gauss_traction, self._slip_hessian(loaded))
+            stick_scale = (np.where(stick, self.tangential_penalty, 0.0) * self._inverse_weight)[nodes]
+            stick_vectors = self._rows(tangential_vectors)[nodes]
+            row_blocks += stick_scale[:, None, None] * _outer(stick_vectors, stick_vectors)
+        return [(pairs, pair_blocks), (nodes, row_blocks)]
+
+    @staticmethod
+    def _gap_hessian(points) -> np.ndarray:
+        """Hg (n, q, L, L) of the Gauss points (module header)."""
+        n_first, dxi, curvature = points.n_first, points.dxi, points.normal_curvature
+        n_dtau = n_first + curvature[..., None] * dxi
+        return ((points.gap / points.square)[..., None, None] * _outer(n_dtau, n_dtau) - _sym2(_outer(n_first, dxi))
+                - curvature[..., None, None] * _outer(dxi, dxi))
+
+    @staticmethod
+    def _slip_hessian(points) -> np.ndarray:
+        """Hs = J_ref Hxi + J_ref' dxi^T dxi (n, q, L, L) of the Gauss points (module header)."""
+        tau, kap, dxi = points.tau, points.kap, points.dxi
+        dtau = points.first + kap[..., :, None] * dxi[..., None, :]
+        dd = points.a - tau[..., :, None] * dxi[..., None, :]
+        t_first = np.einsum('pqd,pqdl->pql', tau, points.first)
+        n_second = np.einsum('pqd,pqdl->pql', points.normal, points.second)
+        hessian_xi = (_sym2(np.einsum('pqdj,pqdk->pqjk', dd, dtau)) - _sym2(_outer(t_first, dxi))
+                      - np.einsum('pqd,pqd->pq', kap, tau)[..., None, None] * _outer(dxi, dxi)
+                      + points.gap[..., None, None] * _sym2(_outer(n_second, dxi))
+                      ) / points.determinant[..., None, None]
+        return (points.jacobian[..., None, None] * hessian_xi
+                + points.jacobian_slope[..., None, None] * _outer(dxi, dxi))
 
     def _rows(self, vectors) -> np.ndarray:
-        """(n_A, W) node row vectors: the per-pair vectors (n_p, r, L) of each slave node concatenated, zero padded."""
-        picked = vectors[np.maximum(self.node_pairs, 0), self.node_local]                  # (n_A, P, L)
-        picked = np.where((self.node_pairs >= 0)[..., None], picked, 0.0)
-        return picked.reshape(len(picked), -1)
+        """(n_A, W) node row vectors on row_dofs: the per-pair vectors (n_p, r, L) of each slave node summed per dof."""
+        return np.bincount(self.row_slots, weights=vectors.ravel(),
+                           minlength=self.row_dofs.size).reshape(self.row_dofs.shape)
 
-    def _slip(self, slave_values, xibar, gap, tau, kap, normal, determinant, a, first, second, dxi) -> tuple:
-        """(slip S(u) - S(u_n) (n_p, q), ds (n_p, q, L), Hs (n_p, q, L, L)) of the Gauss points (module header)."""
+    def _slip(self, slave_values, xibar) -> tuple:
+        """(slip S(u) - S(u_n), J_ref, J_ref') (n_p, q) each of the Gauss points (module header)."""
         edges = self.pair_master
         master_reference = self.master_reference[edges]
         arc, jacobian, jacobian_slope = self._arc(edges, xibar, master_reference)
@@ -481,17 +516,7 @@ class MortarContactPair:
         wrapped = np.mod(slip + 0.5 * period, np.where(period > 0.0, period, 1.0)) - 0.5 * period
         slip = np.where(self.chain_closed[chain][:, None], wrapped, slip)
         reached = committed_converged & (np.abs(committed_xi - 0.5) <= 0.5 + _PARAMETER_REACH)
-        slip = np.where(reached, slip, 0.0)
-        dtau = first + kap[..., :, None] * dxi[..., None, :]
-        dd = a - tau[..., :, None] * dxi[..., None, :]
-        t_first = np.einsum('pqd,pqdl->pql', tau, first)
-        n_second = np.einsum('pqd,pqdl->pql', normal, second)
-        hessian_xi = (_sym2(np.einsum('pqdj,pqdk->pqjk', dd, dtau)) - _sym2(_outer(t_first, dxi))
-                      - np.einsum('pqd,pqd->pq', kap, tau)[..., None, None] * _outer(dxi, dxi)
-                      + gap[..., None, None] * _sym2(_outer(n_second, dxi))) / determinant[..., None, None]
-        ds = jacobian[..., None] * dxi
-        hessian_s = jacobian[..., None, None] * hessian_xi + jacobian_slope[..., None, None] * _outer(dxi, dxi)
-        return slip, ds, hessian_s
+        return np.where(reached, slip, 0.0), jacobian, jacobian_slope
 
     # ---- rounds and history ----
     def round_update(self, record) -> float:

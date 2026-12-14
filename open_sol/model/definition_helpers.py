@@ -723,7 +723,8 @@ _REDUCED_SKETCH_BYTES_PER_UNKNOWN = 40   # fem.reduced_harmonic sketch: 8 int32 
 def frequency_sweep_counts(context) -> dict:
     """Run-time counts of a frequency_response study for a physics' time recipe (StudyType.time_counts + settings):
     method, points, factorizations (+ _kind), back substitutions solves (+ _kind), field_points (frequencies whose fields
-    are built), eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct)."""
+    are built, fem.reduced_outputs.wants_fields: every one with snapshots 'all', else the last, direct sweeps too),
+    eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct)."""
     values = context.study.values or {}
     points = float(context.count('harmonic_points', 1) or 1)
     factorizations = float(context.count('harmonic_factorizations', points) or points)
@@ -736,7 +737,7 @@ def frequency_sweep_counts(context) -> dict:
         basis, solves, kind = eigenpairs + 3.0, 4.0, 'bounded'
     else:
         basis, solves, kind, eigenpairs = 0.0, points, 'exact', 0
-    fields_all = method == 'direct' or values.get('snapshots', 'all') == 'all'
+    fields_all = values.get('snapshots', 'all') == 'all'
     return {'method': method, 'points': points, 'factorizations': factorizations,
             'factorizations_kind': 'bounded' if method == 'adaptive' else 'exact', 'solves': solves, 'solves_kind': kind,
             'field_points': points if fields_all else 1.0, 'eigenpairs': eigenpairs, 'basis': basis}

@@ -139,13 +139,13 @@ def _pair_states(pair, displacement, n_vector) -> None:
 def _tangent_errors(contact, displacement, n_vector, rng) -> dict:
     """FD and symmetry errors of one contact at a displacement, with the stick / slip / active counts."""
     from ...fem.fixed_pattern import FixedPatternCsr
-    force, blocks, record = contact.evaluate(displacement, 0.0, n_vector)
+    force, contact_tangent, record = contact.evaluate(displacement, 0.0, n_vector)
     if hasattr(contact, 'frozen_segments'):
         contact.frozen_segments = contact.last_segments
     pattern = FixedPatternCsr(n_vector, contact.groups)
     data = pattern.zeros()
-    for index, block in enumerate(blocks):
-        pattern.add(data, index, block)
+    for index, (members, blocks) in enumerate(contact_tangent()):
+        pattern.add(data, index, blocks, elements=members)
     tangent = pattern.full(data).toarray()
     step = rng.uniform(-_FD_STEP, _FD_STEP, n_vector)
     plus = contact.evaluate(displacement + step, 0.0, n_vector)[0]
@@ -220,7 +220,7 @@ def _check_tangent(results_by_name):
 # ---- nonlinear_solid_contact_patch: two blocks 10 x 5 mm (upper E 200 GPa, lower 70 GPa, nu 0.3) 0.2 mm apart,
 # non-matching meshes (upper 1 mm, lower 0.7 mm; both about 0.35 mm along the interface), rollers on x_lo, x_hi, y_lo,
 # the top pushed down by the clearance + 10 um (2 load steps), the upper block the slave, search_distance 0.5 mm (the
-# default, twice the longest edge of the outlines, would give 28 candidate pairs per interface node). Uniaxial strain:
+# default, twice the longest edge of the outlines, only widens the node rows). Uniaxial strain:
 # sigma_yy = -d / (H1 / M1 + H2 / M2), M = E (1 - nu) / ((1 + nu)(1 - 2 nu)), in every element of both blocks (max and
 # min, float32 fields) and the contact pressure = |sigma_yy| at every slave node (pressure_max, and pressure_max x
 # contact_length = F_n: uniform), P1 and P2. Augmented Lagrangian (Newton tolerance 1e-9, rounds to 1e-8): the closed
@@ -281,8 +281,8 @@ def _check_patch(results_by_name):
 
 # ---- nonlinear_solid_contact_two_cylinders (heavy): two plane-strain steel cylinders R = 10 mm (quarter disks,
 # symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart, a
-# mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge would give 22 candidate
-# pairs per node), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load
+# mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge only widens the node
+# rows), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load
 # P = 2 F_n per m: half-width a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length
 # (a of the half model) within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the
 # pair's F_y (1e-6).

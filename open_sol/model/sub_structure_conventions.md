@@ -466,7 +466,8 @@ templates, describe. Current state, no changelog.
   matrix, is a failed check, never compared: NaN passes every `>`); fail_above turns completed / partial
   runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
   exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A
-  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual. Result checks key on
+  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual; a check that raises is
+  skipped too, with a run warning (a kept array its solver dropped: the check is dead, not passed). Result checks key on
   result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
   charge column), so a new result reusing those names is checked too. Solver balances cover the last build only (a
   sweep that builds per value: its last value; open: per-value hook records need the sweep table and api plumbing).
@@ -717,8 +718,8 @@ templates, describe. Current state, no changelog.
   studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
   FDFD / BOR solves, the couplings.
 - Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
-  `equation` (TeX subset of the `core.solve_method` docstring), `symbols` ((TeX symbol, meaning) pairs: every symbol
-  of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
+  `equation` (TeX subset of the `core.solve_method` docstring; it has no `*`: a complex conjugate is `\bar{..}`, listed
+  in the symbols), `symbols` ((TeX symbol, meaning) pairs: every symbol of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
   knows go in its params, written from the same resolved values as the texts). The model-level boxes get theirs in
   solve_flow (`_MODEL_TEACHING`, `_mesh_teaching`, `_ELEMENT_MATERIALS_TEACHING`), a physics' governing equation is
   its `SolveMethod.equation` (shown in its set-up card). A diagram draws with `SolveFlow.context_of(box)`

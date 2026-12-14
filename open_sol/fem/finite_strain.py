@@ -153,6 +153,7 @@ class FiniteStrainAssembler:
         self.pattern = FixedPatternCsr(self.n_vector, [group[5] for group in self.groups] + list(extra_groups),
                                        free=self._free)
 
-    def add_blocks(self, data, extra_index, blocks) -> None:
-        """data += blocks (k, r, r) of extra group `extra_index` (constructor extra_groups order)."""
-        self.pattern.add(data, self.n_groups + int(extra_index), blocks)
+    def add_blocks(self, data, extra_index, blocks, members=None) -> None:
+        """data += blocks (k, r, r) of extra group `extra_index` (constructor extra_groups order); members: the k rows of
+        the group they belong to (None: all of them)."""
+        self.pattern.add(data, self.n_groups + int(extra_index), blocks, elements=members)

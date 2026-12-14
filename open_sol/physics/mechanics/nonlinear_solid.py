@@ -31,8 +31,10 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
-# candidate set rebuilds the pattern, and the dynamic mass / damping data with it, never mid-Newton); a stale search
-# inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
+# candidate set rebuilds the pattern, and the elastic stiffness and dynamic mass / damping data with it, never
+# mid-Newton); a stale search inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
+# linear_elastic: K is assembled once per pattern (_elastic), f_int = K u and the tangent K + contact blocks, so an
+# iteration does no element work; the point strains and stresses are evaluated by _commit.
 import math
 from types import SimpleNamespace
 
@@ -409,6 +411,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._a = None
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
+        self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         for edges, t_x, t_y in self._tractions:
             self._loads += [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric), t_x),
@@ -433,27 +436,39 @@ class NonlinearSolidPhysics(PhysicsSolver):
         """Extra pattern groups of every contact, in contact order (_newton adds their blocks in the same order)."""
         return [group for contact in self.contacts for group in contact.groups]
 
+    def _elastic_stiffness(self) -> None:
+        """_elastic = (pattern data, host CSR) of the constant stiffness of linear_elastic on the assembler's current
+        pattern (f_int = K u in _newton), None for every other model."""
+        self._elastic = None
+        if self.material_model == 'linear_elastic':
+            data = self._assembler.tangent_data(self._reference_moduli())
+            self._elastic = (data, self._assembler.pattern.full(data))
+
     def _dynamic_matrices(self) -> None:
-        """Mass and Rayleigh damping (pattern data, host CSR) on the assembler's current pattern."""
+        """Mass and Rayleigh damping (pattern data, host CSR) on the assembler's current pattern (after
+        _elastic_stiffness)."""
         assembler = self._assembler
         mass_data = assembler.mass_data(self._density)
         damping_data = None
         alpha, beta = self.rayleigh
         if alpha > 0.0 or beta > 0.0:
             damping_data = alpha * mass_data
-            if beta > 0.0:
+            if beta > 0.0 and self._elastic is not None:
+                damping_data = damping_data + beta * self._elastic[0]
+            elif beta > 0.0:
                 damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
         self._mass = (mass_data, assembler.pattern.full(mass_data))
         self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
 
     def _refresh_contacts(self, predicted) -> None:
         """Contact candidate search at the start of an increment (predicted displacement); a changed candidate set
-        rebuilds the tangent pattern and, with dynamics, the mass and damping data on it."""
+        rebuilds the tangent pattern and the constant matrices on it (elastic stiffness; dynamics: mass, damping)."""
         changed = False
         for contact in self.contacts:
             changed = contact.refresh_candidates(predicted) or changed
         if changed:
             self._assembler.set_extra_groups(self._contact_groups())
+            self._elastic_stiffness()
             if self._density is not None:
                 self._dynamic_matrices()
 
@@ -566,9 +581,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._set_held(t0)
         self._u = self._with_held(self._u)
         assembler = self._assembler
-        first = constitutive.evaluate(self.material_model, assembler.deformation(self._u), self._parameters,
-                                      self._history, 0.0)[0]
-        self._internal0 = assembler.force(first)
+        if self._elastic is not None:
+            self._internal0 = self._elastic[1] @ self._u
+        else:
+            first = constitutive.evaluate(self.material_model, assembler.deformation(self._u), self._parameters,
+                                          self._history, 0.0)[0]
+            self._internal0 = assembler.force(first)
         self._contact0 = np.zeros(assembler.n_vector)
         for contact in self.contacts:
             try:
@@ -615,9 +633,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def _newton(self, displacement, t, external, history_dt, dynamic, motion_scale):
         """Newton on the free dofs from `displacement` (held values set) at time t; SimpleNamespace of the converged
-        state. _NotConverged on max_iterations, a non-finite residual / update or a material failure (inverted
-        element, creep return)."""
-        assembler = self._assembler
+        state (linear_elastic: deformation and cauchy None, filled by _commit). _NotConverged on max_iterations, a
+        non-finite residual / update or a material failure (inverted element, creep return)."""
+        assembler, elastic = self._assembler, self._elastic
+        deformation = moduli = cauchy = None
+        trial = {}
         free = self.system.free
         weight = 1.0 if dynamic is None else 1.0 - self._alpha_f
         u = displacement
@@ -629,23 +649,26 @@ class NonlinearSolidPhysics(PhysicsSolver):
         iteration = 0   # Newton updates so far (line-search points do not count)
         while True:
             self.n_newton_iterations += 1
-            deformation = assembler.deformation(u)
-            try:
-                first, moduli, trial, cauchy = constitutive.evaluate(self.material_model, deformation,
-                                                                     self._parameters, self._history, history_dt)
-            except FloatingPointError as exc:
-                raise _NotConverged(str(exc)) from None
-            internal = assembler.force(first)
+            if elastic is not None:
+                internal = elastic[1] @ u
+            else:
+                deformation = assembler.deformation(u)
+                try:
+                    first, moduli, trial, cauchy = constitutive.evaluate(self.material_model, deformation,
+                                                                         self._parameters, self._history, history_dt)
+                except FloatingPointError as exc:
+                    raise _NotConverged(str(exc)) from None
+                internal = assembler.force(first)
             contact_force = np.zeros(assembler.n_vector)
-            contacts, blocks = [], []
+            contacts, contact_tangents = [], []
             for contact in self.contacts:
                 try:
-                    force, contact_blocks, record = contact.evaluate(u, t, assembler.n_vector, motion_scale)
+                    force, contact_tangent, record = contact.evaluate(u, t, assembler.n_vector, motion_scale)
                 except ContactSearchStale as exc:
                     raise _NotConverged(str(exc)) from None
                 contact_force += force
                 contacts.append(record)
-                blocks.extend(contact_blocks)   # one entry per extra group, in _contact_groups order
+                contact_tangents.append(contact_tangent)   # built below, only where a tangent is factorised
             balance = internal - contact_force - external
             residual = weight * balance
             scale = max(np.linalg.norm(internal), np.linalg.norm(external), np.linalg.norm(contact_force))
@@ -682,10 +705,17 @@ class NonlinearSolidPhysics(PhysicsSolver):
                     continue
             base = u
             bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
-            data = None if dynamic is None else dynamic.base_data.copy()
-            data = assembler.tangent_data(moduli, scale=weight, data=data)
-            for index, contact_blocks in enumerate(blocks):
-                assembler.add_blocks(data, index, weight * contact_blocks)
+            if elastic is not None:
+                data = weight * elastic[0]   # a new array: the contact blocks are added to it
+                if dynamic is not None:
+                    data += dynamic.base_data
+            else:
+                data = None if dynamic is None else dynamic.base_data.copy()
+                data = assembler.tangent_data(moduli, scale=weight, data=data)
+            # one (members, blocks) entry per extra group, in _contact_groups order
+            group_blocks = [entry for contact_tangent in contact_tangents for entry in contact_tangent()]
+            for index, (members, contact_blocks) in enumerate(group_blocks):
+                assembler.add_blocks(data, index, weight * contact_blocks, members)
             update = self.system.solve_tangent_reduced(assembler.pattern.reduced(data), -residual[free])
             if not np.all(np.isfinite(update)):
                 raise _NotConverged('non-finite Newton update')
@@ -701,8 +731,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
         system's solution (reactions)."""
         self._u = solution.u
         self._history = self._shown_history = solution.trial if solution.trial else self._history
-        self._cauchy = solution.cauchy
-        self._deformation = solution.deformation
+        if self._elastic is not None:   # _newton ran on K u: the point values of the committed state only
+            self._deformation = self._assembler.deformation(solution.u)
+            self._cauchy = constitutive.linear_elastic_stress(self._deformation, self._parameters)
+        else:
+            self._cauchy = solution.cauchy
+            self._deformation = solution.deformation
         for contact, record in zip(self.contacts, solution.contacts):
             contact.accept(record)
         if dynamic is not None:

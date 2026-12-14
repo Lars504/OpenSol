@@ -10,7 +10,7 @@ outputs and probes on that map; dofs of no solid element are neither free nor lo
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
 # without contact has a Jacobian fixed by the increment length alone (dt dynamic; the load ramp stationary /
-# quasi-static), so the system solves on its held factor (one back substitution, no tangent assembly) while the key
+# quasi-static), so the system solves on its held factor (one back substitution) while the key
 # (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held (_tangent_held:
 # any K_ff solve, mass solve or release clears it). No mean dilatation / F-bar: P1 locks for J2, creep and nearly
 # incompressible hyperelastic models (definition warnings); P2 is the default.
@@ -81,7 +81,7 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
         self.n_reused_solves = 0
 
     def reusable(self) -> bool:
-        """The held factor is the Jacobian of reuse_key (the assembler skips the tangent then)."""
+        """The held factor is the Jacobian of reuse_key."""
         key, held = self.reuse_key, self._factor_key
         return (key is not None and held is not None and math.isclose(key, held, rel_tol=REUSE_RTOL, abs_tol=0.0)
                 and self._tangent_held and self._solution is not None)
@@ -252,7 +252,6 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             contact.bind(full, solid, float(youngs[solid].max()))
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
                                             extra_groups=[contact.local for contact in self.contacts])
-        assembler.reuse_tangent = system.reusable
         self._assembler = assembler
         elements = assembler.point_elements()
         self._parameters = constitutive.Parameters(youngs_modulus=youngs[elements], poisson_ratio=poisson[elements],
@@ -265,6 +264,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._a = None
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
+        self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         units = np.eye(COMPONENTS)
         adjacent = self.domain.mesh.face_elements

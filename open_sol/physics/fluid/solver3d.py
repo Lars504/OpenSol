@@ -601,7 +601,6 @@ class FluidPhysics3D(PhysicsSolver):
         self.domain.validate_physical_pos(x, y, z, 'Flow probe')
         return self.add_probe(*self.domain.pos_to_cell(x, y, z), component)
 
-    @property
     def set_conformal_boundaries(self, locator) -> None:
         """Interpolated (Bouzidi) bounce-back at the drawn solid walls: locator.material_index(x, y, z) (model.
         boundary_locator.GeometryLocator, duck-typed) locates each wall along its links; None = halfway."""
@@ -627,6 +626,7 @@ class FluidPhysics3D(PhysicsSolver):
         scale = self.dx ** 4 / self._lattice_dt ** 2
         return {f'solid_force_{axis}': float(value) * scale for axis, value in zip('xyz', totals)}
 
+    @property
     def fluid_mask(self):
         """bool window mask of the fluid cells (valid after finalize)."""
         return self._fluid

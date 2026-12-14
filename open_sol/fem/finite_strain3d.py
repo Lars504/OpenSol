@@ -61,9 +61,6 @@ class FiniteStrainAssembler3D:
         self._offsets = np.concatenate([[0], np.cumsum([len(chunk) * self.n_rule for chunk in self.chunks])])
         self.n_points = int(self._offsets[-1])
         self.n_groups = len(self.chunks)
-        # () -> bool or None: True makes tangent_data a no-op (the owner solves on the kept factor of an identical
-        # tangent: nonlinear_solid3d's constant linear-elastic Jacobian)
-        self.reuse_tangent = None
         self.pattern = kept_pattern(mesh, self.n_vector, dofs.element_dofs[self.elements], block=COMPONENTS,
                                     groups=self._scalar_dofs + [np.asarray(group, dtype=np.int64)
                                                                 for group in extra_groups], free=free)
@@ -130,10 +127,8 @@ class FiniteStrainAssembler3D:
 
     def tangent_data(self, moduli, scale=1.0, data=None) -> np.ndarray:
         """Pattern data (nnz,) of scale x int G^T A G dV (moduli A (n_points, 9, 9), symmetric: the lower column groups
-        multiplied, the rest mirrored), added to `data` when given; skipped while reuse_tangent() holds."""
+        multiplied, the rest mirrored), added to `data` when given."""
         data = self.pattern.zeros() if data is None else data
-        if self.reuse_tangent is not None and self.reuse_tangent():
-            return data
         q = self.n_rule
         for index, (_, weights) in enumerate(self._geometry):
             m = len(weights)
@@ -168,6 +163,7 @@ class FiniteStrainAssembler3D:
         result[self.elements] = np.einsum('q,mq...->m...', share, local)
         return result
 
-    def add_blocks(self, data, extra_index, blocks) -> None:
-        """data += blocks (k, 3 r, 3 r) of extra group `extra_index` (constructor extra_groups order)."""
-        self.pattern.add(data, self.n_groups + int(extra_index), blocks)
+    def add_blocks(self, data, extra_index, blocks, members=None) -> None:
+        """data += blocks (k, 3 r, 3 r) of extra group `extra_index` (constructor extra_groups order); members: the k
+        rows of the group they belong to (None: all of them)."""
+        self.pattern.add(data, self.n_groups + int(extra_index), blocks, elements=members)

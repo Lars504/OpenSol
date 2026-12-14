@@ -78,7 +78,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   untitled copy (`_open_example_copy`), never titled. A start without a model file or `--copy` reopens the newest
   recent model (`MainWindow.open_last_model`, as Open recent); New window (`--cascade`) starts from the template.
 - PySide6 is imported before pyqtgraph (`gui/__init__`). `app.main` sets `imageAxisOrder='col-major'` (images are
-  `[i, j]`) and the QSettings organisation / application names every bare `QSettings()` relies on.
+  `[i, j]`) and the QSettings names, ini format and folder (local_data/settings) every bare `QSettings()` relies on.
 - Views: defer rebuilds with `QTimer.singleShot(0)` and a pending flag; block an editor's signals before deleting it;
   mutate fns look nodes up by name; catch `helpers.USER_ERRORS` around user edits (`helpers.run_user_operation`; every
   panel's refused edit reaches `MainWindow._report_refused_edit`). File dialogs via `helpers.start_directory` /

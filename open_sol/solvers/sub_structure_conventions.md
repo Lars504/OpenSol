@@ -299,7 +299,7 @@ PARDISO: section "host_direct". Rules across files:
   `tools_profilers/time_profilers/cudss_phase_profile.py` shows a gain.
 - Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
   the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
-  on a kept ordering. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
+  on a kept ordering, `plans` (`plans_per_step`) where the sparsity pattern changes during the run. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
   (`core.time_profile._TIMED_SOURCES`): an edit there outdates them; the recipe itself lives in `direct_estimates`
   (section "Layout and imports"). Double PARDISO (an explicit node, or 'auto' that `expected_back_end(...,
   n_unknowns=work.unknowns)` resolves to it) prices on the profile's pardiso curves, one analysis per role's

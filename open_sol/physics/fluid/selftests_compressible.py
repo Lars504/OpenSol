@@ -9,7 +9,7 @@ import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+                           SolverDefaultsSpec, StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
 
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = definition_compressible.COMPRESSIBLE_TYPE_NAME
@@ -95,13 +95,15 @@ def gas(selection=('all',), **extra):
                         selection=list(selection))
 
 
-def gas_model(title, size, cell, features, duration, materials=None, settings=None, probe=None):
+def gas_model(title, size, cell, features, duration, materials=None, settings=None, probe=None, backend=None):
     """Time-dependent compressible_flow model of a 2D box (size_x, size_y) of uniform square cells with a pressure
-    gas_probe at `probe` (x, y; default the first cell)."""
+    gas_probe at `probe` (x, y; default the first cell); backend None = the default."""
     probe = probe or (0.5 * cell, 0.5 * cell)
+    defaults = SolverDefaultsSpec() if backend is None else SolverDefaultsSpec(backend=backend)
     return ModelSpec(
         title=title,
         domain=DomainSpec(size_x=size[0], size_y=size[1]),
+        solver_defaults=defaults,
         geometry=[GeometrySpec('probe_point', 'point', {'x': probe[0], 'y': probe[1]})],
         materials=list(materials or [gas()]),
         physics=[PhysicsSpec(GAS, COMPRESSIBLE_TYPE_NAME, settings=dict(settings or {}), features=[
@@ -245,7 +247,8 @@ def _shear_specs():
                 'velocity_z': 0.0, 'pressure': _SHEAR_PRESSURE}),
             FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
             FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi'])],
-        _SHEAR_DURATION, materials=[gas(viscosity=_SHEAR_VISCOSITY)])}
+        _SHEAR_DURATION, materials=[gas(viscosity=_SHEAR_VISCOSITY)], backend='cpu')}   # ~4000 steps of 64 cells:
+                                                                                        # launch-bound on the gpu
 
 
 def _check_shear(results_by_name):
@@ -340,7 +343,8 @@ def _couette_specs():
             FeatureSpec('moving', 'isothermal_wall', ['y_hi'], {
                 'temperature': _COUETTE_WALL_TEMPERATURE, 'velocity_x': _COUETTE_SPEED, 'velocity_y': 0.0,
                 'velocity_z': 0.0})],
-        _COUETTE_DURATION, materials=[gas(viscosity=_COUETTE_VISCOSITY)], settings={'prandtl': _COUETTE_PRANDTL})}
+        _COUETTE_DURATION, materials=[gas(viscosity=_COUETTE_VISCOSITY)], settings={'prandtl': _COUETTE_PRANDTL},
+        backend='cpu')}                # ~3300 steps of 16 cells: launch-bound on the gpu
 
 
 def _check_couette(results_by_name):
@@ -378,7 +382,8 @@ COMPRESSIBLE_CASES = (
         specs=_box_specs, check=_check_box),
     SelfTestCase(
         name='compressible_viscous_shear_wave', label='Compressible flow: viscous decay of a shear wave',
-        description=(f'compressible_flow with viscosity {_SHEAR_VISCOSITY:g} Pa s on {_SHEAR_CELLS} x 1 periodic cells: '
+        description=(f'compressible_flow (cpu backend) with viscosity {_SHEAR_VISCOSITY:g} Pa s on {_SHEAR_CELLS} x 1 '
+                     'periodic cells: '
                      f'u_y = {_SHEAR_AMPLITUDE:g} sin(2 pi x) at rest density and pressure (sound speed 1 m/s, Mach '
                      f'{_SHEAR_AMPLITUDE:g}). Exact (linearised Navier-Stokes): the shear mode decays as exp(-nu k^2 '
                      't) without pressure coupling. measured = the decay rate of the sin(k x) amplitude; tolerance '
@@ -396,15 +401,15 @@ COMPRESSIBLE_CASES = (
         specs=_atmosphere_specs, check=_check_atmosphere),
     SelfTestCase(
         name='compressible_isothermal_couette', label='Compressible flow: Couette flow between isothermal walls',
-        description=(f'compressible_flow with viscosity {_COUETTE_VISCOSITY:g} Pa s, Prandtl {_COUETTE_PRANDTL:g} on '
-                     f'1 x {_COUETTE_CELLS} cells across a {_COUETTE_GAP:g} m gap (periodic x), isothermal walls at '
-                     f'{_COUETTE_WALL_TEMPERATURE:g} K, y_hi sliding at {_COUETTE_SPEED:g} m/s; started from the '
+        description=(f'compressible_flow (cpu backend) with viscosity {_COUETTE_VISCOSITY:g} Pa s, Prandtl '
+                     f'{_COUETTE_PRANDTL:g} on 1 x {_COUETTE_CELLS} cells across a {_COUETTE_GAP:g} m gap (periodic '
+                     f'x), isothermal walls at {_COUETTE_WALL_TEMPERATURE:g} K, y_hi sliding at {_COUETTE_SPEED:g} m/s; started from the '
                      'linear velocity at the wall temperature and run 10 / pi^2 thermal diffusion times. Exact '
                      '(constant mu and k, uniform pressure): u = U y / H, T = T_w + Pr U^2 / (2 c_p) (y / H)(1 - y / '
                      'H) (viscous heating conducted to both walls). error = max of the temperature deviation / the '
                      'mid-gap rise and the velocity deviation / U; measured = the mid-gap rise; tolerance '
                      f'{_COUETTE_TOLERANCE:g}.'),
-        specs=_couette_specs, check=_check_couette, heavy=True),
+        specs=_couette_specs, check=_check_couette),
 )
 
 

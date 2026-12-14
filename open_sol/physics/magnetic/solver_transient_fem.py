@@ -202,7 +202,9 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         self._newton_iterations = 0
         self._linear_dirty = True
         self._operator_key = None    # (dt, theta) of the kept linear operator
-        self._fem_operator = None    # (dt, K + M / dt of the FEM elements) of a model without hysteresis
+        self._fem_operator = None    # (dt, K + M / dt of the FEM elements) of the last assembly
+        self._turning_operator = None   # (factor matrix without its rotor-stator values, their slots, sources in the
+        # band's cross block) of a linear model with a moving band
         self._operator_revision = 0
         self._matrix_free = None
         self._ja = None
@@ -677,6 +679,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
                                                   self._area[positions] * self.thickness, sigma[positions])
         self._operator_key = None
         self._fem_operator = None
+        self._turning_operator = None
         self._linear_dirty = False
 
     def _bind_core_losses(self) -> None:
@@ -758,7 +761,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         if not (rotor | stator).all():
             raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band circles')
         inner, outer = shared[on_inner], shared[on_outer]
-        band.bind(inner, points[inner], outer, points[outer])
+        band.bind(inner, points[inner], outer, points[outer], self.dofs.n_dofs,
+                  self.domain.host_centroids(clamp_to_physical=False)[inside])
 
     def _flux(self, values) -> np.ndarray:
         """(w, 2) element B = (dA/dy, -dA/dx) of nodal A."""
@@ -782,27 +786,49 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         return B, H, tangent, trial
 
     def _operator(self, tangent, dt, theta):
-        """Assemble K(tangent) + M_sigma / dt on the FEM elements plus the band block at rotor angle theta, its free
-        block for the factor; new revision."""
-        if self._ja is None and self._fem_operator is not None and self._fem_operator[0] == dt:
-            operator = self._fem_operator[1]   # linear FEM part kept: a turning band changes only its own block
-        else:
+        """K(tangent) + M_sigma / dt of the FEM elements (kept without hysteresis while dt holds) and the factor's
+        matrix: its free block with the band block at rotor angle theta (and the conductor border); new revision."""
+        if self._ja is not None or self._fem_operator is None or self._fem_operator[0] != dt:
             coefficient = np.zeros((self.window.size, 2))
             coefficient[self.elements] = tangent[:, ::-1]   # int nu_y dA/dx dphi/dx + nu_x dA/dy dphi/dy
-            operator = (assemble_stiffness(self.dofs, coefficient, elements=self.active) + self._mass / dt).tocsr()
-            if self._ja is None:
-                self._fem_operator = (dt, operator)
-        if self.band is not None:
-            self._band_full = self.band.matrix(theta, self.dofs.n_dofs)
-            operator = operator + self._band_full
-        operator = operator.tocsr()
-        self._operator_full = operator
-        self._matrix_free = operator[self._free][:, self._free].tocsr()
-        if self._bordered:
-            self._matrix_free = self._with_border(self._matrix_free, dt)
+            self._fem_operator = (dt, (assemble_stiffness(self.dofs, coefficient, elements=self.active)
+                                       + self._mass / dt).tocsr())
+            self._turning_operator = None
+        operator = self._fem_operator[1]
+        if self.band is None:
+            self._matrix_free = self._free_block(operator, dt)
+        elif self._ja is not None:
+            self._matrix_free = self._free_block(operator + self.band.matrix(theta), dt)
+        else:
+            self._matrix_free = self._turned_operator(operator, dt, theta)
         self._operator_revision += 1
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _free_block(self, operator, dt):
+        """CSR of the free dofs of a full-numbering operator, bordered by the current-driven conductors."""
+        free_block = operator.tocsr()[self._free][:, self._free].tocsr()
+        return self._with_border(free_block, dt) if self._bordered else free_block
+
+    def _turned_operator(self, operator, dt, theta):
+        """Factor matrix of a linear model at rotor angle theta: the kept matrix with only its rotor-stator entries
+        (which no FEM element shares) overwritten; NaN marks them in the kept values (any other NaN raises)."""
+        from scipy.sparse import csr_matrix   # lazy, as _with_border
+        band = self.band
+        if self._turning_operator is None:
+            unset = np.full((band.inner_dofs.size, band.outer_dofs.size), math.nan)
+            kept = self._free_block(operator + band.block_matrix(unset), dt)
+            kept.sort_indices()
+            slots = np.flatnonzero(np.isnan(kept.data))
+            rows = np.repeat(np.arange(kept.shape[0]), np.diff(kept.indptr))[slots]
+            entries = band.cross_entries(self._free[rows], self._free[kept.indices[slots]])
+            self._turning_operator = (kept, slots, entries)
+        kept, slots, entries = self._turning_operator
+        values = kept.data.copy()
+        values[slots] = band.cross_block(theta).ravel()[entries]
+        matrix = csr_matrix((values, kept.indices, kept.indptr), shape=kept.shape, copy=False)
+        matrix.has_canonical_format = True
+        return matrix
 
     def _with_border(self, matrix, dt):
         """The free block bordered by one row / column per current-driven conductor (unknown w = u dt, symmetric):
@@ -890,9 +916,8 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
             internal = scatter_local(self.dofs.n_dofs, self._local_dofs,
                                      H[:, 0, None] * self._gradient[:, :, 1] - H[:, 1, None] * self._gradient[:, :, 0])
             residual = internal + self._mass @ (values - start) / dt - load
-            if self.band is not None:
-                residual = residual + self._band_full @ values
-            rhs = (self._operator_full @ values - residual)[self._free]
+            # J A - R(A) of the FEM part: the band block is linear in A and cancels
+            rhs = (self._fem_operator[1] @ values - residual)[self._free]
             if self._bordered:   # the conductor terms cancel from the A rows of J z - R(z) (affine in w)
                 rhs = np.concatenate((rhs, self._border_rhs(time, start, dt)))
             if self.circuit is None:
@@ -969,7 +994,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         dissipation = 0.5 * float(np.einsum('wc,wc,w->', H - self._last_H, B - self._last_B, self._area))
         stored_change = float(work.sum()) - hysteresis_work
         if self.band is not None:
-            band_matrix = self._band_full
+            band_matrix = self.band.matrix(theta)
             band_energy = 0.5 * self.thickness * float(values @ (band_matrix @ values))
             frozen = 0.5 * self.thickness * float(start @ (band_matrix @ start))
             self.band.mechanical_work += self._band_energy - frozen
@@ -1029,8 +1054,7 @@ class MagneticTransientFEMPhysics(PhysicsSolver):
         if self.band is not None:
             self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.thickness))
             inside = self._band_elements
-            flux_x, flux_y = self.band.flux_at(self.domain.host_centroids(clamp_to_physical=False)[inside], values,
-                                               theta)
+            flux_x, flux_y = self.band.flux(values, theta)   # at the band centroids (_bind_band)
             for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),
                                 ('H_x', flux_x / MU0), ('H_y', flux_y / MU0)):
                 fields[name][inside] = value

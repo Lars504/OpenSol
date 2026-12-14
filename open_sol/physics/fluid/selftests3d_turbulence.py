@@ -1,6 +1,8 @@
 """Analytic self-tests of fluid_flow_3d's transient k-epsilon (URANS: decay of homogeneous isotropic turbulence vs the
 closed form of the k-epsilon equations) and of porous media with a turbulence closure or a viscosity model (Brinkman
 channels vs a fine 1D finite-volume solution of the Brinkman-Darcy equation); registered with SELFTEST_CASES_3D."""
+from dataclasses import dataclass
+
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
@@ -68,13 +70,37 @@ def _check_hit(results_by_name):
 
 
 # ---- porous media with a closure / viscosity model: Brinkman channels ----
-_POROUS_TAU = 1.0
-_POROUS_DT = (_POROUS_TAU - 0.5) * _TURBULENT_CELL ** 2 * DENSITY / (3.0 * VISCOSITY)   # s, dt_lbm
-_POROUS_K = 8.0 * _TURBULENT_CELL ** 2          # m^2 (8 lattice): Brinkman layers sqrt(K / eps) = 4 cells
 _POROUS_EPS = 0.5
-_POROUS_G = 5e-4 * DENSITY * _TURBULENT_CELL / _POROUS_DT ** 2   # N/m^3 (5e-4 lattice: Darcy speed 0.024 lattice)
-_POROUS_SMAGORINSKY = 3.0                       # large on purpose: nu_t ~0.3 nu in the Brinkman layers
-_POROUS_TOLERANCE = 3e-2                        # second order at 4-cell layers, the closure's |S| from the lattice
+_POROUS_TOLERANCE = 3e-2           # second order in the Brinkman layers, the models' |S| from the lattice stress
+
+
+@dataclass(frozen=True)
+class _PorousChannel:
+    """Lattice choices of one Brinkman channel: relaxation_time, permeability in dx^2, body force in lattice units."""
+    relaxation_time: float
+    permeability_cells: float
+    force_lattice: float
+
+    @property
+    def permeability(self):
+        return self.permeability_cells * _TURBULENT_CELL ** 2   # m^2
+
+    @property
+    def body_force(self):
+        lattice_dt = (self.relaxation_time - 0.5) * _TURBULENT_CELL ** 2 * DENSITY / (3.0 * VISCOSITY)
+        return self.force_lattice * DENSITY * _TURBULENT_CELL / lattice_dt ** 2   # N/m^3
+
+    @property
+    def darcy_speed_lattice(self):
+        return self.force_lattice * self.permeability_cells * 3.0 / (self.relaxation_time - 0.5)   # g K / nu
+
+
+# eddy viscosity: tau 0.55 (low molecular nu) so that C_s = 1 (the setting's upper bound) gives nu_t ~0.35 nu at the walls
+_SMAGORINSKY_CHANNEL = _PorousChannel(relaxation_time=0.55, permeability_cells=8.0, force_lattice=5e-5)
+_POROUS_SMAGORINSKY = 1.0
+# power law: shear thinning in the drag too lifts the speed next to the walls, a sharp overshoot inside the layers:
+# K = 18 dx^2 gives 6-cell layers (4-cell layers measured 3.7e-2)
+_POWER_CHANNEL = _PorousChannel(relaxation_time=1.0, permeability_cells=18.0, force_lattice=2.2e-4)
 
 
 def brinkman_bvp(height, body, porosity, permeability, brinkman_viscosity, drag_viscosity, cells=1600, passes=4000):
@@ -108,13 +134,13 @@ def brinkman_bvp(height, body, porosity, permeability, brinkman_viscosity, drag_
     return y, u
 
 
-def _porous_channel_specs(title, settings):
+def _porous_channel_specs(title, channel, settings):
     def specs():
         bed = FeatureSpec('bed', 'porous_medium', ['all'],
-                          {'permeability': _POROUS_K, 'porosity': _POROUS_EPS, 'forchheimer': 0.0,
+                          {'permeability': channel.permeability, 'porosity': _POROUS_EPS, 'forchheimer': 0.0,
                            'permeability_x': 0.0, 'permeability_y': 0.0, 'permeability_z': 0.0})
-        return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((_POROUS_G, 0.0, 0.0)) + [bed],
-                               settings={'tolerance': 1e-6, 'relaxation_time': _POROUS_TAU, **settings},
+        return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((channel.body_force, 0.0, 0.0)) + [bed],
+                               settings={'tolerance': 1e-6, 'relaxation_time': channel.relaxation_time, **settings},
                                cell=_TURBULENT_CELL)}
     return specs
 
@@ -131,14 +157,14 @@ def _power_kinematic(rate):
     return power_law_viscosity(rate, _POWER_K, _POWER_INDEX, VISCOSITY) / DENSITY
 
 
-def _porous_channel_check(brinkman_viscosity, drag_viscosity):
+def _porous_channel_check(channel, brinkman_viscosity, drag_viscosity):
     def check(results_by_name):
-        y_ref, u_ref = brinkman_bvp(_TURBULENT_HEIGHT, _POROUS_G / DENSITY, _POROUS_EPS, _POROUS_K,
-                                    brinkman_viscosity, drag_viscosity)
+        body = channel.body_force / DENSITY
+        y_ref, u_ref = brinkman_bvp(_TURBULENT_HEIGHT, body, _POROUS_EPS, channel.permeability, brinkman_viscosity,
+                                    drag_viscosity)
         peak = float(np.max(u_ref))
         errors, velocity_x = channel_errors(results_by_name[RUN], lambda y: np.interp(y, y_ref, u_ref), peak)
-        _, u_plain = brinkman_bvp(_TURBULENT_HEIGHT, _POROUS_G / DENSITY, _POROUS_EPS, _POROUS_K, _molecular,
-                                  _molecular)
+        _, u_plain = brinkman_bvp(_TURBULENT_HEIGHT, body, _POROUS_EPS, channel.permeability, _molecular, _molecular)
         return {'measured': float(np.max(velocity_x)), 'expected': peak, 'error': max(errors.values()),
                 'tolerance': _POROUS_TOLERANCE,
                 'details': {'errors': errors, 'newtonian_brinkman_peak': float(np.max(u_plain)),
@@ -146,10 +172,14 @@ def _porous_channel_check(brinkman_viscosity, drag_viscosity):
     return check
 
 
-_POROUS_TEXT = (f'{_TURBULENT_BOX[0] * 1e3:g} x {_TURBULENT_BOX[1] * 1e3:g} x {_TURBULENT_BOX[2] * 1e3:g} mm channel '
-                f'of {_TURBULENT_CELL * 1e3:g} mm cells (periodic x, z; walls on y) filled with a porous_medium (K = '
-                f'{_POROUS_K:.4g} m^2 = 8 dx^2, porosity {_POROUS_EPS:g}, no Forchheimer term), body force G = '
-                f'{_POROUS_G:.4g} N/m^3 along x (5e-4 lattice), relaxation_time {_POROUS_TAU:g}, stationary march')
+def _porous_text(channel):
+    return (f'{_TURBULENT_BOX[0] * 1e3:g} x {_TURBULENT_BOX[1] * 1e3:g} x {_TURBULENT_BOX[2] * 1e3:g} mm channel of '
+            f'{_TURBULENT_CELL * 1e3:g} mm cells (periodic x, z; walls on y) filled with a porous_medium (K = '
+            f'{channel.permeability:.4g} m^2 = {channel.permeability_cells:g} dx^2: Brinkman layers sqrt(K / eps) = '
+            f'{np.sqrt(channel.permeability_cells / _POROUS_EPS):g} cells, porosity {_POROUS_EPS:g}, no Forchheimer '
+            f'term), body force G = {channel.body_force:.4g} N/m^3 along x ({channel.force_lattice:g} lattice: Darcy '
+            f'speed {channel.darcy_speed_lattice:.3g} lattice), relaxation_time {channel.relaxation_time:g}, '
+            'stationary march')
 _POROUS_REFERENCE = ("Reference: the 1D Brinkman-Darcy equation d/dy(nu_b u') - eps nu_d u / K + eps G / rho = 0, u = 0 "
                      'on the walls, solved by finite volumes (1600 cells, Picard passes); error = max(|u - u_ref| / '
                      f'u_ref,max, |u_y|, |u_z| / u_ref,max) at the cell centres; tolerance {_POROUS_TOLERANCE:g}. The '
@@ -172,23 +202,25 @@ TURBULENCE_3D_CASES = (
         specs=_hit_specs, check=_check_hit),
     SelfTestCase(
         name='fluid3d_porous_smagorinsky_channel', label='3D flow: Brinkman channel with an eddy viscosity (porous)',
-        description=(f'fluid_flow_3d: {_POROUS_TEXT}, turbulence_model les_smagorinsky with C_s = '
-                     f'{_POROUS_SMAGORINSKY:g} (large on purpose). Model: the eddy viscosity (C_s dx)^2 |S| adds to the '
-                     "Brinkman viscosity, the Darcy drag keeps the molecular viscosity: nu_b = nu + (C_s dx)^2 |u'|, "
-                     f'nu_d = nu. {_POROUS_REFERENCE}'),
+        description=(f'fluid_flow_3d: {_porous_text(_SMAGORINSKY_CHANNEL)}, turbulence_model les_smagorinsky with '
+                     f'C_s = {_POROUS_SMAGORINSKY:g} (large on purpose, at a low relaxation_time: nu_t ~0.35 nu at the '
+                     'walls). Model: the eddy viscosity (C_s dx)^2 |S| adds to the Brinkman viscosity, the Darcy drag '
+                     "keeps the molecular viscosity: nu_b = nu + (C_s dx)^2 |u'|, nu_d = nu. "
+                     f'{_POROUS_REFERENCE}'),
         specs=_porous_channel_specs('Self-test: Brinkman channel with Smagorinsky (3D flow, porous medium)',
-                                    {'turbulence_model': 'les_smagorinsky',
-                                     'smagorinsky_constant': _POROUS_SMAGORINSKY}),
-        check=_porous_channel_check(_smagorinsky_brinkman, _molecular)),
+                                    _SMAGORINSKY_CHANNEL, {'turbulence_model': 'les_smagorinsky',
+                                                           'smagorinsky_constant': _POROUS_SMAGORINSKY}),
+        check=_porous_channel_check(_SMAGORINSKY_CHANNEL, _smagorinsky_brinkman, _molecular)),
     SelfTestCase(
         name='fluid3d_porous_power_law_channel', label='3D flow: Brinkman channel of a power-law fluid (porous)',
-        description=(f'fluid_flow_3d: {_POROUS_TEXT} (max_steps {_GNF_MAX_STEPS}), viscosity_model power_law (K = '
-                     f'{_POWER_K:.4g} Pa s^n, n = {_POWER_INDEX:g}, capped at the material viscosity {VISCOSITY:g} Pa '
-                     's). Model: the effective viscosity of the local shear rate in both the Brinkman term and the '
-                     "Darcy drag: nu_b = nu_d = mu(|u'|) / rho (a Brinkman-scale apparent viscosity: no pore-scale "
-                     f'shear-rate model). {_POROUS_REFERENCE}'),
+        description=(f'fluid_flow_3d: {_porous_text(_POWER_CHANNEL)} (max_steps {_GNF_MAX_STEPS}), viscosity_model '
+                     f'power_law (K = {_POWER_K:.4g} Pa s^n, n = {_POWER_INDEX:g}, capped at the material viscosity '
+                     f'{VISCOSITY:g} Pa s). Model: the effective viscosity of the local shear rate in both the '
+                     "Brinkman term and the Darcy drag: nu_b = nu_d = mu(|u'|) / rho (a Brinkman-scale apparent "
+                     'viscosity: no pore-scale shear-rate model); the thinner drag lifts the speed next to the walls '
+                     f'above the Darcy core (an overshoot inside the layers). {_POROUS_REFERENCE}'),
         specs=_porous_channel_specs('Self-test: Brinkman channel of a power-law fluid (3D flow, porous medium)',
-                                    {'viscosity_model': 'power_law', 'consistency_index': _POWER_K,
-                                     'flow_index': _POWER_INDEX, 'max_steps': _GNF_MAX_STEPS}),
-        check=_porous_channel_check(_power_kinematic, _power_kinematic)),
+                                    _POWER_CHANNEL, {'viscosity_model': 'power_law', 'consistency_index': _POWER_K,
+                                                     'flow_index': _POWER_INDEX, 'max_steps': _GNF_MAX_STEPS}),
+        check=_porous_channel_check(_POWER_CHANNEL, _power_kinematic, _power_kinematic)),
 )

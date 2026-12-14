@@ -63,6 +63,7 @@ _POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal'})
 _CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')
 _CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
+_RAISED_REASON = 'check raised '   # start of the skipped reason of a check that raised (conservation_messages warns)
 
 
 def conservation_record(session, spec, results, sweep_results=()) -> dict:
@@ -91,8 +92,12 @@ def conservation_record(session, spec, results, sweep_results=()) -> dict:
 
 
 def conservation_messages(record):
-    """(warning texts, failure texts) of a conservation_record: one line per check above its threshold."""
-    warnings, failures = [], []
+    """(warning texts, failure texts) of a conservation_record: one line per check above its threshold, and a warning
+    per check that raised (a broken check is never a quiet skip)."""
+    warnings = [f"conservation checks of {'.'.join(part for part in (entry['physics'], entry['source']) if part)} did "
+                f"not run: {entry['reason']}" for entry in record['skipped']
+                if entry['reason'].startswith(_RAISED_REASON)]
+    failures = []
     for check in record['checks']:
         if check['status'] == 'ok':
             continue
@@ -115,7 +120,7 @@ def _collect(records, skipped, kind, physics, source, produce):
         produced = list(produce())
     except Exception as exc:   # text only: the run report must not fail on its own check
         skipped.append({'check': kind, 'physics': physics, 'source': source,
-                        'reason': f'check raised {type(exc).__name__}: {exc}'})
+                        'reason': f'{_RAISED_REASON}{type(exc).__name__}: {exc}'})
         return
     for entry in produced:
         entry.setdefault('physics', physics)

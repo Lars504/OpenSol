@@ -3,24 +3,28 @@ currents, Jiles-Atherton hysteresis, stranded coils driven by a current waveform
 tangential fields; settings, material vocabulary, validation, estimates, scalars) and its selftest loader; registered
 through definition.py. The create builds MagneticTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at
 module level."""
+import math
+
 from ...core import time_estimate as te
 from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...model.expressions import ExpressionError, compile_expression, error_message
-from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, face_conflicts, linear_solver_cudss,
+from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, element_term_ops, face_conflicts,
+                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
-from ...solvers.sparse_direct import scipy_available
+from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from ..circuit_feature import external_circuit_feature, validate_circuit_drive
-from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
+from .hysteresis import MAX_SUBSTEP_FRACTION
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 
@@ -36,6 +40,9 @@ _WAVEFORMS = ('sine', 'constant')
 _WAVEFORM_LABELS = (('sine', 'Sine'), ('constant', 'Step (constant from t = 0)'))
 NEWTON_ITERATIONS_GUESS = 4   # Newton iterations per step of a hysteretic model (uncalibrated)
 MOTION_ITERATIONS_GUESS = 3   # field solves per step of a dynamic rotor's angle loop (secant; uncalibrated)
+RECYCLED_GMRES_ITERATIONS_GUESS = 3   # GMRES iterations on the old host factor per changed operator (uncalibrated)
+REFACTORED_SHARE_GUESS = 0.5          # share of the changed operators that refactorise the host factor (uncalibrated)
+JA_STEPS_PER_PERIOD_GUESS = 50        # time steps per excitation period without a sine drive (the time_step help)
 _LOAD_NAMES = ('omega', 'theta')   # besides t and the parameters, the load torque may use these (rad/s, rad)
 _DYNAMIC = (('motion', ('dynamic',)),)
 
@@ -318,7 +325,7 @@ _N_FIELDS = 9          # solver_transient_fem.TRANSIENT_FIELD_NAMES
 _CSR_COPIES = 6        # host CSR copies: stiffness, mass, their sum, the free rows, the free block, the complex cast
 _JA_ARRAYS = 40        # float64 (n, 2) arrays per hysteretic element of one Jiles-Atherton evaluation (state, trial,
                        # sub-increment temporaries; uncalibrated)
-_BAND_COPIES = 4       # the band block: dense, COO, CSR and its share of the operator sum
+_BAND_COPIES = 4       # complex CSR copies of the band block: pattern, slots, kept and turned values, factor input
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -352,46 +359,169 @@ def _memory_estimate(settings_values, mesh, context):
     if any(feature.enabled and feature.type == 'core_loss' for feature in context.physics_spec.features):
         # window sums (3), 2 x 16 projection extremes, 8 parameters, 3 densities per element (all elements counted)
         built_items += (('core-loss windows (host float64, all elements counted)', 46 * FLOAT64_BYTES * elements),)
-    if any(feature.enabled and feature.type == 'moving_band' for feature in context.physics_spec.features):
-        # two circles of ~2 sqrt(nodes) nodes each (a guess): the dense block, its COO / CSR copies and the products
-        circle_nodes = 4.0 * dofs ** 0.5
-        built_items += (('moving-band dense block (host, circle nodes guessed, uncalibrated)',
-                         int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * circle_nodes ** 2)),)
+    for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
+        inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
+        built_items += (('moving-band dense block (host, uncalibrated)',
+                         int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
+                        ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
+                         int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields,
                                      host_items=factor_items + built_items, **cudss)
 
 
+# Host work of the step loop (solver_transient_fem, moving_band, hysteresis), counted from the code: bytes read + written
+# by the numpy passes, numpy calls (they bound small meshes); never fitted to seconds
+_SOLVE_BYTES_PER_ELEMENT = 700      # _solve_field: gathers, B, H, tangent, the internal force and its scatter
+_SOLVE_BYTES_PER_DOF = 200          # _solve_field: residual, right-hand side, update and norms
+_SOLVE_NUMPY_CALLS = 80
+_OPERATOR_PASSES = 8                # _operator: band sum, row and column restriction, the complex copy of the factor
+_OPERATOR_NUMPY_CALLS = 150         # the scipy sparse constructors and their index checks included
+_TURNED_BYTES_PER_ENTRY = 56        # _turned_operator: the kept values' copy, the complex copy of the factor
+_GMRES_NUMPY_CALLS = 40             # scipy gmres per iteration
+_STEP_BYTES_PER_ELEMENT = 1500      # the accepted step's _constitutive and _finish_step: energies, the element fields
+_STEP_NUMPY_CALLS = 250
+_JA_BYTES_PER_ELEMENT = 2600        # per sub-increment of JilesAtherton.evaluate, both components
+_JA_NUMPY_CALLS = 64
+_BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
+_BAND_FIELD_BYTES = 32              # MovingBand.flux per element and harmonic: the two complex basis matrices
+
+
+def _moving_bands(context) -> list:
+    return [feature for feature in context.physics_spec.features if feature.enabled and feature.type == 'moving_band']
+
+
+def _band_counts(band, mesh, context) -> tuple:
+    """(inner circle nodes, outer circle nodes, annulus elements, harmonics) of a moving_band feature: the built mesh's
+    edges on circle objects of its radii, else the circumferences over the mean element edge."""
+    def number(name, default):
+        value = plain_number(band.params.get(name, default), context.parameters)
+        return default if value is None else value
+    radii = number('inner_radius', 1e-2), number('outer_radius', 1.1e-2)
+    x_low, x_high, y_low, y_high = mesh.extent
+    mean_edge = math.sqrt(4.0 / math.sqrt(3.0) * (x_high - x_low) * (y_high - y_low) / int(mesh.n_elements))
+    circles = {shape.name: plain_number(shape.params.get('r'), context.parameters) or 0.0
+               for shape in context.spec.geometry if shape.kind == 'circle'}
+    nodes = []
+    for radius in radii:
+        built = [mesh.outline_edges[name] for name, circle_radius in circles.items()
+                 if mesh.outline_edges.get(name) and math.isclose(circle_radius, radius, rel_tol=1e-6)]
+        nodes.append(float(built[0]) if built else max(2.0 * math.pi * radius / mean_edge, 6.0))
+    gap_edge = 2.0 * math.pi * sum(radii) / sum(nodes)
+    annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2)
+    elements = max(annulus / (math.sqrt(3.0) / 4.0 * gap_edge ** 2), sum(nodes))   # at least one layer of triangles
+    resolved = max(min(nodes) // 2, 1.0)
+    return (*nodes, elements, min(number('harmonics', 0) or resolved, resolved))
+
+
+def _ja_increments(context, time_step) -> float:
+    """Mean Jiles-Atherton sub-increments per evaluation: B swinging between -mu0 Ms and mu0 Ms at the fastest sine
+    drive (without one: JA_STEPS_PER_PERIOD_GUESS steps per period)."""
+    frequencies = [plain_number(feature.params.get('frequency', 50.0), context.parameters) or 0.0
+                   for feature in context.physics_spec.features
+                   if feature.enabled and feature.type in ('coil', 'magnetic_field', 'solid_conductor')
+                   and feature.params.get('waveform', 'sine') == 'sine']
+    fastest = max(frequencies, default=0.0)
+    steps_per_period = 1.0 / (fastest * time_step) if fastest > 0.0 else JA_STEPS_PER_PERIOD_GUESS
+    return max(4.0 / (max(steps_per_period, 2.0) * MAX_SUBSTEP_FRACTION), 1.0)
+
+
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step): the 'linear' solves of the Newton loop (hysteretic: a guess of
-    NEWTON_ITERATIONS_GUESS, each a new operator; linear: one solve on the kept factor, a turning moving band a new
-    operator per step; a dynamic rotor MOTION_ITERATIONS_GUESS field solves per step) plus one per circuit coil when
-    the operator changes; assembly, the band block, Jiles-Atherton and post-processing are not estimated."""
+    """Per time step (dt_limit = time_step) the field solves (1, hysteretic x NEWTON_ITERATIONS_GUESS, a dynamic rotor x
+    MOTION_ITERATIONS_GUESS) with their operator, band block and Jiles-Atherton work, the 'linear' role (a changed
+    operator: GMRES on the old host factor, else refactorised), the energies and fields of the accepted step."""
     unknowns = float(_unknowns(mesh))
+    elements = float(mesh.n_elements)
+    time_step = float(settings_values['time_step'])
+    features = [feature for feature in context.physics_spec.features if feature.enabled]
     hysteretic = context.material_sets('ja_ms')
-    bands = [feature for feature in context.physics_spec.features
-             if feature.enabled and feature.type == 'moving_band']
-    dynamic = any(feature.params.get('motion') == 'dynamic' for feature in bands)
-    turning = dynamic or any(feature.params.get('speed', 0.0) != 0.0 for feature in bands)
-    iterations = (float(NEWTON_ITERATIONS_GUESS) if hysteretic else 1.0) * (MOTION_ITERATIONS_GUESS if dynamic
-                                                                              else 1.0)
-    circuit_coils = sum(1 for feature in context.physics_spec.features
-                        if feature.enabled and feature.type == 'coil' and feature.params.get('drive') == 'circuit')
+    bands = _moving_bands(context)
+    dynamic = any(band.params.get('motion') == 'dynamic' for band in bands)
+    turning = dynamic or any(band.params.get('speed', 0.0) != 0.0 for band in bands)
     changing = hysteretic or turning
-    solves = iterations * (1.0 + circuit_coils) if changing else 1.0
+    angles = float(MOTION_ITERATIONS_GUESS) if dynamic else 1.0   # rotor angles per step
+    iterations = angles * (NEWTON_ITERATIONS_GUESS if hysteretic else 1.0)   # field solves per step
+    iterations_kind = 'guess' if hysteretic or dynamic else 'exact'
+    circuit_coils = sum(1 for feature in features
+                        if feature.type == 'coil' and feature.params.get('drive') == 'circuit')
+    counters = ('solvers', context.name, 'counters')
+    field_solves = (*counters, 'newton_iterations')
+    # built once (a turning band then overwrites its own entries), or per field solve with the hysteretic tangent
+    per_operator = (dict(count=iterations, count_kind=iterations_kind, per_step=True, counter=field_solves)
+                    if hysteretic else dict(count=1.0))
+
+    entries = lagrange_entries_per_dof(mesh, 1) * unknowns
+    fem_elements, band_entries = elements, 0.0
+    items = []
+    for band in bands:
+        inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
+        block = (inner + outer) ** 2
+        band_entries += block
+        fem_elements = max(fem_elements - annulus_elements, 1.0)
+        turned_bytes = 0.0 if hysteretic else _TURNED_BYTES_PER_ENTRY * (entries + block)
+        block_ops = (te.DenseFlops(4.0 * inner * harmonics * outer, host=True),   # real product over 2 N rows
+                     te.HostStream(_BAND_BLOCK_BYTES_PER_ENTRY * block + turned_bytes), numpy_calls(40))
+        items += [te.TimeItem('moving-band block', 'angle', angles if turning else 1.0, 'guess' if dynamic else 'exact',
+                              block_ops, per_step=turning, counter=(*counters, 'motion_iterations') if dynamic else ()),
+                  te.TimeItem('moving-band torque and field', 'step', 1.0, 'exact',
+                              (te.HostStream(_BAND_FIELD_BYTES * annulus_elements * harmonics
+                                             + _BAND_BLOCK_BYTES_PER_ENTRY * block),   # the accepted angle's matrix
+                               te.DenseFlops(16.0 * annulus_elements * harmonics, host=True), numpy_calls(80)),
+                              per_step=True)]
+    operator_entries = entries + band_entries
+    csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
+
+    # K (+ M / dt): kept without hysteresis, the tangent's at every field solve with it
+    stiffness = (*element_term_ops(elements=fem_elements, dofs=unknowns, order=1, degree=2, kind='stiffness',
+                                   value_bytes=FLOAT64_BYTES, pml=False, axisymmetric=False),
+                 te.HostStream(4.0 * csr_entry_bytes * entries))
+    items += [te.TimeItem('P1 stiffness assembly', 'assembly', ops=stiffness, **per_operator),
+              te.TimeItem('operator free block', 'operator', **per_operator,
+                          ops=(te.HostStream(_OPERATOR_PASSES * csr_entry_bytes * operator_entries),
+                               numpy_calls(_OPERATOR_NUMPY_CALLS))),
+              te.TimeItem('element B, H and residual', 'solve', iterations, iterations_kind,
+                          (te.HostStream(_SOLVE_BYTES_PER_ELEMENT * fem_elements + _SOLVE_BYTES_PER_DOF * unknowns
+                                         + 2.0 * csr_entry_bytes * entries),
+                           numpy_calls(_SOLVE_NUMPY_CALLS)), per_step=True, counter=field_solves),
+              te.TimeItem('energies and element fields', 'step', 1.0, 'exact',
+                          (te.HostStream(_STEP_BYTES_PER_ELEMENT * elements + 3.0 * csr_entry_bytes * band_entries),
+                           numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
+                          per_step=True)]
+    if hysteretic:
+        hysteretic_elements = elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
+        # the accepted step evaluates once more than its field solves
+        increments = _ja_increments(context, time_step) * (iterations + 1.0) / iterations
+        items.append(te.TimeItem('Jiles-Atherton evaluation', 'solve', iterations, 'guess',
+                                 ((increments, te.HostStream(_JA_BYTES_PER_ELEMENT * hysteretic_elements)),
+                                  numpy_calls(_JA_NUMPY_CALLS * increments)), per_step=True, counter=field_solves))
+
     on_cudss = linear_solver_cudss(context.solvers)
-    host = {} if on_cudss else {'backend': 'cpu'}
-    guessed = hysteretic or dynamic
-    linear = context.solver_work('linear', unknowns=unknowns, nnz=lagrange_entries_per_dof(mesh, 1) * unknowns,
-                                 value_bytes=16, dimensions=2, solves=solves,
-                                 solves_kind='guess' if guessed else 'exact', per_step=True,
-                                 factorizations=iterations if changing else 1.0,
-                                 factorizations_kind='guess' if guessed else 'exact',
-                                 factorizations_per_step=changing, **host)
-    return te.combine((te.TimeEstimate(not_estimated=('P1 assembly, moving-band block, Jiles-Atherton evaluation and '
-                                                      'post-processing',),
-                                       dt_limit=float(settings_values['time_step'])), linear))
+    recycled = changing and not on_cudss
+    if recycled:
+        resolved = (context.solvers or {}).get('linear')
+        choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
+        library = 'pardiso' if expected_back_end(choice, 'cpu', n_unknowns=unknowns) == 'pardiso' else 'superlu'
+        items.append(te.TimeItem(
+            RECYCLED_ITEM, 'iteration', iterations * RECYCLED_GMRES_ITERATIONS_GUESS, 'guess',
+            (te.HostSolve(unknowns, 2, True, scale=FEM_FILL_FACTOR, library=library),
+             te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * operator_entries + 4 * COMPLEX128_BYTES * unknowns),
+             # complex Gram-Schmidt against half the Krylov basis on average
+             te.DenseFlops(8.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True),
+             numpy_calls(_GMRES_NUMPY_CALLS)), limit=iterations * RECYCLE_MAX_ITERATIONS, per_step=True,
+            counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations')))
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries, value_bytes=16, dimensions=2,
+                                 solves=iterations * (1.0 + circuit_coils) if changing else 1.0,
+                                 solves_kind=iterations_kind, per_step=True,
+                                 factorizations=(iterations * (REFACTORED_SHARE_GUESS if recycled else 1.0)
+                                                 if changing else 1.0),
+                                 factorizations_kind='guess' if recycled else iterations_kind,
+                                 factorizations_per_step=changing, factor_scale=FEM_FILL_FACTOR,
+                                 solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
+    missing = tuple(label for label, present in (
+        ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
+        ('external circuit network solve', circuit_coils > 0)) if present)
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
 
 
 def _steps_in_time(settings_values):

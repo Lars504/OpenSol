@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import normalized_result
+from ...model.selftest_helpers import NUMBA_MISSING_DETAILS, normalized_result, numba_twin_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 
@@ -203,6 +203,64 @@ def _check_decay(results_by_name):
                              errors=errors, tolerances={run: _DECAY_TOLERANCE for run in errors})
 
 
+# ---- numba vs numpy traversal twins on a random triangle soup ----
+_SOUP_WALLS = 300
+_SOUP_EDGE = 0.3                        # of the unit cube: several cells per ray, hits and misses
+_SOUP_RAYS, _SOUP_SPEED_RAYS = 4_000, 100_000
+_SOUP_TOLERANCE = 1e-9                  # hit distance and wall index, relative to the largest
+
+
+def _soup_arguments(rng, n_rays):
+    """traverse_kernel arguments of random rays in a random triangle soup (a sixth of the rays along an axis, half
+    skipping a random wall); the wall index output as float64 (the twin comparison reads float arrays)."""
+    from .ray_trace3d import Walls3D, build_grid, traverse_arguments, wall_planes
+    corners = rng.uniform(0.0, 1.0, (_SOUP_WALLS, 1, 3)) + rng.uniform(-_SOUP_EDGE, _SOUP_EDGE, (_SOUP_WALLS, 3, 3))
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    zeros = np.zeros(_SOUP_WALLS)
+    walls = Walls3D(corners=corners, normal=normal / np.linalg.norm(normal, axis=1)[:, None], absorption=zeros,
+                    scattering=zeros, open=zeros > 0.0, face=np.arange(_SOUP_WALLS))
+    direction = rng.standard_normal((n_rays, 3))
+    axial = np.arange(0, n_rays, 6)
+    direction[axial] = np.eye(3)[rng.integers(0, 3, axial.size)] * rng.choice([-1.0, 1.0], axial.size)[:, None]
+    direction /= np.linalg.norm(direction, axis=1)[:, None]
+    last = np.where(rng.random(n_rays) < 0.5, rng.integers(0, _SOUP_WALLS, n_rays), -1).astype(np.int64)
+    return traverse_arguments(np, wall_planes(walls), build_grid(np, walls), rng.uniform(0.0, 1.0, (n_rays, 3)),
+                              direction, last, np.zeros(n_rays), np.zeros(n_rays))
+
+
+def _finite_traversal(twin):
+    """The traversal twin writing its wall index to the float64 output and -1 for an infinite distance."""
+    def run(*arguments):
+        distance, wall = arguments[6], arguments[7]
+        index = np.empty(wall.size, dtype=np.int64)
+        twin(*arguments[:7], index, *arguments[8:])
+        wall[:] = index
+        distance[~np.isfinite(distance)] = -1.0
+    return run
+
+
+def _check_traversal_numba(_):
+    """numba vs numpy traversal twins on the soup; raises when the rays do not both hit and miss."""
+    from ...core.kernels import numba_available
+    from . import ray_trace3d
+    if not numba_available():
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _SOUP_TOLERANCE,
+                'details': dict(NUMBA_MISSING_DETAILS)}
+    import numba
+    rng = np.random.default_rng(20261214)
+    twins = (_finite_traversal(ray_trace3d._traverse_host), _finite_traversal(ray_trace3d._traverse_numba(numba)))
+    arguments = _soup_arguments(rng, _SOUP_RAYS)
+    result = numba_twin_result({'soup': (*twins, arguments)},
+                               {'soup': (*twins, _soup_arguments(rng, _SOUP_SPEED_RAYS), 1, 5)}, _SOUP_TOLERANCE, numba)
+    twins[0](*arguments)
+    hits, misses = int(np.count_nonzero(arguments[7] >= 0.0)), int(np.count_nonzero(arguments[7] == -1.0))
+    if hits + misses != _SOUP_RAYS or not (hits and misses):
+        raise ValueError(f'traversal self-test: {hits} hits and {misses} misses of {_SOUP_RAYS} rays (need both, and '
+                         'no ray left in the grid)')
+    result['details'].update(hits=hits, misses=misses, speed_rays=_SOUP_SPEED_RAYS)
+    return result
+
+
 _IMAGE_DESCRIPTION = (
     f'stationary ray_acoustics_3d in a {_ROOM[0]:g} x {_ROOM[1]:g} x {_ROOM[2]:g} m room (the window, builtin 1 m '
     f'tetrahedra; specular walls), an impulse source of {_ENERGY:g} J at {_SOURCE} with {_RAYS:,} rays, receiver '
@@ -229,5 +287,14 @@ RAY3D_SELFTEST_CASES = (
     SelfTestCase(name='ray_acoustics_3d_diffuse_decay',
                  label='Ray acoustics 3D: diffuse room energy decay vs Eyring',
                  description=_DECAY_DESCRIPTION, specs=lambda: {run: _decay_spec(run) for run in _DECAY_RUNS},
-                 check=_check_decay),   # 3.9 s on the cpu (2 x 5k rays, ~32 diffuse bounces each)
+                 check=_check_decay),   # 2 x 5k rays, ~32 diffuse bounces each
+    SelfTestCase(name='ray_acoustics_3d_traversal_numba',
+                 label='Ray acoustics 3D: numba vs numpy grid traversal (CPU)',
+                 description=(f'The numba twin of the ray_trace3d traversal against its numpy twin: {_SOUP_RAYS:,} '
+                              f'random rays (a sixth along an axis, half skipping a random wall) through '
+                              f'{_SOUP_WALLS} random triangles; hit distance (-1 for none) and wall index; measured = '
+                              f'error = the worst difference relative to the peak, tolerance {_SOUP_TOLERANCE:g}. '
+                              f'Details: ms per call of both at {_SOUP_SPEED_RAYS:,} rays. Without numba nothing is '
+                              'compared (error 0).'),
+                 specs=lambda: {}, check=_check_traversal_numba, max_wall_time=600.0, backends=('cpu',)),
 )

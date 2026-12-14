@@ -6,7 +6,9 @@ and docstrings; settings: their help texts.
 
 ## FluidPhysics (`solver.py`, kernels in `lattice.py`)
 - Interpolated walls (Bouzidi, `bouzidi.py`, conformal_boundaries): not mass-conserving, and the steady result depends
-  weakly on tau (halfway + TRT 3/16 does not); outer faces keep their rules.
+  weakly on tau (halfway + TRT 3/16 does not); outer faces keep their rules. The wall slip s dx^2 d2u/dn2 is second
+  order, but s depends on the wall fraction (and tau) and changes sign with it (-5/16 .. 3/16 at relaxation_time 1), so
+  test each grid against the bound; an observed order from two coarse grids can come out near 1.
 - A march from rest with one pressure face is slow (decay length 2 L: ~280k steps for 100 cells, ~1 ms / step on cpu):
   models with known flow start by initial_velocity; otherwise relaxation_time ~2 cuts steps ~3x (halfway walls only:
   the Bouzidi steady state moves with tau).
@@ -101,6 +103,13 @@ and docstrings; settings: their help texts.
   a copy). Kernel layout and face rules: the `lattice3d` comments; the numpy twin `_step_host` mirrors the kernel
   arithmetic (a face-rule change edits both). Edge links crossing two faces take the face of lowest `FACE_RANK`
   (wall, velocity, pressure, slip; two slip faces: bounce-back), unlike the 2D corner rule.
+- The numpy twins gather through index maps (`_build_pull_map`: which population each link takes, plus lists for moving
+  walls, pressure faces and Bouzidi links; `phase_field3d._build_phase_map`), so on the cpu the face rules are applied
+  when a map is built, not per step. `kept_host_map` keeps one map per living fluid mask array and compares the mask
+  and the face kinds by value each step: in-place rewrites are safe, but anything else a map comes to depend on must
+  join its key. Face values, wall rows and fractions are read every step and are not in the key. The collision runs in
+  place on blocks of cells (on `g_out` itself when no cell is solid): a per-cell term of the step must slice its array
+  to the block.
 - Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
   the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
   store modes); publishing is a separate `to_physical_3d` launch.
@@ -195,10 +204,15 @@ and docstrings; settings: their help texts.
   (acoustic CFL + HLLC dissipation, no low-Mach preconditioning; validation info when the plain-number initial /
   inflow states stay below LOW_MACH_INFO). The LBM types are valid only below lattice Mach ~0.2 (MACH_WARNING).
 - The runner's dt is the CFL step of the initial state (`dt_limit`, fixed by the runner at prepare); every `step`
-  sub-cycles to the current CFL step and ends with `_stable_dt` (the health check: NaN / rho or p <= 0 raises).
+  sub-cycles when that dt is more than `SUBSTEP_SLACK` over the current CFL step (without the slack any growth of the
+  wave speed, even rounding, doubles the steps) and ends with `_stable_dt` (the health check: NaN / rho or p <= 0
+  raises). The limit sums over the swept axes only, in `_time_estimate` too.
 - Only the HLLC flux is a kernel twin (`hllc_flux`, one call per axis sweep and stage); reconstruction, ghosts,
   viscous fluxes and divergence are vectorised array code (many launches and temporaries: the memory estimate books
-  ~10 n_vars + 20 floats per cell as a transient). A fused per-axis RawKernel is the open speed-up.
+  ~10 n_vars + 20 floats per cell as a transient). A fused per-axis RawKernel is the open speed-up. A one-cell
+  periodic axis is not swept (`_trivial_axes`: both faces see one state pair, the sweep adds exactly 0) but keeps its
+  ghosts (the other sweeps' transverse viscous gradients read them); the time estimate skips it too (`_swept_axes`).
+  Small grids (self-tests of ~100 cells) are launch-bound on the gpu: run them on the cpu backend.
 - Ghost layers: two per side, nearest layer on both sides first (a one-cell axis, e.g. a 1D tube, mirrors through the
   other side's ghost), axis by axis over the full extent (corners). Interior solids: first-order states (mirror of the
   gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,

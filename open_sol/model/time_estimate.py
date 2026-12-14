@@ -169,8 +169,7 @@ class TimeContext:
             return 0.0, 0.0
         lengths = [length for length, _, _ in axes]
         widths = [1.0 / math.sqrt(mean_inverse_square) for _, mean_inverse_square, _ in axes]
-        long_axes = [cells for _, _, cells in axes if cells >= MODE_AXIS_MIN_CELLS]
-        modes = float(math.prod(long_axes) if long_axes else max(cells for _, _, cells in axes))
+        modes = _distinct_modes(axes)
         boxes = _held_boxes(self.spec, self.parameters, self.physics_spec, held, lengths)
         if not boxes:   # the corner anchor: one window cell
             boxes = [(tuple(0.0 for _ in lengths), tuple(widths))]
@@ -187,6 +186,15 @@ class TimeContext:
         diagonal = sum(2.0 * mean_inverse_square for _, mean_inverse_square, _ in axes)
         smallest = (math.pi / (2.0 * farthest)) ** 2 * capacitance_factor / diagonal
         return max(JACOBI_LARGEST_EIGENVALUE / smallest, 1.0), modes
+
+    def implicit_step_conditioning(self, diffusion_area) -> tuple:
+        """jacobi_conditioning of one implicit-Euler step, diffusion_area = diffusivity x time step [m^2]: a row's
+        capacity share s = 1 / (1 + diffusion_area sum of 2 <1 / h^2>) bounds the eigenvalues to [s, 2 - s]."""
+        axes = _window_axes(self.spec, self.parameters, self.mesh)
+        if axes is None:
+            return 0.0, 0.0
+        diagonal = sum(2.0 * mean_inverse_square for _, mean_inverse_square, _ in axes)
+        return 1.0 + 2.0 * float(diffusion_area) * diagonal, _distinct_modes(axes)
 
     def window_cells(self) -> int:
         """Physical-window cells of the physics' mesh (3D: voxels; triangles / tetrahedra: elements)."""
@@ -241,6 +249,12 @@ def _window_axes(spec, parameters, mesh):
     lengths = [x_max - x_min, y_max - y_min] + ([domain_size_z(spec, parameters)] if dimensions == 3 else [])
     spacing = (math.prod(lengths) / max(int(mesh.n_nodes), 1)) ** (1.0 / len(lengths))
     return [(length, 1.0 / spacing ** 2, max(int(round(length / spacing)), 1)) for length in lengths]
+
+
+def _distinct_modes(axes) -> float:
+    """CG finite-termination cap of _window_axes axes (MODE_AXIS_MIN_CELLS)."""
+    long_axes = [cells for _, _, cells in axes if cells >= MODE_AXIS_MIN_CELLS]
+    return float(math.prod(long_axes) if long_axes else max(cells for _, _, cells in axes))
 
 
 def _held_boxes(spec, parameters, physics_spec, held, lengths) -> list:

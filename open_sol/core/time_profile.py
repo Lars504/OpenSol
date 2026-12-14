@@ -340,6 +340,22 @@ def _arithmetic_kernel(xp):
     return lambda a, b, out: kernel(a, b, out)
 
 
+BESSEL_ARGUMENTS = (0.1, 50.0)   # k r range of the bessel benchmark: both branches (series below ~5, asymptotic above)
+
+
+def _bessel_functions(backend):
+    """run(z) of the bessel benchmark: J0, J1, Y0 and Y1 at z, one array each (as physics.acoustics.bem2d.hankel01)."""
+    if backend == 'gpu':
+        from cupyx.scipy import special
+    else:
+        from scipy import special
+
+    def run(z):
+        for function in (special.j0, special.y0, special.j1, special.y1):
+            function(z)
+    return run
+
+
 def _device_csr_product(matrix):
     """vector -> A vector of the pcg gpu CSR kernel (the solvers' product, into one owned vector)."""
     from ..solvers.pcg import DeviceCsrProduct
@@ -434,6 +450,15 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
                                _best_seconds(lambda: arithmetic(a, b, out), synchronize)))   # noqa: F821 (called before the del)
                 del a, b, out
             curves[f'arith_float{bits}'] = tuple(points)
+
+    report('Bessel functions')
+    bessel = _bessel_functions(backend)
+    points = []
+    for elements in _sizes(1e3, int(2e6 * scale)):
+        arguments = xp.linspace(*BESSEL_ARGUMENTS, elements, dtype=np.float64)
+        points.append((float(elements), _best_seconds(lambda: bessel(arguments), synchronize, repeats=3)))   # noqa: F821 (called before the del)
+        del arguments
+    curves['bessel'] = tuple(points)
 
     report('dot')
     # gpu: solvers.pcg's multi-block vector_dot (a ReductionKernel runs on one block: ~8x slower at 1e6 values, so the

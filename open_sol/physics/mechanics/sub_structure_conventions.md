@@ -559,9 +559,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
 - Contact: `RigidPlaneContact` (feature rigid_contact: plane, disc or bore, moving) and `MortarContactPair`
   (contact_pair: segment-to-segment mortar between two bodies of the physics, multipliers at slave nodes), both with
-  optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, blocks per group,
-  record), needs_rounds / round_update, save / restore, accept, refresh_candidates, table_row, curved). `_newton` never
-  looks inside a contact: a new contact kind implements the protocol. The features and their validation live in
+  optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, tangent, record),
+  needs_rounds / round_update, save / restore, accept, refresh_candidates, table_row, curved). `tangent()` returns
+  (members, blocks) per group and is called only where `_newton` factorises: keep Hessians and outer products in it,
+  for the loaded members alone (a pair's W x W node rows over every slave node cost more than the force). `_newton`
+  never looks inside a contact: a new contact kind implements the protocol. The features and their validation live in
   definition_contact.py; `RigidPlaneContact` keeps its name and argument order (subclassed elsewhere).
 - A body held only by contact fails the rigid-motion check at assembly (validation asks for a support): hold the
   tangential direction (roller) and drive the normal one by displacement or contact motion. Rigid contact points are
@@ -578,17 +580,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   youngs_modulus 0), which the mesher fills (a thin strip can get slivers or a fine boundary split there: the
   slave-side edge lengths set eps_A, so the penalty patch test needs even slave edges). Candidates (contact_search,
   facing threshold FACING) are refreshed at the start of every increment and the pattern rebuilt only then
-  (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups, dynamics recomputes M / C); a node moving more than
+  (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups; the elastic K and the dynamic M / C are recomputed,
+  and the factor needs a new plan: `SolverWork.plans` in the estimate); a node moving more than
   search margin / 2 within an increment raises ContactSearchStale, which `_newton` turns into a step cut, never a
   mid-Newton rebuild. m_A and eps_A count only slave edges with a candidate (a side edge at a corner adds nothing).
-  MAX_PAIRS_PER_NODE bounds the padded node rows: graded meshes need an explicit search_distance, and so does an
-  outline with long edges far from the contact (the default margin follows the longest outline edge).
+  MAX_MASTERS_PER_NODE bounds the node rows (distinct dofs of a node's candidate pairs): strongly graded meshes need an
+  explicit search_distance, and so does an outline with long edges far from the contact (the default margin follows
+  the longest outline edge). Outline edges along a thin clearance can be about half the requested size.
 - Mortar segments: a slave segment is cut by the master segment ends projected along the averaged master vertex
   normals, except at a master corner (normals more than 30 deg apart), which keeps each edge's own normal (an averaged
   corner normal tilts the end and puts a 6e-5 relative pressure error on a patch). P2 corner basis functions are
   negative on half their edge, so a partly covered P2 node can get a weighted gap of the wrong sign: such nodes are
   active only when their master coverage is complete (`_COVER_TOLERANCE`) and open points are never cut from the
   segment. Make the smaller (or more finely meshed) surface the slave.
+- linear_elastic (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in `_assemble` and at every
+  pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and `_newton` returns no point
+  values (`_commit` evaluates F and sigma once). A state-dependent term added to linear_elastic (thermal strain,
+  follower load) must leave this path or add its own force and tangent.
 - Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
   round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
   penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with

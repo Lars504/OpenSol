@@ -14,11 +14,13 @@ from .solver_rays import FIELD_INFOS, STATE_NAMES
 TYPE_NAME = 'ray_acoustics'   # = selftests_rays.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'ray_acoustics'
 _GRIDS = (TRIANGLE_MESH,)
-# run-time recipe (uncalibrated): per ray and wall per bounce the intersection (~25 flops, ~6 float64 arrays of a
-# chunk), per ray and receiver the chord (~30 flops); per-ray state ~12 float64 / int64 arrays
+# run-time recipe (uncalibrated), priced per bounce of all rays (priced per ray, each would pay a launch latency): per
+# ray and wall the intersection (~25 flops, ~6 float64 arrays of a chunk), per ray and receiver the chord (~30 flops),
+# per ray the passes over its state (ledger, reflection, compaction)
 _WALL_FLOPS, _WALL_ARRAYS = 25.0, 6
 _RECEIVER_FLOPS, _RECEIVER_ARRAYS = 30.0, 8
-_RAY_ARRAYS = 12
+_RAY_ARRAYS = 12    # float64 / int64 of the ray state held at once
+_RAY_PASSES = 45    # float64 per ray and bounce read or written by the state passes
 _CHUNK_ARRAYS = 8
 
 _SETTINGS = (
@@ -145,13 +147,12 @@ def _validate_obstacle(vctx, physics_spec, feature_spec, values):
 # ---- estimates ----
 def _counts(settings_values, mesh, context):
     """(sources, receivers, rays, wall segments bound, bounce guess, map samples bound) of the model."""
+    from ...model.geometry import domain_size
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     sources = sum(1 for feature in features if feature.type == 'impulse_source')
     receivers = sum(1 for feature in features if feature.type == 'receiver')
     rays = float(max(sources, 1) * settings_values['rays_per_source'])
-    domain = getattr(context.spec, 'domain', None)
-    size_x = float(getattr(domain, 'size_x', 0.0) or 0.0)
-    size_y = float(getattr(domain, 'size_y', 0.0) or 0.0)
+    size_x, size_y = domain_size(context.spec, context.parameters)
     spacing = float(getattr(mesh, 'dx_min', 0.0) or 0.0)
     perimeter = 2.0 * (size_x + size_y)
     # walls: the 4 merged window sides plus obstacle outlines at the element size (bounded by the window perimeter
@@ -191,25 +192,25 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One trace: ray-bounces x (wall intersections + receiver chords), the map samples (bounded by the duration),
-    the per-bounce compaction (uncalibrated; the bounce count is a mean-free-path guess)."""
+    """One trace: per bounce of all rays the wall intersections, the receiver chords and the passes over the ray state;
+    the map samples (bounded by the duration) (uncalibrated; the bounce count is a mean-free-path guess)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('ray_acoustics on a rectangular-cell or tetrahedron mesh',))
     _, receivers, rays, walls, bounces, samples = _counts(settings_values, mesh, context)
     seconds = ('solvers', context.name, 'counters', 'trace_seconds')
-    per_bounce = (te.Elementwise(_WALL_ARRAYS * FLOAT64_BYTES * walls + _RECEIVER_ARRAYS * FLOAT64_BYTES * receivers,
-                                 _RAY_ARRAYS * FLOAT64_BYTES,
-                                 flops=_WALL_FLOPS * walls + _RECEIVER_FLOPS * receivers, flop_bytes=8),)
-    limit = rays * (settings_values['max_reflections'] + 1.0)
-    items = [te.TimeItem('ray bounces (wall intersections, receiver chords)', 'ray bounce', rays * bounces, 'guess',
-                         per_bounce, limit=limit, counter=('solvers', context.name, 'counters', 'wall_hits'),
-                         seconds_counter=seconds),
-             te.TimeItem('trace loop', 'bounce', bounces, 'guess', (numpy_calls(80),),
-                         limit=settings_values['max_reflections'] + 1.0,
+    tests, chords = rays * walls, rays * receivers
+    per_bounce = (te.Elementwise(FLOAT64_BYTES * (_WALL_ARRAYS * tests + _RECEIVER_ARRAYS * chords), 0.0,
+                                 launches=max(1, math.ceil(tests / CHUNK_VALUES)),
+                                 flops=_WALL_FLOPS * tests + _RECEIVER_FLOPS * chords, flop_bytes=8),
+                  te.Elementwise(_RAY_PASSES * FLOAT64_BYTES * rays, 0.0), numpy_calls(80))
+    items = [te.TimeItem('bounces of all rays (wall intersections, receiver chords, ray state)', 'bounce', bounces,
+                         'guess', per_bounce, limit=settings_values['max_reflections'] + 1.0,
                          counter=('solvers', context.name, 'counters', 'iterations'), seconds_counter=seconds)]
     if settings_values['field_rays']:
-        items.append(te.TimeItem('exposure map samples', 'sample', samples, 'bounded',
-                                 (te.Elementwise(6 * FLOAT64_BYTES, FLOAT64_BYTES, flops=30.0, flop_bytes=8),),
+        items.append(te.TimeItem('exposure map samples', 'trace', 1.0, 'bounded',
+                                 (te.Elementwise(6 * FLOAT64_BYTES * samples, FLOAT64_BYTES * samples,
+                                                 launches=max(1, math.ceil(samples / CHUNK_VALUES)),
+                                                 flops=30.0 * samples, flop_bytes=8),),
                                  seconds_counter=seconds))
     return te.TimeEstimate(tuple(items))
 

@@ -48,7 +48,7 @@ def _ja_runs():
 
 def _reference_loop(times) -> tuple:
     """(B, H) per step of the scalar inverse JA model (one row, x component) driven by H(t) = H0 sin(2 pi f t): per
-    step Newton on B with the model's own end slope (safeguarded by bisection on the bracket), then accept."""
+    step Newton on B with the model's own slope (safeguarded by bisection on the bracket), then accept."""
     from ...core.constants import MU0
     from .hysteresis import JilesAtherton
     model = JilesAtherton(*([value] for value in _JA.values()), label='reference Jiles-Atherton')

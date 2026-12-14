@@ -1,6 +1,6 @@
 """Analytic self-tests of fluid_flow_3d's interpolated (Bouzidi) walls and their momentum-exchange force: Poiseuille
-flow in a circular pipe on a cubic grid (second-order convergence vs the staircase, force balance) and Stokes drag of a
-periodic simple cubic array of spheres (Hasimoto / Sangani-Acrivos); registered with SELFTEST_CASES_3D."""
+flow in a circular pipe on a cubic grid (second-order wall error bound, vs the staircase, force balance) and Stokes
+drag of a periodic simple cubic array of spheres (Hasimoto / Sangani-Acrivos); registered with SELFTEST_CASES_3D."""
 import dataclasses
 import math
 
@@ -38,8 +38,11 @@ _PIPE_SIDE = 24e-6                  # m: square cross-section of the box (the pi
 _PIPE_LENGTH = 4e-6                 # m along z (periodic): 2 coarse / 4 fine cells
 _PIPE_PEAK = 5e-3                   # m/s centre speed (lattice ~8e-4 at relaxation_time 1 on the fine grid)
 _PIPE_GRADIENT = 4.0 * VISCOSITY * _PIPE_PEAK / _PIPE_RADIUS ** 2   # N/m^3: u = G (R^2 - r^2) / (4 mu)
-_PIPE_ORDER = 1.5                   # observed order of the Bouzidi L2 error (linear Bouzidi + TRT 3/16: ~2)
-_PIPE_TOLERANCE = 1.5e-2            # fine Bouzidi L2 error / u_max (expected a few 1e-3 at R = 9.2 cells)
+# Bouzidi L2 error / u_max <= _PIPE_SLIP (dx / R)^2 on each grid. Linear Bouzidi with TRT 3/16 at relaxation_time 1 puts
+# u(wall) = s(delta) dx^2 d2u/dx2 at the wall fraction delta, s = delta^2 / 2 + delta / 2 - 5/16 below 1/2 and
+# delta^2 / 2 - delta / 2 + 3/16 above: |s| <= 5/16, and d2u/dx2 = -2 u_max / R^2. An order log2(e_coarse / e_fine) is no
+# test: s changes sign with delta, so the cancellation around the wall differs per grid (observed 1.15).
+_PIPE_SLIP = 5.0 / 8.0
 _PIPE_GAIN = 0.5                    # the fine Bouzidi error must be below this x the fine staircase error
 _FORCE_BALANCE_TOLERANCE = 5e-3     # steady momentum exchange vs the body force on the fluid cells (exact when steady)
 
@@ -90,13 +93,12 @@ def _check_pipe(results_by_name):
             checks.add_error(f'{run}_force_balance', max(abs(force[2] - expected_force),
                                                          abs(force[0]), abs(force[1])) / expected_force,
                              _FORCE_BALANCE_TOLERANCE, force=force.tolist(), expected_z=expected_force)
-    coarse, fine = (_pipe_run(cell, True) for cell in _PIPE_CELLS)
-    order = math.log2(errors[coarse] / errors[fine]) if errors[fine] > 0.0 else math.inf
-    checks.add_bound('bouzidi_order', order, _PIPE_ORDER, at_least=True)
-    checks.add_error('bouzidi_fine_error', errors[fine], _PIPE_TOLERANCE)
-    staircase = errors[_pipe_run(_PIPE_CELLS[1], False)]
-    checks.add_bound('bouzidi_vs_staircase', errors[fine] / staircase, _PIPE_GAIN)
-    return checks.result(l2_errors=errors, observed_order=order)
+    for cell in _PIPE_CELLS:
+        run = _pipe_run(cell, True)
+        checks.add_error(f'{run}_second_order', errors[run], _PIPE_SLIP * (cell / _PIPE_RADIUS) ** 2)
+    fine, staircase = (errors[_pipe_run(_PIPE_CELLS[1], conformal)] for conformal in (True, False))
+    checks.add_bound('bouzidi_vs_staircase', fine / staircase, _PIPE_GAIN)
+    return checks.result(l2_errors=errors)
 
 
 # ---- periodic array of spheres ----
@@ -170,9 +172,10 @@ WALL_3D_CASES = (
                      f'{_PIPE_CELLS[0] * 1e6:g} and {_PIPE_CELLS[1] * 1e6:g} um (R = 4.6 and 9.2 cells), each with '
                      'solver_defaults.conformal_boundaries on (linear Bouzidi walls located on the drawn cylinder) and '
                      "off (staircase halfway walls). Exact: u_z = G (R^2 - r^2) / (4 mu). Error: the L2 norm of u_z - "
-                     'u_ref over the cells with centre r < R, / u_max. Sub-checks: the observed Bouzidi order '
-                     f'log2(e_coarse / e_fine) >= {_PIPE_ORDER:g}; the fine Bouzidi error <= {_PIPE_TOLERANCE:g} and '
-                     f'<= {_PIPE_GAIN:g} x the fine staircase error; on every run the momentum-exchange force on the '
+                     'u_ref over the cells with centre r < R, / u_max. Sub-checks: the Bouzidi error on each grid <= '
+                     f'{_PIPE_SLIP:g} (dx / R)^2, the largest wall slip of the linear Bouzidi rule at any wall fraction '
+                     f'(second order); the fine Bouzidi error <= {_PIPE_GAIN:g} x the fine staircase error; on every '
+                     'run the momentum-exchange force on the '
                      'solid (scalar output solid_force_*) equals the body force on the fluid cells, G N_fluid dx^3 '
                      f'(steady momentum balance), within {_FORCE_BALANCE_TOLERANCE:g}.'),
         specs=_pipe_specs, check=_check_pipe),

@@ -68,6 +68,7 @@ HYSTERETIC = -3             # curve index of a Jiles-Atherton element (-2 linear
 ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
                 'input_energy', 'numerical_dissipation')
 RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
+FIELD_ROUNDING = 1e-12      # round-off of a JA field H = B / mu0 - M relative to B / mu0 (the Newton residual floor)
 
 
 def bdf_coefficients(dt, dt_previous, scheme) -> tuple:
@@ -812,8 +813,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._nonlinear_curve = curve_index[nonlinear]
         self._linear_elements = curve_index == -2   # (n,) bool: H = nu B (w_mag and the stored energy exact)
         self._hysteretic_position = np.full(self.window.size, -1, dtype=np.int64)   # index in the JA element list
+        self._hysteretic_curl_mass = (0.0, 0.0)
         if self._hysteresis is not None:
             self._hysteretic_position[self._hysteresis.elements] = np.arange(self._hysteresis.size)
+            self._hysteretic_curl_mass = self._curl_mass(self._hysteresis.elements, free)
         self._nonlinear_mu = permeability[nonlinear, 0]
         self._nonlinear_polarization = polarization[nonlinear]
         self._curves = curves
@@ -938,10 +941,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self._hysteretic_position[chunk[hysteretic]], flux[hysteretic])
         return field, tangent, density
 
-    def _nonlinear_terms(self, values, tangents=False, forces=True) -> tuple:
+    def _nonlinear_terms(self, values, tangents=False, forces=True, first_pass=False) -> tuple:
         """(internal force int H . curl W_i (n_dofs,) or None, energy int w dV of the single-valued elements, per-group
         tangents D (m, q, 6) or None, largest |B| at the rule points) of the nonlinear elements at A = values; one
-        hysteresis pass (its trial is the state the step commits when this is the converged A)."""
+        hysteresis pass (its trial is the state the step commits when this is the converged A); first_pass: values is
+        the accepted A of the step's start (reversible JA tangents: the direction of B is not known yet)."""
         mesh = self.domain.mesh
         dofs = self.dofs
         degree = 2 * self.order
@@ -950,7 +954,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         stored = [] if tangents else None
         _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
         if self._hysteresis is not None:
-            self._hysteresis.begin()
+            self._hysteresis.begin(first_pass)
         for start in range(0, self._nonlinear.size, NONLINEAR_CHUNK):
             chunk = self._nonlinear[start:start + NONLINEAR_CHUNK]
             part = slice(start, start + chunk.size)
@@ -973,6 +977,22 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             _, flux, _ = rule_values_3d(self.dofs, values, self._nonlinear[start:start + NONLINEAR_CHUNK], degree)
             peak = max(peak, float(np.sqrt(np.einsum('mqc,mqc->mq', flux, flux).max(initial=0.0))))
         return peak
+
+    def _curl_mass(self, elements, free) -> tuple:
+        """(max, 2-norm) over the free dofs of sum_elements int |curl W_i| dV: x |B| / mu0 the size of the force terms
+        int (B / mu0) . curl W_i and int M . curl W_i whose cancellation gives a JA element's internal force."""
+        degree = 2 * self.order
+        _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
+        zeros = np.zeros(self.dofs.n_dofs)
+        mass = np.zeros(self.dofs.n_dofs)
+        for start in range(0, elements.size, NONLINEAR_CHUNK):
+            chunk = elements[start:start + NONLINEAR_CHUNK]
+            _, _, weights = rule_values_3d(self.dofs, zeros, chunk, degree)
+            curls = piola_curls_3d(reference_curls, tetrahedron_geometry(self.domain.mesh, chunk))
+            scatter_add(mass, self.dofs.element_dofs[chunk],
+                        np.einsum('mqn,mq->mn', np.sqrt(np.einsum('mqnc,mqnc->mqn', curls, curls)), weights))
+        mass = mass[free]
+        return float(mass.max(initial=0.0)), float(np.linalg.norm(mass))
 
     def _tangent_operator(self, constant_data, tangents, scale):
         """Bordered reduced matrix of the constant data plus the saturating elements' tangent blocks."""
@@ -1082,12 +1102,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def _newton(self, state, rhs, constant_data, constant, scale, time, dt) -> tuple:
         """Newton on Phi(x) = W(A) + x^T C x / 2 - (rhs + port loads) . x (C the constant operator): exact tangent,
         Armijo backtracking (halving down to MIN_STEP; with Jiles-Atherton elements the residual-norm search
-        _residual_step and the JA end-slope tangent instead; with moving conductors also that search: the motion term
-        is nonsymmetric, so Phi does not exist), stop when the relative residual max |R| / max(|loads|, |internal
-        force|) and the relative flux change max |curl s d| / max |B| (rule points of the saturating
-        elements) are both <= tolerance; RuntimeError otherwise. Never a change of A itself: its gradient part is
-        fixed only by the tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without
-        changing B; the nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
+        _residual_step and the JA sub-increment tangent instead, the reversible one in the first pass; with moving
+        conductors also that search: the motion term is nonsymmetric, so Phi does not exist), stop when the relative
+        residual max |R| / max(|loads|, |internal force|) (plus the JA round-off floor FIELD_ROUNDING max |B| / mu0 int
+        |curl W_i|) and the relative flux change max |curl s d| / max |B| (rule points of the saturating elements) are
+        both <= tolerance; RuntimeError otherwise. Never a change of A itself: its gradient part is fixed only by the
+        tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without changing B; the
+        nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
         free = self._free
         n_border = len(self._bordered)
         log = active_log()
@@ -1098,17 +1119,22 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         change = step_flux = math.inf
         iterations = 0
         while True:
-            force, energy, tangents, flux_peak = self._nonlinear_terms(self._full(state), tangents=True)
+            force, energy, tangents, flux_peak = self._nonlinear_terms(self._full(state), tangents=True,
+                                                                       first_pass=iterations == 0)
             if iterations:
                 change = step_flux / max(flux_peak, 1e-300)
             internal = np.concatenate((force[free], np.zeros(n_border)))
             loads = rhs + port_load
             residual = internal + constant @ state - loads
             norm_scale = max(float(np.abs(loads).max(initial=0.0)), float(np.abs(internal).max(initial=0.0)), 1e-300)
-            relative = float(np.abs(residual).max(initial=0.0)) / norm_scale
+            largest = float(np.abs(residual).max(initial=0.0))
+            relative = largest / norm_scale
+            # round-off of the JA fields: where the applied H passes 0 the loads vanish while B stays remanent
+            rounding = FIELD_ROUNDING * flux_peak / MU0
             if log is not None:
                 log.add(stream, iterations, relative)
-            if iterations and relative <= self.tolerance and change <= self.tolerance:
+            if (iterations and largest <= self.tolerance * norm_scale + rounding * self._hysteretic_curl_mass[0]
+                    and change <= self.tolerance):
                 return state, iterations
             if iterations >= self.max_iterations:
                 raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge '
@@ -1127,8 +1153,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if self._hysteresis is not None or self._velocity_data is not None:   # no step energy Phi
                 step = self._residual_step(state, direction, constant, loads, internal + constant_state - loads,
                                            ENERGY_ROUNDING * (float(np.linalg.norm(loads))
-                                                              + float(np.linalg.norm(internal))),
-                                           iterations, time)
+                                                              + float(np.linalg.norm(internal)))
+                                           + rounding * self._hysteretic_curl_mass[1], iterations, time)
             elif slope < 0.0:
                 while True:
                     trial = state + step * direction
@@ -1164,8 +1190,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             step *= 0.5
         if trial > start + floor:
             raise RuntimeError(f'{self._label()}: the residual line search of Newton step {iteration + 1} (t = '
-                               f'{time:.6g} s) found no residual decrease down to step {MIN_STEP:g}; use a smaller '
-                               'time_step')
+                               f'{time:.6g} s) found no residual decrease down to step {MIN_STEP:g} (residual norm '
+                               f'{start:.3g} -> {trial:.3g}, loads {float(np.linalg.norm(loads)):.3g}, round-off floor '
+                               f'{floor:.3g}); use a smaller time_step')
         return step
 
     def _finish_step(self, values, border, history, scale, time, dt, old_hysteresis=None):

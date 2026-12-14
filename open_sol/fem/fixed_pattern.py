@@ -472,12 +472,22 @@ class FixedPatternCsr:
         """Float64 data array (nnz,) to sum blocks into."""
         return np.zeros(self.nnz)
 
-    def add(self, data, group, blocks, numba=None) -> None:
+    def add(self, data, group, blocks, numba=None, elements=None) -> None:
         """data += the element blocks (m, r, r) of group index `group` (constructor / with_groups order; complex blocks
         need complex data). numba None: the row sum from ROW_SUM_MIN_ENTRIES entries or once this process ran it on these
-        dtypes (the threshold only decides a first compile / cache load), False: bincount, True: row sum."""
+        dtypes (the threshold only decides a first compile / cache load), False: bincount, True: row sum. elements: the
+        blocks are those of these elements (k,) of the group only (a few of many: always one bincount)."""
         low, span, slots = self._scatter[group]
         blocks = np.asarray(blocks)
+        if elements is not None:
+            slots = slots[elements]
+            if numba or blocks.shape != slots.shape:
+                raise ValueError(f'FixedPatternCsr.add(elements=): blocks {blocks.shape} for slots {slots.shape}, '
+                                 f'numba {numba!r} (a subset has no row sum)')
+            if slots.size:
+                first = int(slots.min())
+                _sum_into(data, low + first, int(slots.max()) - first + 1, slots - first, blocks)
+            return
         signature = (np.asarray(data).dtype, blocks.dtype, slots.dtype)
         use_kernel = ((span and (slots.size >= ROW_SUM_MIN_ENTRIES or signature in _ROW_SUM_CALLED))
                       if numba is None else bool(numba))

@@ -13,24 +13,32 @@ response, the room energy decay, an optional exposure map, and an exact energy l
 # Intersection: per (ray, candidate) pair from 12 numbers per wall packed once (wall_planes: normal n, n . p0 and the
 # dual-basis rows U, V of the edges, u = U . (x - p0) along e1, v = V . (x - p0) along e2: Moller-Trumbore's
 # barycentrics without its two cross products per pair); candidates are the walls registered in the ray's current
-# cell of a uniform grid over the walls' bounding box (a wall is registered in every cell its bounding box touches: a
-# padded (cells, max per cell) table on the xp); the rays step from cell to cell (Amanatides-Woo) in lock-step, a cell's
-# hit counts only up to the distance where the ray leaves that cell (a nearer wall cannot lie in a later cell). A ray
-# skips the wall it just left and hits with t > T_EPS x the grid diagonal (a coplanar neighbour at t = 0 is no hit); a
-# ray leaving the grid without a hit is booked as leaked (a gap, or an edge / corner it slipped through).
+# cell of a uniform grid over the walls' bounding box (a wall is registered in every cell its bounding box touches:
+# compressed lists, the walls of cell c at walls[start[c]:start[c + 1]]); a ray steps cell by cell (Amanatides-Woo),
+# a cell's hit counts only up to the distance where the ray leaves that cell (a nearer wall cannot lie in a later cell),
+# the first listed of equal distances wins. A ray skips the wall it just left and hits with t > T_EPS x the grid
+# diagonal (a coplanar neighbour at t = 0 is no hit); a ray leaving the grid without a hit is booked as leaked (a gap,
+# or an edge / corner it slipped through). traverse_kernel walks one ray per thread (CUDA, numba) without temporaries;
+# its numpy twin (no numba) walks chunks of rays in lock-step over flat (ray, candidate) pair lists.
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from ...core.backend import to_host
+from ...core.backend import cp, to_host
+from ...core.kernels import raw_twin
 from .surface3d import surface_triangles
 
-CHUNK_VALUES = 1_000_000   # ray x candidate (or ray x receiver, map sample) values per chunk
+CHUNK_VALUES = 1_000_000   # ray x receiver (or map sample; numpy traversal: ray x candidate) values per chunk
 GRID_MAX_CELLS = 2_000_000  # upper bound of the acceleration grid's cells
 GRID_TARGET_PER_WALL = 4.0  # cells per wall triangle aimed at (size from the walls' bounding box), at least one
 #                             median wall diameter wide
+LAUNCH_TESTS = 1_000_000_000  # worst-case ray x wall tests of one traversal launch (well below the 2 s display timeout)
 _HIT_SLACK = 1e-9           # barycentric slack: a ray through a shared edge hits one of the two walls
+_EXIT_SLACK = 1e-12         # relative slack of the distance where a ray leaves a cell
+_PARALLEL = 1e-300          # |n . d| at or below this: the ray runs along the wall's plane
+_STUCK = -2                 # wall index of a ray still in the grid after the step limit (a traversal bug)
+_BLOCK = 256                # threads per block
 T_EPS = 1e-12               # x the grid diagonal: smallest hit distance
 _GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
 _MAX_DECAY_EXPONENT = 600.0  # attenuation x c x duration above which the decay curve's exp(m c t) would overflow
@@ -75,21 +83,19 @@ def mesh_walls_3d(mesh, fluid, absorption, scattering, open_faces, wall_faces, l
 
 @dataclass(frozen=True, eq=False)
 class WallGrid:
-    """Uniform grid over the walls: low corner (3,) [m], cubic cell size [m], shape (3,) ints, the padded int32 table
-    (cells, width) of wall indices (-1 empty) on the xp, and the grid diagonal [m]."""
+    """Uniform grid over the walls: low corner (3,) [m], cubic cell size [m], shape (3,) ints, the cell lists on the xp
+    (int32 start (cells + 1,), walls (entries,)), the most walls in one cell and the grid diagonal [m]."""
     low: np.ndarray
     cell: float
     shape: tuple
-    table: object
+    start: object
+    walls: object
+    width: int
     diagonal: float
-
-    @property
-    def width(self) -> int:
-        return int(self.table.shape[1])
 
 
 def build_grid(xp, walls) -> WallGrid:
-    """The WallGrid of the walls (module header; host build, table moved to xp)."""
+    """The WallGrid of the walls (module header; host build, cell lists moved to xp)."""
     corners = walls.corners
     low = corners.reshape(-1, 3).min(axis=0)
     high = corners.reshape(-1, 3).max(axis=0)
@@ -117,15 +123,13 @@ def build_grid(xp, walls) -> WallGrid:
     j = box_low[wall, 1] + (local // size_z) % size_y
     k = box_low[wall, 2] + local % size_z
     flat = (i * shape[1] + j) * shape[2] + k
+    if flat.size > np.iinfo(np.int32).max:
+        raise ValueError(f'ray trace: {flat.size:,} wall entries in the acceleration grid exceed its int32 lists')
     order = np.argsort(flat, kind='stable')
-    flat, wall = flat[order], wall[order]
-    n_cells = shape[0] * shape[1] * shape[2]
-    per_cell = np.bincount(flat, minlength=n_cells)
-    width = int(per_cell.max())
-    rank = np.arange(flat.size) - np.repeat(np.cumsum(per_cell) - per_cell, per_cell)
-    table = np.full((n_cells, width), -1, dtype=np.int32)
-    table[flat, rank] = wall.astype(np.int32)
-    return WallGrid(low=low, cell=float(cell), shape=shape, table=xp.asarray(table),
+    per_cell = np.bincount(flat, minlength=shape[0] * shape[1] * shape[2])
+    start = np.concatenate([[0], np.cumsum(per_cell)]).astype(np.int32)
+    return WallGrid(low=low, cell=float(cell), shape=shape, start=xp.asarray(start),
+                    walls=xp.asarray(wall[order].astype(np.int32)), width=int(per_cell.max()),
                     diagonal=float(np.linalg.norm(span)))
 
 
@@ -160,9 +164,8 @@ def _cross(xp, a, b):
 
 
 def wall_planes(walls) -> np.ndarray:
-    """(12, k) host float64 rows per wall: normal n = e1 x e2 (3), n . p0, U = (e2 x n) / |n|^2 (3), -U . p0, V = (n x
-    e1) / |n|^2 (3), -V . p0 (module header "Intersection"; x - p0 = u e1 + v e2 on the plane). Rows first, so a gather
-    of candidates gives 12 contiguous (a, w) arrays."""
+    """(k, 12) host float64, one C row per wall: normal n = e1 x e2 (3), n . p0, U = (e2 x n) / |n|^2 (3), -U . p0, V =
+    (n x e1) / |n|^2 (3), -V . p0 (module header "Intersection"; x - p0 = u e1 + v e2 on the plane)."""
     start = walls.corners[:, 0]
     edge_1, edge_2 = walls.corners[:, 1] - start, walls.corners[:, 2] - start
     normal = np.cross(edge_1, edge_2)
@@ -171,78 +174,258 @@ def wall_planes(walls) -> np.ndarray:
     second = np.cross(normal, edge_1) / square
     return np.ascontiguousarray(np.column_stack([normal, np.einsum('kc,kc->k', normal, start), first,
                                                  -np.einsum('kc,kc->k', first, start), second,
-                                                 -np.einsum('kc,kc->k', second, start)]).T)
+                                                 -np.einsum('kc,kc->k', second, start)]))
 
 
-def _hit_distances(xp, planes, origin, direction, candidates, last, t_min):
-    """(a, w) distances of rays (a, 3) to candidate walls (a, w) (-1 none) of the wall_planes table, inf where no
-    hit."""
-    valid = (candidates >= 0) & (candidates != last[:, None])
-    nx, ny, nz, offset, ux, uy, uz, u0, vx, vy, vz, v0 = planes[:, xp.where(candidates >= 0, candidates, 0)]
-    ox, oy, oz = (origin[:, None, axis] for axis in range(3))
-    dx, dy, dz = (direction[:, None, axis] for axis in range(3))
-    along = nx * dx + ny * dy + nz * dz                                  # n . d
-    usable = valid & (xp.abs(along) > 1e-300)
-    t = (offset - nx * ox - ny * oy - nz * oz) / xp.where(usable, along, 1.0)
-    x, y, z = ox + t * dx, oy + t * dy, oz + t * dz
-    u = ux * x + uy * y + uz * z + u0
-    v = vx * x + vy * y + vz * z + v0
-    hit = (usable & (u >= -_HIT_SLACK) & (v >= -_HIT_SLACK) & (u + v <= 1.0 + _HIT_SLACK) & (t > t_min))
-    return xp.where(hit, t, xp.inf)
+# ---- traversal kernel: origin, direction (n, 3), last (n,) int64, planes (k, 12), the grid's cell lists -> distance
+# (n,) (inf none), index (n,) int64 (-1 none, _STUCK: still inside after nx + ny + nz + 3 cells). The three twins change
+# together: same tests, same slacks, same order of the candidates ----
+_TRAVERSE_SOURCE = f"""
+#define HIT_SLACK {_HIT_SLACK!r}
+#define EXIT_SLACK {_EXIT_SLACK!r}
+#define PARALLEL {_PARALLEL!r}
+#define STUCK ({_STUCK})
+""" + r"""
+extern "C" __global__
+void ray_traverse_3d(
+    const double* __restrict__ origin, const double* __restrict__ direction, const long long* __restrict__ last,
+    const double* __restrict__ planes, const int* __restrict__ cell_start, const int* __restrict__ cell_walls,
+    double* __restrict__ distance, long long* __restrict__ index,
+    double low_x, double low_y, double low_z, double cell, double t_min, int nx, int ny, int nz, int n_rays)
+{
+    const int ray = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ray >= n_rays) return;
+    const double infinite = __longlong_as_double(0x7ff0000000000000LL);
+    const double low[3] = {low_x, low_y, low_z};
+    const int shape[3] = {nx, ny, nz};
+    double o[3], d[3], t_max[3], t_delta[3];
+    int c[3], step[3];
+    for (int a = 0; a < 3; ++a) {
+        o[a] = origin[3 * (long long)ray + a];
+        d[a] = direction[3 * (long long)ray + a];
+        c[a] = min(max((int)floor((o[a] - low[a]) / cell), 0), shape[a] - 1);
+        if (d[a] == 0.0) {
+            step[a] = 0;
+            t_max[a] = infinite;
+            t_delta[a] = infinite;
+        } else {
+            step[a] = d[a] > 0.0 ? 1 : -1;
+            t_max[a] = (low[a] + (c[a] + (d[a] > 0.0 ? 1 : 0)) * cell - o[a]) / d[a];
+            t_delta[a] = cell / fabs(d[a]);
+        }
+    }
+    const long long skipped = last[ray];
+    double nearest = infinite;
+    long long found = STUCK;
+    const int max_steps = nx + ny + nz + 3;
+    for (int s = 0; s < max_steps; ++s) {
+        int axis = 0;
+        if (t_max[1] < t_max[axis]) axis = 1;
+        if (t_max[2] < t_max[axis]) axis = 2;
+        const double limit = t_max[axis] * (1.0 + EXIT_SLACK) + t_min;
+        const int flat = (c[0] * ny + c[1]) * nz + c[2];
+        const int end = cell_start[flat + 1];
+        for (int entry = cell_start[flat]; entry < end; ++entry) {
+            const int wall = cell_walls[entry];
+            if (wall == skipped) continue;
+            const double* p = planes + 12 * (long long)wall;
+            const double along = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+            if (!(fabs(along) > PARALLEL)) continue;
+            const double t = (p[3] - p[0] * o[0] - p[1] * o[1] - p[2] * o[2]) / along;
+            if (!(t > t_min && t <= limit && t < nearest)) continue;
+            const double x = o[0] + t * d[0], y = o[1] + t * d[1], z = o[2] + t * d[2];
+            const double u = p[4] * x + p[5] * y + p[6] * z + p[7];
+            if (!(u >= -HIT_SLACK)) continue;
+            const double v = p[8] * x + p[9] * y + p[10] * z + p[11];
+            if (!(v >= -HIT_SLACK && u + v <= 1.0 + HIT_SLACK)) continue;
+            nearest = t;
+            found = wall;
+        }
+        if (found >= 0) break;
+        c[axis] += step[axis];
+        t_max[axis] += t_delta[axis];
+        if (c[axis] < 0 || c[axis] >= shape[axis]) {
+            found = -1;
+            break;
+        }
+    }
+    distance[ray] = nearest;
+    index[ray] = found;
+}
+"""
 
 
-def _traverse(xp, planes, grid, origin, direction, last):
-    """(distance (n,) inf none, wall index (n,) -1 none) of rays through the grid (module header)."""
-    count = origin.shape[0]
-    shape = xp.asarray(np.array(grid.shape, dtype=np.int64))
-    low = xp.asarray(grid.low)
-    cell = xp.minimum(xp.maximum(xp.floor((origin - low) / grid.cell).astype(xp.int64), 0), shape - 1)
+def _pair_distances(planes, origin, direction, allowed, t_min, limit):
+    """Distance per (ray, wall) pair (all (pairs, ...) host rows), inf where the pair is not allowed or no hit."""
+    along = _dot(planes[:, 0:3], direction)
+    usable = allowed & (np.abs(along) > _PARALLEL)
+    t = (planes[:, 3] - _dot(planes[:, 0:3], origin)) / np.where(usable, along, 1.0)
+    point = origin + t[:, None] * direction
+    u = _dot(planes[:, 4:7], point) + planes[:, 7]
+    v = _dot(planes[:, 8:11], point) + planes[:, 11]
+    hit = (usable & (t > t_min) & (t <= limit) & (u >= -_HIT_SLACK) & (v >= -_HIT_SLACK)
+           & (u + v <= 1.0 + _HIT_SLACK))
+    return np.where(hit, t, np.inf)
+
+
+def _traverse_chunk(origin, direction, last, planes, cell_start, cell_walls, distance, index, low, cell, t_min, shape):
+    """The numpy traversal of one ray chunk: lock-step over the cells, one flat list of (ray, candidate) pairs each."""
+    position = np.clip(np.floor((origin - low) / cell).astype(np.int64), 0, shape - 1)
     positive = direction > 0.0
     still = direction == 0.0
-    safe = xp.where(still, 1.0, direction)
-    step = xp.where(positive, 1, -1).astype(xp.int64)
-    boundary = low + (cell + positive.astype(xp.int64)) * grid.cell
-    t_max = xp.where(still, xp.inf, (boundary - origin) / safe)
-    t_delta = xp.where(still, xp.inf, grid.cell / xp.abs(safe))
-    distance = xp.full(count, xp.inf)
-    index = xp.full(count, -1, dtype=xp.int64)
-    active = xp.arange(count)
-    t_min = T_EPS * grid.diagonal
-    ny, nz = grid.shape[1], grid.shape[2]
-    for _ in range(sum(grid.shape) + 3):
-        if active.size == 0:
+    safe = np.where(still, 1.0, direction)
+    step = np.where(positive, 1, -1)
+    t_max = np.where(still, np.inf, (low + (position + positive) * cell - origin) / safe)
+    t_delta = np.where(still, np.inf, cell / np.abs(safe))
+    distance[...] = np.inf
+    index[...] = _STUCK
+    active = np.arange(origin.shape[0])
+    for _ in range(int(shape.sum()) + 3):
+        if not active.size:
             break
-        current = cell[active]
-        candidates = grid.table[(current[:, 0] * ny + current[:, 1]) * nz + current[:, 2]]
-        leave = t_max[active].min(axis=1)
-        t = _hit_distances(xp, planes, origin[active], direction[active], candidates, last[active], t_min)
-        t = xp.where(t <= leave[:, None] * (1.0 + 1e-12) + t_min, t, xp.inf)
-        best = xp.argmin(t, axis=1)
-        value = xp.take_along_axis(t, best[:, None], axis=1)[:, 0]
-        found = xp.isfinite(value)
-        rows = active[found]
-        distance[rows] = value[found]
-        index[rows] = xp.take_along_axis(candidates, best[:, None], axis=1)[:, 0][found]
-        axis = xp.argmin(t_max[active], axis=1)
-        cell[active, axis] += step[active, axis]
-        t_max[active, axis] += t_delta[active, axis]
-        inside = xp.all((cell[active] >= 0) & (cell[active] < shape), axis=1)
-        active = active[~found & inside]
-    if active.size:
-        raise RuntimeError(f'ray trace: {int(active.size)} rays did not leave the acceleration grid')
-    return distance, index
+        flat = (position[active, 0] * shape[1] + position[active, 1]) * shape[2] + position[active, 2]
+        begin = cell_start[flat].astype(np.int64)
+        size = cell_start[flat + 1] - begin
+        axis = np.argmin(t_max[active], axis=1)
+        limit = t_max[active, axis] * (1.0 + _EXIT_SLACK) + t_min
+        found = np.zeros(active.size, dtype=bool)
+        total = int(size.sum())
+        if total:
+            pair = np.repeat(np.arange(active.size), size)
+            wall = cell_walls[np.arange(total) - np.repeat(np.cumsum(size) - size, size) + begin[pair]]
+            ray = active[pair]
+            t = _pair_distances(planes[wall], origin[ray], direction[ray], wall != last[ray], t_min, limit[pair])
+            hits = np.flatnonzero(np.isfinite(t))
+            if hits.size:
+                hits = hits[np.lexsort((t[hits], pair[hits]))]   # per ray by distance (stable: the first of equals)
+                owner = pair[hits]
+                nearest = hits[np.concatenate([[True], owner[1:] != owner[:-1]])]
+                distance[ray[nearest]] = t[nearest]
+                index[ray[nearest]] = wall[nearest]
+                found[pair[nearest]] = True
+        moving, axis = active[~found], axis[~found]
+        position[moving, axis] += step[moving, axis]
+        t_max[moving, axis] += t_delta[moving, axis]
+        inside = np.all((position[moving] >= 0) & (position[moving] < shape), axis=1)
+        index[moving[~inside]] = -1
+        active = moving[inside]
+
+
+def _traverse_host(origin, direction, last, planes, cell_start, cell_walls, distance, index, low_x, low_y, low_z, cell,
+                   t_min, nx, ny, nz, n_rays):
+    low = np.array([low_x, low_y, low_z], dtype=np.float64)
+    shape = np.array([nx, ny, nz], dtype=np.int64)
+    n_rays = int(n_rays)
+    rows = max(1, CHUNK_VALUES // max(int(np.diff(cell_start).max()), 1))
+    for first in range(0, n_rays, rows):
+        part = slice(first, min(n_rays, first + rows))
+        _traverse_chunk(origin[part], direction[part], last[part], planes, cell_start, cell_walls, distance[part],
+                        index[part], low, float(cell), float(t_min), shape)
+
+
+def _traverse_numba(numba):
+    """numba twin of the traversal: the CUDA walk written out per axis, parallel over the rays."""
+    @numba.njit(parallel=True, cache=True, error_model='numpy')
+    def ray_traverse_3d(origin, direction, last, planes, cell_start, cell_walls, distance, index, low_x, low_y, low_z,
+                        cell, t_min, nx, ny, nz, n_rays):
+        max_steps = nx + ny + nz + 3
+        for prange_ray in numba.prange(n_rays):
+            ray = np.int64(prange_ray)   # uint64 in the parfor: mixed with int64 -> float64
+            ox, oy, oz = origin[ray, 0], origin[ray, 1], origin[ray, 2]
+            dx, dy, dz = direction[ray, 0], direction[ray, 1], direction[ray, 2]
+            i = min(max(np.int64(math.floor((ox - low_x) / cell)), 0), nx - 1)
+            j = min(max(np.int64(math.floor((oy - low_y) / cell)), 0), ny - 1)
+            k = min(max(np.int64(math.floor((oz - low_z) / cell)), 0), nz - 1)
+            step_x, next_x, delta_x = 0, np.inf, np.inf
+            step_y, next_y, delta_y = 0, np.inf, np.inf
+            step_z, next_z, delta_z = 0, np.inf, np.inf
+            if dx > 0.0:
+                step_x, next_x, delta_x = 1, (low_x + (i + 1) * cell - ox) / dx, cell / dx
+            elif dx < 0.0:
+                step_x, next_x, delta_x = -1, (low_x + i * cell - ox) / dx, -cell / dx
+            if dy > 0.0:
+                step_y, next_y, delta_y = 1, (low_y + (j + 1) * cell - oy) / dy, cell / dy
+            elif dy < 0.0:
+                step_y, next_y, delta_y = -1, (low_y + j * cell - oy) / dy, -cell / dy
+            if dz > 0.0:
+                step_z, next_z, delta_z = 1, (low_z + (k + 1) * cell - oz) / dz, cell / dz
+            elif dz < 0.0:
+                step_z, next_z, delta_z = -1, (low_z + k * cell - oz) / dz, -cell / dz
+            skipped = last[ray]
+            nearest = np.inf
+            found = np.int64(_STUCK)
+            for _ in range(max_steps):
+                limit = min(next_x, min(next_y, next_z)) * (1.0 + _EXIT_SLACK) + t_min
+                flat = (i * ny + j) * nz + k
+                for entry in range(cell_start[flat], cell_start[flat + 1]):
+                    wall = np.int64(cell_walls[entry])
+                    if wall == skipped:
+                        continue
+                    n0, n1, n2 = planes[wall, 0], planes[wall, 1], planes[wall, 2]
+                    along = n0 * dx + n1 * dy + n2 * dz
+                    if not abs(along) > _PARALLEL:
+                        continue
+                    t = (planes[wall, 3] - n0 * ox - n1 * oy - n2 * oz) / along
+                    if not (t > t_min and t <= limit and t < nearest):
+                        continue
+                    x, y, z = ox + t * dx, oy + t * dy, oz + t * dz
+                    u = planes[wall, 4] * x + planes[wall, 5] * y + planes[wall, 6] * z + planes[wall, 7]
+                    if not u >= -_HIT_SLACK:
+                        continue
+                    v = planes[wall, 8] * x + planes[wall, 9] * y + planes[wall, 10] * z + planes[wall, 11]
+                    if not (v >= -_HIT_SLACK and u + v <= 1.0 + _HIT_SLACK):
+                        continue
+                    nearest = t
+                    found = wall
+                if found >= 0:
+                    break
+                if next_x <= next_y and next_x <= next_z:
+                    i = i + step_x
+                    next_x = next_x + delta_x
+                    outside = i < 0 or i >= nx
+                elif next_y <= next_z:
+                    j = j + step_y
+                    next_y = next_y + delta_y
+                    outside = j < 0 or j >= ny
+                else:
+                    k = k + step_z
+                    next_z = next_z + delta_z
+                    outside = k < 0 or k >= nz
+                if outside:
+                    found = np.int64(-1)
+                    break
+            distance[ray] = nearest
+            index[ray] = found
+    return ray_traverse_3d
+
+
+traverse_kernel = raw_twin('acoustics.ray_traverse_3d', cp.RawKernel(_TRAVERSE_SOURCE, 'ray_traverse_3d'),
+                           _traverse_host, numba=_traverse_numba)
+
+
+def traverse_arguments(xp, planes, grid, origin, direction, last, distance, index) -> tuple:
+    """The traverse_kernel argument tuple of a ray slice (C-contiguous arrays)."""
+    return (origin, direction, last, planes, grid.start, grid.walls, distance, index,
+            *(np.float64(value) for value in grid.low), np.float64(grid.cell), np.float64(T_EPS * grid.diagonal),
+            *(np.int32(size) for size in grid.shape), np.int32(origin.shape[0]))
 
 
 def _nearest_wall(xp, planes, grid, origin, direction, last):
-    """_traverse over ray chunks of CHUNK_VALUES / grid width rays."""
+    """(distance (n,) inf none, wall index (n,) -1 none) of rays through the grid, at most LAUNCH_TESTS worst-case wall
+    tests per launch."""
     n = origin.shape[0]
-    distance = xp.full(n, xp.inf)
-    index = xp.full(n, -1, dtype=xp.int64)
-    rows = max(1, CHUNK_VALUES // max(grid.width, 1))
+    origin, direction = xp.ascontiguousarray(origin), xp.ascontiguousarray(direction)
+    distance = xp.empty(n, dtype=xp.float64)
+    index = xp.empty(n, dtype=xp.int64)
+    rows = max(_BLOCK, LAUNCH_TESTS // (max(grid.width, 1) * (sum(grid.shape) + 3)))
     for low in range(0, n, rows):
-        high = min(n, low + rows)
-        distance[low:high], index[low:high] = _traverse(xp, planes, grid, origin[low:high],
-                                                        direction[low:high], last[low:high])
+        part = slice(low, min(n, low + rows))
+        blocks = (part.stop - low + _BLOCK - 1) // _BLOCK
+        traverse_kernel((blocks,), (_BLOCK,), traverse_arguments(xp, planes, grid, origin[part], direction[part],
+                                                                 last[part], distance[part], index[part]))
+    n_stuck = int(xp.count_nonzero(index == _STUCK))
+    if n_stuck:
+        raise RuntimeError(f'ray trace: {n_stuck} rays did not leave the acceleration grid')
     return distance, index
 
 
@@ -363,8 +546,8 @@ def trace_3d(xp, walls, grid, sources, centres, radii, *, sound_speed, attenuati
             weight[sampled] = n_rays / float(np.count_nonzero(sampled))
         field_weights.append(weight)
         emitted += float(energy)
-    origin = xp.asarray(np.concatenate(origins))
-    direction = xp.asarray(np.concatenate(directions))
+    origin = xp.asarray(np.ascontiguousarray(np.concatenate(origins)))
+    direction = xp.asarray(np.ascontiguousarray(np.concatenate(directions)))
     energy = xp.asarray(np.concatenate(energies))
     field_weight = xp.asarray(np.concatenate(field_weights))
     threshold = energy * float(energy_cutoff)

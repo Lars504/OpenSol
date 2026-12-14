@@ -82,6 +82,7 @@ class PressureAcousticsBEMPhysics(PhysicsSolver):
         self._field_policy = None
         self._unpublished = None     # (frequency, omega, boundary p, q) of a fields-free solve
         self.n_frequency_solves = 0
+        self.n_field_evaluations = 0   # element fields shown (_show)
         self.solve_seconds = 0.0     # assembly + dense solve wall time
         self.field_seconds = 0.0     # field evaluation wall time (probes and elements)
 
@@ -107,7 +108,7 @@ class PressureAcousticsBEMPhysics(PhysicsSolver):
         return dict(self.fields)
 
     def work_counters(self) -> dict:
-        return {'frequency_solves': self.n_frequency_solves,
+        return {'frequency_solves': self.n_frequency_solves, 'field_evaluations': self.n_field_evaluations,
                 'panels': 0 if self.panels is None else self.panels.count,
                 'solve_seconds': self.solve_seconds, 'field_seconds': self.field_seconds}
 
@@ -264,6 +265,7 @@ class PressureAcousticsBEMPhysics(PhysicsSolver):
         for name, values in (('p_abs', np.abs(self._total)), ('p_re', self._total.real), ('p_im', self._total.imag)):
             xp.copyto(self.fields[name], xp.asarray(values, dtype=DTYPE))
         self.field_seconds += time.perf_counter() - started
+        self.n_field_evaluations += 1
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---------------
     def solution_state(self, materials=False) -> dict:

@@ -6,7 +6,7 @@ Per component:
     dMirr / dBe = (Man - Mirr) / (mu0 k delta)   (0 when (Man - Mirr) delta < 0),  delta = sign(dB),
     dM / dB = X / (1 + mu0 (1 - alpha) X),  X = (1 - c) dMirr / dBe + c dMan / dHe / mu0,
     dBe = dB - mu0 (1 - alpha) dM,  H = B / mu0 - M,
-integrated by explicit Euler in sub-increments of at most MAX_SUBSTEP_FRACTION mu0 Ms per component, never fewer: an
+integrated by explicit Euler in sub-increments of MAX_SUBSTEP_FRACTION mu0 Ms per component plus the remainder: an
 evaluation that would need more than MAX_SUBSTEPS raises (a smaller time step) instead of coarsening. JilesAtherton
 holds the accepted state (B, H, M, Mirr, last direction); evaluate(B) returns the trial (H, dH/dB, state) from the
 accepted state without changing it, accept(trial) commits it. Pure numpy (host)."""
@@ -99,11 +99,11 @@ class JilesAtherton:
 
     def evaluate(self, B, rows=None) -> tuple:
         """(H, dH / dB, trial JAState) at flux density B (n, components), all (n, components), from the accepted
-        state; the slope is that of the last sub-increment (the tangent of a Newton step), direction kept where B did
-        not move. Every sub-increment stays <= MAX_SUBSTEP_FRACTION mu0 Ms; a change needing more than MAX_SUBSTEPS of
-        them, or a non-finite B, raises RuntimeError (the accuracy is never traded for the cap). rows: (r,) element
-        indices: B, the results and the trial state belong to those rows only (the sub-increment count is theirs;
-        accept such a trial through accept_rows)."""
+        state; the slope is that of each row's last sub-increment (the exact derivative of the integrated H(B)),
+        direction kept where B did not move. Every sub-increment stays <= MAX_SUBSTEP_FRACTION mu0 Ms; a change needing
+        more than MAX_SUBSTEPS of them, or a non-finite B, raises RuntimeError (the accuracy is never traded for the
+        cap). rows: (r,) element indices: B, the results and the trial state belong to those rows only (accept such a
+        trial through accept_rows)."""
         B = np.asarray(B, dtype=np.float64)
         start = self.state if rows is None else JAState(*(value[rows] for value in (
             self.state.B, self.state.H, self.state.M, self.state.Mirr, self.state.direction)))
@@ -121,20 +121,35 @@ class JilesAtherton:
                 f'{self.label}: one evaluation moves B by up to {float(np.max(np.abs(change))):.4g} T, which needs '
                 f'{int(np.ceil(needed))} sub-increments of {MAX_SUBSTEP_FRACTION:g} mu0 Ms (cap {MAX_SUBSTEPS}); '
                 'use a smaller time_step (or check that the Newton iteration is not diverging)')
-        count = max(int(np.ceil(needed)), 1)
-        increment = change / count
+        largest_increment = MAX_SUBSTEP_FRACTION * MU0 * ms
+        distance = np.abs(change)
+        travelled = np.zeros_like(distance)
         H, M, Mirr = start.H.copy(), start.M.copy(), start.Mirr.copy()
-        flux = start.B.copy()
-        for _ in range(count):
+        last_slope = None
+        for index in range(max(int(np.ceil(needed)), 1)):
             slope, irreversible = self._slopes(parameters, H, M, Mirr, direction)
+            # full sub-increments, then the remainder: H(B) is continuous and piecewise linear, last_slope its exact
+            # derivative (an even split over a count shared by the rows makes H(B) jump where the count changes)
+            last_slope = slope if last_slope is None else np.where(travelled < distance, slope, last_slope)
+            reached = np.minimum(distance, (index + 1) * largest_increment)
+            increment = direction * (reached - travelled)
+            travelled = reached
             dM = slope * increment
             Mirr = Mirr + irreversible * (increment - MU0 * (1.0 - alpha) * dM)
             M = M + dM
-            flux = flux + increment
-            H = flux / MU0 - M
-        slope, _ = self._slopes(parameters, H, M, Mirr, direction)
+            H = (start.B + direction * travelled) / MU0 - M
         trial = JAState(B.copy(), H, M, Mirr, direction)
-        return H, 1.0 / MU0 - slope, trial
+        return H, 1.0 / MU0 - last_slope, trial
+
+    def reversible_slope(self, rows=None) -> np.ndarray:
+        """dH / dB at the accepted state without the irreversible part: the larger (stiffer) of the slopes for rising
+        and falling B, so a Newton step from it never overshoots a reversal."""
+        parameters = self._parameters(rows)
+        H, M = (value if rows is None else value[rows] for value in (self.state.H, self.state.M))
+        ms, a, _k, c, alpha = parameters
+        _, slope = langevin((H + alpha * M) / a)
+        mixed = c * ms / a * slope / MU0
+        return 1.0 / MU0 - mixed / (1.0 + MU0 * (1.0 - alpha) * mixed)
 
     def accept(self, trial: JAState) -> None:
         self.state = trial

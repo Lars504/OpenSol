@@ -22,7 +22,7 @@ from .definition_common import (background_context, material_issues, plain_value
                                 union_masks)
 from .definition_estimates import factor_fill, host_factor_items, linear_factor_items
 from .definition_methods import linear_back_end
-from .definition_nonlinear_solid import _RHO_PARAM, _SETTINGS, _time_function
+from .definition_nonlinear_solid import _RHO_PARAM, _SETTINGS, _linear_elastic, _time_function
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import FIELD_INFOS_3D, NonlinearSolid3DPhysics
@@ -361,6 +361,9 @@ def _memory_estimate(settings_values, mesh, context):
                   ('nonlinear solid 3D: element block scatter slots (host int32)',
                    INT32_BYTES * width * width * elements),
                   ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
+    if _linear_elastic(settings_values):
+        host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
+                           FLOAT64_BYTES * entries))
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
@@ -379,8 +382,8 @@ def _memory_estimate(settings_values, mesh, context):
 
 def _time_estimate(settings_values, mesh, context):
     """Per increment _NEWTON_ITERATIONS_GUESS host assemblies (operator G, material model, tangent scatter) and
-    'linear' tangent factorisations with one solve each (linear_elastic without contact: one factorisation per run,
-    the rest back substitutions; not modelled); stationary: load_steps increments, time_dependent: one per time_step
+    'linear' tangent factorisations with one solve each (not modelled: linear_elastic assembles K once, and without
+    contact factorises once per run, the rest back substitutions); stationary: load_steps increments, time_dependent: one per time_step
     (per_step). Step halvings and contact rounds are not counted."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)

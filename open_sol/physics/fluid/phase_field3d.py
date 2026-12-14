@@ -21,12 +21,15 @@ phi = 1 in the first fluid (the material), 0 in the second; equilibrium profile 
 The surface tension (mu grad phi, mu = 4 beta phi (phi - 1)(phi - 1/2) - kappa lap phi, beta = 12 sigma / W, kappa = 3
 sigma W / 2), the density, viscosity and pressure / viscous force corrections of a density ratio enter inside the
 lattice step (lattice3d MULTIPHASE)."""
+from typing import NamedTuple
+
 import numpy as np
 
 from ...core.backend import cp
 from ...core.kernels import raw_twin
 from .lattice import FACE_PERIODIC, FACE_SLIP, FACE_WALL
-from .lattice3d import DIRECTIONS_3D, N_DIRECTIONS_3D, WEIGHTS_3D
+from .lattice3d import (DIRECTIONS_3D, HOST_CELL_BLOCK, N_DIRECTIONS_3D, WEIGHTS_3D, host_index_dtype,
+                        kept_host_map)
 
 MAX_MOBILITY = 1.0 / 6.0       # explicit diffusion limit of the 3D face-flux update (lattice units)
 MIN_INTERFACE_WIDTH = 2.0      # cells: thinner tanh profiles are not resolved by the D3Q19 stencils
@@ -200,116 +203,148 @@ void phase_advance(const float* __restrict__ phase, const float* __restrict__ ve
 '''
 
 
-# ---- numpy twins (the kernels' arithmetic, vectorised) ----
+# ---- numpy twins (the kernels' arithmetic, the 18 links / 3 axes of a step batched through one index map) ----
+_LINK_OFFSETS = np.array([offset for offset, _ in _LINKS])    # (18, 3); links 0 .. 5: +x, -x, +y, -y, +z, -z
+_LINK_WEIGHTS = np.array([weight for _, weight in _LINKS], dtype=np.float32)
+_DERIVATIVE_ROWS = np.array([*(3.0 * WEIGHTS_3D[1:] * _LINK_OFFSETS.T), 6.0 * WEIGHTS_3D[1:]],
+                            dtype=np.float32)                                     # (4, 18): d/dx, d/dy, d/dz, Laplacian
+_ZERO, _HALF, _ONE = np.float32(0.0), np.float32(0.5), np.float32(1.0)
+
+
+class _EdgeFaces(NamedTuple):
+    """Faces (E) of the window boundary on one side (low / high) of their cells."""
+    position: np.ndarray    # (E,) flat index into the (3, n) face fluxes
+    cell: np.ndarray        # (E,) window cell
+    is_open: np.ndarray     # (E,) float32: 1 inlet / pressure face (advective flux), 0 wall / slip
+
+
+class _PhaseMap(NamedTuple):
+    """Neighbour maps of one window shape and set of face kinds."""
+    index: np.ndarray             # (18, n) cell n + c_q, periodic wrapped, else clamped into the window
+    inside: np.ndarray            # (18, n) bool: not clamped
+    wall_links: tuple             # per block of HOST_CELL_BLOCK cells: flat (link, cell of the block) crossing a wall
+    high: np.ndarray              # (3, n) the cell one step up each axis (rows of index)
+    high_component: np.ndarray    # (3, n) the same as flat index into (3, n) arrays
+    low_component: np.ndarray     # (3, n) the cell one step down, as flat index into (3, n) arrays
+    low_edge: _EdgeFaces
+    high_edge: _EdgeFaces
+
+
+_PHASE_MAPS = {}     # kept_host_map store
+
+
+def _phase_map_host(fluid, face_kind, wx, wy, wz):
+    shape = (int(wx), int(wy), int(wz))
+    return kept_host_map(_PHASE_MAPS, fluid, (shape, face_kind.tobytes()),
+                         lambda: _build_phase_map(shape, face_kind.tolist()))
+
+
+def _build_phase_map(shape, kinds):
+    n_cells = shape[0] * shape[1] * shape[2]
+    n_links = len(_LINKS)
+    dtype = host_index_dtype(n_links * n_cells)
+    position = np.unravel_index(np.arange(n_cells), shape)
+    index = np.empty((n_links, n_cells), dtype=dtype)
+    inside = np.empty((n_links, n_cells), dtype=bool)
+    wall = np.zeros((n_links, n_cells), dtype=bool)
+    for q, offset in enumerate(_LINK_OFFSETS.tolist()):
+        flat, link_inside = 0, np.ones(n_cells, dtype=bool)
+        for a in range(3):
+            target = position[a] + offset[a]
+            if kinds[2 * a] == FACE_PERIODIC:
+                target = target % shape[a]
+            below, above = target < 0, target >= shape[a]
+            link_inside &= ~(below | above)
+            wall[q] |= (below & (kinds[2 * a] == FACE_WALL)) | (above & (kinds[2 * a + 1] == FACE_WALL))
+            flat = flat * shape[a] + np.clip(target, 0, shape[a] - 1)
+        index[q], inside[q] = flat, link_inside
+    component = (np.arange(3) * n_cells)[:, None]
+
+    def edge_faces(side):
+        outside = np.flatnonzero(~inside[(0 if side else 1):6:2])
+        axis, cell = np.divmod(outside, n_cells)
+        is_open = np.array([kinds[2 * a + side] not in (FACE_WALL, FACE_SLIP) for a in range(3)], dtype=np.float32)
+        return _EdgeFaces(outside, cell, is_open[axis])
+    return _PhaseMap(index, inside,
+                     tuple(np.flatnonzero(wall[:, start:start + HOST_CELL_BLOCK])
+                           for start in range(0, n_cells, HOST_CELL_BLOCK)),
+                     index[0:6:2], (index[0:6:2] + component).astype(dtype), (index[1:6:2] + component).astype(dtype),
+                     edge_faces(0), edge_faces(1))
+
+
 def _wetting_host(phi, wetting):
-    clipped = np.clip(phi, np.float32(0.0), np.float32(1.0))
-    return phi + np.float32(wetting) * clipped * (np.float32(1.0) - clipped)
-
-
-_NEIGHBOURS = {}   # (shape, kinds, offset) -> _neighbour_host result (the twins' index maps, built once)
-
-
-def _neighbour_host(shape, kinds, offset):
-    """(flat index of the target cell (periodic wrapped, else clamped), inside (no clamp), crossed wall) per window
-    cell for the link offset (cached per window shape and face kinds)."""
-    key = (tuple(shape), tuple(kinds), tuple(offset))
-    if key not in _NEIGHBOURS:
-        if len(_NEIGHBOURS) > 256:
-            _NEIGHBOURS.clear()
-        _NEIGHBOURS[key] = _build_neighbour_host(shape, kinds, offset)
-    return _NEIGHBOURS[key]
-
-
-def _build_neighbour_host(shape, kinds, offset):
-    grids = np.indices(shape)
-    targets, inside, wall = [], np.ones(shape, dtype=bool), np.zeros(shape, dtype=bool)
-    for a in range(3):
-        t = grids[a] + offset[a]
-        out = (t < 0) | (t >= shape[a])
-        if kinds[2 * a] == FACE_PERIODIC:
-            t = np.mod(t, shape[a])
-        else:
-            inside &= ~out
-            wall |= ((t < 0) & (kinds[2 * a] == FACE_WALL)) | ((t >= shape[a]) & (kinds[2 * a + 1] == FACE_WALL))
-            t = np.clip(t, 0, shape[a] - 1)
-        targets.append(t)
-    return np.ravel_multi_index(targets, shape), inside, wall
+    clipped = np.minimum(np.maximum(phi, _ZERO), _ONE)
+    return phi + np.float32(wetting) * clipped * (_ONE - clipped)
 
 
 def _phase_extend_host(phase, fluid, face_kind, wetting, wx, wy, wz, extended):
-    shape = (int(wx), int(wy), int(wz))
-    kinds = [int(value) for value in face_kind]
-    flat_phase, flat_fluid = phase.reshape(-1), fluid.reshape(-1)
-    total = np.zeros(shape, dtype=np.float32)
-    weight = np.zeros(shape, dtype=np.float32)
-    for offset, link_weight in _LINKS:
-        target, inside, _ = _neighbour_host(shape, kinds, offset)
-        counted = inside & flat_fluid[target]
-        total += np.where(counted, np.float32(link_weight) * _wetting_host(flat_phase[target], wetting),
-                          np.float32(0.0))
-        weight += np.where(counted, np.float32(link_weight), np.float32(0.0))
-    solid = np.where(weight > 0.0, total / np.where(weight > 0.0, weight, np.float32(1.0)), np.float32(0.0))
-    fluid_cells = fluid.reshape(shape)
-    extended.reshape(shape)[...] = np.where(fluid_cells, phase.reshape(shape), solid)
+    phase, extended, fluid_cells = phase.reshape(-1), extended.reshape(-1), fluid.reshape(-1)
+    np.copyto(extended, phase)
+    solid = np.flatnonzero(~fluid_cells)
+    if solid.size == 0:
+        return
+    maps = _phase_map_host(fluid, face_kind, wx, wy, wz)
+    for start in range(0, solid.size, HOST_CELL_BLOCK):
+        cells = solid[start:start + HOST_CELL_BLOCK]
+        neighbours = maps.index[:, cells]
+        counted = maps.inside[:, cells] & fluid_cells[neighbours]
+        weights = _LINK_WEIGHTS[:, None] * counted
+        total = np.add.reduce(weights * _wetting_host(phase[neighbours], wetting), axis=0)
+        weight = np.add.reduce(weights, axis=0)
+        has_fluid = weight > _ZERO
+        extended[cells] = np.where(has_fluid, total / np.where(has_fluid, weight, _ONE), _ZERO)
 
 
 def _phase_derivatives_host(extended, fluid, face_kind, wetting, wx, wy, wz, derivatives):
-    shape = (int(wx), int(wy), int(wz))
-    kinds = [int(value) for value in face_kind]
-    flat = extended.reshape(-1)
-    centre = extended.reshape(shape)
-    gradient = [np.zeros(shape, dtype=np.float32) for _ in range(3)]
-    laplacian = np.zeros(shape, dtype=np.float32)
-    for offset, link_weight in _LINKS:
-        target, _, wall = _neighbour_host(shape, kinds, offset)
-        value = flat[target]
-        value = np.where(wall, _wetting_host(value, wetting), value)
-        for a in range(3):
-            if offset[a]:
-                gradient[a] += np.float32(3.0 * link_weight * offset[a]) * value
-        laplacian += np.float32(6.0 * link_weight) * (value - centre)
-    out = derivatives.reshape((4,) + shape)
-    fluid_cells = fluid.reshape(shape)
-    for index, values in enumerate((*gradient, laplacian)):
-        out[index] = np.where(fluid_cells, values, np.float32(0.0))
+    maps = _phase_map_host(fluid, face_kind, wx, wy, wz)
+    extended, fluid = extended.reshape(-1), fluid.reshape(-1)
+    derivatives = derivatives.reshape(4, -1)
+    for crossing, start in zip(maps.wall_links, range(0, extended.size, HOST_CELL_BLOCK)):
+        cells = slice(start, start + HOST_CELL_BLOCK)
+        values = extended.take(maps.index[:, cells])
+        if crossing.size:
+            flat = values.reshape(-1)
+            flat[crossing] = _wetting_host(flat[crossing], wetting)
+        values -= extended[cells]     # sum w c = 0: the gradient of the differences is exactly 0 in a uniform phase
+        derivatives[:, cells] = np.matmul(_DERIVATIVE_ROWS, values)
+    if not fluid.all():
+        derivatives[:, ~fluid] = _ZERO
 
 
-def _sharpened_host(phase, derivatives, axis, sharpen):
-    gx, gy, gz = derivatives[0], derivatives[1], derivatives[2]
-    norm = np.sqrt(gx * gx + gy * gy + gz * gz)
-    norm = np.where(norm > np.float32(_NORM_FLOOR), norm, np.float32(1.0))
-    clipped = np.clip(phase, np.float32(0.0), np.float32(1.0))
-    return clipped * (np.float32(1.0) - clipped) * np.float32(sharpen) / norm * derivatives[axis]
+def _set_edge_flux(flux, edge, phase, velocity):
+    """Fluxes through the window boundary into flux (3, n): phi u of the edge cell on open faces, else 0."""
+    if edge.position.size:
+        flux.reshape(-1)[edge.position] = edge.is_open * phase[edge.cell] * velocity.take(edge.position)
 
 
 def _phase_advance_host(phase, velocity, derivatives, fluid, face_kind, mobility, sharpen, wx, wy, wz, phase_out):
-    shape = (int(wx), int(wy), int(wz))
-    kinds = [int(value) for value in face_kind]
-    phi = phase.reshape(shape)
-    vel = velocity.reshape((3,) + shape)
-    der = derivatives.reshape((4,) + shape)
-    fluid_cells = fluid.reshape(shape)
-    mobility, half = np.float32(mobility), np.float32(0.5)
-    outflow = np.zeros(shape, dtype=np.float32)
-    for a in range(3):
-        psi = _sharpened_host(phi, der, a, sharpen)
-        for side in (0, 1):
-            offset = [0, 0, 0]
-            offset[a] = 1 if side else -1
-            target, inside, _ = _neighbour_host(shape, kinds, offset)
-            boundary = ~inside
-            neighbour_fluid = inside & fluid_cells.reshape(-1)[target]
-            phi_s, u_s, psi_s = phi.reshape(-1)[target], vel[a].reshape(-1)[target], psi.reshape(-1)[target]
-            lo_phi, hi_phi = (phi, phi_s) if side else (phi_s, phi)
-            lo_u, hi_u = (vel[a], u_s) if side else (u_s, vel[a])
-            lo_psi, hi_psi = (psi, psi_s) if side else (psi_s, psi)
-            flux = (half * (lo_phi + hi_phi) * (half * (lo_u + hi_u))
-                    + mobility * (half * (lo_psi + hi_psi) - (hi_phi - lo_phi)))
-            closed = kinds[2 * a + side] in (FACE_WALL, FACE_SLIP)
-            edge = np.float32(0.0) if closed else phi * vel[a]
-            flux = np.where(boundary, edge, np.where(neighbour_fluid, flux, np.float32(0.0)))
-            outflow += flux if side else -flux
-    phase_out.reshape(shape)[...] = np.where(fluid_cells, phi - outflow, np.float32(0.0))
+    """The flux through the high face of every cell once; the low face of a cell is the high face of its neighbour."""
+    maps = _phase_map_host(fluid, face_kind, wx, wy, wz)
+    phase, fluid, phase_out = phase.reshape(-1), fluid.reshape(-1), phase_out.reshape(-1)
+    velocity, gradient = velocity.reshape(3, -1), derivatives.reshape(4, -1)[:3]
+    norm = np.sqrt(np.add.reduce(gradient * gradient, axis=0))
+    norm = np.where(norm > np.float32(_NORM_FLOOR), norm, _ONE)
+    clipped = np.minimum(np.maximum(phase, _ZERO), _ONE)
+    sharpened = clipped * (_ONE - clipped) * np.float32(sharpen) / norm * gradient
+    phase_high = phase.take(maps.high)
+    advected = phase + phase_high
+    advected *= _HALF
+    advected *= _HALF * (velocity + velocity.take(maps.high_component))
+    flux = sharpened + sharpened.take(maps.high_component)
+    flux *= _HALF
+    flux -= phase_high - phase
+    flux *= np.float32(mobility)
+    flux += advected
+    all_fluid = bool(fluid.all())
+    if not all_fluid:
+        flux *= fluid & fluid.take(maps.high)
+    flux_low = flux.take(maps.low_component)
+    _set_edge_flux(flux, maps.high_edge, phase, velocity)
+    _set_edge_flux(flux_low, maps.low_edge, phase, velocity)
+    flux -= flux_low
+    np.subtract(phase, np.add.reduce(flux, axis=0), out=phase_out)
+    if not all_fluid:
+        phase_out[~fluid] = _ZERO
 
 
 phase_extend = raw_twin('fluid.phase_extend', cp.RawKernel(_PHASE_SOURCE, 'phase_extend'), _phase_extend_host)

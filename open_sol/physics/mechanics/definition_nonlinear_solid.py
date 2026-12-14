@@ -7,19 +7,24 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes, solver_item
+from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
+                                     host_real_lu_bytes)
 from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
-                                         element_order, geometry_param, is_axisymmetric, merged_materials,
-                                         uses_time, validate_points_inside)
+                                         cudss_external, element_order, geometry_param, is_axisymmetric,
+                                         merged_materials, uses_time, validate_points_inside)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import CREEP, HYPERELASTIC, MODELS
 from .definition_common import (DENSITY_PARAM, background_context, material_issues, plain_value,
                                 solid_study, support_result, union_masks)
 from .definition_contact import CONTACT_FEATURES
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
+                                   linear_factor_items)
+from .definition_methods import linear_back_end
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS, FIELD_INFOS, TIME_INTEGRATIONS, NonlinearSolidPhysics
 from .solver_common import SupportRegion
@@ -29,12 +34,15 @@ _SUPPORT_FEATURES = ('fixed', 'roller', 'displacement')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {(1, False): 3, (2, False): 6, (1, True): 12, (2, True): 12}   # fem.finite_strain rules
 _POINT_BYTES = 1500                   # host bytes per quadrature point and Newton iteration (G, P, A, history; guess)
+# host stream per point of one tangent and its ~2 residual evaluations (einsum / temporaries far below the stream rate;
+# inferred from one P2 run of 94k points, two_cylinder_hertz_contact while it still assembled K per iteration)
+_POINT_STREAM_BYTES = 60_000
+_ELASTIC_ENTRY_PASSES = 5             # linear_elastic: CSR passes per iteration (2 K u, K + blocks copy, free-dof copy)
 _POINT_CALLS = 120                    # numpy calls per Newton iteration (assembly + material model; guess)
 _FILL_FACTOR = 3.0                    # direct factor fill / work scale of the P1 / P2 vector operator (as the solid)
 _CONTACT_ROUNDS_GUESS = 3             # Newton solves per increment when contacts run rounds (augmented, friction)
 _PAIR_ROW_GUESS = 4                   # slave nodes of a contact pair ~ this x sqrt(mesh elements) (guess)
-_PAIR_ROW_WIDTH = (64, 96)            # row width W = P_max L of a pair's node rows, P1 / P2 (8 pairs x L; guess)
-_PAIR_ENTRY_BYTES = 12                # float64 value + int32 slot per row-block entry
+_PAIR_ROW_WIDTH = (22, 40)            # distinct dofs W of a pair's node rows, P1 / P2 (7 candidate masters; guess)
 
 # 'linear' role: sparse_direct Cholesky of every Newton tangent (symmetric: consistent tangents of associative J2, the
 # creep return, hyperelastic potentials and the contact blocks, friction symmetrised; with a circle obstacle or a
@@ -381,48 +389,79 @@ def _contact_rounds(context) -> bool:
                for feature in _contact_features(context))
 
 
+def _linear_elastic(settings_values) -> bool:
+    """linear_elastic: the runtime keeps K and does no element work per iteration."""
+    return settings_values.get('material_model', 'linear_elastic') == 'linear_elastic'
+
+
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the tangent pattern, its data and the free-free copy (+ the full mass / damping copies of the dynamic
-    schemes), the point data of a Newton iteration, the 'linear' factor (host heuristic: a cuDSS factor sits in device
-    memory instead), per contact pair its node-row blocks (~_PAIR_ROW_GUESS sqrt(n_elements) slave nodes of W^2
-    entries each, values and slots)."""
+    """Host: the tangent pattern, its data and the free-dof copy (+ the kept K of linear_elastic, the mass / damping
+    copies of the dynamic schemes), the point data, per contact pair its node-row slots (~_PAIR_ROW_GUESS
+    sqrt(n_elements) slave nodes of W^2 entries) and a host factor; a cuDSS factor (refreshed per Newton tangent) on
+    the device."""
     context = background_context(context, context.physics_spec)
+    order = element_order(settings_values)
     unknowns, entries, points = _counts(settings_values, mesh)
     dynamic = (_stepping(context, settings_values)
                and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS)
-    items = [('nonlinear solid: tangent pattern, data and free-dof copy (host CSR)',
-              3 * FLOAT64_CSR_ENTRY_BYTES * entries),
-             ('nonlinear solid: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points),
-             (solver_item('linear', 'tangent factor (host estimate)'), host_real_lu_bytes(unknowns, 2))]
+    host_items = [('nonlinear solid: tangent pattern, data and free-dof copy (host CSR)',
+                   3 * FLOAT64_CSR_ENTRY_BYTES * entries),
+                  ('nonlinear solid: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
+    if _linear_elastic(settings_values):
+        host_items.append(('nonlinear solid: kept elastic stiffness values (host float64)', FLOAT64_BYTES * entries))
     if dynamic:
-        items.append(('nonlinear solid: mass and damping matrices (host CSR)', 4 * FLOAT64_CSR_ENTRY_BYTES * entries))
-    width = _PAIR_ROW_WIDTH[element_order(settings_values) - 1]
+        host_items.append(('nonlinear solid: mass and damping matrices (host CSR)',
+                           4 * FLOAT64_CSR_ENTRY_BYTES * entries))
+    width = _PAIR_ROW_WIDTH[order - 1]
     for feature in _contact_features(context):
         if feature.type == 'contact_pair':
             rows = _PAIR_ROW_GUESS * math.sqrt(float(mesh.n_elements))
-            items.append((f"nonlinear solid: contact pair '{feature.name}' node-row blocks (host, guess)",
-                          int(rows * width * width * _PAIR_ENTRY_BYTES)))
-    return MemoryEstimate.from_items(host_items=tuple(items))
+            host_items.append((f"nonlinear solid: contact pair '{feature.name}' node-row slots (host int32, guess)",
+                               int(rows * width * width * INT32_BYTES)))
+    back_end = linear_back_end(context, unknowns)
+    on_gpu = context.spec.solver_defaults.backend != 'cpu'
+    fill = factor_fill(mesh, order, unknowns, 2, 2)
+    run_items, transient_items, factors = linear_factor_items(unknowns, entries, back_end, on_gpu, fill,
+                                                              refreshed=True)
+    if back_end not in CUDSS_BACK_ENDS:
+        host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
+                                            int(_FILL_FACTOR * host_real_lu_bytes(unknowns, 2)), unknowns, entries,
+                                            fill=fill))
+    return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=tuple(run_items),
+                                     transient_items=tuple(transient_items), **cudss_external(factors))
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per increment _NEWTON_ITERATIONS_GUESS host assemblies (operator G, material model, tangent scatter) and
-    'linear' tangent factorisations with one solve each; stationary: load_steps increments, time_dependent: one per
-    time_step (per_step); x _CONTACT_ROUNDS_GUESS Newton solves when a contact runs rounds (augmented Lagrangian,
-    friction). Step halvings are not counted."""
+    """Per increment _NEWTON_ITERATIONS_GUESS host assemblies (linear_elastic: products and copies of the kept K) and
+    'linear' tangent factorisations with one solve each, x _CONTACT_ROUNDS_GUESS when a contact runs rounds; a contact
+    pair: a new pattern and cuDSS plan per increment. Stationary: load_steps increments, time_dependent: one per
+    time_step (per_step). Step halvings and the contact kinematics are not counted."""
     context = background_context(context, context.physics_spec)
+    order = element_order(settings_values)
     unknowns, entries, points = _counts(settings_values, mesh)
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
     iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
-    items = (te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
-                         iterations, 'guess', (te.HostStream(_POINT_BYTES * points + 2 * FLOAT64_BYTES * entries),
-                                               te.PythonCalls(_POINT_CALLS)), per_step=stepping),)
+    elastic = _linear_elastic(settings_values)
+    iteration_bytes = (_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries if elastic
+                       else _POINT_STREAM_BYTES * points + 2 * FLOAT64_BYTES * entries)
+    items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
+                         iterations, 'guess', (te.HostStream(iteration_bytes), te.PythonCalls(_POINT_CALLS)),
+                         per_step=stepping)]
+    pairs = any(feature.type == 'contact_pair' for feature in _contact_features(context))
+    if pairs:   # changed candidates at the start of an increment (the first pattern is built with the model)
+        block_entries = (6 * order) ** 2 * int(mesh.n_elements)
+        rebuild_bytes = (FEM_ASSEMBLY_BYTES_PER_COO * block_entries
+                         + (_POINT_STREAM_BYTES * points if elastic else 0))
+        items.append(te.TimeItem('nonlinear solid: tangent pattern of changed contact candidates', 'setup', increments,
+                                 'guess', (te.HostStream(rebuild_bytes), te.PythonCalls(FEM_ASSEMBLY_CALLS)),
+                                 per_step=stepping))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
-    return te.combine((te.TimeEstimate(items, dt_limit=dt_limit), context.solver_work(
+    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=2,
         solves=iterations, solves_kind='guess', factorizations=iterations, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping, factor_scale=_FILL_FACTOR, solve_scale=_FILL_FACTOR)))
+        per_step=stepping, factorizations_per_step=stepping, plans=increments if pairs else 1.0,
+        plans_per_step=stepping and pairs, factor_scale=_FILL_FACTOR, solve_scale=_FILL_FACTOR)))
 
 
 def _steps_in_time(settings_values):

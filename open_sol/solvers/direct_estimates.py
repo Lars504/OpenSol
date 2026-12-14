@@ -484,8 +484,8 @@ def cudss_2d_ops(mixed, work) -> tuple:
 
 
 def _cudss_time_items(back_end, work):
-    """TimeItems of a cuDSS back end: one host plan (later factorisations reuse it while the pattern holds: previous=;
-    on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's deferred check of each refreshed
+    """TimeItems of a cuDSS back end: work.plans host plans, one by default (later factorisations reuse it while the
+    pattern holds: previous=; on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's deferred check of each refreshed
     double factor from device values: one product and two norms); 2D on the profile curves (cudss_2d_ops: the
     refactorisation curve holds the host route's preparation, or the device one with work.device_values; the mixed
     solve curve its refinement), 3D on the arpack_shift_invert fit scaled by CUDSS_REAL_* for real operators and
@@ -495,6 +495,7 @@ def _cudss_time_items(back_end, work):
     n_unknowns = float(work.unknowns)
     mixed = back_end == 'cudss_mixed'
     factorizations = float(work.factorizations)
+    plans = float(work.plans) if factorizations else 0.0
     checks = ()
     if work.device_values and not mixed and factorizations > 1.0:   # R3: a refreshed double factor's first solve
         checks = (te.TimeItem(CUDSS_CHECKS_ITEM, 'factorisation', factorizations - 1.0,
@@ -503,7 +504,7 @@ def _cudss_time_items(back_end, work):
                               per_step=work.factor_per_step),)
     if work.dimensions == 2:
         plan, factor, solve = cudss_2d_ops(mixed, work)
-        return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', 1.0 if factorizations else 0.0, 'guess', (plan,),
+        return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', plans, 'guess', (plan,), per_step=work.plans_per_step,
                             counter=work.counter('cudss_plans'), seconds_counter=work.counter('factor_seconds')),
                 te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
                             (factor,), per_step=work.factor_per_step, counter=work.counter('factorizations'),
@@ -522,9 +523,9 @@ def _cudss_time_items(back_end, work):
     # a refactorisation moves the values only: none from device values (DevicePencil, device CSR), one upload on the
     # host route's planned pattern (H1); the plan's full upload is in the plan item
     upload = () if work.device_values else (te.Transfer(work.nnz * work.value_bytes),)
-    return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', 1.0 if factorizations else 0.0, 'guess',
+    return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', plans, 'guess',
                         (te.HostStream(fit.CUDSS_PLAN_HOST_BYTES * n_unknowns * cudss_plan_fraction(work)),
-                         te.Transfer(work.nnz * (work.value_bytes + 4))),
+                         te.Transfer(work.nnz * (work.value_bytes + 4))), per_step=work.plans_per_step,
                         counter=work.counter('cudss_plans'),
                         seconds_counter=work.counter('factor_seconds')),   # factor_seconds includes the plans
             te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,

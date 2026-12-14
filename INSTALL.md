@@ -101,11 +101,11 @@ still works while it is being retired.
 
 Settings: only the recent models list and the light / dark theme are kept between starts; layout, plot styles and
 file-dialog folders start from their defaults every time. A start without a model file reopens the last opened model
-(an example as an untitled copy); File > New window starts from a template. The browser GUI keeps them (and its list of open windows) in
-`~/.config/open_sol/open_sol.json` (Linux; `%APPDATA%\open_sol\open_sol.json` on Windows,
-`~/Library/Application Support/open_sol/open_sol.json` on macOS; `OPEN_SOL_WEB_SETTINGS` names another file). The Qt
-GUI keeps its own list in QSettings: `~/.config/open_sol/open_sol.conf` on Linux, the registry key
-`HKEY_CURRENT_USER\Software\open_sol\open_sol` on Windows, a plist on macOS.
+(an example as an untitled copy); File > New window starts from a template. The browser GUI keeps them (and its list of
+open windows) in `local_data/settings/open_sol.json` next to the package (`OPEN_SOL_WEB_SETTINGS` names another file),
+the Qt GUI its own list in `local_data/settings/open_sol/open_sol.ini`. `local_data/` (git-ignored) also holds the gmsh
+mesh cache and the web pages of shown fields (`pages/`, never cleared on their own); it can be deleted while open_sol
+is closed. The machine profiles of the run-time estimate are in `time_profiles/` beside it.
 
 Without cupy the GUI's Solvers 'Run on' Automatic picks the CPU, and physics types that have no CPU backend are
 greyed out / refused by validation. Add `--backend cpu` to `check` / `run` to force the CPU on the CLI.
@@ -198,8 +198,7 @@ install one when a model or solver node asks for it.
 - `gmsh`: the external mesher for triangle / tetrahedron meshes, used when a mesh selects it (open_sol calls the
   `gmsh` executable; set `OPEN_SOL_GMSH` to its path if it is not on the PATH). The built-in mesher needs nothing
   extra. gmsh tetrahedron meshes are kept on disk across runs (a re-run with the same geometry and sizes skips gmsh;
-  at most 2 GB, the least recently used files go first) in `%LOCALAPPDATA%\open_sol\mesh_cache` (Windows),
-  `~/Library/Caches/open_sol/mesh_cache` (macOS) or `~/.cache/open_sol/mesh_cache` (elsewhere); set
+  at most 2 GB, the least recently used files go first) in `local_data/mesh_cache` next to the package; set
   `OPEN_SOL_MESH_CACHE` to another folder, or to an empty value to turn the cache off. Self-tests never use it.
 - `psutil`: the available RAM for the memory estimates and host factor checks. Without it open_sol asks Windows /
   Linux directly, so it matters only on other systems.

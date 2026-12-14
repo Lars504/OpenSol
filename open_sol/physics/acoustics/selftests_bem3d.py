@@ -10,7 +10,8 @@ import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import SubChecks, max_relative_error, normalized_result
+from ...model.selftest_helpers import (NUMBA_MISSING_DETAILS, SubChecks, max_relative_error, normalized_result,
+                                       numba_twin_result)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec,
                            SolverDefaultsSpec, StudySpec)
 
@@ -242,6 +243,62 @@ def _check_model(results_by_name):
                              tolerances={item: _TOLERANCE for item in errors})
 
 
+# ---- numba vs numpy pair sums on random panels ----
+_PAIR_PANELS, _PAIR_TARGETS, _PAIR_SPEED_PANELS = 40, 30, 400
+_PAIR_WAVENUMBER = 7.0        # 1/m, panels of ~0.1 m in a unit cube
+_PAIR_TOLERANCE = 1e-9        # relative to the largest output
+_PAIR_RUNS = {                # name: (alpha, double_sign, near pairs by list on the composite rule)
+    'assembly': (0.02 - 0.14j, -1.0, False), 'field': (0.0, 1.0, False),
+    'near assembly': (0.02 - 0.14j, -1.0, True), 'near field': (0.0, 1.0, True)}
+
+
+def _pair_arguments(rng, n_targets, n_panels, run):
+    """pair_sums_kernel arguments on random panels; the two complex outputs as float64 pairs (the twin comparison reads
+    float arrays)."""
+    from .bem3d import _rules
+    alpha, double_sign, listed = _PAIR_RUNS[run]
+    alpha = complex(alpha)
+    corners = rng.uniform(0.0, 1.0, (n_panels, 1, 3)) + rng.uniform(-0.1, 0.1, (n_panels, 3, 3))
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    double_area = np.linalg.norm(normal, axis=1)
+    target_normal = rng.standard_normal((n_targets, 3))
+    target_normal /= np.linalg.norm(target_normal, axis=1)[:, None]
+    far_bary, far_weights, near_bary, near_weights = _rules(np)[:4]
+    bary, weights = (near_bary, near_weights) if listed else (far_bary, far_weights)
+    count = n_targets * n_panels // 2 if listed else n_targets * n_panels
+    flag = np.int32(listed)
+    return (rng.uniform(0.0, 1.0, (n_targets, 3)), target_normal, corners, normal / double_area[:, None],
+            0.5 * double_area, bary, weights, rng.integers(0, n_targets, count), rng.integers(0, n_panels, count),
+            np.zeros(2 * count), np.zeros(2 * count), np.float64(_PAIR_WAVENUMBER), np.float64(alpha.real),
+            np.float64(alpha.imag), np.float64(double_sign), flag, flag, np.int32(n_panels), np.int32(weights.size),
+            np.int32(count))
+
+
+def _real_pair_sums(twin):
+    """The pair-sum twin writing its complex outputs through views of the float64 outputs."""
+    def run(*arguments):
+        twin(*arguments[:9], arguments[9].view(np.complex128), arguments[10].view(np.complex128), *arguments[11:])
+    return run
+
+
+def _check_pair_sums_numba(_):
+    """numba vs numpy pair sums of every _PAIR_RUNS variant."""
+    from ...core.kernels import numba_available
+    from . import bem3d
+    if not numba_available():
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _PAIR_TOLERANCE,
+                'details': dict(NUMBA_MISSING_DETAILS)}
+    import numba
+    rng = np.random.default_rng(20261214)
+    twins = (_real_pair_sums(bem3d._pair_sums_host), _real_pair_sums(bem3d._pair_sums_numba(numba)))
+    comparisons = {run: (*twins, _pair_arguments(rng, _PAIR_TARGETS, _PAIR_PANELS, run)) for run in _PAIR_RUNS}
+    timings = {run: (*twins, _pair_arguments(rng, _PAIR_SPEED_PANELS, _PAIR_SPEED_PANELS, run), 1, 5)
+               for run in ('assembly', 'field')}
+    result = numba_twin_result(comparisons, timings, _PAIR_TOLERANCE, numba)
+    result['details']['speed_pairs'] = _PAIR_SPEED_PANELS ** 2
+    return result
+
+
 BEM3D_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_bem_3d_sphere_kernels',
@@ -269,4 +326,14 @@ BEM3D_SELFTEST_CASES = (
                      f'(phase of F about its reference point), within {_TOLERANCE:g} of max |p| (|F|). measured = '
                      'error = the worst item in tolerance units, tolerance 1.'),
         specs=_model_specs, check=_check_model, variants=_GPU_VARIANTS, heavy=True),
+    SelfTestCase(
+        name='pressure_acoustics_bem_3d_pair_sums_numba',
+        label='Pressure acoustics BEM 3D: numba vs numpy kernel pair sums (CPU)',
+        description=(f'The numba twin of bem3d.pair_sums_kernel against its numpy twin on {_PAIR_TARGETS} random '
+                     f'targets x {_PAIR_PANELS} random panels: the Burton-Miller blocks and the field kernels '
+                     '(alpha 0), the dense block on the far rule and listed pairs on the composite rule minus the '
+                     'Laplace parts; measured = error = the worst difference relative to the peak, tolerance '
+                     f'{_PAIR_TOLERANCE:g}. Details: ms per call of both at {_PAIR_SPEED_PANELS ** 2:,} pairs. Without numba nothing is '
+                     'compared (error 0).'),
+        specs=lambda: {}, check=_check_pair_sums_numba, max_wall_time=600.0, backends=('cpu',)),
 )

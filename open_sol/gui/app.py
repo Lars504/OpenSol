@@ -15,7 +15,8 @@ from ..model.expressions import error_message
 from ..model.schema import get_registry
 from ..model.templates import make_template
 from .document import ModelDocument
-from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_FOLDER, SETTINGS_ORGANIZATION
+from ..core.local_data import local_data_folder
 from .main_window import MainWindow
 from .worker_bridge import WorkerBridge
 
@@ -149,6 +150,10 @@ def main(argv=None) -> int:
     _force_light_theme(app)                  # after setStyle, which resets the palette
     app.setOrganizationName(SETTINGS_ORGANIZATION)
     app.setApplicationName(SETTINGS_APPLICATION)
+    # before the first QSettings(): an .ini file in local_data/ instead of the registry / user config folder
+    QtCore.QSettings.setDefaultFormat(QtCore.QSettings.Format.IniFormat)
+    QtCore.QSettings.setPath(QtCore.QSettings.Format.IniFormat, QtCore.QSettings.Scope.UserScope,
+                             local_data_folder(SETTINGS_FOLDER))
     pg.setConfigOptions(imageAxisOrder='col-major', antialias=False, background='w', foreground='k')
 
     relay = _ExceptionRelay()

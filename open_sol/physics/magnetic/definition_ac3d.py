@@ -339,13 +339,14 @@ def ac3d_teaching(frequency, conductors) -> dict:
     fields = dict(equation=(r'\mathbf{J}_{e} = -\mathrm{j} \omega \sigma \mathbf{A}' + applied + r', \quad p = '
                             r'\frac{\left| \mathbf{J}_{e} \right|^{2}}{2 \sigma} + \frac{\omega}{2} '
                             r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}, \quad \mathbf{f} = '
-                            r'\frac{1}{2} \mathrm{Re}\left( \mathbf{J} \times \mathbf{B}^{*} \right)'),
+                            r'\frac{1}{2} \mathrm{Re}\left( \mathbf{J} \times \bar{\mathbf{B}} \right)'),
                   symbols=((r'\mathbf{J}_{e}', 'eddy current density (with the applied part in solid conductors)'),
                            ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
                                  'heat physics receives'),
                            (r'\mathbf{f}', 'time-averaged Lorentz force density on the currents (coils included): '
                                            'what a coupled solid_mechanics_3d receives'),
-                           (r'\mathbf{J}', 'total current density: coils, eddy currents and solid conductors')))
+                           (r'\mathbf{J}', 'total current density: coils, eddy currents and solid conductors'),
+                           (r'\bar{\mathbf{B}}', 'complex conjugate of the magnetic flux density')))
     return {'method': method, 'fields': fields}
 
 

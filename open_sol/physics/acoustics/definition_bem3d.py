@@ -22,17 +22,19 @@ INSTANCE_NAME = 'pressure_acoustics_bem_3d'
 _GRIDS = (TETRAHEDRON_MESH,)
 _BODY_FEATURES = ('sound_hard_body', 'sound_soft_body', 'vibrating_body', 'impedance_body')
 _DRIVE_FEATURES = ('incident_plane_wave', 'point_source', 'vibrating_body', 'sound_soft_body')
-# run-time recipe (uncalibrated): real flops of one kernel evaluation (exp, the four kernels and their sums), the
-# float64 / complex arrays of a chunk; FAR_DEGREE 4 = 6 points; near pairs per panel ~ pi NEAR_FACTOR^2 panels of
-# area ~0.43 d^2 around it, each the analytic Laplace parts (~300 flops) plus 16 x 6 remainder points; a dense complex
-# LU is 8/3 n^3 complex multiply-adds (x 4 real flops) plus the solve
+# recipe (uncalibrated): real flops of one kernel evaluation of bem3d.pair_sums_kernel (sincos, the four kernels and
+# their sums) and the bytes a host core streams in its time (the kernel is arithmetic-bound, the cpu op prices bytes);
+# FAR_DEGREE 4 = 6 points; near pairs per panel ~ pi NEAR_FACTOR^2 panels of area ~0.43 d^2 around it, each the analytic
+# Laplace parts (~300 flops, ~60 float64 temporaries) plus 16 x 6 remainder points; a dense complex LU is 8/3 n^3 real
+# flops; complex values per (target, panel) pair of an assembly chunk: the two blocks, their products, the near test
 _FAR_POINTS = 6
 _KERNEL_FLOPS = 120.0
-_KERNEL_ARRAYS = 14
+_KERNEL_BYTES = 64.0
+_CHUNK_ARRAYS = 8
 _NEAR_PER_PANEL = math.pi * NEAR_FACTOR ** 2 / 0.43
 _NEAR_POINTS = 4 ** NEAR_LEVEL * _FAR_POINTS
-_LAPLACE_FLOPS = 300.0
-_LU_FLOPS = 4.0 * 8.0 / 3.0
+_LAPLACE_FLOPS, _LAPLACE_ARRAYS = 300.0, 60
+_LU_FLOPS = 8.0 / 3.0
 _SELF_POINTS = 3 * DUFFY_POINTS ** 2
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
 
@@ -182,7 +184,7 @@ def _validate_body(vctx, physics_spec, feature_spec, values):
 def _body_area(context) -> float:
     """Upper bound [m^2] of the body surfaces: per selected domain object of the body features its sphere area, else
     its bounding-box surface (0 when the geometry does not resolve: validate reports it)."""
-    from ...model.geometry import domain_object_boxes, resolve_geometry, z_extent
+    from ...model.geometry import domain_object_boxes, domain_size_z, resolve_geometry, z_extent
     spec = context.spec
     try:
         shapes = resolve_geometry(spec, context.parameters, errors={})
@@ -190,7 +192,7 @@ def _body_area(context) -> float:
         return 0.0
     lists = [feature.selection for feature in context.physics_spec.features
              if feature.enabled and feature.type in _BODY_FEATURES]
-    size_z = float(getattr(getattr(spec, 'domain', None), 'size_z', 0.0) or 0.0)
+    size_z = domain_size_z(spec, context.parameters)
     total, seen = 0.0, set()
     for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, lists, skip_all=True):
         if name in seen:
@@ -224,7 +226,9 @@ def _memory_estimate(settings_values, mesh, context):
         return MemoryEstimate()
     panels = _panel_count(settings_values, mesh, context)
     dense = int(COMPLEX128_BYTES * panels * panels)
-    chunk = int(_KERNEL_ARRAYS * COMPLEX128_BYTES * CHUNK_VALUES)
+    pairs = min(CHUNK_VALUES, panels * panels)
+    chunk = int(_CHUNK_ARRAYS * COMPLEX128_BYTES * pairs
+                + _LAPLACE_ARRAYS * FLOAT64_BYTES * min(pairs, pairs / max(panels, 1.0) * _NEAR_PER_PANEL))
     duffy = int(panels * _SELF_POINTS * (4 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES))
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * int(mesh.n_elements)),),
@@ -246,10 +250,9 @@ def _time_estimate(settings_values, mesh, context):
     seconds = ('solvers', context.name, 'counters', 'solve_seconds')
     pairs = panels * panels * _FAR_POINTS + panels * _NEAR_PER_PANEL * _NEAR_POINTS
     flops = _KERNEL_FLOPS * pairs + _LAPLACE_FLOPS * panels * _NEAR_PER_PANEL
-    kernel_bytes = float(_KERNEL_ARRAYS * COMPLEX128_BYTES)
     assemble = te.TimeItem('boundary matrix (kernel sums) and dense solve', 'solve', sweep['solves'],
                            sweep['solves_kind'],
-                           (te.Elementwise(kernel_bytes * pairs, COMPLEX128_BYTES * 2.0 * panels * panels,
+                           (te.Elementwise(_KERNEL_BYTES * pairs, COMPLEX128_BYTES * 2.0 * panels * panels, numba=True,
                                            flops=flops, flop_bytes=8),
                             te.DenseFlops(_LU_FLOPS * panels ** 3), numpy_calls(200)),
                            counter=('solvers', context.name, 'counters', 'frequency_solves'), seconds_counter=seconds)
@@ -257,9 +260,11 @@ def _time_estimate(settings_values, mesh, context):
     if settings_values['field_output']:
         field_pairs = float(mesh.n_elements) * panels * _FAR_POINTS
         items.append(te.TimeItem('field at the element centroids', 'solve', sweep['field_points'], 'bounded',
-                                 (te.Elementwise(kernel_bytes * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements),
+                                 (te.Elementwise(_KERNEL_BYTES * field_pairs,
+                                                 COMPLEX128_BYTES * float(mesh.n_elements), numba=True,
                                                  flops=_KERNEL_FLOPS * field_pairs, flop_bytes=8),
                                   numpy_calls(60)),
+                                 counter=('solvers', context.name, 'counters', 'field_evaluations'),
                                  seconds_counter=('solvers', context.name, 'counters', 'field_seconds')))
     return te.TimeEstimate(tuple(items), not_estimated=('pressure_acoustics_bem_3d near pairs of the element field',))
 

@@ -527,6 +527,10 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Every folder a tool writes results into (its default `--out` too) is named `out/` or ends in `_out/`: the tracked
   `.gitignore` ignores both, so a new tool needs no new rule. Example outputs (`examples/**/*_out/`) are not
   committed either.
+- Files kept between runs (caches, GUI settings, viewer pages, window logs) go into a subfolder of the git-ignored
+  `local_data/` next to the package, through `core.local_data.local_data_folder(name)`, never AppData, the home folder,
+  the registry or the temp folder (`tempfile` only for a folder the same process deletes again). The machine profiles
+  stay in `time_profiles/`: editing `core/time_profile.py` in any way, comments included, outdates them (`code_hash`).
 - The tracked `.gitignore` is public and generic; private folder names (experiments, plans, articles, side projects)
   go in `.git/info/exclude`, which every worktree of this clone shares and which is never pushed.
 

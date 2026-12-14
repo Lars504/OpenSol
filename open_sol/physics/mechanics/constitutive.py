@@ -149,15 +149,22 @@ def evaluate(model, deformation, parameters, history, time_step) -> tuple:
         stress_function = _neo_hookean if model == 'neo_hookean' else _mooney_rivlin
         first, tangent = _complex_step(stress_function, deformation, parameters)
         return first, tangent, {}, _cauchy(deformation, first)
-    strain = small_strain(deformation)
     bulk, shear = _small_strain_moduli(model, parameters)
     if model == 'linear_elastic':
-        stress = (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]
-                  * np.eye(3) + 2.0 * np.broadcast_to(shear, len(strain))[:, None, None] * _deviator(strain))
-        return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(strain), layout), {}, stress
+        stress = linear_elastic_stress(deformation, parameters)
+        return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
+    strain = small_strain(deformation)
     if model == 'j2_plasticity':
         return _j2_return(strain, bulk, shear, parameters, history, layout)
     return _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout)
+
+
+def linear_elastic_stress(deformation, parameters) -> np.ndarray:
+    """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps) of linear_elastic at F rows (N, 5 | 9), without its tangent."""
+    strain = small_strain(deformation)
+    bulk, shear = _small_strain_moduli('linear_elastic', parameters)
+    return (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]
+            * np.eye(3) + 2.0 * np.broadcast_to(shear, len(strain))[:, None, None] * _deviator(strain))
 
 
 def _small_strain_moduli(model, parameters) -> tuple:

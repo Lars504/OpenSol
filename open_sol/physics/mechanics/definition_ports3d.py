@@ -21,7 +21,8 @@ S_TABLE_UNITS = ('Hz', '', '', '', '1', '', '1', '1', '1', '1', 'deg')
 SAFE_ITEM = 'waveguide port SAFE mode solves'
 _EIG_FLOPS = 25.0            # x n^3: a dense real nonsymmetric eig with right vectors (LAPACK dgeev, Hessenberg QR)
 _COMPLEX_FLOPS = 4.0         # complex arithmetic per real flop (a lossy section)
-_LU_FLOPS = 32.0 / 3.0       # x n^3: a dense complex LU (zgetrf: n^3 / 3 complex multiply-adds of 8 real flops)
+_LU_FLOPS = 8.0 / 3.0        # x n^3: a dense complex LU (zgetrf: n^3 / 3 complex multiply-adds of 8 real flops)
+_TRACTION_FLOPS = 32.0       # x n^3: K2^T U and K3 U of the 2 n complex mode vectors (safe_modes3d traction)
 _AXES = 'xyz'
 
 _PARAMS = (
@@ -220,13 +221,14 @@ def _validate_waveguide_port(vctx, physics_spec, feature_spec, values):
 
 # ---- estimates ----
 def _section_unknowns(values, mesh) -> int:
-    """SAFE unknowns of one port (an upper figure: P2 on the whole face of the meshed box at h_max, ~2 dofs per
-    triangle, 2 area / h^2 triangles), capped at SAFE_DENSE_UNKNOWNS (larger sections are refused at build)."""
+    """SAFE unknowns of one port: 3 x the (2 a + 1) (2 b + 1) P2 nodes of the whole face of the meshed box cut into a x b
+    cells of h_max (a solid that fills part of the face has fewer, a finer graded face more), capped at
+    SAFE_DENSE_UNKNOWNS (larger sections are refused at build)."""
     axis = _AXES.index(values['face'][0])
     extent = mesh.extent
-    area = math.prod(extent[2 * other + 1] - extent[2 * other] for other in range(3) if other != axis)
-    triangles = 2.0 * max(area, 0.0) / float(mesh.sizing.h_max) ** 2
-    return int(min(3.0 * 2.0 * triangles, SAFE_DENSE_UNKNOWNS))
+    cells = [max(1, math.ceil((extent[2 * other + 1] - extent[2 * other]) / float(mesh.sizing.h_max) - 1e-6))
+             for other in range(3) if other != axis]
+    return int(min(3 * math.prod(2 * count + 1 for count in cells), SAFE_DENSE_UNKNOWNS))
 
 
 def _excited_count(values) -> int:
@@ -262,9 +264,9 @@ def _memory_estimate(values, n_selected_cells, mesh):
 def waveguide_port_time(physics_spec, mesh, parameters, frequencies, kind, lossy) -> tuple:
     """(TimeItem tuple, extra right-hand sides per frequency) of the enabled waveguide ports of a solid_mechanics_3d
     frequency response: per port and frequency one dense SAFE eig of size 2N (_EIG_FLOPS (2N)^3, x _COMPLEX_FLOPS
-    lossy), the 2N tractions (4 N^2 x 2N), REFINE_STEPS complex LUs per kept mode (n_modes + n_evanescent) and the
-    launch LU, host; the excitation columns as extra solves of the 'linear' factor (definition3d adds them to its rhs
-    count)."""
+    lossy), the 2N tractions (complex either way), REFINE_STEPS complex LUs per kept mode (n_modes + n_evanescent;
+    propagating modes beyond n_modes are refined too, not counted) and the launch LU, host; the excitation columns as
+    extra solves of the 'linear' factor (definition3d adds them to its rhs count)."""
     items, columns = [], 0
     for feature in physics_spec.features:
         if not (feature.enabled and feature.type == WAVEGUIDE_PORT):
@@ -275,8 +277,8 @@ def waveguide_port_time(physics_spec, mesh, parameters, frequencies, kind, lossy
             continue
         unknowns = float(_section_unknowns(values, mesh))
         kept = int(values['n_modes']) + int(values['n_evanescent'])
-        flops = ((_EIG_FLOPS * (2.0 * unknowns) ** 3 + 8.0 * unknowns ** 3) * (_COMPLEX_FLOPS if lossy else 1.0)
-                 + _LU_FLOPS * (REFINE_STEPS * kept + 1) * unknowns ** 3)
+        flops = unknowns ** 3 * (_EIG_FLOPS * 8.0 * (_COMPLEX_FLOPS if lossy else 1.0) + _TRACTION_FLOPS
+                                 + _LU_FLOPS * (REFINE_STEPS * kept + 1))
         items.append(te.TimeItem(f"{SAFE_ITEM} ('{feature.name}', N ~ {int(unknowns)})", 'solve', float(frequencies),
                                  kind, (te.DenseFlops(flops, host=True), te.PythonCalls(50))))
         columns += _excited_count(values)

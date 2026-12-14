@@ -12,7 +12,8 @@ the torque on the rotor -dE/dtheta = -thickness sum_n n D12 Im(z1 exp(-i n theta
 integral, r-independent in the band; Arkkio's band average gives the same value). Motion 'prescribed' turns the rotor
 at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega, theta) - b omega, d theta/dt = omega by
 backward Euler inside each field step (MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle).
-Numpy only (scipy inside matrix)."""
+Only that rotor-stator part is recomputed per angle: pattern, blocks and the field basis at the fixed points are bound
+once. Numpy only (scipy inside block_matrix)."""
 import math
 
 import numpy as np
@@ -98,7 +99,7 @@ class MovingBand:
         self.angle_tolerance = float(angle_tolerance)
         self.max_iterations = int(max_iterations)
         self.motion_iterations = 0   # field solves of the angle loops (work counter)
-        self._cached = None
+        self._cached_cross = self._cached_matrix = None   # (theta, block) of the last angle
         self.times, self.torques, self.angles, self.speeds = [], [], [], []
         self.clear()
 
@@ -171,9 +172,10 @@ class MovingBand:
         dx, dy = points[:, 0] - self.centre[0], points[:, 1] - self.centre[1]
         return np.hypot(dx, dy), np.arctan2(dy, dx)
 
-    def bind(self, inner_dofs, inner_points, outer_dofs, outer_points) -> None:
+    def bind(self, inner_dofs, inner_points, outer_dofs, outer_points, n_dofs, field_points) -> None:
         """Circle dofs (rotor side inner, stator side outer) and their points (rotor points in the rotor frame at
-        theta = 0, i.e. as meshed); the harmonics, projections and theta-independent blocks."""
+        theta = 0, i.e. as meshed), the points (k, 2) inside the annulus `flux` evaluates (stator frame); the harmonics
+        and everything theta does not change: projections, rotor and stator blocks, sparsity pattern, field basis."""
         smaller = min(len(inner_dofs), len(outer_dofs))
         harmonics = self.requested_harmonics or smaller // 2
         if not 1 <= harmonics <= smaller // 2:
@@ -195,27 +197,87 @@ class MovingBand:
         self._mean_weight = 2.0 * math.pi * nu0 / math.log(self._ratio)
         Zr, Zs = self._inner_projection, self._outer_projection
         mr, ms = self._inner_mean, self._outer_mean
-        self._inner_block = (np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
-                             + self._mean_weight * np.outer(mr, mr))
-        self._outer_block = (np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
-                             + self._mean_weight * np.outer(ms, ms))
-        self._cached = None
+        inner_block = (np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
+                       + self._mean_weight * np.outer(mr, mr))
+        outer_block = (np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
+                       + self._mean_weight * np.outer(ms, ms))
+        # Re(X^T conj(Zs)) of the rotor-stator block as one real product over the stacked parts
+        self._outer_parts = np.concatenate((Zs.real, Zs.imag))
+        self._cross_mean = self._mean_weight * np.outer(mr, ms)
+        self._bind_pattern(int(n_dofs), inner_block, outer_block)
+        self._bind_field_points(np.asarray(field_points, dtype=np.float64))
+        self._cached_cross = self._cached_matrix = None
 
-    def matrix(self, theta, n_dofs):
-        """scipy CSR (n_dofs, n_dofs) of the band energy Hessian at rotor angle theta (cached for the last angle)."""
-        if self._cached is not None and self._cached[0] == (theta, n_dofs):
-            return self._cached[1]
-        from scipy.sparse import coo_matrix   # lazy: scipy only inside functions
-        turn = self._coupling * np.exp(-1j * self._n * theta)
-        cross = (np.real(self._inner_projection.T @ (turn[:, None] * np.conj(self._outer_projection)))
-                 - self._mean_weight * np.outer(self._inner_mean, self._outer_mean))
+    def _bind_pattern(self, n_dofs, inner_block, outer_block) -> None:
+        """Canonical CSR index arrays of the dense block on the circle dofs, its values without the rotor-stator part
+        and the slots of that part and its transpose in them."""
         dofs = np.concatenate((self.inner_dofs, self.outer_dofs))
-        block = np.block([[self._inner_block, cross], [cross.T, self._outer_block]])
-        rows = np.repeat(dofs, dofs.size)
-        columns = np.tile(dofs, dofs.size)
-        matrix = coo_matrix((block.ravel(), (rows, columns)), shape=(n_dofs, n_dofs)).tocsr()
-        self._cached = ((theta, n_dofs), matrix)
+        size, n_inner = dofs.size, self.inner_dofs.size
+        order = np.argsort(dofs)
+        rank = np.empty(size, dtype=np.int64)   # position of each circle dof among the sorted ones
+        rank[order] = np.arange(size)
+        block = np.zeros((size, size))
+        block[:n_inner, :n_inner] = inner_block
+        block[n_inner:, n_inner:] = outer_block
+        self._fixed_values = block[np.ix_(order, order)].ravel()
+        inner_rank, outer_rank = rank[:n_inner, None], rank[None, n_inner:]
+        self._cross_slots = inner_rank * size + outer_rank        # entries (rotor dof, stator dof)
+        self._transposed_slots = outer_rank * size + inner_rank   # entries (stator dof, rotor dof)
+        index_type = np.int32 if max(size * size, n_dofs) <= np.iinfo(np.int32).max else np.int64
+        row_entries = np.zeros(n_dofs + 1, dtype=index_type)
+        row_entries[dofs + 1] = size
+        self._indptr = np.cumsum(row_entries, dtype=index_type)
+        self._indices = np.tile(dofs[order].astype(index_type), size)
+        self._n_dofs = n_dofs
+
+    def _bind_field_points(self, points) -> None:
+        """Field basis at the fixed points: n x^n and n x^-n waves over r, (k, N) complex each."""
+        r, phi = self.polar(points)
+        x = (r / self.r_inner)[:, None]
+        n, q = self._n[None, :], self._q[None, :]
+        wave = n * np.exp(1j * n * phi[:, None]) / (r[:, None] * (1.0 - q * q))
+        self._rising_basis = (x / self._ratio) ** n * wave
+        self._falling_basis = x ** -n * wave
+        self._mean_basis = 1.0 / (r * math.log(self._ratio))
+        self._field_cos, self._field_sin = np.cos(phi), np.sin(phi)
+
+    def cross_block(self, theta) -> np.ndarray:
+        """(inner, outer) rotor-stator part of the band energy Hessian, the only one that turns (cached for the last
+        angle; never write into it)."""
+        if self._cached_cross is None or self._cached_cross[0] != theta:
+            turned = (self._coupling * np.exp(-1j * self._n * theta))[:, None] * self._inner_projection
+            cross = np.concatenate((turned.real, turned.imag)).T @ self._outer_parts - self._cross_mean
+            self._cached_cross = (theta, cross)
+        return self._cached_cross[1]
+
+    def block_matrix(self, cross):
+        """scipy CSR (n_dofs, n_dofs) of the band block with the rotor-stator part `cross` (inner, outer)."""
+        from scipy.sparse import csr_matrix   # lazy: scipy only inside functions
+        values = self._fixed_values.copy()
+        values[self._cross_slots] = cross
+        values[self._transposed_slots] = cross
+        matrix = csr_matrix((values, self._indices, self._indptr), shape=(self._n_dofs, self._n_dofs), copy=False)
+        matrix.has_canonical_format = True
         return matrix
+
+    def matrix(self, theta):
+        """scipy CSR (n_dofs, n_dofs) of the band energy Hessian at rotor angle theta (cached for the last angle)."""
+        if self._cached_matrix is None or self._cached_matrix[0] != theta:
+            self._cached_matrix = (theta, self.block_matrix(self.cross_block(theta)))
+        return self._cached_matrix[1]
+
+    def cross_entries(self, rows, columns) -> np.ndarray:
+        """Flat index into cross_block of the operator entries (rows, columns) (dofs, one on each circle)."""
+        inner_position = np.full(self._n_dofs, -1, dtype=np.int64)
+        outer_position = inner_position.copy()
+        inner_position[self.inner_dofs] = np.arange(self.inner_dofs.size)
+        outer_position[self.outer_dofs] = np.arange(self.outer_dofs.size)
+        rotor_row = inner_position[rows] >= 0
+        inner = np.where(rotor_row, inner_position[rows], inner_position[columns])
+        outer = np.where(rotor_row, outer_position[columns], outer_position[rows])
+        if (inner < 0).any() or (outer < 0).any():
+            raise RuntimeError(f"moving band '{self.name}': an operator entry does not join its two circles")
+        return inner * self.outer_dofs.size + outer
 
     def _coefficients(self, values, theta) -> tuple:
         """(z1 turned into the stator frame, z2, u1, u2) of nodal A."""
@@ -229,19 +291,15 @@ class MovingBand:
         z1, z2, _, _ = self._coefficients(values, theta)
         return -float(thickness) * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
 
-    def flux_at(self, points, values, theta) -> tuple:
-        """(B_x, B_y) [T] of the band solution at points (k, 2) inside the annulus (stator frame)."""
+    def flux(self, values, theta) -> tuple:
+        """(B_x, B_y) [T] of the band solution at the bound field points (stator frame)."""
         z1, z2, u1, u2 = self._coefficients(values, theta)
-        r, phi = self.polar(np.asarray(points, dtype=np.float64))
-        x = (r / self.r_inner)[:, None]
-        n, q = self._n[None, :], self._q[None, :]
-        rising = (z2 - z1 * q) * (x / self._ratio) ** n / (1.0 - q * q)    # alpha x^n
-        falling = (z1 - z2 * q) * x ** -n / (1.0 - q * q)                 # beta x^-n
-        wave = np.exp(1j * n * phi[:, None])
-        b_r = np.real(np.sum(1j * n * (rising + falling) * wave, axis=1)) / r
-        b_phi = -((u2 - u1) / math.log(self._ratio) + np.real(np.sum(n * (rising - falling) * wave, axis=1))) / r
-        cos, sin = np.cos(phi), np.sin(phi)
-        return b_r * cos - b_phi * sin, b_r * sin + b_phi * cos
+        rising = self._rising_basis @ (z2 - z1 * self._q)      # sum n alpha x^n exp(i n phi) / r
+        falling = self._falling_basis @ (z1 - z2 * self._q)    # sum n beta x^-n exp(i n phi) / r
+        b_r = -np.imag(rising + falling)                       # (1 / r) dA/dphi
+        b_phi = -((u2 - u1) * self._mean_basis + np.real(rising - falling))   # -dA/dr
+        return (b_r * self._field_cos - b_phi * self._field_sin,
+                b_r * self._field_sin + b_phi * self._field_cos)
 
     def record(self, time, theta, torque) -> None:
         self.torque = torque

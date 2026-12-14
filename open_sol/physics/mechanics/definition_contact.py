@@ -169,7 +169,7 @@ CONTACT_FEATURES = (
                               help='Margin of the candidate search (empty: twice the longest contact edge). Pairs '
                                    'are searched at the start of every increment; an increment in which a contact '
                                    'node moves more than half of it is halved. Larger: fewer cut steps, wider '
-                                   'pattern rows (at most 16 candidate pairs per slave node).',
+                                   'pattern rows (at most 45 candidate master edges per slave node).',
                               tip='How far apart the two bodies may be and still be checked for contact; empty '
                                   'chooses it from the mesh.')),
                 summary='Lets two bodies of this physics press and slide on each other without passing through, '

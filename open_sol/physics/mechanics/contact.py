@@ -28,8 +28,10 @@ contact_pair.MortarContactPair) follow, and ContactSearchStale. Planes are dimen
 # extra_groups).
 # Contact protocol (nonlinear_solid calls only these): bind(dofs, full_dofs, n_global, axisymmetric, youngs_max);
 # groups (extra pattern groups, vector dofs (k, w) each); evaluate(u, t, n_vector, motion_scale) -> (force on the solid
-# (n_vector,), [blocks (k, w, w) per group] of d(-force) / du, record); needs_rounds; round_update(record) -> relative
-# change; save() / restore(state) (multipliers and bounds of a failed increment); accept(record); table_row();
+# (n_vector,), tangent, record), tangent() -> [(members, blocks (n, w, w)) per group] of d(-force) / du, members the n
+# group rows the blocks belong to (None: all k), called only where the owner factorises (line-search points and
+# converged states need no blocks) and before the next change of multipliers, bounds or candidates; needs_rounds;
+# round_update(record) -> relative change; save() / restore(state) (multipliers and bounds of a failed increment); accept(record); table_row();
 # refresh_candidates(u) -> True when `groups` changed (the owner rebuilds its pattern). History (s_n, committed
 # traction) changes only in accept, multipliers only in round_update / restore.
 import math
@@ -247,8 +249,8 @@ class RigidPlaneContact:
         return slip
 
     def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
-        """(contact force on the solid (n_vector,), [tangent blocks (k, 2 r, 2 r) of -force], record) with the current
-        multipliers and friction bounds (contact protocol)."""
+        """(contact force on the solid (n_vector,), tangent() -> [(None, blocks (k, 2 r, 2 r) of -force)], record) with
+        the current multipliers and friction bounds (contact protocol)."""
         gap, grad_g, hessian_g, s, grad_s, hessian_s = self._kernel(self._current(displacement), t, motion_scale)
         trial = (self.multipliers if self.augmented else 0.0) - self.penalty * gap
         pressure = np.maximum(trial, 0.0)
@@ -265,21 +267,24 @@ class RigidPlaneContact:
         local_force = weights[..., None] * surface   # (k, r, d)
         force = np.zeros(n_vector)
         scatter_add(force, self.group_dofs, local_force.reshape(len(local_force), -1))
-        normal_scale = weights * np.where(active, self.penalty, 0.0)
-        node = normal_scale[..., None, None] * grad_g[..., :, None] * grad_g[..., None, :]
-        if hessian_g is not None:
-            node = node - (weights * pressure)[..., None, None] * hessian_g
-        if self.friction > 0.0:
-            tangential_scale = weights * np.where(stick, self.tangential_penalty, 0.0)
-            node = node + tangential_scale[..., None, None] * grad_s[..., :, None] * grad_s[..., None, :]
-            if hessian_s is not None:
-                node = node - (weights * traction)[..., None, None] * hessian_s
-        k, r = gap.shape
         dimension = grad_g.shape[-1]
-        blocks = np.einsum('kade,ab->kadbe', node, np.eye(r)).reshape(k, r * dimension, r * dimension)
+
+        def tangent():
+            normal_scale = weights * np.where(active, self.penalty, 0.0)
+            node = normal_scale[..., None, None] * grad_g[..., :, None] * grad_g[..., None, :]
+            if hessian_g is not None:
+                node = node - (weights * pressure)[..., None, None] * hessian_g
+            if self.friction > 0.0:
+                tangential_scale = weights * np.where(stick, self.tangential_penalty, 0.0)
+                node = node + tangential_scale[..., None, None] * grad_s[..., :, None] * grad_s[..., None, :]
+                if hessian_s is not None:
+                    node = node - (weights * traction)[..., None, None] * hessian_s
+            k, r = gap.shape
+            return [(None, np.einsum('kade,ab->kadbe', node, np.eye(r)).reshape(k, r * dimension, r * dimension))]
+
         record = {'gap': gap, 'pressure': pressure, 'traction': traction, 'stick': stick, 's': s,
                   'total': local_force.reshape(-1, dimension).sum(axis=0)}
-        return force, [blocks], record
+        return force, tangent, record
 
     def round_update(self, record) -> float:
         """One round of the owner's loop: lambda_N <- p, lambda_T <- q (augmented), pbar <- p; returns max(|p -

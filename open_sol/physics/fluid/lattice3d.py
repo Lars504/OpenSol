@@ -7,6 +7,9 @@ Forchheimer drag) and a two-phase
 field with a density ratio (MULTIPHASE: velocity-based phase-field LBM, phase_field3d supplies the phase derivatives);
 and per wall model of interior solids (BOUZIDI: linear interpolated bounce-back at the wall fractions of
 bouzidi.wall_links_3d, else halfway). lbm3d_wall_force: the momentum-exchange force on interior solids."""
+import weakref
+from typing import NamedTuple
+
 import numpy as np
 
 from ...core.backend import cp
@@ -23,7 +26,6 @@ DIRECTIONS_3D = np.array([(0, 0, 0),
                           (0, 1, 1), (0, -1, -1), (0, 1, -1), (0, -1, 1)], dtype=np.int64)
 WEIGHTS_3D = np.array([1.0 / 3.0] + [1.0 / 18.0] * 6 + [1.0 / 36.0] * 12)
 OPPOSITE_3D = tuple(0 if q == 0 else (q + 1 if q % 2 else q - 1) for q in range(N_DIRECTIONS_3D))
-PAIR_FIRST_3D = tuple(range(1, N_DIRECTIONS_3D, 2))
 _INDEX_OF = {tuple(int(value) for value in direction): q for q, direction in enumerate(DIRECTIONS_3D)}
 # MIRROR_3D[axis][q]: the direction q reflected across a plane normal to axis (its axis component negated)
 MIRROR_3D = tuple(tuple(_INDEX_OF[tuple(-value if a == axis else value for a, value in enumerate(direction))]
@@ -538,214 +540,294 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
 
 
 # ---- numpy twin of lbm3d_trt_step ----
-def _axis_shape(axis, values):
-    """1D values along `axis` as a broadcastable (n, 1, 1) / (1, n, 1) / (1, 1, n) array."""
-    shape = [1, 1, 1]
-    shape[axis] = values.size
-    return values.reshape(shape)
-
-
-def _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, axis, offset):
-    """(velocity (3, *shape), valid bool) of the cell `offset` along `axis` of every window cell, as
-    neighbour_velocity: periodic wrap, the mirror image beyond a slip face (normal component negated), invalid outside
-    the window or solid."""
-    size = shape[axis]
-    raw = np.arange(size) + offset
-    sign = np.ones(size, dtype=np.float32)
-    if periodic[axis]:
-        mapped = raw % size
-    else:
-        mapped = raw.copy()
-        low, high = raw < 0, raw >= size
-        if kinds[2 * axis] == FACE_SLIP:
-            mapped[low] = -1 - raw[low]
-            sign[low] = -1.0
-        if kinds[2 * axis + 1] == FACE_SLIP:
-            mapped[high] = 2 * size - 1 - raw[high]
-            sign[high] = -1.0
-    inside = (mapped >= 0) & (mapped < size)
-    mapped = np.clip(mapped, 0, size - 1)
-    taken = np.take(vel, mapped, axis=axis + 1)   # a copy
-    taken[axis] *= _axis_shape(axis, sign)
-    valid = np.take(fluid, mapped, axis=axis) & _axis_shape(axis, inside)
-    return taken, valid
-
-
-def _face_gradient_host(vel, fluid, kinds, shape, periodic, axis, inward):
-    """face_gradient at every window cell: float32 (9, *shape), G[a * 3 + b] = d_a u_b."""
-    gradient = np.zeros((9,) + tuple(shape), dtype=np.float32)
-    zero = np.float32(0.0)
-    for a in _AXES:
-        if a == axis:
-            continue
-        plus, has_plus = _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, a, 1)
-        minus, has_minus = _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, a, -1)
-        plus2, has_plus2 = _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, a, 2)
-        minus2, has_minus2 = _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, a, -2)
-        gradient[3 * a:3 * a + 3] = np.select(
-            [has_plus & has_minus, has_plus & has_plus2, has_plus, has_minus & has_minus2, has_minus],
-            [np.float32(0.5) * (plus - minus), np.float32(0.5) * (np.float32(-3.0) * vel + np.float32(4.0) * plus - plus2),
-             plus - vel, np.float32(0.5) * (np.float32(3.0) * vel - np.float32(4.0) * minus + minus2), vel - minus],
-            zero)
-    inner, has_inner = _neighbour_velocity_host(vel, fluid, kinds, shape, periodic, axis, inward)
-    gradient[3 * axis:3 * axis + 3] = np.where(has_inner, np.float32(inward) * (inner - vel), zero)
-    t1, t2 = (a for a in _AXES if a != axis)
-    gradient[4 * axis] = -(gradient[4 * t1] + gradient[4 * t2])
-    return gradient
-
-
-def _rolled(array, shift, first_axis=0):
-    """array[..., r - shift] at every window cell r (periodic wrap; callers mask the cells whose source is outside)."""
-    axes = tuple(first_axis + a for a in _AXES if shift[a])
-    if not axes:
-        return array
-    return np.roll(array, tuple(int(shift[a]) for a in _AXES if shift[a]), axis=axes)
-
-
-def _inside_after(shift, shape, periodic):
-    """bool broadcastable mask: the cell r - shift lies inside the window (periodic axes wrap)."""
-    inside = np.ones((1, 1, 1), dtype=bool)
-    for a in _AXES:
-        if shift[a] and not periodic[a]:
-            source = np.arange(shape[a]) - shift[a]
-            inside = inside & _axis_shape(a, (source >= 0) & (source < shape[a]))
-    return inside
-
-
-def _face_values_view(face_values, face, shape):
-    """(N_FACE_VALUES, ...) face values of `face` broadcastable over the window (positions as the kernel)."""
-    wx, wy, wz = shape
-    axis = face // 2
-    values = face_values[face]
-    if axis == 0:
-        return values[:, :wy * wz].reshape(N_FACE_VALUES, 1, wy, wz)
-    if axis == 1:
-        return values[:, :wx * wz].reshape(N_FACE_VALUES, wx, 1, wz)
-    return values[:, :wx * wy].reshape(N_FACE_VALUES, wx, wy, 1)
-
-
-def _face_links_host(q, g_in, vel, fluid, kinds, face_values, omega_plus, shape, periodic, crossed_axes, gradients):
-    """face_link of direction q at every window cell (valid where a link from outside arrives)."""
-    link = DIRECTIONS_3D[q]
-    weight = np.float32(WEIGHTS_3D[q])
-    best_face = np.full(shape, -1, dtype=np.int8)
-    best_rank = np.full(shape, 1000, dtype=np.int16)
-    crossed = np.zeros(shape, dtype=np.int8)
-    for a in _AXES:
-        if crossed_axes[a] is None:
-            continue
-        mask = np.broadcast_to(crossed_axes[a], shape)
-        face = 2 * a + (0 if link[a] > 0 else 1)
-        rank = _FACE_RANK_TABLE[kinds[face]]
-        take = mask & (rank < best_rank)
-        best_face[take] = face
-        best_rank[take] = rank
-        crossed += mask
-    bounce = g_in[OPPOSITE_3D[q]]
-    result = np.zeros(shape, dtype=np.float32)
-    for face in sorted(set(np.unique(best_face).tolist()) - {-1}):
-        selected = best_face == face
-        axis = face // 2
-        kind = kinds[face]
-        if kind == FACE_SLIP:
-            tangential = link.copy()
-            tangential[axis] = 0
-            mirror_fluid = _rolled(fluid, tangential)
-            value = np.where((crossed == 1) & mirror_fluid, _rolled(g_in[MIRROR_3D[axis][q]], tangential), bounce)
-        elif kind == FACE_PRESSURE:
-            inward = 1 if face % 2 == 0 else -1
-            if face not in gradients:
-                gradients[face] = _face_gradient_host(vel, fluid, kinds, shape, periodic, axis, inward)
-            gradient = gradients[face]
-            for t in _AXES:
-                if t == axis or link[t] == 0:
-                    continue
-                side_shift = np.zeros(3, dtype=np.int64)
-                side_shift[t] = link[t]
-                side_valid = _inside_after(side_shift, shape, periodic) & _rolled(fluid, side_shift)
-                gradient = np.where(side_valid, np.float32(0.5) * (gradient + _rolled(gradient, side_shift, 1)),
-                                    gradient)
-            ux, uy, uz = vel
-            cu = float(link[0]) * ux + float(link[1]) * uy + float(link[2]) * uz
-            shear = sum(np.float32(link[a] * link[b]) * gradient[3 * a + b] for a in _AXES for b in _AXES)
-            deviation = _face_values_view(face_values, face, shape)[3]
-            value = (-bounce + np.float32(2.0) * weight * (deviation + np.float32(4.5) * cu * cu
-                                                           - np.float32(1.5) * (ux * ux + uy * uy + uz * uz))
-                     - np.float32(6.0) * (np.float32(1.0) / omega_plus - np.float32(0.5)) * weight * shear)
-        else:
-            values = _face_values_view(face_values, face, shape)
-            cu = float(link[0]) * values[0] + float(link[1]) * values[1] + float(link[2]) * values[2]
-            value = bounce + np.float32(6.0) * weight * cu
-        result = np.where(selected, value, result)
-    return result
-
-
+# Small grids are bound by the number of numpy calls, so the twin batches the directions: the pull is one gather through
+# an index map of the window (_PullMap, rebuilt only when the fluid mask or the face kinds change) plus lists of the
+# links a gather cannot express (moving walls / velocity faces, pressure faces, Bouzidi walls); moments and collision
+# run on flat (direction, cell) arrays over blocks of cells, so that their temporaries stay in the cache on large grids.
+HOST_CELL_BLOCK = 2048           # cells per block (also keeps the matrix products below the usual BLAS threading size)
+_GATHER_BLOCK = 1 << 18          # index entries gathered per take: one take up to ~14000 cells
 _HALF = np.float32(0.5)
 _ONE = np.float32(1.0)
 _TWO = np.float32(2.0)
+_THREE = np.float32(3.0)
+_TENSOR_A = np.array([0, 1, 2, 0, 0, 1])     # components (xx, yy, zz, xy, xz, yz) of a symmetric tensor
+_TENSOR_B = np.array([0, 1, 2, 1, 2, 2])
+_TENSOR_FULL = np.array([0, 3, 4, 3, 1, 5, 4, 5, 2])    # the 3 x 3 rows from the six components
+_MOMENT_ROWS = np.array([np.ones(N_DIRECTIONS_3D), *DIRECTIONS_3D.T], dtype=np.float32)     # (4, 19): 1, c_x, c_y, c_z
+_SECOND_MOMENT_ROWS = np.array([DIRECTIONS_3D[:, a] * DIRECTIONS_3D[:, b] for a, b in zip(_TENSOR_A, _TENSOR_B)],
+                               dtype=np.float32)       # (6, 19): c_a c_b
+_PAIR_LINKS = np.array(DIRECTIONS_3D[1::2], dtype=np.float32)            # (9, 3): c of the odd directions
+_PAIR_WEIGHTS = np.array(WEIGHTS_3D[1::2], dtype=np.float32)[:, None]    # (9, 1)
+_REST_WEIGHT = np.float32(WEIGHTS_3D[0])
+# a tangential derivative of face_gradient on the cells at offsets (0, +1, -1, +2, -2), by the fluid neighbours at hand:
+# both sides, two above, one above, two below, one below, none
+_DERIVATIVE_STENCILS = np.array([(0.0, 0.5, -0.5, 0.0, 0.0), (-1.5, 2.0, 0.0, -0.5, 0.0), (-1.0, 1.0, 0.0, 0.0, 0.0),
+                                 (1.5, 0.0, -2.0, 0.0, 0.5), (1.0, 0.0, -1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0, 0.0)],
+                                dtype=np.float32)
 
 
-def _bouzidi_host(q, g_in, fluid, delta, bounce, shape, periodic):
-    """bouzidi_value of direction q at every window cell (delta: the cells' wall fractions of q, HALF = bounce)."""
-    link = DIRECTIONS_3D[q]
-    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
-        far = (_HALF / delta) * bounce + (_ONE - _HALF / delta) * g_in[q]
-        upstream = _rolled(fluid, -link) & _inside_after(-link, shape, periodic)   # fluid cell n + c_q in the window
-        near = np.where(upstream, _TWO * delta * bounce + (_ONE - _TWO * delta) * _rolled(g_in[OPPOSITE_3D[q]], -link),
-                        bounce)
-    return np.where(delta >= _HALF, far, near)
+class _WallLinks(NamedTuple):
+    """Links from wall / velocity faces (L): gathered[target] += sum(coefficient * face_values[value])."""
+    target: np.ndarray         # (L,) flat index into the (19, n) populations
+    value: np.ndarray          # (3, L) flat index of the face velocity components
+    coefficient: np.ndarray    # (3, L) 6 w_q c_q
 
 
-def _cell_fractions_host(wall_row, wall_fraction, shape):
-    """(*shape, 18) wall fractions per window cell: the rows' fractions, HALF on cells without a row."""
-    rows = wall_row.reshape(shape)
-    table = wall_fraction.reshape(-1, N_DIRECTIONS_3D - 1)
-    return np.where((rows >= 0)[..., None], table[np.maximum(rows, 0)], _HALF).astype(np.float32)
+class _PressureLinks(NamedTuple):
+    """Links from pressure faces (L) and the P cells whose velocity gradient they read."""
+    target: np.ndarray             # (L,) flat index into the (19, n) populations
+    cell: np.ndarray               # (L,) window cell of the link
+    value: np.ndarray              # (L,) flat index of the face density deviation
+    link: np.ndarray               # (3, L) c_q
+    weight: np.ndarray             # (L,) w_q
+    shear_weights: np.ndarray      # (3, 3, L) c c with the normal derivative d_n u_n eliminated by continuity
+    point: np.ndarray              # (L,) gradient point of the cell
+    side_point: np.ndarray         # (L,) gradient point of its tangential neighbour (the cell itself without one)
+    stencil_cells: np.ndarray      # (3, 5, P) cells of the derivative along axis a
+    stencil_weights: np.ndarray    # (3, 3, 5, P) weights of u_b (first axis) in d_a u_b
 
 
-def _pull_host(g_in, vel, fluid, kinds, face_values, omega_plus, shape, periodic, fractions=None):
-    """Gathered populations g (19, *shape) of the step (pull with halfway bounce-back, or the Bouzidi links of the
-    (*shape, 18) cell fractions, and the face rules)."""
-    gathered = np.empty_like(g_in)
-    gradients = {}
+class _SolidLinks(NamedTuple):
+    """Links (L) of fluid cells whose in-window source is solid (Bouzidi walls)."""
+    target: np.ndarray             # (L,) flat index into the (19, n) populations, also g_q of the cell itself
+    cell: np.ndarray               # (L,) window cell
+    column: np.ndarray             # (L,) q - 1, the column of the wall fraction table
+    upstream: np.ndarray           # (L,) flat index of g_qbar(n + c_q)
+    upstream_fluid: np.ndarray     # (L,) bool: n + c_q lies in the window and is fluid
+
+
+class _PullMap(NamedTuple):
+    """The pull of one fluid mask and set of face kinds: gathered = g_in.take(index), then the link lists."""
+    index: np.ndarray              # (19, n) flat index into the (19, n) populations
+    all_fluid: bool
+    walls: object                  # _WallLinks or None
+    pressure: object               # _PressureLinks or None
+    solids: object                 # _SolidLinks or None (halfway walls are in the index)
+
+
+def host_index_dtype(n_entries):
+    """dtype of an index map of the numpy twins: intp (gathers without a conversion) while small, else int32."""
+    return np.int32 if _GATHER_BLOCK < n_entries <= np.iinfo(np.int32).max else np.intp
+
+
+def kept_host_map(cache, owner, key, build):
+    """build(), kept in `cache` for the array `owner` (the solver's fluid mask) while key (compared by value) stays the
+    same: one map per living mask array, freed with it, so a map neither goes stale nor outlives its solver."""
+    ident = id(owner)
+    entry = cache.get(ident)
+    if entry is None or entry[0]() is not owner or entry[1] != key:
+        entry = (weakref.ref(owner, lambda _: cache.pop(ident, None)), key, build())
+        cache[ident] = entry
+    return entry[2]
+
+
+def _shifted_cells(position, shift, shape, periodic):
+    """(flat index of the cells position + shift: periodic axes wrapped, else clamped to the window; bool (3, n): the
+    axes along which they lie outside the window)."""
+    flat, outside = 0, []
+    for a in _AXES:
+        moved = position[a] + shift[a]
+        if periodic[a]:
+            moved = moved % shape[a]
+        outside.append((moved < 0) | (moved >= shape[a]))
+        flat = flat * shape[a] + np.clip(moved, 0, shape[a] - 1)
+    return flat, np.stack(outside)
+
+
+def _joined(parts):
+    """Per field of the parts (tuples of arrays): the arrays joined along their last axis."""
+    return [np.concatenate(arrays, axis=-1) for arrays in zip(*parts)]
+
+
+def _gradient_stencils(points, axis, inward, fluid, kinds, shape, periodic):
+    """(stencil_cells, stencil_weights) of _PressureLinks at the fluid cells `points` of a face normal to `axis`: the
+    kernel's face_gradient but d_n u_n (neighbours as neighbour_velocity: periodic wrap, the mirror image beyond a slip
+    face with its normal component negated, none outside the window or solid)."""
+    position = np.unravel_index(points, shape)
+    strides = (shape[1] * shape[2], shape[2], 1)
+    cells = np.empty((3, 5, points.size), dtype=np.intp)
+    weights = np.empty((3, 3, 5, points.size), dtype=np.float32)
+    for a in _AXES:
+        size = shape[a]
+        sign = np.ones((5, points.size), dtype=np.float32)
+        valid = np.empty((5, points.size), dtype=bool)
+        for slot, offset in enumerate((0, 1, -1, 2, -2)):
+            raw = position[a] + offset
+            mapped = raw
+            if periodic[a]:
+                mapped = raw % size
+            else:
+                for mirrored, image, face in ((raw < 0, -1 - raw, 2 * a), (raw >= size, 2 * size - 1 - raw, 2 * a + 1)):
+                    if kinds[face] == FACE_SLIP:
+                        mapped = np.where(mirrored, image, mapped)
+                        sign[slot, mirrored] = -1.0
+            inside = (mapped >= 0) & (mapped < size)
+            cells[a, slot] = points + (np.where(inside, mapped, position[a]) - position[a]) * strides[a]
+            valid[slot] = inside & fluid[cells[a, slot]]
+        _, plus, minus, plus2, minus2 = valid
+        if a == axis:
+            inner = 1 if inward > 0 else 2
+            stencil = np.zeros((5, points.size), dtype=np.float32)
+            stencil[inner] = inward * valid[inner]
+            stencil[0] = -stencil[inner]
+        else:
+            case = np.select([plus & minus, plus & plus2, plus, minus & minus2, minus], [0, 1, 2, 3, 4], 5)
+            stencil = _DERIVATIVE_STENCILS[case].T
+        weights[:, a] = stencil
+        weights[a, a] *= sign
+    return cells, weights
+
+
+def _pressure_links(parts_by_face, fluid, kinds, shape, periodic):
+    """_PressureLinks of {face: [(target, cell, side cell, value, link, weight, shear_weights) per direction]}."""
+    links, stencils, n_points = [], [], 0
+    for face, parts in parts_by_face.items():
+        target, cell, side, value, link, weight, shear_weights = _joined(parts)
+        points, point_of = np.unique(np.concatenate((cell, side)), return_inverse=True)
+        point_of = point_of.reshape(-1) + n_points
+        links.append((target, cell, value, link, weight, shear_weights, point_of[:cell.size], point_of[cell.size:]))
+        inward = 1 if face % 2 == 0 else -1
+        stencils.append(_gradient_stencils(points, face // 2, inward, fluid, kinds, shape, periodic))
+        n_points += points.size
+    return _PressureLinks(*_joined(links), *_joined(stencils))
+
+
+def _build_pull_map(fluid, kinds, shape, face_length, bouzidi):
+    """_PullMap of the flat bool mask `fluid` (the source selection of the kernel's pull loop and face_link): a fluid
+    source gives its population, a solid one or a wall / velocity / pressure face the opposite population of the cell
+    (then the link lists), a slip face the mirrored population upstream along the face. Lists hold fluid cells only."""
+    n_cells = fluid.size
+    periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
+    cells = np.arange(n_cells, dtype=np.intp)
+    position = np.unravel_index(cells, shape)
+    index = np.empty((N_DIRECTIONS_3D, n_cells), dtype=host_index_dtype(N_DIRECTIONS_3D * n_cells))
+    walls, pressures, solids = [], {}, []
     for q in range(N_DIRECTIONS_3D):
         link = DIRECTIONS_3D[q]
-        crossed_axes = []
+        opposite = OPPOSITE_3D[q] * n_cells
+        source, outside = _shifted_cells(position, -link, shape, periodic)
+        crossed = outside.sum(axis=0)
+        source_fluid = fluid[source]
+        entry = np.where((crossed == 0) & source_fluid, q * n_cells + source, opposite + cells)
+        if bouzidi and q:
+            solid = np.flatnonzero(fluid & (crossed == 0) & ~source_fluid)
+            upstream, beyond = _shifted_cells([axis_position[solid] for axis_position in position], link, shape,
+                                              periodic)
+            solids.append((q * n_cells + solid, solid, np.full(solid.size, q - 1, dtype=np.intp), opposite + upstream,
+                           fluid[upstream] & ~beyond.any(axis=0)))
+        # the face of lowest rank among those crossed (ties: the lower axis)
+        link_face = np.full(n_cells, -1)
+        best_rank = np.full(n_cells, 1000)
         for a in _AXES:
-            if link[a] == 0 or periodic[a]:
-                crossed_axes.append(None)
+            face = 2 * a + (0 if link[a] > 0 else 1)
+            rank = _FACE_RANK_TABLE[kinds[face]]
+            taken = outside[a] & (rank < best_rank)
+            link_face[taken] = face
+            best_rank[taken] = rank
+        for face in range(6):
+            on_face = np.flatnonzero(fluid & (link_face == face))
+            if on_face.size == 0:
                 continue
-            source = np.arange(shape[a]) - link[a]
-            outside = (source < 0) | (source >= shape[a])
-            crossed_axes.append(_axis_shape(a, outside) if outside.any() else None)
-        wall = g_in[OPPOSITE_3D[q]]
-        if fractions is not None and q:
-            wall = _bouzidi_host(q, g_in, fluid, fractions[..., q - 1], wall, shape, periodic)
-        pulled = np.where(_rolled(fluid, link), _rolled(g_in[q], link), wall)
-        if any(mask is not None for mask in crossed_axes):
-            outside = np.zeros(shape, dtype=bool)
-            for mask in crossed_axes:
-                if mask is not None:
-                    outside = outside | mask
-            pulled = np.where(outside, _face_links_host(q, g_in, vel, fluid, kinds, face_values, omega_plus, shape,
-                                                        periodic, crossed_axes, gradients), pulled)
-        gathered[q] = pulled
-    return gathered
+            axis = face // 2
+            kind = kinds[face]
+            face_position = [axis_position[on_face] for axis_position in position]
+            t1, t2 = (a for a in _AXES if a != axis)
+            along_face = face_position[t1] * shape[t2] + face_position[t2]
+            tangential = link.copy()
+            tangential[axis] = 0
+            side, side_outside = _shifted_cells(face_position, -tangential, shape, periodic)
+            if kind == FACE_SLIP:
+                specular = (crossed[on_face] == 1) & fluid[side]
+                entry[on_face[specular]] = MIRROR_3D[axis][q] * n_cells + side[specular]
+            elif kind == FACE_PRESSURE:
+                # D3Q19: at most one tangential component, so one tangential neighbour (mean of two gradients)
+                side = np.where(fluid[side] & ~side_outside.any(axis=0), side, on_face)
+                shear_weights = np.outer(link, link).astype(np.float32)
+                shear_weights[t1, t1] -= shear_weights[axis, axis]
+                shear_weights[t2, t2] -= shear_weights[axis, axis]
+                shear_weights[axis, axis] = 0.0
+                count = on_face.size
+                pressures.setdefault(face, []).append((
+                    q * n_cells + on_face, on_face, side, (face * N_FACE_VALUES + 3) * face_length + along_face,
+                    np.repeat(link[:, None].astype(np.float32), count, axis=-1),
+                    np.full(count, WEIGHTS_3D[q], dtype=np.float32),
+                    np.repeat(shear_weights[..., None], count, axis=-1)))
+            else:
+                components = np.arange(3)[:, None]
+                coefficient = (6.0 * WEIGHTS_3D[q] * link[:, None]).astype(np.float32)
+                walls.append((q * n_cells + on_face, (face * N_FACE_VALUES + components) * face_length + along_face,
+                              np.repeat(coefficient, on_face.size, axis=-1)))
+        index[q] = entry
+    solid_links = _SolidLinks(*_joined(solids)) if solids else None
+    return _PullMap(index, bool(fluid.all()), _WallLinks(*_joined(walls)) if walls else None,
+                    _pressure_links(pressures, fluid, kinds, shape, periodic) if pressures else None,
+                    solid_links if solid_links is not None and solid_links.target.size else None)
+
+
+_PULL_MAPS = {}     # kept_host_map store
+
+
+def _pull_map_host(fluid, face_kind, shape, face_length, bouzidi):
+    """The _PullMap of the current contents of the fluid mask and the face kinds."""
+    return kept_host_map(_PULL_MAPS, fluid, (shape, face_length, bouzidi, face_kind.tobytes(), fluid.tobytes()),
+                         lambda: _build_pull_map(fluid.reshape(-1), face_kind.tolist(), shape, face_length, bouzidi))
+
+
+def _pull_host(pulls, g_in, vel, face_values, omega_plus, wall_row, wall_fraction, gathered):
+    """Gathered populations of the step into `gathered` (19, n) (the kernel's pull loop, face_link, bouzidi_value);
+    omega_plus: the pressure faces' rate, a scalar or (n,)."""
+    populations = g_in.reshape(-1)
+    n_directions = max(1, _GATHER_BLOCK // g_in.shape[1])
+    for first in range(0, N_DIRECTIONS_3D, n_directions):
+        block = slice(first, first + n_directions)
+        populations.take(pulls.index[block], out=gathered[block], mode='clip')   # 'raise' would buffer out
+    flat = gathered.reshape(-1)
+    walls = pulls.walls
+    if walls is not None:
+        wall_velocity = face_values.take(walls.value)
+        if wall_velocity.any():
+            flat[walls.target] += np.add.reduce(walls.coefficient * wall_velocity, axis=0)
+    solids = pulls.solids
+    if solids is not None:
+        rows = wall_row.take(solids.cell)
+        fraction = wall_fraction.take(np.maximum(rows, 0) * (N_DIRECTIONS_3D - 1) + solids.column)
+        delta = np.where(rows >= 0, fraction, _HALF)
+        far = delta >= _HALF
+        bounce = flat[solids.target]
+        bounce_share = np.where(far, _HALF / np.maximum(delta, _HALF),
+                                np.where(solids.upstream_fluid, _TWO * delta, _ONE))
+        other = np.where(far, populations[solids.target], populations[solids.upstream])
+        flat[solids.target] = bounce_share * bounce + (_ONE - bounce_share) * other
+    pressure = pulls.pressure
+    if pressure is not None:
+        gradient = np.add.reduce(vel.take(pressure.stencil_cells, axis=1) * pressure.stencil_weights, axis=2)
+        link_gradient = _HALF * (gradient[..., pressure.point] + gradient[..., pressure.side_point])
+        shear = np.add.reduce(link_gradient * pressure.shear_weights, axis=(0, 1))
+        velocity = vel.take(pressure.cell, axis=1)
+        link_velocity = _row_dot(pressure.link, velocity)
+        omega = omega_plus[pressure.cell] if omega_plus.ndim else omega_plus
+        equilibrium = (face_values.take(pressure.value) + np.float32(4.5) * link_velocity * link_velocity
+                       - np.float32(1.5) * _row_dot(velocity, velocity))
+        flat[pressure.target] = (_TWO * pressure.weight * equilibrium - flat[pressure.target]
+                                 - np.float32(6.0) * (_ONE / omega - _HALF) * pressure.weight * shear)
+
+
+# The per-cell functions below take one block of m cells: gathered (19, m), velocity (3, m), force (3, m) or (3, 1).
+def _row_dot(a, b):
+    """sum over the first axis of a b."""
+    return np.add.reduce(a * b, axis=0)
 
 
 def _macros_host(gathered, force):
-    """(density deviation, lattice velocity (ux, uy, uz)) of the gathered populations: u = sum c g + a / 2."""
+    """(density deviation, lattice velocity (3, m)) of the gathered populations: u = sum c g + a / 2."""
     deviation, momentum = _moments_host(gathered)
-    half = np.float32(0.5)
-    return deviation, tuple(momentum[a] + half * force[a] for a in _AXES)
+    return deviation, momentum + _HALF * force
 
 
 def _moments_host(gathered):
-    """(density deviation, momentum sum c g (3 arrays)) of the gathered populations."""
-    deviation = gathered.sum(axis=0, dtype=np.float32)
-    momentum = [sum(np.float32(DIRECTIONS_3D[q, a]) * gathered[q] for q in range(1, N_DIRECTIONS_3D)
-                    if DIRECTIONS_3D[q, a]) for a in _AXES]
-    return deviation, momentum
+    """(density deviation (m,), momentum sum c g (3, m)) of the gathered populations."""
+    moments = np.matmul(_MOMENT_ROWS, gathered)
+    return moments[0], moments[1:]
 
 
 def porous_macros_host(gathered, force, porous, shape, drag_scale=None):
@@ -755,59 +837,49 @@ def porous_macros_host(gathered, force, porous, shape, drag_scale=None):
     model's nu_eff / nu_base per cell (None = 1)."""
     deviation, momentum = _moments_host(gathered)
     porous = porous.reshape((N_POROUS_VALUES,) + tuple(shape))
-    one, half, two = np.float32(1.0), np.float32(0.5), np.float32(2.0)
-    drag = [porous[a] if drag_scale is None else drag_scale * porous[a] for a in _AXES]
-    b = [one + half * drag[a] for a in _AXES]
-    half_inertial = half * porous[3]
+    drag = porous[:3] if drag_scale is None else drag_scale * porous[:3]
+    b = _ONE + _HALF * drag
+    half_inertial = _HALF * porous[3]
     eps = porous[4]
-    v = [momentum[a] + half * eps * force[a] for a in _AXES]
-    v_norm = np.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-    b_mean = (b[0] + b[1] + b[2]) / np.float32(3.0)
-    speed = two * v_norm / (b_mean + np.sqrt(b_mean * b_mean + np.float32(4.0) * half_inertial * v_norm))
-    for _ in range(POROUS_NEWTON_PASSES):
-        q = [one / (b[a] + half_inertial * speed) for a in _AXES]
-        w2 = [v[a] * v[a] * q[a] * q[a] for a in _AXES]
-        u_norm = np.sqrt(w2[0] + w2[1] + w2[2])
-        with np.errstate(divide='ignore', invalid='ignore'):
-            slope = np.where(u_norm > 0.0, one + half_inertial * (w2[0] * q[0] + w2[1] * q[1] + w2[2] * q[2])
-                             / u_norm, one)
-        speed = np.maximum(speed - (speed - u_norm) / slope, np.float32(0.0))
-    velocity = tuple(v[a] / (b[a] + half_inertial * speed) for a in _AXES)
-    inertial_drag = two * half_inertial * speed
-    total = tuple(eps * force[a] - (drag[a] + inertial_drag) * velocity[a] for a in _AXES)
-    return deviation, velocity, total, one / eps
+    driving = eps * force
+    v = momentum + _HALF * driving
+    v_squared = v * v
+    v_norm = np.sqrt(np.add.reduce(v_squared, axis=0))
+    b_mean = np.add.reduce(b, axis=0) / _THREE
+    speed = _TWO * v_norm / (b_mean + np.sqrt(b_mean * b_mean + np.float32(4.0) * half_inertial * v_norm))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        for _ in range(POROUS_NEWTON_PASSES):
+            q = _ONE / (b + half_inertial * speed)
+            w2 = v_squared * q * q
+            u_norm = np.sqrt(np.add.reduce(w2, axis=0))
+            slope = np.where(u_norm > _ZERO, _ONE + half_inertial * _row_dot(w2, q) / u_norm, _ONE)
+            speed = np.maximum(speed - (speed - u_norm) / slope, _ZERO)
+    velocity = v / (b + half_inertial * speed)
+    total = driving - (drag + _TWO * half_inertial * speed) * velocity
+    return deviation, velocity, total, _ONE / eps
 
 
 def non_equilibrium_host(gathered, deviation, velocity, force, inverse_porosity=np.float32(1.0)):
-    """(xx, yy, zz, xy, xz, yz) of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - (u u -
-    (a u + u a) / 2) / eps (the kernel's non_equilibrium_moment)."""
-    inv = inverse_porosity
-    third = deviation / np.float32(3.0)
-    half = np.float32(0.5)
-    moments = []
-    for a, b in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)):
-        moment = sum(np.float32(DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b]) * gathered[q]
-                     for q in range(1, N_DIRECTIONS_3D) if DIRECTIONS_3D[q, a] * DIRECTIONS_3D[q, b])
-        if a == b:
-            moment = moment - third - inv * velocity[a] * velocity[a] + inv * force[a] * velocity[a]
-        else:
-            moment = (moment - inv * velocity[a] * velocity[b]
-                      + half * inv * (force[a] * velocity[b] + force[b] * velocity[a]))
-        moments.append(moment)
+    """(6, m) = (xx, yy, zz, xy, xz, yz) of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I -
+    (u u - (a u + u a) / 2) / eps (the kernel's non_equilibrium_moment)."""
+    u_a, u_b = velocity[_TENSOR_A], velocity[_TENSOR_B]
+    moments = np.matmul(_SECOND_MOMENT_ROWS, gathered)
+    moments[:3] -= deviation / _THREE
+    moments -= inverse_porosity * (u_a * u_b - _HALF * (force[_TENSOR_A] * u_b + force[_TENSOR_B] * u_a))
     return moments
 
 
 def strain_norm_host(gathered, deviation, velocity, force, inverse_porosity=np.float32(1.0)):
     """Q = |Pi| of the non-equilibrium second moment (the kernel's LOCAL_RELAXATION block)."""
-    p = non_equilibrium_host(gathered, deviation, velocity, force, inverse_porosity)
-    return np.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
-                   + np.float32(2.0) * (p[3] * p[3] + p[4] * p[4] + p[5] * p[5]))
+    squares = non_equilibrium_host(gathered, deviation, velocity, force, inverse_porosity)
+    squares *= squares
+    return np.sqrt(np.add.reduce(squares[:3], axis=0) + _TWO * np.add.reduce(squares[3:], axis=0))
 
 
 def multiphase_rates_host(phase, model_params):
     """(clipped phase, lattice density rho, omega+, omega-) per cell of the kernel's MULTIPHASE block."""
     one, half = np.float32(1.0), np.float32(0.5)
-    clipped = np.clip(phase, np.float32(0.0), one)
+    clipped = np.minimum(np.maximum(phase, _ZERO), one)
     ratio = model_params[6]
     rho = clipped + (one - clipped) * ratio
     offset = (clipped * model_params[12] + (one - clipped) * ratio * model_params[13]) / rho
@@ -818,19 +890,17 @@ def multiphase_macros_host(gathered, force, phase, derivatives, rho, omega_plus,
     """(deviation, velocity, total acceleration) of the MULTIPHASE kernel branch (velocity-based phase-field LBM):
     interface, gravity and pressure-gradient forces over rho, then the viscous correction of the density gradient."""
     deviation, momentum = _moments_host(gathered)
-    one, half = np.float32(1.0), np.float32(0.5)
     ratio = model_params[6]
     gradient = derivatives[:3]
-    chemical = (model_params[7] * phase * (phase - one) * (phase - half) - model_params[8] * derivatives[3])
-    interface_force = chemical - deviation / np.float32(3.0) * (one - ratio)
-    accel0 = tuple((force[a] + interface_force * gradient[a] + rho * model_params[9 + a]) / rho for a in _AXES)
-    velocity0 = tuple(momentum[a] + half * accel0[a] for a in _AXES)
-    p = non_equilibrium_host(gathered, deviation, velocity0, accel0)
-    viscous = -(one - half * omega_plus) * (one - ratio) / rho
-    rows = ((p[0], p[3], p[4]), (p[3], p[1], p[5]), (p[4], p[5], p[2]))
-    correction = tuple(viscous * (row[0] * gradient[0] + row[1] * gradient[1] + row[2] * gradient[2]) for row in rows)
-    accel = tuple(accel0[a] + correction[a] for a in _AXES)
-    velocity = tuple(velocity0[a] + half * correction[a] for a in _AXES)
+    chemical = model_params[7] * phase * (phase - _ONE) * (phase - _HALF) - model_params[8] * derivatives[3]
+    interface_force = chemical - deviation / _THREE * (_ONE - ratio)
+    accel = (force + interface_force * gradient + rho * model_params[9:12, None]) / rho
+    velocity = momentum + _HALF * accel
+    stress = non_equilibrium_host(gathered, deviation, velocity, accel)[_TENSOR_FULL].reshape(3, 3, -1)
+    viscous = -(_ONE - _HALF * omega_plus) * (_ONE - ratio) / rho
+    correction = viscous * np.add.reduce(stress * gradient, axis=1)
+    accel += correction
+    velocity += _HALF * correction
     return deviation, velocity, accel
 
 
@@ -874,49 +944,47 @@ def _local_rates_host(turbulence, viscosity_model, omega_plus, previous_omega, p
 
 
 def _collide_host(gathered, deviation, velocity, force, omega_plus, omega_minus, inverse_porosity=np.float32(1.0)):
-    """Post-collision populations (19, *shape) of the TRT collision with Guo forcing (the kernel's arithmetic;
-    inverse_porosity: the POROUS branch's 1 / eps on the second-order terms)."""
-    ux, uy, uz = velocity
-    ax, ay, az = force
-    half = np.float32(0.5)
-    u_squared = ux * ux + uy * uy + uz * uz
-    u_dot_force = ux * ax + uy * ay + uz * az
-    scale_plus = np.float32(1.0) - half * omega_plus
-    scale_minus = np.float32(1.0) - half * omega_minus
-    out = np.empty_like(gathered)
-    w0 = np.float32(WEIGHTS_3D[0])
-    out[0] = (gathered[0] - omega_plus * (gathered[0] - w0 * (deviation - np.float32(1.5) * u_squared
-                                                                * inverse_porosity))
-              + scale_plus * w0 * (np.float32(-3.0) * u_dot_force * inverse_porosity))
-    for q in PAIR_FIRST_3D:
-        o = q + 1
-        cx, cy, cz = (float(value) for value in DIRECTIONS_3D[q])
-        weight = np.float32(WEIGHTS_3D[q])
-        cu = cx * ux + cy * uy + cz * uz
-        cf = cx * ax + cy * ay + cz * az
-        equilibrium_plus = weight * (deviation + np.float32(4.5) * cu * cu * inverse_porosity
-                                     - np.float32(1.5) * u_squared * inverse_porosity)
-        equilibrium_minus = weight * np.float32(3.0) * cu
-        relax_plus = (-omega_plus * (half * (gathered[q] + gathered[o]) - equilibrium_plus)
-                      + scale_plus * weight * (np.float32(9.0) * cu * cf - np.float32(3.0) * u_dot_force)
-                      * inverse_porosity)
-        relax_minus = (-omega_minus * (half * (gathered[q] - gathered[o]) - equilibrium_minus)
-                       + scale_minus * weight * np.float32(3.0) * cf)
-        out[q] = gathered[q] + relax_plus + relax_minus
-        out[o] = gathered[o] + relax_plus - relax_minus
-    return out
+    """TRT collision with Guo forcing of the gathered populations in place, the nine direction pairs at once (the
+    kernel's arithmetic; inverse_porosity: the POROUS branch's 1 / eps on the second-order terms)."""
+    rest, first, second = gathered[0], gathered[1::2], gathered[2::2]
+    u_dot_force = _THREE * _row_dot(velocity, force)
+    isotropic = deviation - np.float32(1.5) * _row_dot(velocity, velocity) * inverse_porosity
+    scale_plus = (_ONE - _HALF * omega_plus) * inverse_porosity
+    scale_minus = _ONE - _HALF * omega_minus
+    rest -= omega_plus * (rest - _REST_WEIGHT * isotropic) + scale_plus * _REST_WEIGHT * u_dot_force
+    link_velocity = np.matmul(_PAIR_LINKS, velocity)
+    link_force = np.matmul(_PAIR_LINKS, force)             # (9, m), or (9, 1) of a uniform force
+    # relax+ = -omega+ ((g_q + g_qbar) / 2 - equilibrium+) + forcing+
+    relax_plus = link_velocity * link_velocity
+    relax_plus *= np.float32(4.5) * inverse_porosity
+    relax_plus += isotropic
+    relax_plus *= _PAIR_WEIGHTS
+    half_sum = first + second
+    half_sum *= _HALF
+    relax_plus -= half_sum
+    relax_plus *= omega_plus
+    forcing = link_velocity * link_force
+    forcing *= np.float32(9.0)
+    forcing -= u_dot_force
+    forcing *= _PAIR_WEIGHTS * scale_plus
+    relax_plus += forcing
+    # relax- = -omega- ((g_q - g_qbar) / 2 - equilibrium-) + forcing-
+    half_difference = first - second
+    half_difference *= _HALF
+    relax_minus = link_velocity
+    relax_minus *= _THREE * _PAIR_WEIGHTS
+    relax_minus -= half_difference
+    relax_minus *= omega_minus
+    relax_minus += _THREE * _PAIR_WEIGHTS * scale_minus * link_force
+    first += relax_plus
+    first += relax_minus
+    second += relax_plus
+    second -= relax_minus
 
 
-def _strided(array, stride, shape):
-    """Per-cell array (stride 1) or its element 0 broadcast (stride 0)."""
-    return array.reshape(shape) if int(stride) else array.reshape(-1)[0]
-
-
-def _force_host(force, force_stride, shape):
-    if int(force_stride):
-        return tuple(force.reshape((3,) + tuple(shape)))
-    flat = force.reshape(-1)
-    return flat[0], flat[1], flat[2]
+def _cells_of(value, cells):
+    """The block `cells` of a per-cell array, or the scalar itself."""
+    return value[cells] if value.ndim else value
 
 
 def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0, bouzidi=0):
@@ -930,50 +998,60 @@ def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0, bouzid
                             omega_effective, mixing_length_sq, model_params, clamped, porous, phase,
                             phase_derivatives, wall_row, wall_fraction):
         shape = (int(wx), int(wy), int(wz))
-        kinds = [int(value) for value in face_kind]
-        periodic = tuple(kinds[2 * a] == FACE_PERIODIC for a in _AXES)
-        g_in = g_in.reshape((N_DIRECTIONS_3D,) + shape)
-        vel = vel_in.reshape((3,) + shape)
-        fluid = fluid.reshape(shape)
-        values = face_values.reshape(6, N_FACE_VALUES, int(face_length))
-        wp = _strided(omega_plus, relaxation_stride, shape)
-        wm = _strided(omega_minus, relaxation_stride, shape)
+        n_cells = shape[0] * shape[1] * shape[2]
+        pulls = _pull_map_host(fluid, face_kind, shape, int(face_length), bool(bouzidi))
+        # flat (direction / component, cell) views; a solid cell is never written
+        fluid = fluid.reshape(-1)
+        g_in, g_out = g_in.reshape(N_DIRECTIONS_3D, n_cells), g_out.reshape(N_DIRECTIONS_3D, n_cells)
+        vel_in, vel_out = vel_in.reshape(3, n_cells), vel_out.reshape(3, n_cells)
+        deviation_out = deviation_out.reshape(-1)
+        omega_plus, omega_minus = omega_plus.reshape(-1), omega_minus.reshape(-1)
+        if not relaxation_stride:
+            omega_plus, omega_minus = omega_plus[0], omega_minus[0]
+        force = force.reshape(3, -1)
         if multiphase:
-            phase_raw = phase.reshape(shape)
-            _, rho, wp, wm = multiphase_rates_host(phase_raw, model_params)
-        effective = omega_effective.reshape(shape) if local else None
-        fractions = _cell_fractions_host(wall_row, wall_fraction, shape) if bouzidi else None
-        gathered = _pull_host(g_in, vel, fluid, kinds, values, effective if local else wp, shape, periodic,
-                              fractions)
-        del fractions
-        force_values = _force_host(force, force_stride, shape)
-        inverse_porosity = np.float32(1.0)
+            phase = phase.reshape(-1)
+            phase_derivatives = phase_derivatives.reshape(4, n_cells)
+            _, density, omega_plus, omega_minus = multiphase_rates_host(phase, model_params)
         if porous_media:
-            drag_scale = None
-            if viscosity_model:
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    drag_scale = ((np.float32(1.0) / effective - np.float32(0.5))
-                                  / (np.float32(1.0) / wp - np.float32(0.5)))
-            deviation, velocity, force_values, inverse_porosity = porous_macros_host(gathered, force_values, porous,
-                                                                                     shape, drag_scale)
-        elif multiphase:
-            deviation, velocity, force_values = multiphase_macros_host(
-                gathered, force_values, phase_raw, phase_derivatives.reshape((4,) + shape), rho, wp, model_params)
-        else:
-            deviation, velocity = _macros_host(gathered, force_values)
+            porous = porous.reshape(N_POROUS_VALUES, n_cells)
         if local:
-            pi_norm = strain_norm_host(gathered, deviation, velocity, force_values, inverse_porosity)
-            wp, wm = _local_rates_host(turbulence, viscosity_model, wp, effective, pi_norm,
-                                       mixing_length_sq.reshape(shape) if turbulence in (2, 3) else None, model_params,
-                                       clamped, fluid)
-            np.copyto(effective, wp, where=fluid)
-        out = _collide_host(gathered, deviation, velocity, force_values, wp, wm, inverse_porosity)
-        g_out = g_out.reshape((N_DIRECTIONS_3D,) + shape)
-        vel_out = vel_out.reshape((3,) + shape)
-        np.copyto(g_out, out, where=fluid)
-        for component, value in zip(vel_out, velocity):
-            np.copyto(component, value, where=fluid)
-        np.copyto(deviation_out.reshape(shape), deviation, where=fluid)
+            omega_effective = omega_effective.reshape(-1)
+        mixing_length_sq = mixing_length_sq.reshape(-1) if turbulence in (2, 3) else None
+        gathered = g_out if pulls.all_fluid else np.empty_like(g_in)
+        _pull_host(pulls, g_in, vel_in, face_values, omega_effective if local else omega_plus, wall_row, wall_fraction,
+                   gathered)
+        for start in range(0, n_cells, HOST_CELL_BLOCK):
+            cells = slice(start, start + HOST_CELL_BLOCK)
+            g = gathered[:, cells]
+            block_fluid = fluid[cells]
+            accel = force[:, cells] if force_stride else force
+            wp, wm = _cells_of(omega_plus, cells), _cells_of(omega_minus, cells)
+            inverse_porosity = _ONE
+            if porous_media:
+                drag_scale = None
+                if viscosity_model:
+                    with np.errstate(divide='ignore', invalid='ignore'):
+                        drag_scale = (_ONE / omega_effective[cells] - _HALF) / (_ONE / wp - _HALF)
+                deviation, velocity, accel, inverse_porosity = porous_macros_host(g, accel, porous[:, cells],
+                                                                                  block_fluid.shape, drag_scale)
+            elif multiphase:
+                deviation, velocity, accel = multiphase_macros_host(g, accel, phase[cells], phase_derivatives[:, cells],
+                                                                    density[cells], wp, model_params)
+            else:
+                deviation, velocity = _macros_host(g, accel)
+            written = True if pulls.all_fluid else block_fluid
+            if local:
+                pi_norm = strain_norm_host(g, deviation, velocity, accel, inverse_porosity)
+                wp, wm = _local_rates_host(turbulence, viscosity_model, wp, omega_effective[cells], pi_norm,
+                                           None if mixing_length_sq is None else mixing_length_sq[cells], model_params,
+                                           clamped, block_fluid)
+                np.copyto(omega_effective[cells], wp, where=written)
+            _collide_host(g, deviation, velocity, accel, wp, wm, inverse_porosity)
+            if not pulls.all_fluid:
+                np.copyto(g_out[:, cells], g, where=written)
+            np.copyto(vel_out[:, cells], velocity, where=written)
+            np.copyto(deviation_out[cells], deviation, where=written)
     return lbm3d_trt_step_host
 
 

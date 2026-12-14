@@ -22,6 +22,9 @@ cupyx.scipy.linalg, overwriting the one assembled matrix)."""
 # the remainders (S - S_0 ~ -j k / (4 pi), H - H_0 ~ k^2 / (8 pi r)) take a composite rule of NEAR_LEVEL subdivisions
 # on near panels and a Duffy rule (the panel split at the collocation point into three triangles, DUFFY_POINTS^2 Gauss
 # points each, Jacobian ~ the distance) on the self panel.
+# Evaluation: influence_rows forms the combined kernels (s D - alpha H, S + alpha K') of (target, panel) blocks through
+# pair_sums_kernel (one thread / numba iteration per pair over its quadrature points, no point-sized temporaries): the
+# dense block on the far rule, then the near pairs by index list on the composite rule.
 # Far field: p_s(r d) -> F(d) exp(-j k r) / r, F(d) = (1 / (4 pi)) int exp(j k d.(y - x0)) (j k (d.n_y) p - q) ds_y
 # about the reference point x0 (the area-weighted panel centroid).
 import math
@@ -30,6 +33,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from ...core.backend import cp, to_host
+from ...core.kernels import raw_twin
 from .bem2d import KINDS, boundary_coefficients   # noqa: F401 (KINDS re-exported for the 3D solver)
 from .surface3d import lattice
 
@@ -37,7 +42,9 @@ FAR_DEGREE = 4           # Dunavant degree of far pairs (6 points)
 NEAR_FACTOR = 2.5        # x the panel's longest edge: pairs closer than this take the analytic Laplace parts
 NEAR_LEVEL = 2           # composite rule of the near remainders: 4^NEAR_LEVEL sub-triangles x the far rule
 DUFFY_POINTS = 8         # Gauss points per direction of the Duffy self rule (3 x 64 points per panel)
-CHUNK_VALUES = 1_000_000  # complex pair-point values per chunk of an assembly / field evaluation
+CHUNK_VALUES = 1_000_000  # (target, panel) pairs per chunk of an assembly / field evaluation (far field: pair points)
+_HOST_POINTS = 1 << 17   # pair-point values per chunk of the numpy pair sums (no numba)
+_BLOCK = 256             # threads per block
 _FOUR_PI = 4.0 * math.pi
 
 
@@ -83,9 +90,10 @@ def _host_rules() -> tuple:
     (u (D,), v (D,), w (D,)) on [0, 1]^2), weights summing to 1 (far, composite) / to the unit square area (Duffy)."""
     from ...fem.quadrature3d import triangle_face_rule
     bary, weights = triangle_face_rule(FAR_DEGREE)
+    bary, weights = np.array(bary, order='C'), np.array(weights)     # writable copies: one numba signature
     lattice_points, triangles = lattice(NEAR_LEVEL)
     sub = lattice_points[triangles]                                  # (s, 3, 3): sub-triangle corner barycentrics
-    composite = np.einsum('qi,sij->sqj', bary, sub).reshape(-1, 3)
+    composite = np.ascontiguousarray(np.einsum('qi,sij->sqj', bary, sub).reshape(-1, 3))
     composite_weights = np.tile(weights / triangles.shape[0], triangles.shape[0])
     nodes, gauss = np.polynomial.legendre.leggauss(DUFFY_POINTS)
     nodes, gauss = 0.5 * (nodes + 1.0), 0.5 * gauss
@@ -145,6 +153,155 @@ def _kernel_sums(xp, k, x, normal_x, points, normal_y, weights, remainder, field
     sums.append(xp.sum(weights * (-first * scale * rn_x), axis=-1))
     sums.append(xp.sum(weights * (scale * (first * nn - third * rn_x * rn_y / r2)), axis=-1))
     return sums
+
+
+# ---- pair kernel: A = double_sign D - alpha H, B = S + alpha K' per (target, panel) pair, the kernel sums over the
+# panel's quadrature points (remainder: minus the Laplace parts). listed 0: pair = target x n_panels + panel (the dense
+# block); 1: the pairs (row, column). alpha 0: only S, D (target_normals unread). The three twins change together ----
+_PAIR_SOURCE = r"""
+extern "C" __global__
+void bem3d_pair_sums(
+    const double* __restrict__ targets, const double* __restrict__ target_normals,
+    const double* __restrict__ corners, const double* __restrict__ panel_normals, const double* __restrict__ area,
+    const double* __restrict__ bary, const double* __restrict__ weights,
+    const long long* __restrict__ row, const long long* __restrict__ column,
+    double2* __restrict__ double_part, double2* __restrict__ single_part,
+    double k, double alpha_re, double alpha_im, double double_sign,
+    int remainder, int listed, int n_panels, int n_points, int count)
+{
+    const double inverse_four_pi = 0.07957747154594767;
+    const int pair = blockIdx.x * blockDim.x + threadIdx.x;
+    if (pair >= count) return;
+    const long long i = listed ? row[pair] : (long long)(pair / n_panels);
+    const long long j = listed ? column[pair] : (long long)(pair % n_panels);
+    const bool full = alpha_re != 0.0 || alpha_im != 0.0;
+    const double x[3] = {targets[3 * i], targets[3 * i + 1], targets[3 * i + 2]};
+    const double ny[3] = {panel_normals[3 * j], panel_normals[3 * j + 1], panel_normals[3 * j + 2]};
+    double nx[3] = {0.0, 0.0, 0.0};
+    if (full) for (int a = 0; a < 3; ++a) nx[a] = target_normals[3 * i + a];
+    const double nn = nx[0] * ny[0] + nx[1] * ny[1] + nx[2] * ny[2];
+    const double* p = corners + 9 * j;
+    const double one = remainder ? 1.0 : 0.0;
+    double s_re = 0.0, s_im = 0.0, d_re = 0.0, d_im = 0.0, a_re = 0.0, a_im = 0.0, h_re = 0.0, h_im = 0.0;
+    for (int q = 0; q < n_points; ++q) {
+        const double b0 = bary[3 * q], b1 = bary[3 * q + 1], b2 = bary[3 * q + 2];
+        const double rx = x[0] - (b0 * p[0] + b1 * p[3] + b2 * p[6]);
+        const double ry = x[1] - (b0 * p[1] + b1 * p[4] + b2 * p[7]);
+        const double rz = x[2] - (b0 * p[2] + b1 * p[5] + b2 * p[8]);
+        const double r2 = rx * rx + ry * ry + rz * rz;
+        const double r = sqrt(r2);
+        const double kr = k * r;
+        double sine, cosine;
+        sincos(kr, &sine, &cosine);
+        const double w_single = weights[q] * inverse_four_pi / r;
+        const double w_scale = w_single / r2;
+        const double rn_y = rx * ny[0] + ry * ny[1] + rz * ny[2];
+        const double first_re = cosine + kr * sine - one;       // E (1 + j k r), E = cos - j sin
+        const double first_im = kr * cosine - sine;
+        s_re += w_single * (cosine - one);
+        s_im -= w_single * sine;
+        d_re += w_scale * rn_y * first_re;
+        d_im += w_scale * rn_y * first_im;
+        if (full) {
+            const double rn_x = rx * nx[0] + ry * nx[1] + rz * nx[2];
+            const double even = 3.0 - kr * kr, odd = 3.0 * kr;  // E (3 + 3 j k r - k^2 r^2)
+            const double third_re = even * cosine + odd * sine - 3.0 * one;
+            const double third_im = odd * cosine - even * sine;
+            const double both = rn_x * rn_y / r2;
+            a_re -= w_scale * rn_x * first_re;
+            a_im -= w_scale * rn_x * first_im;
+            h_re += w_scale * (first_re * nn - third_re * both);
+            h_im += w_scale * (first_im * nn - third_im * both);
+        }
+    }
+    const double panel_area = area[j];
+    double_part[pair].x = panel_area * (double_sign * d_re - (alpha_re * h_re - alpha_im * h_im));
+    double_part[pair].y = panel_area * (double_sign * d_im - (alpha_re * h_im + alpha_im * h_re));
+    single_part[pair].x = panel_area * (s_re + alpha_re * a_re - alpha_im * a_im);
+    single_part[pair].y = panel_area * (s_im + alpha_re * a_im + alpha_im * a_re);
+}
+"""
+
+
+def _pair_sums_host(targets, target_normals, corners, panel_normals, area, bary, weights, row, column, double_part,
+                    single_part, k, alpha_re, alpha_im, double_sign, remainder, listed, n_panels, n_points, count):
+    alpha = complex(alpha_re, alpha_im)
+    field = alpha == 0.0
+    count, n_panels = int(count), int(n_panels)
+    rows = max(1, _HOST_POINTS // int(n_points))
+    for low in range(0, count, rows):
+        part = slice(low, min(count, low + rows))
+        if listed:
+            i, j = row[part], column[part]
+        else:
+            pair = np.arange(part.start, part.stop)
+            i, j = pair // n_panels, pair % n_panels
+        sums = _kernel_sums(np, float(k), targets[i], None if field else target_normals[i],
+                            _map_points(bary, corners[j]), panel_normals[j], area[j, None] * weights[None, :],
+                            bool(remainder), field=field)
+        double_part[part] = double_sign * sums[1] if field else double_sign * sums[1] - alpha * sums[3]
+        single_part[part] = sums[0] if field else sums[0] + alpha * sums[2]
+
+
+def _pair_sums_numba(numba):
+    """numba twin of the pair sums: the CUDA loop in real arithmetic, parallel over the pairs."""
+    @numba.njit(parallel=True, cache=True, error_model='numpy')
+    def bem3d_pair_sums(targets, target_normals, corners, panel_normals, area, bary, weights, row, column, double_part,
+                        single_part, k, alpha_re, alpha_im, double_sign, remainder, listed, n_panels, n_points, count):
+        full = alpha_re != 0.0 or alpha_im != 0.0
+        one = 1.0 if remainder != 0 else 0.0
+        for prange_pair in numba.prange(count):
+            pair = np.int64(prange_pair)   # uint64 in the parfor: mixed with int64 -> float64
+            if listed != 0:
+                i, j = row[pair], column[pair]
+            else:
+                i, j = pair // n_panels, pair % n_panels
+            x0, x1, x2 = targets[i, 0], targets[i, 1], targets[i, 2]
+            ny0, ny1, ny2 = panel_normals[j, 0], panel_normals[j, 1], panel_normals[j, 2]
+            nx0, nx1, nx2 = 0.0, 0.0, 0.0
+            if full:
+                nx0, nx1, nx2 = target_normals[i, 0], target_normals[i, 1], target_normals[i, 2]
+            nn = nx0 * ny0 + nx1 * ny1 + nx2 * ny2
+            s_re, s_im, d_re, d_im = 0.0, 0.0, 0.0, 0.0
+            a_re, a_im, h_re, h_im = 0.0, 0.0, 0.0, 0.0
+            for q in range(n_points):
+                b0, b1, b2 = bary[q, 0], bary[q, 1], bary[q, 2]
+                rx = x0 - (b0 * corners[j, 0, 0] + b1 * corners[j, 1, 0] + b2 * corners[j, 2, 0])
+                ry = x1 - (b0 * corners[j, 0, 1] + b1 * corners[j, 1, 1] + b2 * corners[j, 2, 1])
+                rz = x2 - (b0 * corners[j, 0, 2] + b1 * corners[j, 1, 2] + b2 * corners[j, 2, 2])
+                r2 = rx * rx + ry * ry + rz * rz
+                r = math.sqrt(r2)
+                kr = k * r
+                sine, cosine = math.sin(kr), math.cos(kr)
+                w_single = weights[q] / (_FOUR_PI * r)
+                w_scale = w_single / r2
+                rn_y = rx * ny0 + ry * ny1 + rz * ny2
+                first_re = cosine + kr * sine - one
+                first_im = kr * cosine - sine
+                s_re += w_single * (cosine - one)
+                s_im -= w_single * sine
+                d_re += w_scale * rn_y * first_re
+                d_im += w_scale * rn_y * first_im
+                if full:
+                    rn_x = rx * nx0 + ry * nx1 + rz * nx2
+                    even, odd = 3.0 - kr * kr, 3.0 * kr
+                    third_re = even * cosine + odd * sine - 3.0 * one
+                    third_im = odd * cosine - even * sine
+                    both = rn_x * rn_y / r2
+                    a_re -= w_scale * rn_x * first_re
+                    a_im -= w_scale * rn_x * first_im
+                    h_re += w_scale * (first_re * nn - third_re * both)
+                    h_im += w_scale * (first_im * nn - third_im * both)
+            panel_area = area[j]
+            double_part[pair] = complex(panel_area * (double_sign * d_re - (alpha_re * h_re - alpha_im * h_im)),
+                                        panel_area * (double_sign * d_im - (alpha_re * h_im + alpha_im * h_re)))
+            single_part[pair] = complex(panel_area * (s_re + alpha_re * a_re - alpha_im * a_im),
+                                        panel_area * (s_im + alpha_re * a_im + alpha_im * a_re))
+    return bem3d_pair_sums
+
+
+pair_sums_kernel = raw_twin('acoustics.bem3d_pair_sums', cp.RawKernel(_PAIR_SOURCE, 'bem3d_pair_sums'),
+                            _pair_sums_host, numba=_pair_sums_numba)
 
 
 def _laplace_parts(xp, x, normal_x, corners, normal_y, field=False):
@@ -233,25 +390,60 @@ def _near_pairs(xp, targets, centroid, diameter):
     return _dot(offset, offset) < (NEAR_FACTOR * diameter[None, :]) ** 2
 
 
-def _near_sums(xp, k, x, normal_x, corners, normal_y, area, rules, field=False):
-    """Kernel sums of near pairs (x (p, 3), panels corners / normals / areas (p, ...)): analytic Laplace parts plus
-    the composite-rule remainders, chunked by CHUNK_VALUES."""
-    composite, composite_weights = rules[2], rules[3]
-    count = x.shape[0]
-    results = [xp.zeros(count, dtype=xp.complex128) for _ in range(2 if field else 4)]
-    rows = max(1, CHUNK_VALUES // max(int(composite.shape[0]), 1))
-    for low in range(0, count, rows):
-        high = min(count, low + rows)
-        part = slice(low, high)
-        laplace = _laplace_parts(xp, x[part], None if field else normal_x[part], corners[part], normal_y[part],
-                                 field=field)
-        points = _map_points(composite, corners[part])
-        weights = area[part, None] * composite_weights[None, :]
-        remainder = _kernel_sums(xp, k, x[part], None if field else normal_x[part], points, normal_y[part], weights,
-                                 True, field=field)
-        for result, exact, rest in zip(results, laplace, remainder):
-            result[part] = exact + rest
-    return results
+@dataclass(frozen=True, eq=False)
+class PanelArrays:
+    """The Panels3D geometry on the xp, C-contiguous float64 (read by pair_sums_kernel)."""
+    corners: object
+    normal: object
+    area: object
+    centroid: object
+    diameter: object
+
+
+def panel_arrays(xp, panels) -> PanelArrays:
+    return PanelArrays(*(xp.asarray(np.ascontiguousarray(values)) for values in (
+        panels.corners, panels.normal, panels.area, panels.centroid, panels.diameter)))
+
+
+def pair_sums(xp, k, x, normal_x, geometry, rule, alpha, double_sign, *, pairs=None) -> tuple:
+    """(double_sign D - alpha H, S + alpha K') complex, flat, of every (target, panel) pair on `rule` (barycentrics,
+    weights); pairs (row, column): those pairs only, minus the Laplace parts."""
+    n_panels = int(geometry.area.size)
+    count = int(x.shape[0]) * n_panels if pairs is None else int(pairs[0].size)
+    double_part = xp.empty(count, dtype=xp.complex128)
+    single_part = xp.empty(count, dtype=xp.complex128)
+    row, column = (xp.zeros(1, dtype=xp.int64),) * 2 if pairs is None else pairs
+    alpha = complex(alpha)
+    bary, weights = rule
+    listed = np.int32(pairs is not None)
+    pair_sums_kernel(((count + _BLOCK - 1) // _BLOCK,), (_BLOCK,), (
+        x, x if normal_x is None else normal_x, geometry.corners, geometry.normal, geometry.area, bary, weights, row,
+        column, double_part, single_part, np.float64(k), np.float64(alpha.real), np.float64(alpha.imag),
+        np.float64(double_sign), listed, listed, np.int32(n_panels), np.int32(weights.size), np.int32(count)))
+    return double_part, single_part
+
+
+def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, first_panel=None) -> tuple:
+    """(double_sign D - alpha H, S + alpha K') complex (m, n) of C-contiguous targets x (m, 3) with normals normal_x
+    (None with alpha 0): far rule, near pairs by analytic Laplace parts + composite remainders. first_panel: the targets
+    are the centroids of panels first_panel.. (their self entries are the caller's)."""
+    double_part, single_part = pair_sums(xp, k, x, normal_x, geometry, rules[:2], alpha, double_sign)
+    near = _near_pairs(xp, x, geometry.centroid, geometry.diameter)
+    if first_panel is not None:
+        local = xp.arange(x.shape[0])
+        near[local, local + first_panel] = False
+    row, column = (xp.ascontiguousarray(index) for index in xp.nonzero(near))   # numpy returns strided views
+    if row.size:
+        field = complex(alpha) == 0.0
+        laplace = _laplace_parts(xp, x[row], None if field else normal_x[row], geometry.corners[column],
+                                 geometry.normal[column], field=field)
+        double_rest, single_rest = pair_sums(xp, k, x, normal_x, geometry, rules[2:4], alpha, double_sign,
+                                             pairs=(row, column))
+        flat = row * near.shape[1] + column
+        double_part[flat] = double_rest + (double_sign * laplace[1] if field
+                                           else double_sign * laplace[1] - alpha * laplace[3])
+        single_part[flat] = single_rest + (laplace[0] if field else laplace[0] + alpha * laplace[2])
+    return double_part.reshape(near.shape), single_part.reshape(near.shape)
 
 
 def dense_solve(xp, matrix, rhs):
@@ -271,41 +463,19 @@ def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha
     assembled per row chunk straight into the one dense matrix and solved by dense_solve."""
     n = panels.count
     rules = _rules(xp)
-    far_bary, far_weights = rules[0], rules[1]
-    corners = xp.asarray(panels.corners)
-    normal = xp.asarray(panels.normal)
-    centroid = xp.asarray(panels.centroid)
-    area = xp.asarray(panels.area)
-    diameter = xp.asarray(panels.diameter)
+    geometry = panel_arrays(xp, panels)
     a, b, c, d = boundary_coefficients(xp, panels, omega, density)
-    points = _map_points(far_bary, corners)                                  # (n, q, 3)
-    weights = area[:, None] * far_weights[None, :]
     self_single, self_hyper = self_terms(xp, panels, k, rules)
     matrix = xp.empty((n, n), dtype=xp.complex128)
     rhs = xp.asarray(incident, dtype=xp.complex128) + alpha * xp.asarray(incident_flux, dtype=xp.complex128)
-    rows = max(1, CHUNK_VALUES // max(n * int(far_bary.shape[0]), 1))
+    rows = max(1, CHUNK_VALUES // max(n, 1))
     for low in range(0, n, rows):
         high = min(n, low + rows)
-        x = centroid[low:high]
-        single, double, adjoint, hyper = _kernel_sums(xp, k, x[:, None, :], normal[low:high, None, :], points[None],
-                                                      normal[None], weights[None], False)
-        near = _near_pairs(xp, x, centroid, diameter)
+        block_p, block_q = influence_rows(xp, k, geometry.centroid[low:high], geometry.normal[low:high], geometry,
+                                          rules, alpha, -1.0, first_panel=low)
         local = xp.arange(high - low)
-        near[local, local + low] = False
-        row, column = xp.nonzero(near)
-        if row.size:
-            values = _near_sums(xp, k, x[row], normal[low + row], corners[column], normal[column], area[column], rules)
-            for target, value in zip((single, double, adjoint, hyper), values):
-                target[row, column] = value
-        single[local, local + low] = self_single[low:high]
-        double[local, local + low] = 0.0
-        adjoint[local, local + low] = 0.0
-        hyper[local, local + low] = self_hyper[low:high]
-        block_p = -double - alpha * hyper
-        block_q = single + alpha * adjoint
-        del single, double, adjoint, hyper
-        block_p[local, local + low] += 0.5
-        block_q[local, local + low] += 0.5 * alpha
+        block_p[local, local + low] = 0.5 - alpha * self_hyper[low:high]          # D_ii = K'_ii = 0
+        block_q[local, local + low] = self_single[low:high] + 0.5 * alpha
         rhs[low:high] -= block_p @ b + block_q @ d
         matrix[low:high] = block_p * a[None, :] + block_q * c[None, :]
         del block_p, block_q
@@ -316,32 +486,15 @@ def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha
 
 def field_values(xp, panels, k, points, pressure, flux):
     """Scattered part sum_j (p_j D_xj - q_j S_xj) at points (m, 3) of the boundary solution (xp complex (n,))."""
-    n = panels.count
     rules = _rules(xp)
-    far_bary, far_weights = rules[0], rules[1]
-    corners = xp.asarray(panels.corners)
-    normal = xp.asarray(panels.normal)
-    centroid = xp.asarray(panels.centroid)
-    area = xp.asarray(panels.area)
-    diameter = xp.asarray(panels.diameter)
-    panel_points = _map_points(far_bary, corners)
-    weights = area[:, None] * far_weights[None, :]
-    points = xp.asarray(points, dtype=xp.float64).reshape(-1, 3)
+    geometry = panel_arrays(xp, panels)
+    points = xp.asarray(np.ascontiguousarray(to_host(points), dtype=np.float64).reshape(-1, 3))
     values = xp.zeros(points.shape[0], dtype=xp.complex128)
-    rows = max(1, CHUNK_VALUES // max(n * int(far_bary.shape[0]), 1))
+    rows = max(1, CHUNK_VALUES // max(panels.count, 1))
     for low in range(0, points.shape[0], rows):
-        high = min(points.shape[0], low + rows)
-        x = points[low:high]
-        single, double = _kernel_sums(xp, k, x[:, None, :], None, panel_points[None], normal[None], weights[None],
-                                      False, field=True)
-        near = _near_pairs(xp, x, centroid, diameter)
-        row, column = xp.nonzero(near)
-        if row.size:
-            near_single, near_double = _near_sums(xp, k, x[row], None, corners[column], normal[column], area[column],
-                                                  rules, field=True)
-            single[row, column] = near_single
-            double[row, column] = near_double
-        values[low:high] = double @ pressure - single @ flux
+        part = slice(low, min(points.shape[0], low + rows))
+        double, single = influence_rows(xp, k, points[part], None, geometry, rules, 0.0, 1.0)
+        values[part] = double @ pressure - single @ flux
     return values
 
 

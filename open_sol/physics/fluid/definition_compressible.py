@@ -33,8 +33,8 @@ _SETTINGS = (
           tip='Fraction of the largest stable time step the solver takes; lower it if a run fails with a negative '
               'pressure or density.',
           help='dt = cfl dx / max(sum over axes of |u_a| + c) of the current state (and the explicit viscous limit '
-               'scaled by cfl / 0.9); the runner step is that of the initial state, each step sub-cycles to the '
-               'current one.'),
+               'scaled by cfl / 0.9); one-cell periodic axes do not count. The runner step is that of the initial '
+               'state; a step more than 5 % over the current dt is split into sub-steps.'),
     Param('prandtl', 'float', 0.71, label='Prandtl number', unit='1', min=0.0, min_exclusive=True,
           tip='Ratio of momentum to heat diffusion of the gas (air 0.71); only used with a viscosity.',
           help='Thermal conductivity k = mu c_p / prandtl, c_p = gamma R / (gamma - 1); ignored without a viscosity '
@@ -306,9 +306,19 @@ def _memory_estimate(settings_values, mesh, context):
         methods=(method,))
 
 
+def _swept_axes(spec, physics_spec, axis_cells):
+    """Axes the solver sweeps: all but one-cell periodic ones (= CompressibleFlow._trivial_axes)."""
+    periodic = set()
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'periodic':
+            faces = set(expand_entities(spec, feature.selection))
+            periodic.update(axis for axis in _AXES if {f'{axis}_lo', f'{axis}_hi'} <= faces)
+    return sum(1 for axis, cells in zip(_AXES, axis_cells) if not (int(cells) == 1 and axis in periodic))
+
+
 def _time_estimate(settings_values, mesh, context):
-    """Steps of dt = cfl dx / (|u| + c) of the plain-number initial / inflow states (worst axis sum); not estimated
-    when they are not plain numbers."""
+    """Steps of dt = cfl dx / (|u| + c) of the plain-number initial / inflow states (worst sum over the swept axes);
+    not estimated when they are not plain numbers."""
     if mesh.kind != TENSOR_MESH:
         return TimeEstimate(not_estimated=('compressible_flow runs on a tensor mesh only',))
     gamma = _gas_gamma(context)
@@ -316,13 +326,14 @@ def _time_estimate(settings_values, mesh, context):
     if gamma is None or not states:
         return TimeEstimate(not_estimated=('no plain-number initial state and heat_capacity_ratio to estimate the '
                                            'sound speed from',))
-    ndim = len(mesh.window_axis_cells)
-    rate = max(ndim * (speed / math.sqrt(ndim) + math.sqrt(gamma * pressure / density))
+    swept = _swept_axes(context.spec, context.physics_spec, mesh.window_axis_cells)
+    limiting = swept or len(mesh.window_axis_cells)   # no swept axis at all: the solver counts every axis
+    rate = max(limiting * (speed / math.sqrt(limiting) + math.sqrt(gamma * pressure / density))
                for density, speed, pressure in states if density > 0.0 and pressure > 0.0)
     dx = float(mesh.dx_cells[mesh.npml_sides['x_lo']])
     dt = settings_values['cfl'] * dx / rate
     counter = ('solvers', context.name, 'counters', 'fv_steps')
-    return explicit_step_estimate(context, _LABEL, dt, launches=2 * ndim * _LAUNCHES_PER_AXIS + 30, numba=False,
+    return explicit_step_estimate(context, _LABEL, dt, launches=2 * swept * _LAUNCHES_PER_AXIS + 30, numba=False,
                                   counter=counter)
 
 

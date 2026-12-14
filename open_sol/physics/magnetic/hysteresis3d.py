@@ -3,9 +3,9 @@ three components on JA rows. Where the state lives: Nedelec degree 1 has a const
 hysteretic element (B there is one value; H is broadcast to the rule points); degree 2 has a linear curl, so one row
 per point of the Newton rule tetrahedron_rule(2 x degree) (row = position x points + point, position the element's
 index in the hysteretic list). Every rule point is then integrated with its own history, as the weak form needs. The
-Newton tangent of the component-wise model is diagonal, dH_i / dB_i = the end slope of the explicit sub-increments,
-floored at MIN_TANGENT_FRACTION nu0 as in 2D: symmetric, so the step operator stays one real LDL^T. Pure numpy
-(host)."""
+Newton tangent of the component-wise model is diagonal, dH_i / dB_i = the slope of the last explicit sub-increment (in
+the first pass of a step the reversible slope: the direction of B is not known yet), floored at MIN_TANGENT_FRACTION nu0
+as in 2D: symmetric, so the step operator stays one real LDL^T. Pure numpy (host)."""
 import numpy as np
 
 from ...core.constants import MU0
@@ -26,6 +26,7 @@ class HysteresisPoints3D:
         self.model = JilesAtherton(*(np.repeat(np.asarray(value, dtype=np.float64), self.points)
                                      for value in parameters), label=label, components=3)
         self._pending = []
+        self._first_pass = False
 
     @property
     def size(self) -> int:
@@ -60,9 +61,11 @@ class HysteresisPoints3D:
             return flux[:, :1, :]   # degree 1: curl W is constant, every rule point holds the same B
         raise ValueError(f'{self.model.label}: {flux.shape[1]} rule points against {self.points} JA rows per element')
 
-    def begin(self) -> None:
-        """Start a pass over the hysteretic elements (the trial pieces of the last pass are dropped)."""
+    def begin(self, first_pass=False) -> None:
+        """Start a pass over the hysteretic elements (the trial pieces of the last pass are dropped); first_pass: at
+        the accepted B of a new step, where evaluate returns the reversible tangent."""
         self._pending = []
+        self._first_pass = bool(first_pass)
 
     def evaluate(self, positions, flux) -> tuple:
         """(H (m, q, 3) [A/m], tangent (m, q, 6) [m/H] in fem.assembly3d pair order, diagonal) at rule-point flux (m,
@@ -71,6 +74,8 @@ class HysteresisPoints3D:
         rows = self.rows(positions)
         field, slope, trial = self.model.evaluate(self._sampled(flux).reshape(-1, 3), rows)
         self._pending.append((rows, trial))
+        if self._first_pass:
+            slope = self.model.reversible_slope(rows)
         shape = (count, self.points, 3)
         H = np.broadcast_to(field.reshape(shape), (count, quadrature, 3)).copy()
         tangent = np.zeros((count, quadrature, 6))

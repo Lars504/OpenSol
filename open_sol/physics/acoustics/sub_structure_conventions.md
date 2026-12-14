@@ -194,7 +194,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   touching the mesh's outer edge raises (open outline); probes and points outside the mesh are fluid.
 - Dense per frequency on the Domain's xp: assembly chunked by CHUNK_VALUES, near pairs (within NEAR_FACTOR panel
   lengths) re-integrated with a composite rule, the self panel analytic. Memory and time grow as n_panels^2 /
-  n_panels^3: the estimates bound n_panels by panels_per_edge x the window perimeter / dx_min (a bound for one convex body; many or non-convex bodies can exceed it).
+  n_panels^3: the estimates count the bodies' outline edges on the built mesh (TriangleMeshEstimate.outline_edges; edges
+  between touching bodies twice), before it their bounding-box perimeters / dx_min (no bound: the mesher's outline edges
+  are shorter than dx).
 - Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
@@ -208,7 +210,10 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - The volume mesh only carries the surface, but every tetrahedron is curved and checked (fem curved3d): gmsh can
   leave a sliver inside a sphere with all four nodes on it, whose bent surface edges fold it (det J ratio -6 at air
   6 cm / sphere 2.5 cm on the 0.1 m sphere; 8 cm gives >= 0.75). A sphere case picks its sizes by that ratio.
-- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES per block) and factored in
+- pair_sums_kernel (CUDA, numba, numpy: change together) returns the combined blocks (s D - alpha H, S + alpha K') of
+  (target, panel) pairs, not the four kernels, with no point-sized temporaries; influence_rows adds the near pairs. Its
+  arrays must be C-contiguous (numpy `nonzero` returns strided views). `_kernel_sums` is only the numpy twin's body.
+- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES pairs per block) and factored in
   place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
   not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
 - The far field is about the area-weighted panel centroid (result extra reference_point): its phase changes with the
@@ -223,12 +228,13 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   two-sided walls), optionally split on the P2 face (surface_refinement). Thin walls count twice in the decay record's
   surface area (both sides absorb).
 - Acceleration: a uniform grid (about GRID_TARGET_PER_WALL cells per wall, cell >= the median wall edge, at most
-  GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as a padded int32 table cells x width; rays
-  advance in lock-step cell by cell (Amanatides-Woo) and accept a hit only up to the current cell's exit. One crowded
-  cell (many small walls next to large cells) widens the table for every cell (memory and per-step work cells x
-  width). A ray still in the grid after sum(shape) + 3 steps raises (a traversal bug, not physics). The pair test is
-  memory-bound numpy on (rays, width) arrays: keep its per-pair temporaries few (the packed `wall_planes` rows, no
-  per-pair cross products).
+  GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as compressed int32 lists (start, walls);
+  traverse_kernel (CUDA, numba, numpy: change together, same tests and candidate order) walks each ray cell by cell
+  (Amanatides-Woo) and accepts a hit only up to the current cell's exit. A crowded cell costs only the rays that visit
+  it. A ray still in the grid after sum(shape) + 3 steps comes back as wall -2 and raises (a traversal bug, not
+  physics); LAUNCH_TESTS bounds one launch's worst-case tests (display timeout).
+- Time estimate items (2D and 3D) are per bounce of ALL rays: an op priced for one ray pays a launch latency per ray.
+  Window sizes in the estimates come from model.geometry.domain_size(_z): the spec's own may be parameter names.
 - Receiver accuracy: the chord-weighted Fibonacci directions integrate a ball far better than hit counting: ~100 rays
   through a receiver (N R^2 / (4 d^2)) give ~1 % (measured over random directions), 800 give ~0.1 %; size image-source
   checks by that, not by Monte Carlo statistics. A receiver's arrival windows (d +- R) merge into one cluster beyond
@@ -303,7 +309,7 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - ray_acoustics / ray_acoustics_3d: frequency bands (absorption per octave), source directivity and time signals,
   beam / cone tracing or image-source hybrids, edge diffraction, transmission through thin walls, room-acoustic
   parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study; 2D: an acceleration grid for many walls;
-  3D: an adaptive (BVH / octree) structure for very uneven wall sizes, a gpu kernel twin of the traversal.
+  3D: an adaptive (BVH / octree) structure for very uneven wall sizes.
 - thermoviscous_acoustics: PML, background field, tetrahedra, m > 0, reduced sweeps, eigenfrequency, impedance walls,
   prescribed T != 0, oblique / curved slip and ports, surface / dissipation monitors, a device publish kernel, an
   anisotropic wall-layer mesher, solve-flow methods, a coupling to pressure_acoustics.

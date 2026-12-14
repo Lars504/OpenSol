@@ -11,7 +11,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
-from ...core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
+from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
@@ -68,7 +68,9 @@ _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radi
 _RADIATING_FEATURES = frozenset({'radiation', 'surface_to_surface_radiation'})   # T^4 losses: re-linearised per solve
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
-_PHASE_SOLVES_GUESS = 3.0         # transient solves per step with a phase_change (time estimate)
+# transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
+# ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
+_PHASE_SOLVES_GUESS = 6.0
 MIN_EM_STEPS_PER_SOLVE = 100     # EM steps per heat solve below which the CG solves dominate the run time
 # a heat boundary feature on an EM mirror plane (definition_helpers.mirror_face_issues; error in thermal_noise, whose
 # x 2 per mirror assumes the even, insulated mirror)
@@ -1530,7 +1532,7 @@ def _time_estimate(settings_values, mesh, context):
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
         dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-        # phase change: enthalpy Newton per step, ~_PHASE_SOLVES_GUESS solves (uncalibrated guess)
+        # phase change: enthalpy Newton per step, ~_PHASE_SOLVES_GUESS solves, each re-assembled and refactorised
         estimate = diffusion_time_estimate(context, unknowns, dimensions,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
                                            operator_changes=operator_changes, entries_per_row=entries,
@@ -1540,42 +1542,44 @@ def _time_estimate(settings_values, mesh, context):
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
                         fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
                         counter=rhs.counter)
-        parts = [estimate, TimeEstimate((host,))]
-        if phase:
-            parts.append(_fem_phase_time(context, estimate, unknowns, entries, dimensions))
-        return combine_time(parts)
+        return combine_time((estimate, TimeEstimate((host,))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     iterations = optimization
     if phase:
-        # enthalpy Newton per step: ~3 solves (a melting front), each on a refreshed capacity (uncalibrated guess)
+        # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
         iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
+    diffusivity = _largest_diffusivity(context) if transient else None
+    if diffusivity is not None:
+        held = _HELD_TEMPERATURE   # steps long against the diffusion time are conditioned as the steady operator
     return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
                                    cross_term=context.material_sets('k_xy'), transient=transient,
                                    time_step=settings_values['time_step'], held=held,
                                    operator_changes=operator_changes or optimization is not None,
                                    iterations=iterations,
-                                   face_value_updates=time_following_values(context.physics_spec))
+                                   face_value_updates=time_following_values(context.physics_spec),
+                                   diffusivity=diffusivity)
 
 
-_FEM_PHASE_ASSEMBLY_ITEM = 'phase change re-assembly per Newton solve'
-
-
-def _fem_phase_time(context, estimate, unknowns, entries, dimensions) -> TimeEstimate:
-    """Per transient step with a phase change on triangles / tetrahedra (FEMHeatMixin._solve_phase_change): each
-    enthalpy Newton solve (~_PHASE_SOLVES_GUESS) re-assembles on the kept terms and refactorises the 'linear' solver
-    (its latent diagonal changes), which diffusion_time_estimate prices once per transient run. Uncounted (their
-    counters belong to the estimate's own items)."""
-    assembly = next(item for item in estimate.items if item.label == DIFFUSION_ASSEMBLY_ITEM)
-    reassembly = replace(assembly, label=_FEM_PHASE_ASSEMBLY_ITEM, count=_PHASE_SOLVES_GUESS, count_kind='guess',
-                         limit=float(PHASE_MAX_ITERATIONS), per_step=True, counter=(), seconds_counter=())
-    stencil = 7.0 if dimensions == 3 else 5.0
-    factor = context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries) * float(unknowns),
-                                 dimensions=dimensions, solves=0.0, factorizations=_PHASE_SOLVES_GUESS,
-                                 factorizations_kind='guess', per_step=True, factorizations_per_step=True,
-                                 factor_scale=float(entries) / stencil, solve_scale=float(entries) / stencil)
-    factor = replace(factor, items=tuple(replace(item, counter=(), seconds_counter=()) for item in factor.items
-                                         if float(item.count) > 0.0))
-    return combine_time((TimeEstimate((reassembly,)), factor))
+def _largest_diffusivity(context):
+    """Largest k / (rho cp) [m^2/s] of the selected conducting materials; None when one of their values is unset,
+    state-dependent or unresolved, or nothing conducts."""
+    largest = 0.0
+    for _, properties, _ in selected_material_data(context.spec, unresolved=True):
+        if properties is None:
+            return None
+        isotropic = properties.get('k')
+        components = [properties.get(name, isotropic) for name in ('k_xx', 'k_yy', 'k_zz')]
+        conductivities = [plain_number(value, context.parameters) for value in components if value is not None]
+        if None in conductivities:
+            return None
+        conductivity = max(conductivities, default=0.0)
+        if conductivity <= 0.0:
+            continue
+        density, heat_capacity = (plain_number(properties.get(name), context.parameters) for name in ('rho', 'cp'))
+        if not density or not heat_capacity:
+            return None
+        largest = max(largest, conductivity / (density * heat_capacity))
+    return largest or None
 
 
 _NOISE_FEATURE_TYPES = ('thermorefractive_noise', 'particle_noise')

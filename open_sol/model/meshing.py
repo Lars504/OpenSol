@@ -209,6 +209,8 @@ class TriangleMeshEstimate:
     # fem.dissection.MeshDissection of the built mesh (built_mesh_estimates; None on size-based counts): the factor
     # entries a sparse direct solver needs on this mesh, counted lazily per element order by the estimators that ask
     dissection: object = field(default=None, compare=False, repr=False)
+    # 2D, built mesh only: domain object name -> mesh edges on its outline ({} on size-based counts)
+    outline_edges: dict = field(default_factory=dict)
 
     @property
     def n_cells(self):
@@ -577,24 +579,28 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
 
 def built_mesh_counts(mesh) -> dict:
     """{'n_elements', 'n_nodes', 'n_edges'(, 'n_faces': tetrahedra)} of a built fem TriangleMesh / TetrahedronMesh
-    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted lazily on first ask)."""
+    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted lazily on first ask) +
+    'outline_edges' {domain object name: edges on its outline} (triangles)."""
     from ..fem.dissection import MeshDissection
     counts = {'n_elements': int(mesh.n_elements), 'n_nodes': int(mesh.n_points), 'n_edges': int(mesh.n_edges)}
     n_faces = getattr(mesh, 'n_faces', None)
     if n_faces is not None:
         counts['n_faces'] = int(n_faces)
+    else:
+        counts['outline_edges'] = {name: len(mesh.edge_tags[name]) for name in mesh.region_names}
     counts['dissection'] = MeshDissection(mesh)
     return counts
 
 
 def with_built_counts(estimate, counts):
     """The element mesh estimate with its built mesh's counts (built_mesh_counts) in place of the size-based ones:
-    counts_built True, material_elements scaled by the element ratio, the dissection attached."""
+    counts_built True, material_elements scaled by the element ratio, the dissection and outline edges attached."""
     element_ratio = counts['n_elements'] / max(estimate.n_elements, 1)
     material_elements = {name: count * element_ratio for name, count in estimate.material_elements.items()}
-    built = {name: int(count) for name, count in counts.items() if name != 'dissection' and hasattr(estimate, name)}
+    built = {name: int(count) for name, count in counts.items()
+             if name not in ('dissection', 'outline_edges') and hasattr(estimate, name)}
     return replace(estimate, **built, material_elements=material_elements, counts_built=True,
-                   dissection=counts.get('dissection'))
+                   dissection=counts.get('dissection'), outline_edges=dict(counts.get('outline_edges') or {}))
 
 
 def has_estimated_counts(estimate) -> bool:

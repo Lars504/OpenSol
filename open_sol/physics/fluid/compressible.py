@@ -32,6 +32,9 @@ PROBE_QUANTITIES = {'density': 'kg/m^3', 'pressure': 'Pa', 'temperature': 'K', '
 OUTPUT_FIELDS = ('density', 'u_x', 'u_y', 'u_z', 'u_abs', 'pressure', 'temperature', 'mach')
 DEFAULT_CFL = 0.4
 MAX_CFL = 0.9              # SSP-RK2 + MUSCL-HLLC: stable up to ~1 per axis sum; margin for the per-step dt estimate
+SUBSTEP_SLACK = 0.05       # a runner step up to this fraction over the current CFL step is not split (the runner dt is
+                           # the initial state's CFL step: any growth of the wave speed would double the steps);
+                           # MAX_CFL (1 + SUBSTEP_SLACK) stays below 1
 VISCOUS_DT_FACTOR = 0.5    # explicit diffusion: dt <= VISCOUS_DT_FACTOR / sum_a(2 nu_eff / dx_a^2) (x cfl / MAX_CFL)
 _AXIS_NAMES = 'xyz'
 
@@ -239,6 +242,7 @@ class CompressibleFlow(PhysicsSolver):
         self._gas = xp.zeros(self.window_shape, dtype=np.bool_)
         self._gas_padded = xp.ones(tuple(count + 4 for count in self.window_shape), dtype=np.bool_)
         self._gamma = self._gas_constant = self._viscosity = None
+        self._trivial_axes = (False,) * self.ndim
         self._next_dt = self._runner_dt = None
 
     def finalize(self) -> None:
@@ -261,13 +265,14 @@ class CompressibleFlow(PhysicsSolver):
             self._next_dt = self._runner_dt = self._stable_dt()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Advance dt in ceil(dt / dt_cfl) SSP-RK2 steps (dt_cfl of the current state), publish, record probes."""
+        """Advance dt in equal SSP-RK2 steps of at most (1 + SUBSTEP_SLACK) x the current CFL step, publish, record
+        probes."""
         if dt is None or not math.isfinite(dt):
             raise ValueError(f"{self.type_label} '{self.name}' steps in time only: run it in a time-dependent study")
         if self._next_dt is None:
             self.finalize()
         t = 0.0 if t is None else float(t)
-        n_steps = max(1, math.ceil(dt / self._next_dt * (1.0 - 1e-9)))
+        n_steps = max(1, math.ceil(dt / (self._next_dt * (1.0 + SUBSTEP_SLACK))))
         h = dt / n_steps
         for _ in range(n_steps):
             self._rk2(h)
@@ -468,6 +473,9 @@ class CompressibleFlow(PhysicsSolver):
                 raise ValueError(f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} with gravity_"
                                  f'{_AXIS_NAMES[axis]} = {self.gravity[axis]:g} m/s^2: the hydrostatic pressure is not '
                                  'periodic (close those faces with walls)')
+        # a one-cell periodic axis: both faces see the same state pair, so its sweep adds exactly 0 (skipped)
+        self._trivial_axes = tuple(self.window_shape[axis] == 1 and self.faces[self._axis_faces(axis)[0]][0] ==
+                                   'periodic' for axis in range(self.ndim))
         isothermal = [face for face, (kind, _) in self.faces.items() if kind == 'isothermal']
         if isothermal and not self._viscosity:
             raise ValueError(f"{self.type_label} '{self.name}': isothermal walls ({', '.join(isothermal)}) need a gas "
@@ -579,6 +587,8 @@ class CompressibleFlow(PhysicsSolver):
         self._fill_ghosts(padded)
         out.fill(0.0)
         for axis in range(self.ndim):
+            if self._trivial_axes[axis]:
+                continue
             self._axis_update(padded, axis, out)
         if any(self.gravity[:self.ndim]):
             self._add_gravity(padded[(slice(None),) + interior], out)
@@ -746,15 +756,17 @@ class CompressibleFlow(PhysicsSolver):
         state *= DTYPE(0.5)
 
     def _stable_dt(self):
-        """cfl / max over gas cells of sum_a (|u_a| + c) / dx (and the explicit viscous limit); raises when the state
-        lost positivity or is not finite (one host read)."""
+        """cfl / max over gas cells of sum_a (|u_a| + c) / dx over the swept axes (and the explicit viscous limit);
+        raises when the state lost positivity or is not finite (one host read)."""
         xp = self.xp
+        # an unswept axis has no flux difference, so no step limit (no swept axis at all: every axis counts)
+        axes = [axis for axis in range(self.ndim) if not self._trivial_axes[axis]] or list(range(self.ndim))
         primitive = self._primitive(self._state, xp.empty_like(self._state))
         gas = self._gas
         rho, pressure = primitive[0], primitive[-1]
         sound = xp.sqrt(xp.maximum(DTYPE(self._gamma) * pressure / rho, DTYPE(0.0)))
-        rate = DTYPE(self.ndim) * sound
-        for axis in range(self.ndim):
+        rate = DTYPE(len(axes)) * sound
+        for axis in axes:
             rate = rate + xp.abs(primitive[1 + axis])
         big = DTYPE(np.inf)
         values = [float(value) for value in to_host(xp.stack([
@@ -768,7 +780,7 @@ class CompressibleFlow(PhysicsSolver):
         dt = self.cfl * self.dx / max_rate if max_rate > 0.0 else math.inf
         if self._viscosity:
             diffusivity = max(4.0 / 3.0, self._gamma / self.prandtl) * self._viscosity / rho_min
-            dt = min(dt, self.cfl / MAX_CFL * VISCOUS_DT_FACTOR * self.dx ** 2 / (2.0 * self.ndim * diffusivity))
+            dt = min(dt, self.cfl / MAX_CFL * VISCOUS_DT_FACTOR * self.dx ** 2 / (2.0 * len(axes) * diffusivity))
         if not math.isfinite(dt):
             raise ValueError(f"{self.type_label} '{self.name}': no wave speed (zero sound speed everywhere)")
         return dt

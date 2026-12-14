@@ -12,7 +12,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, MemoryEstim
 from ...model.definition_helpers import frequency_sweep_counts, numpy_calls, validate_points_inside
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.sparse_direct import scipy_available
-from .bem2d import CHUNK_VALUES, FAR_POINTS
+from .bem2d import CHUNK_VALUES, FAR_POINTS, NEAR_FACTOR, NEAR_POINTS, NEAR_SUBPANELS
 from .solver_bem import FIELD_INFOS, STATE_NAMES
 
 TYPE_NAME = 'pressure_acoustics_bem'   # = selftests_bem.TYPE_NAME (selftests never import this)
@@ -21,12 +21,15 @@ _GRIDS = (TRIANGLE_MESH,)
 _BODY_FEATURES = ('sound_hard_body', 'sound_soft_body', 'vibrating_body', 'impedance_body')
 _DRIVE_FEATURES = ('incident_plane_wave', 'line_source', 'vibrating_body', 'sound_soft_body')
 _MIN_PANELS_PER_WAVELENGTH = 8.0   # resolution warning (constant panels: ~1 % at 8, error ~ h^2)
-# run-time recipe (uncalibrated): real flops of one kernel evaluation (two Hankel pairs by J0 / J1 / Y0 / Y1 series,
-# the four kernels and their sums), the complex arrays of a chunk; a dense complex LU is 8/3 n^3 complex multiply-adds
-# (x 4 real flops) plus the solve
-_KERNEL_FLOPS = 400.0
+# run-time recipe (uncalibrated): real flops of one kernel evaluation around its Bessel functions (te.BesselFunctions),
+# counted from bem2d._kernels (a division or square root te.DIVISION_FLOPS): the distance, the two Hankel functions and
+# the S, D sums of a field point; + the K', H sums of a boundary matrix; the complex arrays of a chunk; a dense complex
+# LU is 8/3 n^3 real flops
+_FIELD_KERNEL_FLOPS = 75.0
+_MATRIX_KERNEL_FLOPS = 230.0
+_NEAR_PER_PANEL = 2.0 * NEAR_FACTOR   # panels closer than NEAR_FACTOR lengths on a smooth outline, both sides
 _KERNEL_ARRAYS = 12
-_LU_FLOPS = 4.0 * 8.0 / 3.0
+_LU_FLOPS = 8.0 / 3.0
 _DENSE_COPIES = 3        # A_p, A_q and the combined matrix of a solve (the LU works on a copy of the last: +1)
 
 _SETTINGS = (
@@ -150,20 +153,28 @@ def _validate_body(vctx, physics_spec, feature_spec, values):
 
 # ---- estimates ----
 def _panel_count(settings_values, mesh, context) -> float:
-    """Panels bound: panels_per_edge x the window perimeter / the smallest element size (every convex body outline
-    inside the window is shorter than the window's)."""
-    domain = getattr(context.spec, 'domain', None)
-    size_x = float(getattr(domain, 'size_x', 0.0) or 0.0)
-    size_y = float(getattr(domain, 'size_y', 0.0) or 0.0)
+    """panels_per_edge x the outline edges of the selected bodies: counted on the built mesh (edges shared by touching
+    bodies twice), before it their bounding-box perimeters / the smallest element size (0: geometry not resolved)."""
+    from ...model.geometry import domain_object_boxes, resolve_geometry
     spacing = float(getattr(mesh, 'dx_min', 0.0) or 0.0)
-    if not (spacing > 0.0 and size_x + size_y > 0.0):
+    if not spacing > 0.0:
         return 0.0
-    return float(settings_values['panels_per_edge']) * 2.0 * (size_x + size_y) / spacing
+    spec = context.spec
+    try:
+        shapes = resolve_geometry(spec, context.parameters, errors={})
+    except (ValueError, KeyError, TypeError):   # reported by validate
+        return 0.0
+    body_selections = [feature.selection for feature in context.physics_spec.features
+                       if feature.enabled and feature.type in _BODY_FEATURES]
+    body_boxes = dict(domain_object_boxes(spec, shapes, body_selections, skip_all=True))
+    outline_edges = sum(mesh.outline_edges.get(name, 2.0 * ((x1 - x0) + (y1 - y0)) / spacing)
+                        for name, (x0, y0, x1, y1) in body_boxes.items())
+    return float(settings_values['panels_per_edge']) * outline_edges
 
 
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; per frequency solve the dense complex A_p, A_q and the combined matrix (+ the solver's LU
-    copy) and the chunk temporaries of the kernel sums on the run backend (bounded panel count, uncalibrated)."""
+    copy) and the chunk temporaries of the kernel sums on the run backend (panels: _panel_count, uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     panels = _panel_count(settings_values, mesh, context)
@@ -171,38 +182,45 @@ def _memory_estimate(settings_values, mesh, context):
     chunk = int(_KERNEL_ARRAYS * COMPLEX128_BYTES * CHUNK_VALUES)
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * int(mesh.n_elements)),),
-        transient_items=(('frequency solve', 'dense boundary matrices and LU (bounded panels)', dense),
+        transient_items=(('frequency solve', 'dense boundary matrices and LU', dense),
                          ('frequency solve', 'kernel chunk temporaries', chunk)))
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per frequency the kernel sums of the boundary matrices (panels^2 x FAR_POINTS evaluations; near pairs not
-    counted), the dense LU and solve on the run backend, and per shown frequency the field at the fluid element
-    centroids (elements x panels x FAR_POINTS) (bounded panel count, uncalibrated)."""
+    """Per frequency the kernel sums of the boundary matrices (panels^2 x FAR_POINTS evaluations + the composite rule of
+    the near pairs), the dense LU and solve on the run backend, and per shown frequency the field at the fluid element
+    centroids (elements x panels x FAR_POINTS; near pairs not counted) (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('pressure_acoustics_bem on a rectangular-cell or tetrahedron mesh',))
     sweep = frequency_sweep_counts(context)
     panels = _panel_count(settings_values, mesh, context)
     if not panels:
-        return te.TimeEstimate(not_estimated=('pressure_acoustics_bem panels (no window size or element size)',))
+        return te.TimeEstimate(not_estimated=('pressure_acoustics_bem panels (no body outline or element size)',))
     seconds = ('solvers', context.name, 'counters', 'solve_seconds')
-    pairs = panels * panels * FAR_POINTS
+    pairs = panels * (panels * FAR_POINTS + _NEAR_PER_PANEL * NEAR_SUBPANELS * NEAR_POINTS)
     kernel_bytes = float(_KERNEL_ARRAYS * COMPLEX128_BYTES)
     assemble = te.TimeItem('boundary matrices (kernel sums) and dense solve', 'solve', sweep['solves'],
                            sweep['solves_kind'],
                            (te.Elementwise(kernel_bytes * pairs, COMPLEX128_BYTES * 3.0 * panels * panels,
-                                           flops=_KERNEL_FLOPS * pairs, flop_bytes=8),
-                            te.DenseFlops(_LU_FLOPS * panels ** 3), numpy_calls(60)),
+                                           flops=_MATRIX_KERNEL_FLOPS * pairs, flop_bytes=8),
+                            _hankel_evaluations(pairs), te.DenseFlops(_LU_FLOPS * panels ** 3), numpy_calls(60)),
                            counter=('solvers', context.name, 'counters', 'frequency_solves'), seconds_counter=seconds)
     items = [assemble]
     if settings_values['field_output']:
         field_pairs = float(mesh.n_elements) * panels * FAR_POINTS
         items.append(te.TimeItem('field at the element centroids', 'solve', sweep['field_points'], 'bounded',
                                  (te.Elementwise(kernel_bytes * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements),
-                                                 flops=_KERNEL_FLOPS * field_pairs, flop_bytes=8),
-                                  numpy_calls(40)),
+                                                 flops=_FIELD_KERNEL_FLOPS * field_pairs, flop_bytes=8),
+                                  _hankel_evaluations(field_pairs), numpy_calls(40)),
+                                 counter=('solvers', context.name, 'counters', 'field_evaluations'),
                                  seconds_counter=('solvers', context.name, 'counters', 'field_seconds')))
-    return te.TimeEstimate(tuple(items), not_estimated=('pressure_acoustics_bem near-pair refinements',))
+        return te.TimeEstimate(tuple(items), not_estimated=('pressure_acoustics_bem near pairs of the element field',))
+    return te.TimeEstimate(tuple(items))
+
+
+def _hankel_evaluations(pairs) -> te.BesselFunctions:
+    """H0 and H1 of `pairs` kernel evaluations in the chunks of bem2d (CHUNK_VALUES values each)."""
+    return te.BesselFunctions(pairs, launches=max(1, math.ceil(pairs / CHUNK_VALUES)))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):

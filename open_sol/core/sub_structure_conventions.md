@@ -317,7 +317,8 @@ A new accepted sync joins this list.
 - Ops carry sizes only; `price` maps each to its profile curve (the op docstrings name them). An Elementwise op's bytes
   are the distinct bytes all its launches move (launches stream distinct arrays, priced at the rate of their total:
   the curve repeats one cache-hot call); a loop re-reading the same small arrays is a multiplicity of single-launch
-  ops, not launches. A kernel bound by arithmetic also counts `flops` (gpu 'arith_float<bits>'); complex64
+  ops, not launches. A kernel bound by arithmetic also counts `flops` (gpu 'arith_float<bits>'; ignored on the cpu);
+  scipy Bessel functions are a `BesselFunctions` op ('bessel', both backends), never flops; complex64
   DenseFlops count 8 n^3 real flops. A new op needs its curve in run_profile (or prices from an existing one); a
   profile lacking a curve moves the item to not_estimated.
 - Each benchmark times the kind of call the engines make (gpu 'dot' = pcg's multi-block `device_vector_dot`; the study
@@ -341,7 +342,9 @@ A new accepted sync joins this list.
   previous time.
 - Shared recipes: `explicit_step_estimate` (an engine giving another kernel a numba twin widens its `numba_items`
   predicate) and `diffusion_time_estimate` (a new DiffusionSystem type passes its `held` HeldValues; a
-  refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly).
+  refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly: `iterations=` on a
+  transient books one per solve of every step; a transient type passes its largest `diffusivity`, else CG is priced at
+  the cold steady guess of 10 iterations per axis cell).
 - `time_check` groups items by `seconds_counter`; an item without one joins 'study' = study_seconds minus every counted
   group, so a role timer must not also sit inside another group's timer (mechanics 3D eigenfrequency clears its eigen
   items' seconds counter: the PCG timer already holds them).
@@ -417,8 +420,8 @@ A new accepted sync joins this list.
 - One CSR value array per assembly: build_laplacian's A_eff values are eliminated IN PLACE into A_solve's (A_eff u_fix
   is read first), so nothing in assemble may read A_eff after the elimination, and A_eff is never kept (`assembled`
   marks a kept assembly). Its readers take the kept face terms: `_off_diagonal_product` (A_eff u_fix on free rows:
-  refresh_diagonal / refresh_held_values), `fv_diffusion_3d.crossing_outflow` (fixed_region_outflow) and the
-  transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
+  refresh_diagonal / refresh_held_values), `fv_diffusion_3d.crossing_outflow` (fixed_region_outflow, balance_terms) and
+  the transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
   step). A new off-diagonal operator term goes into `fv_diffusion_3d._off_diagonal_slots`, `off_diagonal_product` and
   `crossing_outflow` too, else those three silently drop it (selftest diffusion_fused_reassembly checks them against
   A_solve / rhs_offset). A direct or banded linear solver (`ignores_preconditioner`) gets no Jacobi diagonal
