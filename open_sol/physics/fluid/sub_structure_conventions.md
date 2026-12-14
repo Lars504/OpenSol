@@ -43,9 +43,13 @@ and docstrings; settings: their help texts.
   a body force along a plane normal warns (its image is the opposite force). Session integrals of u normal to a plane
   are odd: their unfolded value is 0, not the doubled half. Covered by examples/fluid/poiseuille_channel_pressure.
 
-- Solve method (`definition._flow_method`): built from `_march_plan`, which the time estimate shares (check intervals,
-  step limit, expected march steps, lattice dt), and named by `LATTICE_STEP_ITEM`: a change to the march or the
-  transient step changes the plan, never a copy in either place.
+- Solve method (`definition.lattice_flow_method`, for laminar_flow and fluid_flow_3d): built from `_march_plan` /
+  `march_plan_3d`, which the time estimates share (check intervals, step limit, expected march steps, lattice dt),
+  and named by `LATTICE_STEP_ITEM` / `LATTICE_3D_STEP_ITEM`: a change to the march or the transient step changes the
+  plan, never a copy in either place. It mirrors the solver branches (k_epsilon's two marches or URANS sub-steps:
+  their launches are the time estimates' `launches`; closures, viscosity models, porous media, phase field), and
+  `flow_equations` writes the governing equations from the same settings: a new closure, viscosity law or flow model
+  adds its row there (`flow_equations` raises on an unknown model).
 
 ## laminar_flow two fluids (multiphase 'phase_field': `definition_phase.py`, `solver_phase.py`, `phase_field.py`, `lattice_phase.py`)
 - The 2D port of the 3D phase field (same model, constants and rules; see the fluid_flow_3d bullet below), built

@@ -5,14 +5,14 @@ import math
 from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine
 from ...core.monitors import probe_result
-from ...core.solve_method import MethodStep, SolveMethod
+from ...core.solve_method import SolveMethod
 from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
 from ...model.definition_helpers import (evaluates_to, face_conflicts, plain_number, point_cells,
                                          reports_model_checks, uses_time, validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
-from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
+from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials, lattice_flow_method
 from .lattice3d import N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
@@ -741,27 +741,9 @@ def time_estimate_3d(settings_values, mesh, context, plan=None, launches_per_ste
 
 
 def flow_method_3d(settings_values, context, plan, extra_text='') -> SolveMethod:
-    """SolveMethod of FluidPhysics3D.step: a steady march or transient lattice steps."""
-    wx, wy, wz = plan['window_shape']
-    lattice = (f'Every lattice step moves the {N_DIRECTIONS_3D} populations of each of the {wx * wy * wz:,} cells to '
-               f'its neighbours and relaxes them towards the local flow.{extra_text}')
-    shown = MethodStep('fields', 'Write the fields back to the mesh',
-                       'The lattice velocity and density become the velocity and pressure in SI units.')
-    if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
-        steps = (MethodStep('step', 'Advance the flow in lattice steps (lattice Boltzmann)',
-                            f"Each study time step is split into lattice steps of {plan['dt_lattice']:.3g} s. "
-                            f'{lattice}', terms=('lattice_boltzmann',), work=(LATTICE_3D_STEP_ITEM,)),
-                 shown)
-    else:
-        steps = (MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)',
-                            f"{lattice} About {plan['march_steps']:,} steps are expected, at most "
-                            f"{plan['max_steps']:,}.", terms=('lattice_boltzmann',), work=(LATTICE_3D_STEP_ITEM,)),
-                 MethodStep('check', 'Check whether the flow still changes',
-                            f"Every {plan['first_interval']:,} steps (later up to {plan['largest_interval']:,}) the "
-                            'velocity is compared with the last check.'),
-                 shown)
-    return SolveMethod(steps, set_up=f'The flow lives on the {wx} x {wy} x {wz} uniform cubic cells of the window, '
-                                     f'{N_DIRECTIONS_3D} populations per cell; no matrix is built.')
+    """SolveMethod of FluidPhysics3D.step (definition.lattice_flow_method on the D3Q19 lattice: steady march, k-epsilon
+    stages, transient / URANS lattice steps, closures, porous media, phase field); no vorticity output in 3D."""
+    return lattice_flow_method(settings_values, context, plan, work_label=LATTICE_3D_STEP_ITEM, extra_text=extra_text)
 
 
 def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(), method_text=''):

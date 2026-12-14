@@ -440,7 +440,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
         + (((r'C_{ij}', 'the motion term: currents driven by moving through the field'),) if moving else ()))
     steps = [assemble]
     if conductors:
-        steps.append(conductor_potential_step(conductors, labels['conductors']))
+        steps.append(conductor_potential_step(conductors, back_end, labels['conductors']))
     nonlinear_text = (' Saturating or hysteretic materials make each step a Newton iteration: every round '
                       'linearises H(B) at the latest field, factorises the new matrix and solves for a correction, '
                       'with a line search, until the change of B is small.' if saturating else
@@ -450,7 +450,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
         f'Each time step of {time_step:g} s solves for the potential at its end, with the eddy currents from the '
         'change of A over the step' + (' (BDF2 also uses the step before; the first step is backward Euler).'
                                        if bdf2 else '.') + nonlinear_text,
-        terms=('implicit_euler',) + (('newton',) if saturating else ()),
+        terms=(('bdf2',) if bdf2 else ('implicit_euler',)) + (('newton',) if saturating else ()),
         creates=tuple(labels['nonlinear']),
         equation=(r'\mathbf{K}\left( \mathbf{a}_{n+1} \right) + \frac{c_{0}}{\Delta t} \mathbf{M} \mathbf{a}_{n+1}'
                   + (r' - \mathbf{C} \mathbf{a}_{n+1}' if moving else '')

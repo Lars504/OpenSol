@@ -51,7 +51,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   before 'fields'; `diffusion_item_groups` places items by kind only, so the estimator names its own drive / loop /
   post-processing items (sources / loop / fields) and the method moves them; a new own item that is not assembly goes
   into one of those. The kept preconditioner and the saturation loop's multigrid setups are the 'linear' job's items
-  (`KEPT_PRECONDITIONER_ITEM`, `solver_item('linear', ...)`).
+  (`KEPT_PRECONDITIONER_ITEM`, `solver_item('linear', ...)`). A saturating tensor solve (not newton, fem_order 0)
+  rewrites the prepare / solve steps for the kept preconditioner (`kept_preconditioner_kind`, `_kept_step`: it raises
+  when the shared prepare title changes).
   magnetic_fields_ac: `definition_ac._harmonic_method` wraps the shared `physics/harmonic_direct.harmonic_direct_method`
   (mirrors RecycledFactor; tensor: host system built in the study; triangles: in finalize, run time of the 'linear'
   job only); its run-time labels are `harmonic_direct.*_ITEM`. Every complex-LDL^T type (magnetic AC 2D / 3D,
@@ -60,7 +62,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `FREQUENCY_PARAM`, `MAGNETOSTATICS_MATERIAL_PROPERTIES`, `validate_whole_window`,
   `circuit_feature.validate_circuit_drive`).
   3D A types: magnetic_fields_ac_3d = harmonic_direct_method with `ac3d_teaching` and, with solid conductors,
-  `conductor_potential_step` (its `before=`); magnetic_fields_transient_3d = `_transient_method` (assemble,
+  `conductor_potential_step(back_end=)` (its `before=`; the factor kind follows `factorize_host`); magnetic_fields_transient_3d = `_transient_method` (assemble,
   terminals, time_steps, factorise, solve, fields: a change of the step loop, Newton or the post-processing changes
   its texts and item lists). Both book the cuDSS factor on the 3D fill law (`cudss_ldlt_items(dimensions=3)`) with
   the bordered conductor rows in the unknowns (`bordered_conductor_rows`), the transient one an LU

@@ -491,7 +491,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the reversed load negates the loads.
 - Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
   a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
-  drop the wrapper's static double count.
+  drop the wrapper's static double count. The wrapper replaces the static method by
+  `definition_methods.buckling_method` (static steps, K_sigma, K factor, Lanczos, modes): the base method must be one
+  with the static keys (assemble / loads / factorise / solve / fields, ValueError otherwise).
 
 ## Structural dynamics (setting time_integration; `structural_dynamics.py`, `definition_dynamics.py`; FEM solids)
 - `DynamicSolid` is the FIRST base of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D. A mixin cannot override a
@@ -509,6 +511,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   linear correction per step from the held-value predictor; J_FF is factorised per step size (cached for one dt,
   released and refactorised when dt changes). A material or held-set change rebuilds the operators (same layout or
   RuntimeError). Reactions are the end-of-step residual on the held rows (`accept_solution(residual=)`).
+- Its estimate (`with_dynamics_memory`) replaces the static method by `definition_methods.dynamics_method` (assemble
+  K / M / C, start acceleration, J_FF factorised per step size, generalised-alpha steps): the base must hold exactly
+  one method with the static keys; the wrapper's items join through `with_methods(given=)`.
 - Feature values of t: Params flagged `time_dependent` (definition_dynamics.timed). The applies route them through
   `time_values` + `follow_time_loads` / `follow_time_held` (solver followers evaluated at the END of a dynamic step,
   at t in a quasi-static one), never through BuildContext.follow_time (evaluated at the step start: wrong for an
@@ -895,6 +900,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rewrites the material law found in `_LAWS` (it raises when the law text is gone, so keep `_SOLID_EQUATIONS` and
   `_LAWS` in step), the assemble step takes `_piezo_assembly` / the guided strains / the u-p blocks.
   `prestress_steps(ring=)` adds the hoop terms of K_sigma, `newton_steps(tangent_update=)` the modified-Newton rule.
+  `prestress_steps` follows `solve_static_state`: `refused=` (definition / definition3d `_static_refusal`: the initial
+  stress alone, no static solve), `solved=False` (nothing to solve), `nonlinear=True` (Newton ramp and tangent K_T
+  instead of K + K_sigma). `cg_steps(refreshed=True)` when the 2D tensor block-Jacobi pcg is rebound after every
+  assembly (stiffness follows the state).
 - Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
   device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
   cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the

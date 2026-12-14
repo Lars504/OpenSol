@@ -345,7 +345,11 @@ type's vocabulary and refusals are in its help texts and validation.
   step) preconditions host GMRES instead (`_solve_linear`); A1 operators cached per omega (`_yee_ops`). `_solve`
   factorises (`_prepare_driven_factor`) before it builds the rhs, so the rhs and the sources' temporaries never share
   the device with the factorisation peak: a source's add_to_rhs must not need the factor, and new work between the
-  two keeps its full-grid arrays after the factorisation too (estimate: the rhs is a solve-phase item).
+  two keeps its full-grid arrays after the factorisation too (estimate: the rhs is a solve-phase item). Except with a
+  reduced sweep (`_reduced_sweep`): it factorises lazily in `_solve_linear`, beside the rhs, only where the basis
+  misses (estimate: a refactor-phase rhs item on cuDSS). Solve-method texts of recycling: `rebuild_occasion` /
+  `recycles` / `factorised_when(recycled=)` + `solve_steps.recycled_gmres_step` (fdfd_2d, BOR single order, conical,
+  nlfd); a stationary coupled fixed point is not an occasion there yet.
 - Where the system lives (gpu): `HarmonicSystem.cell_mu`, the cell eps (`cell_eps`, hz `cell_eps_xx / _yy`) and the
   hz `eps_hi_*_faces` are host numpy on both backends (read as lines, cells or whole on the host only): device code
   takes its xp from `weight_hi_*_faces`, never from them, and a new device consumer of them uploads what it reads
@@ -388,8 +392,11 @@ type's vocabulary and refusals are in its help texts and validation.
 - Solve-flow teaching fields (equation / symbols / diagram) state what the code discretises: `solve_methods_fdfd.
   Formulation` per operator (`helmholtz_formulation`, `curl_curl_formulation`; mode_methods / eme / nlfd constants)
   from the solver headers, `fdtd_solve_methods` constants from the Yee / CPML / pole updates. A change of an operator,
-  sign convention, PML profile or update rule changes its text there. Shared `solvers.solve_steps` steps get them only
-  through `with_teaching` (fills empty fields only); diagram specs name `app_state.flow_diagrams_waves` pictures.
+  sign convention, PML profile or update rule changes its text there. Shared `solvers.solve_steps` steps get them
+  from their own arguments (`shift_invert_steps(notation=mode_methods.MODE_PENCILS[triangles])`: the tensor pencil
+  A - sigma B, fem_modes' A + sigma B) or an explicit `dataclasses.replace`, never by patching empty fields; diagram
+  specs name `app_state.flow_diagrams_waves` pictures. Texts that say "corrected once" for a polished mixed eigen
+  factor assume eigenfrequency.MIXED_EIGS_REFINEMENTS = 1 (checked at import in memory_estimates).
 - cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
   a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
   `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place

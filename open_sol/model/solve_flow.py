@@ -52,13 +52,14 @@ import re
 from dataclasses import dataclass, fields, replace
 
 from ..core.constants import TENSOR_MESH
-from ..core.memory_estimate import SOLVER_ITEM_PREFIX, solver_item
+from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE, SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                      MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
-                     QUANTUM_NOISE_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
+                     OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
+                     TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, study_counts
 
@@ -95,6 +96,7 @@ def memory_group_heading(group, phase, backend) -> str:
 _CUDSS_PERMANENT_COUNTERS = ('cudss_permanent_bytes', 'eigen_permanent_bytes')
 # TimeEntry.source -> where the item comes from
 TIME_SOURCES = {'run': 'study work', 'build': 'build overhead (generic guess)', 'output': 'output overhead'}
+_SOURCE_NOUNS = {'run': 'study', 'build': 'build', 'output': 'output'}   # place_repeats notes
 
 # node names are identifiers (no quotes, no dots); the rest of a physics label: ': <item>' or ' (<reason>)'
 _MESH_PREFIX = re.compile(r"^mesh '([^']+)': (.*)$", re.S)
@@ -103,12 +105,19 @@ _FEATURE_PREFIX = re.compile(r"^feature '([^'.]+)\.([^']+)': (.*)$", re.S)
 _SNAPSHOT_PREFIX = re.compile(r"^snapshots on mesh '([^']+)': (.*)$", re.S)
 _COUPLING_PREFIX = re.compile(r"^coupling '([^']+)'", re.S)
 _MODEL_PREFIXES = ('model: ', 'subpixel smoothing: ', 'conformal boundaries: ')
+# items of these prefixes naming a physics ("... '<physics>' ...": subpixel_geometry / boundary_locator) are that
+# physics' arrays, allocated in its build stages (set_subpixel_smoothing, conformal faces in features / finalize)
+_PER_PHYSICS_PREFIXES = ('subpixel smoothing: ', 'conformal boundaries: ')
+_NAMED_PHYSICS = re.compile(r"'([^']+)'")
 # a physics memory item a solver job holds (core.memory_estimate.SOLVER_ITEM_PREFIX after the physics prefix, or
 # after the prefixes of the physics' own parts: nlfd's 'channel <name>: ')
 _SOLVER_TAG = re.compile(r"^((?:[^':]+: )*)" + SOLVER_ITEM_PREFIX.format(role="([^']+)") + '(.*)$', re.S)
 # MemoryEntry.source of a feature's item at its physics' boxes (_Builder._memory_step)
 _FEATURE_SOURCE = re.compile(r'^feature [^:]+: ')
+_OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # = physics.mechanics.definition_optomechanics._FEATURE
 _PHASE_GROUPS = ('transient', 'external_transient')   # MemoryEntry groups of run phases (measured whole)
+# run phases the studies measure around their hook calls whatever the estimator books (core.memory_estimate)
+_STUDY_PHASES = (EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE)
 _FACTOR_GROUPS = ('external', 'external_transient')   # MemoryEntry groups of direct-solver factors outside the pool
 
 _EXPLANATIONS = {
@@ -287,6 +296,21 @@ class FlowStep:
         return sum(sizes) if sizes else None
 
     @property
+    def measured_basis_bytes(self):
+        """The estimate of exactly what measured_pool_bytes measures (its kept entries when the build stages measured
+        the pool, + its largest phase when a phase was measured: never the study-long 'run' entries, which no counter
+        measures per step), None when nothing was measured: what a measured pool figure is compared with."""
+        if self.measured_pool_bytes is None:
+            return None
+        return ((self.kept_bytes if self.measured_bytes is not None else 0)
+                + (self._largest_phase()[0] if self.measured_phases else 0))
+
+    @property
+    def run_bytes(self) -> int:
+        """Bytes of its study-long ('run') graphics card entries: in pool_bytes, measured by no counter per step."""
+        return sum(entry.bytes for entry in self.memory if entry.group == 'run')
+
+    @property
     def reported_factor_bytes(self):
         """cuDSS's own figure beside factor_bytes: the most its phase-bound factors took in a measured phase, else
         the factors its solvers keep (reported_factors); None when it books no factor or none was reported."""
@@ -347,6 +371,8 @@ class FlowStage:
     explanation: str = ''
     facts: tuple = ()
     boxes: tuple = ()
+    at_work: tuple = ()   # every box at work in it: its own boxes and those of its job classes placed in an earlier
+                          # step (a step re-running solves: Flush, Feedback rounds); () : no box works in it
 
 
 @dataclass(frozen=True)
@@ -559,11 +585,11 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
             builder.place_not_estimated(estimate.not_estimated)
     noun = _repeat_noun(spec)
     if noun[0]:   # a repeated study: every time entry over the whole run, its passes as parts
-        notes += builder.place_repeats(study_time, (study_overheads or {}).get('build'), noun)
+        notes += builder.place_repeats(study_time, study_overheads, noun)
     measured = build_record is not None or study_summary is not None
     if measured:
         notes += builder.place_measured(build_record, study_summary, used, noun)
-        notes += builder.place_measured_overheads(build_record, study_summary, used, bool(noun[0]))
+        notes += builder.place_measured_overheads(study_summary, bool(noun[0]))
         notes += builder.place_measured_phases(study_summary)
         builder.place_reported_factors(study_summary)
     study_rest = builder.place_study_rest() if measured else None
@@ -591,9 +617,9 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
         contexts[f'physics:{name}'] = physics_context(contexts.get(f'mesh:{mesh_name}', {}), builder.study_counts,
                                                       backend, builder.tolerances.get(name), study_summary, name)
         for (physics, role), key in builder.solver_keys.items():
-            measured = solver_counts_context(study_summary, physics, role) if physics == name else {}
-            if measured:
-                contexts[key] = {**contexts[f'physics:{name}'], **measured}
+            counts = solver_counts_context(study_summary, physics, role) if physics == name else {}
+            if counts:
+                contexts[key] = {**contexts[f'physics:{name}'], **counts}
     return SolveFlow(builder.finished_steps(), tuple(builder.rows), lanes, loops, links, totals, tuple(notes), backend,
                      measured, _model_memory(backend, memory, study_summary), noun[0], builder.repeat_labels, methods,
                      tuple(builder.stages), study_rest, tuple(contexts.items()))
@@ -798,8 +824,16 @@ class _Builder:
             job_class = self._job_class(physics_spec, role, study_type, background_step)
             return next((index for index, step in enumerate(steps) if job_class in step[4]), fallback)
         jobs_at, work_at = {}, {}
+        classes = {}   # job key -> its job class, work key -> its jobs' classes (FlowStage.at_work)
         for job in self.pending_jobs:
             jobs_at.setdefault(step_index(job['physics'], job['role']), []).append(job)
+            job_class = self._job_class(job['physics'], job['role'], study_type, background_step)
+            classes[job['key']] = {job_class}
+            classes.setdefault(f"work:{job['physics'].name}", set()).add(job_class)
+        for work in self.pending_work:
+            if not work['roles']:   # a physics without jobs: where a job of its own would work
+                classes.setdefault(f"work:{work['physics'].name}", set()).add(
+                    self._job_class(work['physics'], '', study_type, background_step))
         for work in self.pending_work:
             indices = [step_index(work['physics'], role) for role in work['roles'] or ('',)]
             work_at.setdefault(min(indices), []).append(work)
@@ -834,7 +868,9 @@ class _Builder:
                     ends.pop(above, None)
                     ends[job['key']] = None
                     boxes.append(job['key'])
-            self.stages.append(FlowStage(title, subtitle, explanation, tuple(all_facts), tuple(boxes)))
+            at_work = tuple(dict.fromkeys(boxes + [key for key, job_classes in classes.items()
+                                                   if job_classes & set(_classes)]))
+            self.stages.append(FlowStage(title, subtitle, explanation, tuple(all_facts), tuple(boxes), at_work))
             previous = tuple(ends) or previous
         self.study_tail = previous
 
@@ -904,6 +940,12 @@ class _Builder:
                 key, short = solver
             elif physics is not None and group not in ('kept', 'host'):
                 key = self.work_keys[physics]
+            elif key.startswith('materials:') and group not in ('kept', 'host'):
+                # model-wide study memory ('model: ' run / phase items), never a build box's: the snapshot fetch
+                # temporaries at the results step, the fixed-point / feedback copies of the run at what the study
+                # follows (the couplings box, else the model step)
+                key = ('output' if group in _PHASE_GROUPS and 'output' in self.steps
+                       else 'couplings' if 'couplings' in self.steps else 'model')
             self._target(key)['memory'].append(MemoryEntry(group, short, size,
                                                            self._memory_step(phase)[1] if phase else '', source))
 
@@ -973,9 +1015,10 @@ class _Builder:
 
     def place_set_up_actions(self):
         """Write what each physics' set-up box does, in build order (FlowStep.actions): its solvers chosen, the
-        physics created on its mesh (the solve method's set_up text, the arrays kept from the build: call it after
-        place_memory and place_methods), its features applied and, without a solve method to say so, what the last
-        preparation may do."""
+        physics created on its mesh (the arrays kept from the build: call it after place_memory and place_methods),
+        its subpixel / conformal arrays taken from the materials step, its features applied, then its finalize (after
+        every physics and the first state-dependent material values: model.builder), told by the solve method's
+        set_up text or, without one, what it may do."""
         from ..core.gpu_memory import format_bytes   # GUI-thread safe (the only gpu_memory function the GUI calls)
         for name, parts in self.set_ups.items():
             step = self.steps[f'physics:{name}']
@@ -985,16 +1028,23 @@ class _Builder:
                 actions.append(('Choose the solvers' if several else 'Choose the solver',
                                 '; '.join(parts['solvers']) + '. ' + ('They compute' if several else 'It computes')
                                 + ' nothing yet: the work is in the solver boxes of the study.'))
-            sentences = [self.method_set_up[name]] if self.method_set_up.get(name) else []
             kept = sum(entry.bytes for entry in step['memory'] if entry.group == 'kept')
-            if kept:
-                sentences.append(f'The arrays kept for the whole run are allocated: {format_bytes(kept)} (the memory '
-                                 'items below).')
             actions.append((f"Place the physics on mesh '{parts['mesh']}'",
-                            ' '.join(sentences) or 'The physics is created with its settings.'))
+                            'The physics is created with its settings.'
+                            + (f' The arrays kept for the whole run are allocated: {format_bytes(kept)} (the memory '
+                               'items below).' if kept else '')))
+            handed = [prefix.rstrip(': ') for prefix in _PER_PHYSICS_PREFIXES
+                      if any(entry.label.startswith(prefix) for entry in step['memory'])]
+            if handed:
+                actions.append(('Take the model-wide geometry', f"Its {' and '.join(handed)} arrays are made from "
+                                'the interface geometry of the materials step.'))
             if parts['features']:
                 actions.append(('Apply the features', ', '.join(parts['features']) + '.'))
-            if not self.method_set_up.get(name):   # no solve method says what the build already computes
+            # finalize: after every physics is created, its features applied and the state-dependent material values
+            # first applied (model.builder), so the last action of the box
+            if self.method_set_up.get(name):
+                actions.append(('Prepare for the study', self.method_set_up[name]))
+            else:   # no solve method says what the build already computes
                 actions.append(('Prepare for the study',
                                 'Some physics already assemble their equations or factorise a matrix here. The '
                                 'estimate books that work in the boxes of the study; after a build, the finalize row '
@@ -1040,16 +1090,19 @@ class _Builder:
                 key, short = 'unplaced', label
             self._target(key)['not_estimated'].append(short)
 
-    def place_repeats(self, study_time, study_build, noun) -> list:
-        """A repeated study (noun: (one pass, passes), e.g. sweep values): the 'run' / 'build' entries take their
-        seconds over the whole run from the whole-study estimates (items '<pass label>: <item label>'), each pass a
-        repeat part; a pass item of no entry (work the one-pass estimate lacks: a kept mesh meshed by the first value)
-        becomes an entry, an entry no pass has keeps 0 s. Returns notes."""
+    def place_repeats(self, study_time, study_overheads, noun) -> list:
+        """A repeated study (noun: (one pass, passes), e.g. sweep values): the 'run' / 'build' / 'output' entries
+        take their seconds over the whole run from the whole-study estimates (items '<pass label>: <item label>'; an
+        output item written once has no prefix), each pass a repeat part; a pass item of no entry (work the one-pass
+        estimate lacks: a kept mesh meshed by the first value) becomes an entry, an entry no pass has keeps 0 s.
+        Returns notes."""
         notes = []
-        for source, estimate in (('run', study_time), ('build', study_build)):
+        overheads = study_overheads or {}
+        for source, estimate in (('run', study_time), ('build', overheads.get('build')),
+                                 ('output', overheads.get('output'))):
             if estimate is None:
-                notes.append(f'No whole-run estimate of the {"study" if source == "run" else "build"} items: they '
-                             f'show one {noun[0]} only.')
+                notes.append(f'No whole-run estimate of the {_SOURCE_NOUNS[source]} items: they show one {noun[0]} '
+                             'only.')
                 continue
             places = {entry.item.label: (key, index) for key, step in self.steps.items()
                       for index, entry in enumerate(step['time']) if entry.source == source}
@@ -1119,7 +1172,9 @@ class _Builder:
             self._book_groups(run['groups'], str(run['label']))
         if runs:
             labels = tuple(str(run['label']) for run in runs)
-            if self.repeat_labels and labels != self.repeat_labels:
+            # a parameter estimation is estimated as one upper bound over every evaluation ('estimation (N runs)':
+            # time_estimate._repeated), never pass by pass: nothing to compare its evaluations with
+            if self.repeat_labels and labels != self.repeat_labels and self.spec.study.estimation is None:
                 notes.append(f"The run measured {len(labels)} {noun[1] or 'passes'} ({', '.join(labels)}), the "
                              f"estimate counts {len(self.repeat_labels)} ({', '.join(self.repeat_labels)}): a failed "
                              'or cancelled pass is missing from the measured times.')
@@ -1164,42 +1219,32 @@ class _Builder:
             self.steps[next(iter(self.work_keys.values()))]['study_rest'] = rest
         return rest
 
-    def place_measured_overheads(self, build_record, study_summary, used, repeated) -> list:
+    def place_measured_overheads(self, study_summary, repeated) -> list:
         """Measure the 'build' and 'output' time entries as groups (each item gets its group's measured / estimated
-        ratio, as time_check does for the run items): a mesh step's build items by the ledger's domain stage of that
-        mesh (plus the element meshing for the memory check when only that mesh has build items), the model step's
-        by the rest of the build's stage seconds (less the solver-timed work at build, which the run items price);
-        the output items by the run's wall time outside its builds and study. A repeated study: every build's stage
-        seconds summed (summary build_stage_seconds_total), as the entries' seconds count every build. Returns notes."""
+        ratio, as time_check does for the run items): every step's build items by the ledger stage seconds booked at
+        that step (place_measured: the step its owner's memory and 'build of <owner>' items go to), a physics' set-up
+        box less the counter-timed solver work its finalize did at build (time_check group seconds_at_build, which
+        the run items price); the output items by the run's wall time outside its builds and study. A repeated study:
+        the stage seconds are every build's (place_measured), as the entries' seconds count every build. Run after
+        place_measured. Returns notes."""
         notes = []
-        stage_seconds, _note = _stage_seconds(build_record, study_summary, ('x', 'x') if repeated else ('', ''))
         summary = study_summary if isinstance(study_summary, dict) else {}
-        if stage_seconds:
-            mesh_keys = [f'mesh:{name}' for name in used
-                         if any(entry.source == 'build' for entry in self.steps.get(f'mesh:{name}', {}).get('time', ()))]
-            meshed_for_check = stage_seconds.get(CHECK_MESHING_STAGE)
-            mesh_seconds = {}
-            for key in mesh_keys:
-                name = key.split(':', 1)[1]
-                seconds = stage_seconds.get(f'domain {name}' if len(used) > 1 else 'domain')
-                if seconds is not None and meshed_for_check is not None and len(mesh_keys) == 1:
-                    seconds += meshed_for_check
-                if seconds is not None:
-                    mesh_seconds[key] = seconds
-                    self._measure_group(key, 'build', seconds)
-            if meshed_for_check is not None and len(mesh_keys) > 1:
-                notes.append('The element meshes made for the memory check are timed together: their seconds count '
-                             "in the model step's build items, the meshes' own build items measure their domain "
-                             'stages only.')
-            rest = sum(stage_seconds.values()) - sum(mesh_seconds.values())
-            at_build = _seconds_at_build(self.spec, summary.get('time_check') or {}, repeated)
-            if at_build is not None:
-                rest -= at_build
-            elif any(entry.source == 'build' for entry in self.steps['model']['time']):
-                notes.append("The model step's measured build items include the solver work done at build "
-                             '(factorisations in finalize), which the solver steps also count: only the summary of a '
-                             'Compute separates it.')
-            self._measure_group('model', 'build', max(rest, 0.0))
+        at_build, total_at_build = _seconds_at_build_by_step(self.spec, summary.get('time_check') or {}, repeated,
+                                                             self.steps)
+        unassigned = total_at_build - sum(at_build.values()) if total_at_build is not None else None
+        if total_at_build is None and any(entry.source == 'build' for step in self.steps.values()
+                                          for entry in step['time']):
+            notes.append("The set-up boxes' measured build items include the solver work done at build "
+                         '(factorisations in finalize), which the solver steps also count: only the summary of a '
+                         'Compute separates it.')
+        elif unassigned is not None and unassigned > 0.0:   # a group of no physics' timer (an older summary)
+            at_build['model'] = at_build.get('model', 0.0) + unassigned
+        for key, step in self.steps.items():
+            if key == 'unplaced' or not any(entry.source == 'build' for entry in step['time']):
+                continue
+            seconds = [stage.seconds for stage in step['measured_stages'] if stage.seconds is not None]
+            if seconds:
+                self._measure_group(key, 'build', max(sum(seconds) - at_build.get(key, 0.0), 0.0))
         output_seconds = _output_seconds(summary)
         if output_seconds is not None and 'output' in self.steps:
             self._measure_group('output', 'output', output_seconds)
@@ -1227,8 +1272,15 @@ class _Builder:
                     if entry.group in _PHASE_GROUPS:
                         booked[entry.phase] = step_key
             unmatched = [phase for phase in phases if phase not in booked]
-            if unmatched:
-                notes.append(f"Physics '{physics}': the run measured phase(s) {', '.join(unmatched)}, which its memory "
+            unbooked = [phase for phase in unmatched if phase in _STUDY_PHASES]   # measured by every such study
+            misnamed = [phase for phase in unmatched if phase not in _STUDY_PHASES]
+            for phase in unbooked:   # shown at the physics' work box, against no estimate
+                booked[phase] = self.work_keys[physics]
+            if unbooked:
+                notes.append(f"Physics '{physics}': the run measured phase(s) {', '.join(unbooked)}, for which its "
+                             'memory estimate books no arrays (shown at its work box against no estimate).')
+            if misnamed:
+                notes.append(f"Physics '{physics}': the run measured phase(s) {', '.join(misnamed)}, which its memory "
                              'estimate books no item in (an estimator phase name to fix).')
             for step_key in keys:
                 self.steps[step_key]['measured_phases'] = tuple(
@@ -1289,6 +1341,8 @@ class _Builder:
                     break
         if base == 'domain' and f'mesh:{mesh}' in self.steps:
             return f'mesh:{mesh}'
+        if owner == CHECK_MESHING_STAGE and len(used) == 1 and f'mesh:{mesh}' in self.steps:
+            return f'mesh:{mesh}'   # meshing that one mesh for the memory check: its build items price it
         if ((base in ('materials', 'subpixel geometry') or base.startswith(("material arrays '", "material update '")))
                 and f'materials:{mesh}' in self.steps):
             return f'materials:{mesh}'
@@ -1338,6 +1392,10 @@ class _Builder:
         match = _FEATURE_PREFIX.match(label)
         if match and f'physics:{match.group(1)}' in self.steps:
             return f'physics:{match.group(1)}', f'feature {match.group(2)}: {match.group(3)}'
+        if label.startswith(_PER_PHYSICS_PREFIXES):   # a physics' own smoothing / conformal arrays: its set-up
+            named = _NAMED_PHYSICS.search(label)          # box, where its stages allocate them
+            if named and f'physics:{named.group(1)}' in self.steps:
+                return f'physics:{named.group(1)}', label
         if label.startswith(_MODEL_PREFIXES):
             mesh = mesh if mesh is not None else self._default_mesh()
             if mesh is not None and f'materials:{mesh}' in self.steps:
@@ -1378,7 +1436,8 @@ class _Builder:
         return 'unplaced', label
 
     def _default_mesh(self):
-        return self.spec.meshes[0].name if self.spec.meshes else None
+        used = self.spec.used_meshes()   # the first mesh may carry no physics (then it is not in the chart)
+        return used[0].name if used else None
 
     def _physics_type(self, physics_spec):
         try:
@@ -1399,10 +1458,10 @@ def _repeat_noun(spec) -> tuple:
     sectors = bool(settings.get('parity_sectors'))
     if study.sweep is not None:
         return ('sweep value / sector', 'sweep values / sectors') if sectors else ('sweep value', 'sweep values')
+    if study.estimation is not None:   # the outer loop: sectors run inside each evaluation (study_estimation)
+        return 'evaluation', 'evaluations'
     if sectors:
         return 'symmetry sector', 'symmetry sectors'
-    if study.estimation is not None:
-        return 'evaluation', 'evaluations'
     if study.adaptation is not None:
         return 'refinement level', 'refinement levels'
     return '', ''
@@ -1479,6 +1538,27 @@ def _seconds_at_build(spec, check, repeated):
     else:
         seconds = check.get('seconds_at_build')
     return float(seconds) if isinstance(seconds, (int, float)) else None
+
+
+def _seconds_at_build_by_step(spec, check, repeated, steps) -> tuple:
+    """({set-up step key: seconds}, total or None) of the counter-timed study work done at build (time_check
+    seconds_at_build; the builds the measured build seconds count, as _seconds_at_build): per seconds group
+    'solvers / <physics> / ...' at that physics' set-up box; total None when the check keeps no such record."""
+    total = _seconds_at_build(spec, check, repeated)
+    if total is None:
+        return {}, None
+    runs = check.get('runs') or ()
+    reused = (repeated and runs and spec.study.sweep is not None
+              and getattr(spec.study.sweep, 'reuse_build', False) is True)
+    groups = (runs[0].get('groups') if reused else check.get('groups')) or ()
+    per_step = {}
+    for group in groups:
+        seconds = group.get('seconds_at_build')
+        path = str(group.get('group', '')).split(' / ')
+        if isinstance(seconds, (int, float)) and seconds > 0.0 and len(path) >= 2 and path[0] == 'solvers' \
+                and f'physics:{path[1]}' in steps:
+            per_step[f'physics:{path[1]}'] = per_step.get(f'physics:{path[1]}', 0.0) + float(seconds)
+    return per_step, total
 
 
 def _output_seconds(summary):
@@ -1800,33 +1880,49 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                  'advances (a physics with "every n" on every n-th step; steady-state physics re-solve when their '
                  'inputs change), probes record, and snapshots are taken at the output times.',
                  [('Duration', f'{duration:.6g} s')] if duration else [], _ALL_JOBS),
-                ('Flush', 'steady-state physics solve once more',
-                 'Steady-state solves still pending run once at the end, also after a cancel.', [], ())]
+                ('Flush', 'the last partial steps and steady-state solves',
+                 'At the end (also after a cancel) the couplings apply once more, a physics with "every n" steps over '
+                 'its unfinished window and every steady-state physics solves once more.', [], _SOLVED_JOBS)]
     if name == STATIONARY_STUDY:
         return [('Stationary solve', 'every physics, repeated until consistent',
                  'Every physics solves in order and the couplings apply; when the couplings form a loop, the solves '
                  'repeat until the relative change falls below the tolerance.', [], _ALL_JOBS)]
     if name == FREQUENCY_DOMAIN_STUDY:
         points = values.get('harmonic_points')
+        if _harmonic_readers(spec, registry, name):   # study._run_coupled_wavelengths: no background stage
+            return [
+                ('Pulsed harmonic physics', 'time-stepped physics only, if any',
+                 'Time-harmonic physics solved by time stepping run one short broadband pulse until the energy in '
+                 'the domain has decayed; no coupling applies during the pulse.', [], ('stepper',)),
+                ('Wavelength loop', (f'{points} wavelengths, ' if points else '') + 'every physics per wavelength',
+                 'A coupling reads a time-harmonic physics, so there is no background stage: for each wavelength '
+                 'every physics, the steady-state ones included, solves in a stationary fixed point with the '
+                 "couplings, and one snapshot 'lambda = <nm> nm' is kept; the last wavelength stays loaded.", [],
+                 _ALL_JOBS)]
         return background + [
             ('Pulsed harmonic physics', 'time-stepped physics only, if any',
              'Time-harmonic physics solved by time stepping run one short broadband pulse until the energy in the '
              'domain has decayed; no coupling applies during the pulse.', [], ('stepper',)),
             ('Wavelength loop', f'{points} wavelengths' if points else '',
              'For each wavelength every time-harmonic physics solves in order and one snapshot '
-             "'lambda = <nm> nm' is kept; the last wavelength stays loaded. When a coupling reads a time-harmonic "
-             'physics, every physics re-solves per wavelength instead.', [], ('solve',))]
+             "'lambda = <nm> nm' is kept; the last wavelength stays loaded.", [], ('solve',))]
     if name == MODE_ANALYSIS_STUDY:
         return background + [('Mode solve', '', 'Every mode physics finds its modes, then one snapshot per mode '
                                                 "('mode k: n_eff = ...').", [], _SOLVED_JOBS)]
     if name == EIGENFREQUENCY_STUDY:
-        pairs = values.get('eigenpairs')
+        pairs = values.get('resonances') or values.get('eigenpairs')
+        settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
+        search = settings.get('search', 'nearest')
         nonlinear = [_MODAL_NONLINEARITY] if _has_modal_nonlinearity(spec) else []
+        how = ('the eigenvalue solver prepares the system once around the target frequency, then iterates until the '
+               'resonances converge' if search == 'nearest' else
+               'the eigenvalue solver prepares the system once per shift (each target, or shifts spread over the '
+               'band, with extra factorisations that count the resonances below a frequency), then iterates at each '
+               'until its resonances converge')
         return background + [
-            ('Eigen solve', f'{pairs} resonances' if pairs else '',
+            ('Eigen solve', f'{pairs:g} resonances' if isinstance(pairs, (int, float)) and pairs else '',
              'An optional prestress solve, then the search for the requested resonances (a number of them, near a '
-             'target or in a band): the eigenvalue solver prepares the system once around the target frequency, '
-             'then iterates until the resonances converge.', [], _SOLVED_JOBS),
+             f'target or in a band): {how}.', [], _SOLVED_JOBS),
             ('Resonance snapshots', '', "One snapshot per resonance ('resonance k: lambda = ..., Q = ...'); "
                                         'resonance 1 stays loaded.', [], ())] + nonlinear
     if name == LINEAR_BUCKLING_STUDY:
@@ -1840,19 +1936,24 @@ def _study_steps(spec, study_type, counts, run_time, registry):
     if name == FREQUENCY_RESPONSE_STUDY:
         points = values.get('harmonic_points')
         drives = [_PHYSICS_DRIVES] if _has_physics_drives(spec) else []
+        settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
+        kept = {'all': 'one snapshot per frequency', 'last': 'a snapshot of the last frequency only',
+                'none': 'no snapshot'}.get(settings.get('snapshots', 'all'), 'snapshots as the study setting chooses')
         return background + drives + [('Frequency loop', f'{points} frequencies' if points else '',
-                              'One driven solve per frequency (or a faster reduced or modal sweep where chosen) and '
-                              'one snapshot per frequency.', [], _SOLVED_JOBS)]
+                              'One driven solve per frequency (or a faster reduced or modal sweep where chosen); '
+                              f'{kept}.', [], _SOLVED_JOBS)]
     if name == OPTIMIZATION_STUDY:
         iterations = values.get('iterations')
         return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
-                 'A gradient-based optimiser (L-BFGS-B) changes the material densities of the design region: each '
-                 'evaluation writes them into the permittivity, solves every frequency-domain optics physics and gets '
-                 'the gradient from one extra (adjoint) solve; one snapshot per accepted iteration.', [], _ALL_JOBS)]
+                 'A gradient-based optimiser (L-BFGS-B, restarted per continuation stage) changes the material '
+                 'densities of the design region: each evaluation writes them into the material values, solves every '
+                 'physics the objective reads (each robust scenario when chosen) and gets the gradient from one extra '
+                 '(adjoint) solve per solve; one snapshot per accepted iteration.', [], _ALL_JOBS)]
     if name == OPTOMECHANICS_STUDY:
-        return background + [('Mechanical and optical solves', '',
-                              'Mechanical resonances and the optical modes or resonances of the physics the coupling '
-                              'feature names, then the optomechanical coupling strength g0 of each pair.', [],
+        return background + [('Optical and mechanical solves', '',
+                              'The static state of the solids, the optical modes or resonances of the physics the '
+                              'coupling features name, then the mechanical resonances with the optomechanical '
+                              'coupling strength g0 of each pair (one snapshot per mechanical mode).', [],
                               _SOLVED_JOBS)]
     if name == QUANTUM_NOISE_STUDY:
         points = values.get('analysis_frequencies')
@@ -1868,20 +1969,37 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              '(occupation for each feedback strength), then squeezing. Small linear algebra per detuning and per '
              'analysis frequency, no further field solve and no time-estimate item.', [], ())]
     if name == THERMAL_NOISE_STUDY:
-        return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
-                                                   'thermal fluctuations into the noise spectra.', [], _SOLVED_JOBS)]
+        points = values.get('harmonic_points') or values.get('frequencies')
+        return background + [
+            ('Mode solve', 'the optical physics, if any',
+             "The optical modes, one snapshot per mode ('mode k: n_eff = ...'): the field that weighs the thermal "
+             'fluctuations.', [], _SOLVED_JOBS),
+            ('Thermal noise', f'{points} frequencies' if isinstance(points, (int, float)) and points else '',
+             'Per frequency the heat response to the fluctuating sources, weighted by the mode, gives the noise '
+             'spectra.', [], _SOLVED_JOBS)]
     if name == NONLINEAR_STUDY:
-        return background + [('Harmonic balance', '', "Newton's method on the coupled frequency components until "
-                                                      'the remaining error is below the tolerance.', [], _SOLVED_JOBS)]
+        feedback = ([('Feedback rounds', 'background and channel solves, repeated until consistent',
+                      'A coupling feeds a nonlinear physics back into a background physics: rounds of background '
+                      'solve, background couplings and channel solves until the fields change by less than the '
+                      'tolerance (one more background solve when nothing feeds back into the study physics).', [],
+                      _ALL_JOBS)] if _feedback_couplings(spec, registry, name) else [])
+        return background + [('Channel solves', 'one frequency channel after the other',
+                              'The frequency channels solve in cascade, each driven by the channels before it '
+                              '(undepleted: one linear solve per channel; pump-depleted: sweeps over the channels '
+                              'until they agree, by fixed-point sweeps or Newton as chosen).', [], _SOLVED_JOBS)
+                             ] + feedback + [
+            ('Channel snapshots', '', 'One snapshot per channel.', [], ())]
     return background + [(study_type.label, '', (study_type.summary or study_type.description)
                           + ' (The solve flow has no detailed step list for this study type.)', [], _SOLVED_JOBS)]
 
 
 def _has_physics_drives(spec):
-    """True when a physics has an enabled feature whose drive the frequency_response study binds after its background
-    stage (solver_hooks.PhysicsDriveSolver: definition_helpers.PHYSICS_DRIVE_FEATURES)."""
+    """True when a solved physics (StudySpec.solved_physics) has an enabled feature whose drive the frequency_response
+    study binds after its background stage (solver_hooks.PhysicsDriveSolver: definition_helpers.
+    PHYSICS_DRIVE_FEATURES)."""
     return any(feature.enabled and feature.type in PHYSICS_DRIVE_FEATURES
-               for physics_spec in spec.physics for feature in physics_spec.features)
+               for physics_spec in spec.physics if spec.study.solves(physics_spec.name)
+               for feature in physics_spec.features)
 
 
 def _has_modal_nonlinearity(spec):
@@ -1893,6 +2011,39 @@ def _has_modal_nonlinearity(spec):
                for feature in physics_spec.features)
 
 
+def _harmonic_readers(spec, registry, study_name) -> list:
+    """Enabled couplings reading a physics the frequency-domain study solves (study._run_frequency_domain: they make
+    it the coupled wavelength scan)."""
+    solved = {physics_spec.name for physics_spec, physics_type in known_physics(spec, registry)
+              if not _is_background(spec, physics_spec, physics_type, study_name)}
+    return [coupling for coupling in spec.couplings if coupling.enabled and coupling.source in solved]
+
+
+def _feedback_couplings(spec, registry, study_name) -> list:
+    """Enabled couplings from a solved physics into a background one (study._feedback_couplings: the solution
+    feedback rounds)."""
+    roles = {physics_spec.name: _is_background(spec, physics_spec, physics_type, study_name)
+             for physics_spec, physics_type in known_physics(spec, registry)}
+    return [coupling for coupling in spec.couplings if coupling.enabled and roles.get(coupling.source) is False
+            and roles.get(coupling.target) is True]
+
+
+def _optomechanical_solved(spec) -> set:
+    """Physics an optomechanics / quantum_noise study solves (spec-side twin of study_optomechanics.
+    optomechanical_roles): solids with an enabled optomechanical_coupling (listed as solved), the optical physics
+    those name, and the optical physics of the quantum features (definition_quantum.quantum_optical_physics)."""
+    from .definition_quantum import quantum_optical_physics
+    solved = set(quantum_optical_physics(spec))
+    for physics_spec in spec.physics:
+        couplings = [feature for feature in physics_spec.features if feature.enabled
+                     and feature.type == _OPTOMECHANICAL_FEATURE and isinstance(feature.params, dict)]
+        if couplings and spec.study.solves(physics_spec.name):
+            solved.add(physics_spec.name)
+            solved.update(str(feature.params.get('optical_physics') or '') for feature in couplings)
+    solved.discard('')
+    return solved
+
+
 def _has_background(spec, registry, study_name):
     """True when a physics runs as background in the study (not listed as solved, or its type does not list it)."""
     return any(_is_background(spec, physics_spec, physics_type, study_name)
@@ -1900,7 +2051,10 @@ def _has_background(spec, registry, study_name):
 
 
 def _is_background(spec, physics_spec, physics_type, study_name) -> bool:
-    """True when the physics runs as background in the study (not listed as solved, or its type does not list it)."""
+    """True when the physics runs as background in the study (not listed as solved, or its type does not list it;
+    optomechanics / quantum_noise: not solved by its role, _optomechanical_solved)."""
+    if study_name in OPTOMECHANICAL_STUDIES:
+        return physics_spec.name not in _optomechanical_solved(spec)
     return not spec.study.solves(physics_spec.name) or study_name not in physics_type.supported_studies
 
 
@@ -1919,8 +2073,8 @@ def _loops(spec, builder):
         loops.append(FlowLoop('Parity sectors', 'one build and run per symmetric / antisymmetric combination of the '
                                                 'mirror faces, merged into one summary', first_build, last_study))
     if study.adaptation is not None:
-        loops.append(FlowLoop('Mesh refinement', f'up to {study.adaptation.max_levels} refinement levels: the model '
-                                                 'is rebuilt on each refined mesh', first_build, last_study))
+        loops.append(FlowLoop('Mesh refinement', f'the first mesh and up to {study.adaptation.max_levels} refined '
+                                                 'ones: the model is rebuilt on each', first_build, last_study))
     if study.sweep is not None:
         try:
             count = len(study.sweep.point_values())
@@ -2017,12 +2171,17 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
     stage_seconds, _note = _stage_seconds(build_record, study_summary, noun)
     build_measured = (sum(stage_seconds.values()) if stage_seconds
                       else None if repeated else _build_stage_seconds(build_record))
+    at_build = _seconds_at_build(spec, check, repeated)
+    if build_measured is not None and at_build is not None:   # the Study row counts it (check study_seconds)
+        build_measured = max(build_measured - at_build, 0.0)
     builds = summary.get('builds')
     build_estimate = ((study_overheads if repeated else overheads) or {}).get('build')
-    output_estimate = (overheads or {}).get('output')
+    output_estimate = ((study_overheads if repeated else None) or overheads or {}).get('output')
     for label, estimate, measured in (
-            ('Build time (generic guesses)' + (f', every build ({builds})' if repeated and builds else
-                                               ', every build' if repeated else ''), build_estimate, build_measured),
+            ('Build time (generic guesses' + ('; measured: less the solver work done at build, which the study '
+                                              'time counts)' if at_build else ')')
+             + (f', every build ({builds})' if repeated and builds else ', every build' if repeated else ''),
+             build_estimate, build_measured),
             ('Output overhead (outside the builds and the study)', output_estimate, _output_seconds(summary))):
         if estimate is not None or measured is not None:
             totals.append((label, span(estimate) if estimate is not None else '—', measured_seconds(measured)))

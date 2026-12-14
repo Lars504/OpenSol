@@ -14,6 +14,7 @@ from ...model.definition_helpers import element_order, merged_materials, uses_ti
 from ...model.expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import background_context, plain_value, solid_study
+from .definition_methods import dynamics_method
 from .materials import SHEAR_BRANCH_ARRAYS, BULK_BRANCH_ARRAYS
 from .structural_dynamics import (DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELD_INFOS_3D, DYNAMIC_SCALARS, DYNAMIC_SCHEMES,
                                   INITIAL_STATES, QUASI_STATIC, DynamicsSettings, DynamicSolid)
@@ -28,6 +29,11 @@ _VECTORS = 14            # host float64 vectors of the unknown size an integrato
 _CSR_COPIES = 4          # host CSR copies: M, the J_FF combination and its free-free restriction, held rows (guess)
 _STEP_PRODUCTS = 3       # host CSR products per step over M and K (two; a third with damping) + vector updates
 _FILL_FACTOR = 3.0       # direct factor fill / work scale of the P1 / P2 vector operator (as the solids' estimates)
+# memory / run-time item labels of the dynamics additions, named by the steps of definition_methods.dynamics_method
+COPIES_ITEM = 'structural dynamics: mass, J_FF and held-row copies (host CSR)'
+FACTOR_ITEM = solver_item('linear', 'dynamic J_FF factor (host estimate)')
+VECTORS_ITEM = 'structural dynamics: state and step vectors (float64)'
+STEP_ITEM = 'structural dynamics: CSR products and vector updates'
 
 DYNAMICS_PARAMS = (
     Param('time_integration', 'choice', QUASI_STATIC, label='Time integration', choices=TIME_INTEGRATIONS,
@@ -394,18 +400,24 @@ def _is_dynamic(settings_values, mesh, fem_kind, context) -> bool:
 def with_dynamics_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` + in a dynamic time_dependent run on a fem_kind mesh the mass and
     J_FF copies (host CSR), the J_FF factor of the 'linear' role (host heuristic; cuDSS keeps it outside the pool) and
-    the integrator vectors."""
+    the integrator vectors; its solve method (definition_methods.dynamics_method) replaces the static one of
+    `estimate`, whose steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
         base = estimate(settings_values, mesh, context)
         if not _is_dynamic(settings_values, mesh, fem_kind, context):
             return base
+        if len(base.methods) != 1:
+            raise ValueError(f'structural dynamics: the wrapped estimate carries {len(base.methods)} solve methods, '
+                             'expected the static one')
         unknowns, entries = _counts(settings_values, mesh, dimensions)
         extra = MemoryEstimate.from_items(host_items=(
-            ('structural dynamics: mass, J_FF and held-row copies (host CSR)',
-             _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
-            (solver_item('linear', 'dynamic J_FF factor (host estimate)'), host_real_lu_bytes(unknowns, dimensions)),
-            ('structural dynamics: state and step vectors (float64)', _VECTORS * FLOAT64_BYTES * unknowns)))
-        return combine((base, extra))
+            (COPIES_ITEM, _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
+            (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
+            (VECTORS_ITEM, _VECTORS * FLOAT64_BYTES * unknowns)))
+        method = dynamics_method(base.methods[0], settings_values, context, unknowns=unknowns, copies=(COPIES_ITEM,),
+                                 factor=(FACTOR_ITEM,), vectors=(VECTORS_ITEM,), step_work=(STEP_ITEM,))
+        return replace(combine((base, extra)), methods=()).with_methods(
+            (method,), given=(COPIES_ITEM, FACTOR_ITEM, VECTORS_ITEM) + base.methods[0].labels())
     return memory_estimate
 
 
@@ -418,7 +430,7 @@ def with_dynamics_time(estimate, fem_kind, dimensions):
         if not _is_dynamic(settings_values, mesh, fem_kind, context):
             return base
         unknowns, entries = _counts(settings_values, mesh, dimensions)
-        items = (te.TimeItem('structural dynamics: CSR products and vector updates', 'step', 1.0, 'exact',
+        items = (te.TimeItem(STEP_ITEM, 'step', 1.0, 'exact',
                              (te.HostStream(_STEP_PRODUCTS * FLOAT64_CSR_ENTRY_BYTES * entries
                                             + _VECTORS * FLOAT64_BYTES * unknowns),), per_step=True),)
         factorizations = 3.0 if settings_values.get('initial_state') == 'static_equilibrium' else 2.0

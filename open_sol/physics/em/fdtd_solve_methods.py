@@ -206,13 +206,61 @@ _NORMALISE_SYMBOLS = (
     (r'\tilde{E}(\omega_{k})', 'the summed field of a cell at the study wavelength k (running Fourier transform)'),
     (r'\tilde{S}(\omega_{k})', 'the same sum over the source pulse itself: how strongly the pulse contains omega_k'),
     (r'E(\omega_{k})', 'the field a steady source of unit amplitude at that wavelength would give'))
-_ABSORBED_EQUATION = (r'\bar{p} &= \frac{1}{T} \sum_{n} \left( \sigma \left( E^{n} \right)^{2} + J^{n+1/2} \, '
-                      r'\frac{E^{n} + E^{n+1}}{2} \right) \Delta t')
-_ABSORBED_SYMBOLS = (
+# absorbed power (EM loss protocol, q_accum [J/m^3] over the window / its time): ohmic sigma (E^{n+1})^2 dt, not
+# time-centred (fdtd_ez_2d_kernels q_accum_ohmic; em3d ohmic_loss_3d splits each face between its two cells); 2D poles
+# in dissipation form at their update (fdtd_ez_2d_kernels _add_pole_dissipation_host: xbar = mean of the old and new
+# J / dp), nonlinear media loss_scale g Ebar^2 (fdtd_nonlinear), gain media nothing (fdtd_gain books no loss); em3d
+# poles the time-centred work J^{n+1/2} (E^n + E^{n+1}) / 2 (kernels3d pole_work_half); hz: all on the faces, each
+# split between the two cells it separates
+_ABSORBED_SUM = r'\bar{p} &= \frac{1}{T} \sum_{n} \left( \sigma \left( E^{n+1} \right)^{2}'
+_ABSORBED_COMMON_SYMBOLS = (
     (r'\bar{p}', 'mean absorbed power per volume of a cell since the last read [W/m^3]'),
-    (r'T', 'time since the last read'),
+    (r'T, \Delta t', 'time since the last read, and the time step'),
     (r'\sigma', 'electric conductivity of the cell'),
-    (r'J', 'current of its dispersive material (zero without one)'))
+    (r'E^{n+1}', 'the electric field after step n (not centred in time: a steady wave at omega counts about tan^2('
+                 'omega dt / 2) too much, ~1 % at omega dt = 0.2)'))
+_ABSORBED_POLES_2D = (r' + \frac{\gamma \bar{J}^{2}}{\varepsilon_{0} \omega_{p}^{2}} + \frac{\gamma \dot{P}^{2}}'
+                      r'{\varepsilon_{0} \Delta\varepsilon \, \omega_{0}^{2}}')
+_ABSORBED_POLES_2D_LINE = (r'\bar{J} &= \frac{J^{n+1/2} + J^{n-1/2}}{2}, \qquad \dot{P} = \frac{P^{n+1} - P^{n-1}}'
+                           r'{2 \Delta t}')
+_ABSORBED_POLES_2D_SYMBOLS = (
+    (r'\bar{J}, \dot{P}', 'current of the Drude metal and rate of change of the Lorentz polarisation, both centred on '
+                          'step n: only the part of their work the damping turns into heat is counted, not the energy '
+                          'the material stores and gives back'),
+    (r'\gamma, \omega_{p}', 'damping rate and plasma frequency of the Drude term'),
+    (r'\omega_{0}, \Delta\varepsilon', 'resonance frequency and strength of the Lorentz term'),
+    (r'J^{n+1/2}, P^{n+1}', 'the Drude current and the Lorentz polarisation of the steps'),
+    (r'\varepsilon_{0}', 'permittivity of vacuum'))
+_ABSORBED_NONLINEAR = r' + g \bar{E}^{2}'
+_ABSORBED_NONLINEAR_LINE = (r'g &= c_{\mathrm{TPA}} \bar{E}^{2} + \sigma_{\mathrm{FC}} N, \qquad \bar{E} = '
+                            r'\frac{E^{n} + E^{n+1}}{2}')
+_ABSORBED_NONLINEAR_SYMBOLS = (
+    (r'g', 'conductivity of two-photon and free-carrier absorption of a nonlinear medium (its own step)'),
+    (r'c_{\mathrm{TPA}}, \sigma_{\mathrm{FC}}, N', 'two-photon absorption, absorption per carrier and carrier density'),
+    (r'\bar{E}, E^{n}', 'the field centred on the step, from the field before it'))
+_ABSORBED_POLES_3D = r' + J^{n+1/2} \cdot \frac{E^{n} + E^{n+1}}{2}'
+_ABSORBED_POLES_3D_LINE = r'J^{n+1/2} &= \frac{P^{n+1} - P^{n}}{\Delta t} \quad \text{(Lorentz)}'
+_ABSORBED_POLES_3D_SYMBOLS = (
+    (r'J^{n+1/2}', 'current of the dispersive material (the Drude current, or the change of the Lorentz '
+                   'polarisation P per step): its whole work on the field, stored energy included'),
+    (r'E^{n}', 'the field before the step'))
+
+
+def _absorbed_teaching(polarisation, poles, media) -> dict:
+    """equation / symbols of the absorbed-power step (_ABSORBED_SUM notes): `polarisation` 'ez' / 'hz' / '3d', poles
+    booked, media = the _MEDIA_TEXTS present ('nonlinear', 'gain')."""
+    nonlinear = 'nonlinear' in media
+    if polarisation == '3d':
+        if nonlinear or 'gain' in media:
+            raise ValueError('fdtd absorbed-power teaching: nonlinear / gain media are 2D only')
+        terms, lines, symbols = ((_ABSORBED_POLES_3D, [_ABSORBED_POLES_3D_LINE], _ABSORBED_POLES_3D_SYMBOLS)
+                                 if poles else ('', [], ()))
+    else:
+        terms = (_ABSORBED_POLES_2D if poles else '') + (_ABSORBED_NONLINEAR if nonlinear else '')
+        lines = [_ABSORBED_POLES_2D_LINE] * bool(poles) + [_ABSORBED_NONLINEAR_LINE] * nonlinear
+        symbols = ((_ABSORBED_POLES_2D_SYMBOLS if poles else ()) + (_ABSORBED_NONLINEAR_SYMBOLS if nonlinear else ()))
+    equation = r' \\ '.join([_ABSORBED_SUM + terms + r' \right) \Delta t'] + lines)
+    return dict(equation=equation, symbols=_ABSORBED_COMMON_SYMBOLS + symbols)
 
 
 def _polarisation(context, three_d) -> str:
@@ -287,7 +335,8 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
             terms=('pml',), equation=CPML_EQUATION, symbols=CPML_SYMBOLS,
             diagram=f'pml:cells={thickest},order={order}'))
     if pulsed:
-        steps.append(_accumulate_step(harmonic, wavelengths, cells))
+        # harmonic_fdtd.HarmonicAccumulator: a window DFTMonitor (the absorbing layers left out, as the estimators book)
+        steps.append(_accumulate_step(harmonic, wavelengths, math.prod(mesh.window_axis_cells)))
     if recorders or trace_run or trace_host[:1]:
         steps.append(MethodStep(
             'record', 'Record the probes and monitors',
@@ -302,10 +351,13 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
         steps.append(MethodStep(
             'absorbed', 'Sum the absorbed energy',
             'Every step adds the energy the field leaves in the lossy cells. A coupling or result reads it as the mean '
-            'absorbed power since its last read.',
+            'absorbed power since its last read.'
+            + (' With H_z out of the plane the electric losses sit on the faces between cells, each shared by its two '
+               'cells.' if polarisation == 'hz' else '')
+            + (' The energy a gain medium exchanges with the field is not counted.' if 'gain' in media else ''),
             creates=tuple(label for label in (window,) if label)
             + tuple(HeldObject(label, until='absorbed') for label in (transfer,) if label),
-            equation=_ABSORBED_EQUATION, symbols=_ABSORBED_SYMBOLS))
+            **_absorbed_teaching(polarisation, poles, media)))
     if pulsed:
         steps.append(MethodStep(
             'normalise', 'Divide by the spectrum of the pulse',
@@ -370,14 +422,16 @@ def _fields_step(pulsed, study_values, step_item, cells, dt, dx_min, courant_fac
 
 
 def _accumulate_step(harmonic, wavelengths, cells) -> MethodStep:
-    """The harmonic accumulators' step of a frequency_domain study (harmonic_fdtd.HarmonicAccumulator)."""
+    """The harmonic accumulators' step of a frequency_domain study (harmonic_fdtd.HarmonicAccumulator) over the
+    `cells` of the physical window."""
     count = len(wavelengths)
     band = (f', {_length_text(min(wavelengths))} to {_length_text(max(wavelengths))}' if count > 1
             else f' at {_length_text(wavelengths[0])}' if count else '')
     return MethodStep(
         'accumulate', 'Collect the field at each wavelength (running Fourier transform)',
-        f'Every few steps the field of each of the {cells:,} cells is added into one complex map per study '
-        f"wavelength ({count or 'every'} wavelength{'s' if count != 1 else ''}{band}).",
+        f'Every few steps the field of each of the {int(cells):,} cells of the window (the absorbing layers left out) '
+        f"is added into one complex map per study wavelength ({count or 'every'} wavelength"
+        f"{'s' if count != 1 else ''}{band}).",
         terms=('dft',), creates=(harmonic,) if harmonic else (), equation=DFT_EQUATION, symbols=DFT_SYMBOLS,
         diagram=f'dft_phasor:count={count}' if count else 'dft_phasor')
 

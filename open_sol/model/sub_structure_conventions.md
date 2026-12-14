@@ -686,6 +686,20 @@ templates, describe. Current state, no changelog.
   'reported', never 'measured'; so are the whole-run factor rows, from each physics' solver counters
   (`solve_flow._CUDSS_PERMANENT_COUNTERS`: a new cuDSS runtime's permanent-bytes counter joins that tuple), shown
   only on a step booking no phase-bound factors (those report the same counters).
+- Solve flow placement details: a measured build group is per step, each step's 'build' items against the ledger stage
+  seconds `_ledger_step` booked there (`builder.CHECK_MESHING_STAGE` at the mesh of a one-mesh model), a set-up box less
+  its physics' counter-timed work at build (time_check group `seconds_at_build`, per 'solvers / <physics> / ...' group;
+  the totals' Build row subtracts the whole `seconds_at_build`, which the Study row counts). Model-wide study memory
+  ('model: ' run / phase items) never sits in the Materials box: phase items at the Results step, run items at the
+  couplings box (else the model step). Subpixel / conformal items naming a physics ("... '<physics>' ...":
+  `subpixel_geometry`, `boundary_locator`) go to that physics' set-up box, where its stages allocate them; only the
+  interface geometry stays in Materials. A study step's `FlowStage.at_work` lists every box working in it, those of its
+  job classes placed in an earlier step included (Flush, Feedback rounds re-run solves): the live run marks those
+  (`flow_story.running_boxes`); a step no box works in (snapshots, quantum noise algebra) marks none, its banner only.
+  Background physics follow the study's own rule (`_is_background`: optomechanics / quantum_noise by role,
+  `_optomechanical_solved`, as `study_optomechanics.optomechanical_roles`); a frequency-domain study with a coupling
+  reading a solved physics has no background stage (`_harmonic_readers`: the coupled wavelength scan). Repeated-pass
+  labels are one format on both sides ('<p> = <v>: <sector>': `time_estimate._sector_runs` = merged time_check runs).
 - Solve flow boxes: a box is a place where something is done or held, so the couplings box exists only for a model
   with coupling nodes (`_Builder.build_tail`: what the study follows); without it the run set-up's ledger stages
   (runner prepare, build temporaries freed, untracked) go to the model step, as the rest of the build. A study step
@@ -714,9 +728,13 @@ templates, describe. Current state, no changelog.
   parts takes its method by `MemoryEstimate.with_methods`. Memory a feature books is no step's (a physics method
   cannot name it): the flow lists it apart (`FlowMethod.feature_memory`), and only the physics' own unnamed items
   (`stepless_memory`) mean a step list to complete. Declared for every physics type x study the example models
-  use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
-  studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
-  FDFD / BOR solves, the couplings.
+  use (each physics sub file names its builders); still without one, so on the plain item tables (the set-up box's
+  generic "may already assemble here" line): optimization studies of heat / potential, em_fdtd_bor, em_fdfd_bor
+  eigenfrequency and the FEM BOR resonance search, line_block FDFD / BOR solves, magnetic_fields_transient (2D),
+  electric_currents_ac, heat_fluid, the PDE types (coefficient / general / weak form), moving_mesh,
+  pressure_acoustics_transient / _bem / _bem_3d, thermoviscous_acoustics, ray_acoustics(_3d), shell, plate, beam,
+  frame, nonlinear_solid(_3d), the couplings. A wrapper that adds study-specific items to a base estimate
+  (`combine`) keeps the base's method: replace it (`with_methods`) when the study runs another solve.
 - Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
   `equation` (TeX subset of the `core.solve_method` docstring; it has no `*`: a complex conjugate is `\bar{..}`, listed
   in the symbols), `symbols` ((TeX symbol, meaning) pairs: every symbol of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics

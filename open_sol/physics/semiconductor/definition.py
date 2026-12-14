@@ -34,8 +34,8 @@ from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
-from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_issues, small_signal_memory_items,
-                                      small_signal_time)
+from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_back_end, small_signal_issues,
+                                      small_signal_memory_items, small_signal_steps, small_signal_time)
 from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEATURE, TRANSIENT_SETTINGS,
                                    constant_waveform, feature_waveform, is_transient, steps_in_time, transient_dt_limit,
                                    transient_issues, transient_iterations, transient_memory_items,
@@ -642,14 +642,17 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
                                              sizes['superlu_bytes'] / _REAL_LU_SCALE)
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
+    labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor')}
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
     return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
 
 
 def _newton_method(settings_values, context, sites, back_end, labels, priced) -> SolveMethod:
     """SolveMethod of DriftDiffusionCore.solve in the model's study: the equilibrium Poisson Newton (cold start), the
-    voltage ramp of coupled Newton steps (assembly, a factorisation unless a chord step, a solve) and the outputs; the
-    run-time items of _time_estimate when priced (not on triangles). labels: memory item labels by step."""
+    voltage ramp of coupled Newton steps (assembly, a factorisation unless a chord step, a solve) and the outputs, then in
+    a frequency_response study the small-signal steps (definition_small_signal.small_signal_steps; the real Newton
+    factors are freed before them); the run-time items of _time_estimate when priced (not on triangles). labels: memory
+    item labels by step ('small_signal': small_signal_memory_items' step labels)."""
     count, where = sites
     unknowns = COMPONENTS * int(count)
     ramp = _ramp_steps(settings_values, context) or 1
@@ -678,11 +681,16 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
         again = (' In a time-dependent study every time step whose generation or materials changed re-solves from the '
                  'last solution, usually in a few Newton steps.' if time_dependent else
                  ' Each round of the coupled solve re-solves from the last solution.')
+    small_signal = small_signal_steps(context, unknowns, small_signal_back_end(context, unknowns, back_end),
+                                      labels['small_signal'], priced)
+    # frequency_response: reset_frequency_response frees the kept Newton factor before the complex one
+    factor_labels = tuple(item if isinstance(item, HeldObject) or not small_signal else HeldObject(item, until='fields')
+                          for item in labels['factor'])
     factorise, solved = direct_solve_steps(
         'linear', back_end, symmetric=False, factorised='at every Newton step',
         solution=('Each solve gives the Newton update of the potential and both carrier densities. Close to the '
                   'solution a few steps reuse the last factors instead of new ones (chord steps).'),
-        factor=labels['factor'], solve=labels['solve'],
+        factor=factor_labels, solve=labels['solve'],
         factor_work=work(time_labels['factorisations']), solve_work=work(time_labels['solves']))
     factorise = replace(factorise, terms=factorise.terms + ('chord_step',),
                         also_work=work(time_labels['factor_extras']))
@@ -758,7 +766,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    symbols=((r'\mathbf{J}', 'total current density'),
                             (r'I_{c}', 'current of contact c, positive when it flows out of the contact into the '
                                        'device (per metre of depth in 2D)'),
-                            (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))))
+                            (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))),
+        *small_signal)
     set_up = (f'The potential and the electron and hole densities are {COMPONENTS} unknowns on each of the '
               f'{int(count):,} {where}: {unknowns:,} unknowns. The build places doping, contacts and gates; no matrix '
               'is built yet.')

@@ -107,6 +107,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   It is rebuilt with the system (`_build_system` after `assemble`: it reads `global_ids`).
 - Members are grouped per distinct (rho, c) of their fluid elements (the coefficients depend on rho nonlinearly): a
   region spanning n materials costs n terms.
+- Every loss feature counts in `definition_harmonic._loss_term_count`: the memory items, the run-time recipe and the
+  solve method (the sum g_k(omega) L_k in the system, the effective rho_e / K_e and the boundary-layer row in the
+  governing equations) all read it.
 - Reduced sweeps refuse losses (validation and `plan_frequency_response`): the coefficients are not polynomial in
   omega. The displayed v_* of a narrow region is the cross-section mean j grad p / (omega rho_eff).
 - The boundary layer's tangential Laplacian is the physics hook `_wall_stiffness` / `_wall_mass` (the base raises):

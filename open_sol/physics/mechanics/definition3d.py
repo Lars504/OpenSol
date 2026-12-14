@@ -1341,15 +1341,24 @@ def _estimated_rigid_motions(settings_values, context) -> int:
     return 0 if _pml_faces(settings_values) else 6
 
 
+def _static_refusal(settings_values, context) -> str:
+    """Why solve_static_state has no static solve on tetrahedra (solver_fem3d._static_refused; '' when it has one): a
+    Bloch cell, an elastic PML or a free body (no enabled support)."""
+    if _periodic_axes(settings_values):
+        return 'a Bloch cell (periodic axes)'
+    if _pml_faces(settings_values):
+        return 'an elastic PML'
+    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
+    return '' if supported else 'a free body'
+
+
 def _static_state_solved(settings_values, context, with_loads) -> bool:
     """stress_stiffening on tetrahedra: solve_static_state factorises K by the 'linear' role before the pencils (every
-    load with_loads, else an initial stress to relax), unless a Bloch cell, an elastic PML or a free body refuses it."""
+    load with_loads, else an initial stress to relax), unless _static_refusal refuses it."""
     if not settings_values.get('stress_stiffening'):
         return False
     initial = any(context.material_sets(name) for name in OPTIONAL_PRESTRESS_SCHEMA_3D)
-    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    refused = bool(_periodic_axes(settings_values)) or bool(_pml_faces(settings_values)) or not supported
-    return (with_loads or initial) and not refused
+    return (with_loads or initial) and not _static_refusal(settings_values, context)
 
 
 def _tetrahedra_time_estimate(settings_values, mesh, context):
@@ -1865,10 +1874,19 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     back_end = linear_back_end(context, unknowns)
     nonlinear = bool(settings_values.get('geometric_nonlinearity'))
     before = ()
-    if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
-        before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
+    prestressed = bool(settings_values.get('stress_stiffening')) or nonlinear
+    pencil_study = eigen is not None or study == FREQUENCY_RESPONSE_STUDY
+    if parts['static'] or parts['stiffened'] or (prestressed and pencil_study):   # before the pencils
+        with_loads = study != FREQUENCY_RESPONSE_STUDY
+        before = prestress_steps(back_end, with_loads=with_loads,
                                  static=item_labels(parts['static']), static_work=(TANGENT_ITEM, DEVICE_TANGENT_ITEM),
-                                 stiffened=item_labels(parts['stiffened']))
+                                 stiffened=item_labels(parts['stiffened']),
+                                 refused=_static_refusal(settings_values, context),
+                                 solved=_static_state_solved(dict(settings_values, stress_stiffening=prestressed),
+                                                             context, with_loads),
+                                 nonlinear=nonlinear, load_steps=int(settings_values.get('load_steps') or 1),
+                                 iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
+                                 tangent_update=settings_values.get('tangent_update', 'every_iteration'))
     if eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)

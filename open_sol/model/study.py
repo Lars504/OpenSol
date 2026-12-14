@@ -82,7 +82,9 @@ class Progress:
     """Study progress: fraction of the whole run, simulated t / t_end [s], ticks done and their wall-clock rate;
     tick_unit names a tick ('step', 'iteration', 'wavelength', 'mode solve', 'eigen solve', 'factorisation', 'channel
     solve'). stages: the run's stage names in order, stages[stage_index] the current one with its own fraction and
-    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count."""
+    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count.
+    building: a build's progress (build_session), kept when an outer study renames the stage (refinement levels,
+    estimation evaluations: dataclasses.replace), so the run status still knows a build is running."""
     fraction: float
     t: float
     t_end: float
@@ -95,6 +97,7 @@ class Progress:
     stage_index: int = 0
     stage_fraction: float | None = None
     stage_elapsed: float | None = None
+    building: bool = False
 
 
 def tick_count_text(summary) -> str:
@@ -366,7 +369,7 @@ def build_session(spec, emit, on_session=None, build=None, registry=None, live_p
     """Emit Progress('Building'), build, on_session(session), emit Built; returns (session, None), or
     (None, BuildFailed) after releasing the partial build and then emitting BuildFailed. live_parameters: a reused
     sweep build's (builder.build keyword, passed only when set)."""
-    emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',)))
+    emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',), building=True))
     # cached blocks of an earlier live session's run (api Results kept open) would count in the build peak and run memory
     gpu_memory.release_all(collect_garbage=False)
     baseline_bytes = gpu_memory.pool_used_bytes()

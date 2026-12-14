@@ -213,7 +213,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Solve flow window (`solve_flow_view.py`): GUI thread, nothing run: it draws `model.solve_flow` from the document's
   cached estimates; measured values (`bridge.last_build_summary` / `last_study_summary`) only while
   `document.results_current(bridge.results_spec)` (the Results panel's out-of-date rule). A box's estimate and
-  measured lines come from `_box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
+  measured lines come from `app_state.flow_view.box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
   box: the tooltip repeats them in full, so a longer line needs no wider box. A physics with a solve method
   (`SolveFlow.method_of`, model sub file "Solve methods") shows its steps in the study boxes of that physics
   (sizes, work and the lifetime grid), a set-up box its "What is done here" list (`FlowStep.actions`); always above

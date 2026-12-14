@@ -91,7 +91,11 @@ Root rules: structure_conventions.md "Solver roles".
 - `shift_invert_steps` writes the pencil in the caller's notation (`notation=`: `GENERAL_PENCIL` A, B, σ, λ;
   `STIFFNESS_MASS_PENCIL` K, M, s, ω² for mechanics and membrane, whose own steps write it so; σ is stress there)
   and `lowest=True` draws the shift at 0 in its spectrum picture: a caller whose steps use other symbols passes
-  them rather than mixing two notations in one solve.
+  them rather than mixing two notations in one solve. `PencilNotation.sign='+'` factors a + shift b (eigenvalue =
+  shift - 1/θ: em fem_modes); `refined_once=True` says a mixed factor's solves are refined once (a polished search).
+- `recycled_gmres_step` is the step of a direct solve whose later matrices at an unchanged frequency are re-solved by
+  GMRES on the kept host factor (sparse_direct `RECYCLE_MAX_ITERATIONS` / `RECYCLE_RTOL` in its text); no work items
+  (the recipes price the refactorisations as an upper bound).
 
 ## Iteration log streams (core sub file "Iteration log")
 - `definition.py` creates set `iteration_owner = (physics, role)` on pcg, nedelec_krylov and block_eigen runtimes: the
@@ -437,7 +441,10 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
 - Estimates: memory items (coarse factor at `coarse_unknowns`: window edges plus the PML shell's degree-2 dofs, split
   by definition_fdfd3d `pml_shell_fraction` of the mesh estimate; Krylov basis, device copies) come from
   `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
-  solver whose size the physics knows); the size rule at validation counts the coarse factor
+  solver whose size the physics knows), as `from_items` keywords following the cuDSS rule above (factor external,
+  plan copies / index maps run items, solve / refresh transients). `work_counters` copies the coarse runtime's
+  `cudss_permanent_bytes` to the top level (the solve flow reads only top-level names; the rest stays under
+  'coarse'); the size rule at validation counts the coarse factor
   (definition_fdfd3d `_krylov_issues`, `coarse_yee_unknowns`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION
   (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations. Its solve-method
   steps (`solve_steps.nedelec_krylov_steps`) sort the memory items by the label constants (`GMRES_BASIS_ITEM`,

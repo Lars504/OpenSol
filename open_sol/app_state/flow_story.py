@@ -19,14 +19,14 @@ from ..core.gpu_memory import format_bytes
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from . import flow_diagrams
-from .flow_view import totals_html
+from .flow_view import build_steps, totals_html
 from .math_markup import tex_to_mathml
 
 # progress stage name (model.study* *_STAGE constants, Progress.stages) -> the FlowStage title it runs
 # (model.solve_flow._study_steps), or a tuple of titles for a stage several studies share (the first this flow makes
 # wins); BUILD: the build boxes; STUDY: every box of the study
 BUILD, STUDY = '<build>', '<study>'
-_OPTOMECHANICAL_MODES = ('Mechanical and optical solves', 'Optical and mechanical modes')   # optomechanics / quantum noise
+_OPTOMECHANICAL_MODES = ('Optical and mechanical solves', 'Optical and mechanical modes')   # optomechanics / quantum noise
 PROGRESS_STAGES = {
     'Building': BUILD,
     'Background solve': 'Background stage',
@@ -38,8 +38,8 @@ PROGRESS_STAGES = {
     'Nonlinear mode coefficients': 'Nonlinear mode coefficients',
     'Frequency solves': 'Frequency loop',
     'Optical drives': 'Optical drives',
-    'Channel solves': 'Harmonic balance',
-    'Feedback rounds': 'Harmonic balance',
+    'Channel solves': 'Channel solves',
+    'Feedback rounds': 'Feedback rounds',
     'Optical solve': _OPTOMECHANICAL_MODES,
     'Mechanical modes': _OPTOMECHANICAL_MODES,
     'Quantum noise': 'Quantum noise',
@@ -86,13 +86,14 @@ def running_boxes(flow, phase, stage) -> tuple:
     if phase != 'study':
         return (), ''
     study_keys = tuple(step.key for step in flow.steps if step.kind in _STUDY_KINDS)
-    for target in targets:   # the first title this flow makes with boxes; none: the study's boxes
-        stage_boxes = next((tuple(flow_stage.boxes) for flow_stage in flow.stages if flow_stage.title == target), None)
-        if stage_boxes:
-            return stage_boxes, f'Running now: {target}'
+    for target in targets:   # the first title this flow makes; its boxes at work (none: a step no box works in,
+        # e.g. the quantum noise linear algebra: the banner only)
+        flow_stage = next((flow_stage for flow_stage in flow.stages if flow_stage.title == target), None)
+        if flow_stage is not None:
+            return tuple(flow_stage.at_work or flow_stage.boxes), f'Running now: {target}'
     with_boxes = [flow_stage for flow_stage in flow.stages if flow_stage.boxes]
     if len(with_boxes) == 1 and not targets:
-        return tuple(with_boxes[0].boxes), f'Running now: {with_boxes[0].title}'
+        return tuple(with_boxes[0].at_work or with_boxes[0].boxes), f'Running now: {with_boxes[0].title}'
     return study_keys, 'Running now: ' + (stage or 'the study')
 
 
@@ -174,6 +175,23 @@ def _measured(text) -> str:
     return f' <span class="measured">measured {text}</span>'
 
 
+def _measured_card(step) -> str:
+    """The measured graphics card arrays of a box against the estimate of what was measured (FlowStep.
+    measured_basis_bytes: never the study-long arrays) and the direct solver's reported factors beside them (cuDSS's
+    own figure: never called measured); '' when neither."""
+    text = ''
+    if step.measured_pool_bytes is not None:
+        basis = step.measured_basis_bytes
+        text += (_measured(f'{format_bytes(step.measured_pool_bytes)} arrays')
+                 + (f' <span class="part">(estimated {format_bytes(basis)} for what was measured: the study-long '
+                    'arrays are not measured per box)</span>' if step.run_bytes else '')
+                 + _pair(basis, step.measured_pool_bytes))
+    if step.reported_factor_bytes is not None:
+        text += (f' <span class="reported">reported {format_bytes(step.reported_factor_bytes)} factors</span>'
+                 + _pair(step.factor_bytes, step.reported_factor_bytes))
+    return text
+
+
 def _pair(estimate, measured) -> str:
     """Two small bars, estimated over measured, to scale (nothing unless both are positive)."""
     if not (estimate and measured and estimate > 0 and measured > 0):
@@ -194,14 +212,12 @@ def box_cost_rows(flow, step) -> list:
             rows.append(('mem', card_word, f'<b>{format_bytes(step.peak_bytes)}</b> at its peak'))
     else:
         card = step.pool_bytes + step.factor_bytes
-        measured_parts = [value for value in (step.measured_pool_bytes, step.reported_factor_bytes)
-                          if value is not None]
-        if card or measured_parts:
+        if card or step.measured_pool_bytes is not None or step.reported_factor_bytes is not None:
             value = f'<b>{format_bytes(card)}</b> at its peak'
             if step.factor_bytes:
                 value += f' <span class="part">({format_bytes(step.factor_bytes)} of it the solver\'s factors)</span>'
-            if flow.measured and measured_parts:
-                value += _measured(format_bytes(sum(measured_parts))) + _pair(card, sum(measured_parts))
+            if flow.measured:
+                value += _measured_card(step)
             rows.append(('mem', card_word, value))
         if step.host_bytes:
             rows.append(('host', host_word, f'<b>{format_bytes(step.host_bytes)}</b>'))
@@ -246,17 +262,21 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
     measured = [entry.measured_seconds for _box, entry in flow_step.time if entry.measured_seconds is not None]
     if flow_step.time:
         value = f'≈ <b>{format_seconds(seconds)}</b>'
-        if flow.measured and measured:
-            value += _measured(format_seconds(sum(measured))) + _pair(seconds, sum(measured))
+        if flow.measured and measured:   # items are not timed one by one (TimeEntry.measured_seconds)
+            value += (f' <span class="measured">≈ {format_seconds(sum(measured))} scaled from the measured timer'
+                      '</span>' + _pair(seconds, sum(measured)))
         rows.append(('time', 'Time', value))
     if first_of_box and flow.measured:
         box = flow.step(flow_step.box)
-        measured_card = [value for value in (box.measured_pool_bytes, box.reported_factor_bytes) if value is not None]
-        if measured_card:
-            estimate = box.pool_bytes + box.factor_bytes
-            where = 'in processor memory' if flow.backend == 'cpu' else 'on the card'
-            rows.append(('box', 'Whole box', f'{format_bytes(estimate)} {where}'
-                         + _measured(format_bytes(sum(measured_card))) + _pair(estimate, sum(measured_card))))
+        measured_card = box.measured_pool_bytes is not None or box.reported_factor_bytes is not None
+        if measured_card:   # the box's own basis (box_cost_rows): the card on a gpu run, everything on the cpu
+            if flow.backend == 'cpu':
+                rows.append(('box', 'Whole box', f'{format_bytes(box.peak_bytes)} in processor memory'
+                             + (_measured(f'{format_bytes(box.measured_pool_bytes)} arrays')
+                                if box.measured_pool_bytes is not None else '')))
+            else:
+                rows.append(('box', 'Whole box', f'{format_bytes(box.pool_bytes + box.factor_bytes)} on the card'
+                             + _measured_card(box)))
         if box.measured_seconds is not None:
             rows.append(('box', 'Whole box', (f'≈ {format_seconds(box.time_seconds)}' if box.time else 'time')
                          + _measured(format_seconds(box.measured_seconds))
@@ -329,9 +349,7 @@ def story(flow, measured_note='') -> dict:
     # the build
     build = []
     methods = {method.physics: method for method in flow.methods}
-    for step in flow.steps:
-        if step.kind not in _BUILD_KINDS:
-            continue
+    for step in build_steps(flow):   # in build order (rows), not the chart's mesh-grouped step order
         context = flow.context_of(step.key)
         if step.kind == 'setup':
             physics = step.key.split(':', 1)[1]
@@ -382,8 +400,8 @@ def story(flow, measured_note='') -> dict:
             # a box of the physics no step of its method is done in (a solver job idle in this study): its own card,
             # so every box of the chart has one
             cards += [box_card(flow.step(key), text=_IDLE_BOX) for key in method.boxes if key not in seen_boxes]
-        if not cards:   # a stage this model does not run (no boxes)
-            continue
+        # a stage without boxes of its own still runs (Flush, snapshots, quantum noise, ...): its title and text,
+        # its boxes at work being told in an earlier stage (the chart marks them while it runs)
         title = flow_stage.title + (f' ({flow_stage.subtitle})' if flow_stage.subtitle else '')
         sections.append({'title': f'The run: {title}', 'text': flow_stage.explanation, 'cards': cards})
     # results and anything unplaced
@@ -417,9 +435,9 @@ def running_view(told, keys, text) -> dict:
     those boxes in run order and the banner text 'Now running: step 5 · Eigen solve' ('steps 5-9')."""
     cards = sorted({card for key in keys for card in told['box_cards'].get(key, ())},
                    key=lambda card: told['numbers'].get(card, 0))
-    if not keys:
-        return {'keys': [], 'cards': [], 'text': ''}
     what = text.removeprefix('Running now: ')
+    if not keys:   # a step no box works in: the banner only
+        return {'keys': [], 'cards': [], 'text': f'Now running: {what}' if text else ''}
     numbers = [told['numbers'][card] for card in cards if card in told['numbers']]
     where = ''
     if numbers:

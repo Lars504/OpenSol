@@ -48,7 +48,8 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   reader of any of them uploads per read, never a kept device copy.
 - Solve methods (model sub file "Solve methods"): one builder for both types, `eme_solve_methods.eme_method`, over the
   `EMEBase._solve` order (sections, mode sets, interfaces + cascade, reconstruction, adjoint); 3D's per-section
-  shift-invert takes `solvers.solve_steps.shift_invert_steps`. The labels of `shared_time_estimate` /
+  shift-invert takes `solvers.solve_steps.shift_invert_steps` (`notation=em.mode_methods.MODE_PENCILS[False]`); 2D's
+  modes text follows em.slab_modes' branches (DENSE_COMPLEX_MAX_CELLS: ARPACK on long complex lines). The labels of `shared_time_estimate` /
   `adjoint_time_estimate` are its constants: a new phase of `_solve` or a new estimate item joins a step there.
 
 ## Meshes and cuDSS: decision (nothing implemented)

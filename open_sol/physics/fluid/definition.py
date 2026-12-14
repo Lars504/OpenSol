@@ -22,11 +22,14 @@ from .definition_models import (POROUS_FEATURE_2D, TURBULENCE_SETTINGS_2D, VISCO
 from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, phase_arguments, phase_field_issues,
                                phase_kinematic, phase_memory_items, phase_method_text, uses_phase_field)
 from .lattice import N_DIRECTIONS
+from .lattice3d import N_DIRECTIONS_3D
 from .phase_field import PHASE_FIELD_LAUNCHES
+from .rans3d import C_EPS1, C_EPS2, C_MU, PRODUCTION_LIMIT, SIGMA_EPS, SIGMA_K
 from .renderer import FluidRenderer
 from .selftests import HEATED_MICROCHANNEL_DESCRIPTION, HEATED_MICROCHANNEL_LABEL, heated_microchannel_spec
 from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
                      TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate, steady_march_steps)
+from .solver3d import TURBULENCE_MODELS, VISCOSITY_MODELS
 from .solver_models import FluidModelPhysics
 from .solver_phase import TwoPhaseFluidPhysics
 
@@ -579,80 +582,290 @@ def _time_estimate(settings_values, mesh, context):
         solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'], measured_by_ticks=False)
 
 
-def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> SolveMethod:
-    """SolveMethod of FluidPhysics.step in the model's study: a steady march (stationary time_mode; repeated in a
-    time_dependent study whenever forces, faces or materials changed) or transient lattice steps."""
-    wx, wy = plan['window_shape']
-    lattice = (f'Every lattice step moves the {N_DIRECTIONS} populations of each of the {wx * wy:,} cells to its '
-               'neighbours and relaxes them towards the local flow.' + phase_method_text(settings_values))
+def has_porous_medium(physics_spec) -> bool:
+    """Whether the physics has an enabled porous_medium feature (laminar_flow, fluid_flow_3d)."""
+    return any(feature.enabled and feature.type == 'porous_medium' for feature in physics_spec.features)
+
+
+def lattice_flow_method(settings_values, context, plan, *, work_label, conformal=False, fields_creates=(),
+                        extra_text='', diagram='') -> SolveMethod:
+    """SolveMethod of a lattice-Boltzmann flow in the model's study (laminar_flow: FluidPhysics and its model /
+    phase-field subclasses; fluid_flow_3d: FluidPhysics3D, a plan of three window axes): a steady march (stationary
+    time_mode; repeated in a time_dependent study whenever forces, faces or materials changed; k_epsilon: a
+    mixing-length march, then k / eps from its equilibrium and the k-epsilon march, as _march_to_steady) or transient
+    lattice steps (k_epsilon: URANS, k / eps sub-steps before each lattice step); the closure, viscosity model, porous
+    medium and phase field in the texts and the governing equations (flow_equations). work_label: the lattice step's
+    run-time item; fields_creates: the items the fields step makes (2D: the vorticity); extra_text: one more sentence
+    of the lattice step."""
+    shape = tuple(plan['window_shape'])
+    three_d = len(shape) == 3
+    directions = N_DIRECTIONS_3D if three_d else N_DIRECTIONS
+    porous = has_porous_medium(context.physics_spec)
+    model = settings_values.get('turbulence_model', 'none')
+    transient = context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient'
+    lattice = (f'Every lattice step moves the {directions} populations of each of the {math.prod(shape):,} cells to '
+               'its neighbours and relaxes them towards the local flow.'
+               + model_method_text(settings_values, porous, transient) + phase_method_text(settings_values)
+               + extra_text)
     shown = MethodStep('fields', 'Write the fields back to the mesh',
                        'The lattice velocity and density become the velocity and pressure in SI units on the mesh: '
-                       'the result you plot. The vorticity is computed when it is first shown.',
-                       creates=(vorticity_label,), **_FIELDS_TEACHING)
-    lattice_step = _lattice_step_teaching(settings_values, plan)
-    if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
+                       'the result you plot.'
+                       + (' In porous cells the velocity is the superficial (Darcy) velocity and the pressure the '
+                          'porosity times the pore pressure.' if porous else '')
+                       + (' The vorticity is computed when it is first shown.' if fields_creates else ''),
+                       creates=tuple(fields_creates), **FIELDS_TEACHING)
+    step_teaching = lattice_step_teaching(settings_values, plan)
+    k_epsilon = model == 'k_epsilon'
+    if transient:
         steps = (
+            *((_ke_update_step(transient=True),) if k_epsilon else ()),
             MethodStep('step', 'Advance the flow in lattice steps (lattice Boltzmann)',
                        f"Each study time step is split into lattice steps of {plan['dt_lattice']:.3g} s, set by the "
                        f'relaxation time and the most viscous fluid. {lattice}', terms=('lattice_boltzmann',),
-                       work=(LATTICE_STEP_ITEM,), **lattice_step),
-            MethodStep('check', 'Check the flow for divergence',
-                       f"Every {plan['first_interval']:,} lattice steps the velocity is checked: the run stops on "
-                       'NaN values or a speed too close to the lattice sound speed.',
-                       equation=(r'\mathrm{Ma} = \sqrt{3} \, \left| \mathbf{u}_{\text{lat}} \right|_{\mathrm{max}} < '
-                                 f'{MACH_LIMIT:g}'),
-                       symbols=((r'\mathrm{Ma}', 'lattice Mach number: the fastest flow over the lattice sound speed '
-                                                f'(warned above {MACH_WARNING:g}: the error grows as Ma squared)'),
-                                (r'\mathbf{u}_{\text{lat}}', 'velocity in lattice units (cells per lattice step)'))),
+                       work=(work_label,), **step_teaching),
+            divergence_check_step(plan, urans=k_epsilon),
             shown)
     else:
         repeat = (' In a time-dependent study the march repeats only when a coupling or a value of t changed the '
                   'forces, faces or materials.' if context.spec.study.type == TIME_DEPENDENT_STUDY else '')
+        expected = (f"About {plan['march_steps']:,} steps are expected, at most {plan['max_steps']:,}." if not k_epsilon
+                    else f"Each of the two marches is expected to take about {plan['march_steps']:,} steps, at most "
+                         f"{plan['max_steps']:,} (both are counted here).")
+        start = ()
+        if k_epsilon:   # _march_to_steady: mixing-length stage (ke_update mode 0), then initialization and transport
+            start = (MethodStep(
+                'start', 'Start with the mixing-length model (RANS)',
+                'A first march gives each cell the eddy viscosity of the mixing-length model (0.41 times the distance '
+                'to the nearest wall) and the wall faces the wall-function shear force, until the flow stops changing '
+                '(the check below). Its lattice steps are counted with the march below.', terms=('lattice_boltzmann',),
+                **_MIXING_LENGTH_TEACHING),
+                _ke_update_step(transient=False))
         steps = (
-            MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)',
-                       f"{lattice} About {plan['march_steps']:,} steps are expected, at most {plan['max_steps']:,}.",
-                       terms=('lattice_boltzmann',), work=(LATTICE_STEP_ITEM,), **lattice_step),
-            MethodStep('check', 'Check whether the flow still changes',
-                       f"Every {plan['first_interval']:,} steps"
-                       + (f" (later up to {plan['largest_interval']:,})"
-                          if plan['largest_interval'] > plan['first_interval'] else '')
-                       + ' the velocity is compared with the last check. The march stops when the remaining change '
-                       f"is below {float(settings_values['tolerance']):g} of the peak speed on two checks in a "
-                       'row.' + repeat,
-                       equation=(r'\Delta_{k} &= \left| \mathbf{u}^{\left( k \right)} - '
-                                 r'\mathbf{u}^{\left( k-1 \right)} \right|_{\mathrm{max}}, \quad q = '
-                                 r'\frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} \frac{q}{1 - q} &\le '
-                                 + _tex_number(float(settings_values['tolerance']))
-                                 + r' \left| \mathbf{u} \right|_{\mathrm{max}}'),
-                       symbols=((r'\mathbf{u}^{\left( k \right)}', 'velocity at check k'),
-                                (r'\Delta_{k}', 'largest change of a velocity component since the last check'),
-                                ('q', 'how much the change shrinks per check (the slowest decay); corrected when the '
-                                      'check interval doubles'),
-                                (r'\Delta_{k} \frac{q}{1 - q}', 'the change still to come: the sum of q, q^2, ... '
-                                                               'times the last change'))),
+            *start,
+            MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)', f'{lattice} {expected}',
+                       terms=('lattice_boltzmann',), work=(work_label,), **step_teaching),
+            march_check_step(settings_values, plan, repeat, marches=2 if k_epsilon else 1),
             shown)
-    set_up = (f'The flow lives on the {wx} x {wy} uniform cells of the window, {N_DIRECTIONS} populations per cell. '
-              'The build marks the fluid cells and sets the relaxation rates and the lattice time step'
+    walls = model == 'mixing_length' or (k_epsilon and not transient)
+    set_up = (f"The flow lives on the {' x '.join(str(count) for count in shape)} uniform "
+              f"{'cubic ' if three_d else ''}cells of the window, {directions} populations per cell. The build marks "
+              'the fluid cells and sets the relaxation rates and the lattice time step'
+              + (', the distance of every fluid cell to the nearest wall (for the mixing length)' if walls else '')
+              + (', the drag coefficients of the porous cells' if porous else '')
               + (', and places walls that cut through cells at their true position' if conformal else '')
               + '; no matrix is built: the flow is stepped, not solved.')
-    return SolveMethod(steps, set_up=set_up, **_FLOW_EQUATIONS)
+    return SolveMethod(steps, set_up=set_up, diagram=diagram, **flow_equations(settings_values, porous))
+
+
+def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> SolveMethod:
+    """SolveMethod of laminar_flow (lattice_flow_method on the D2Q9 lattice)."""
+    return lattice_flow_method(settings_values, context, plan, work_label=LATTICE_STEP_ITEM, conformal=conformal,
+                               fields_creates=(vorticity_label,), diagram='lbm_d2q9')
+
+
+def model_method_text(settings_values, porous, transient) -> str:
+    """Sentences of the lattice step for a turbulence closure (LES, mixing length; k_epsilon: its own steps), a
+    viscosity model and a porous medium (solver_models / solver3d local relaxation, POROUS step); '' for plain flow."""
+    model = settings_values.get('turbulence_model', 'none')
+    viscosity = settings_values.get('viscosity_model', 'newtonian')
+    text = ''
+    if model == 'les_smagorinsky':
+        text += (' Each cell relaxes at its own rate: the molecular plus an eddy viscosity from its strain rate '
+                 '(Smagorinsky, filter width one cell)'
+                 + (', which drains the energy of the eddies smaller than the cells.' if transient else
+                    '; a steady march resolves no eddies: it gives the steady flow of this strain-dependent '
+                    'viscosity.'))
+    elif model == 'mixing_length':
+        text += (' Each cell relaxes at its own rate: the molecular plus an eddy viscosity from its strain rate and '
+                 'the mixing length (0.41 times the distance to the nearest wall'
+                 + (', capped by the largest mixing length' if settings_values.get('mixing_length_max', 0.0) else '')
+                 + '): the time-averaged flow of the turbulence (RANS).')
+    elif model == 'k_epsilon':
+        text += (' Each cell relaxes with the molecular viscosity plus the eddy viscosity of the turbulence update, '
+                 'and the wall-function force acts next to the wall faces.')
+    if viscosity != 'newtonian':
+        law = viscosity.replace('_', ' ')
+        text += (f' Each cell relaxes at its own rate: the viscosity follows its shear rate ({law}), from two passes '
+                 "per step that start at the previous step's viscosity.")
+    if porous:
+        text += (' In porous cells the step solves the drag of the porous material (Darcy and Forchheimer) for the '
+                 'new velocity directly, so any permeability stays stable.')
+    return text
+
+
+def _ke_update_step(transient) -> MethodStep:
+    """The k / eps update before each lattice step (rans3d.ke_update; laminar_flow: on a one-cell-deep box): steady =
+    initialization from the mixing-length march and pseudo-time transport (modes 2, 1), transient = URANS sub-steps
+    in physical time (mode 3)."""
+    if transient:
+        text = ('k and epsilon start from the initial turbulence feature. Before each lattice step they advance by the '
+                'same time in one or more sub-steps (more when the eddy diffusivity grows: recounted at every check), '
+                'moved with the flow, diffused, produced and dissipated; this gives each cell its eddy viscosity and '
+                'the wall faces their wall-function shear force (the lattice treats those walls as slip). Priced with '
+                'the lattice steps.')
+    else:
+        text = ('k and epsilon start from the local equilibrium of the first march. Before each lattice step of the '
+                'second march they are moved with the flow, diffused, produced and dissipated, each cell with its own '
+                'pseudo time step (only the steady state counts); this gives each cell its eddy viscosity and the '
+                'wall faces their wall-function shear force (the lattice treats those walls as slip). Priced with the '
+                'lattice steps.')
+    return MethodStep('turbulence', 'Update the turbulence before each lattice step (k-epsilon'
+                      + (', URANS)' if transient else ')'), text, **_K_EPSILON_TEACHING)
+
+
+def divergence_check_step(plan, urans=False) -> MethodStep:
+    """The velocity check of transient lattice steps (every plan['first_interval'] steps; URANS: the sub-step count)."""
+    return MethodStep(
+        'check', 'Check the flow for divergence',
+        f"Every {plan['first_interval']:,} lattice steps the velocity is checked: the run stops on NaN values or a "
+        'speed too close to the lattice sound speed.'
+        + (' The check also recounts the k-epsilon sub-steps from the largest eddy diffusivity since the last one.'
+           if urans else ''),
+        equation=(r'\mathrm{Ma} = \sqrt{3} \, \left| \mathbf{u}_{\text{lat}} \right|_{\mathrm{max}} < '
+                  f'{MACH_LIMIT:g}'),
+        symbols=((r'\mathrm{Ma}', 'lattice Mach number: the fastest flow over the lattice sound speed '
+                                 f'(warned above {MACH_WARNING:g}: the error grows as Ma squared)'),
+                 (r'\mathbf{u}_{\text{lat}}', 'velocity in lattice units (cells per lattice step)')))
+
+
+def march_check_step(settings_values, plan, repeat='', marches=1) -> MethodStep:
+    """The convergence check of a steady march (solver._march_to_steady's rule; marches 2: k_epsilon's two)."""
+    return MethodStep(
+        'check', 'Check whether the flow still changes',
+        f"Every {plan['first_interval']:,} steps"
+        + (f" (later up to {plan['largest_interval']:,})" if plan['largest_interval'] > plan['first_interval'] else '')
+        + ' the velocity is compared with the last check. ' + ('Each march' if marches > 1 else 'The march')
+        + f" stops when the remaining change is below {float(settings_values['tolerance']):g} of the peak speed on two "
+        'checks in a row.' + repeat,
+        equation=(r'\Delta_{k} &= \left| \mathbf{u}^{\left( k \right)} - \mathbf{u}^{\left( k-1 \right)} '
+                  r'\right|_{\mathrm{max}}, \quad q = \frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} \frac{q}{1 - q} '
+                  r'&\le ' + _tex_number(float(settings_values['tolerance'])) + r' \left| \mathbf{u} '
+                  r'\right|_{\mathrm{max}}'),
+        symbols=((r'\mathbf{u}^{\left( k \right)}', 'velocity at check k'),
+                 (r'\Delta_{k}', 'largest change of a velocity component since the last check'),
+                 ('q', 'how much the change shrinks per check (the slowest decay); corrected when the check interval '
+                       'doubles'),
+                 (r'\Delta_{k} \frac{q}{1 - q}', 'the change still to come: the sum of q, q^2, ... times the last '
+                                                'change')))
 
 
 # ---- teaching fields of the solve flow (core.solve_method TeX subset): the flow the lattice recovers at low Mach
-# number, and the lattice step of lattice.py (D2Q9, TRT with the magic 3/16, He-Luo equilibrium, Guo forcing) ----
-_FLOW_EQUATIONS = dict(
-    equation=(r'\nabla \cdot \mathbf{u} &= 0 \\ \rho \left( \frac{\partial \mathbf{u}}{\partial t} + \mathbf{u} \cdot '
-              r'\nabla \mathbf{u} \right) &= -\nabla p + \nabla \cdot \left[ \mu \left( \nabla \mathbf{u} + '
-              r'\nabla \mathbf{u}^{T} \right) \right] + \mathbf{f}'),
-    symbols=((r'\mathbf{u}', 'flow velocity'), ('p', 'pressure'), (r'\rho', 'density'),
-             (r'\mu', 'dynamic viscosity (kinematic viscosity nu times rho); it may change from cell to cell'),
-             (r'\nabla \mathbf{u}^{T}', 'the transposed velocity gradient: with one viscosity everywhere it drops out '
-                                        '(its divergence is the gradient of div u = 0), between two fluids it '
-                                        'carries the shear across the interface'),
-             (r'\mathbf{f}', 'body force per volume. The lattice recovers these equations up to errors of order Ma^2 '
-                             '(Ma: the flow speed over the lattice sound speed): nearly incompressible flow')),
-    diagram='lbm_d2q9')
-_FIELDS_TEACHING = dict(
+# number (with the flow models: definition_models, solver3d, rans3d, phase_field3d headers), and the lattice step of
+# lattice.py / lattice3d.py (D2Q9 / D3Q19, TRT with the magic 3/16, He-Luo equilibrium, Guo forcing) ----
+_STRAIN_SYMBOL = ('S', 'local strain rate, the square root of 2 S_ij S_ij (S_ij: the symmetric velocity gradient)')
+_MOMENTUM_SYMBOLS = (
+    (r'\mathbf{u}', 'flow velocity'), ('p', 'pressure'), (r'\rho', 'density'),
+    (r'\mu', 'dynamic viscosity (kinematic viscosity nu times rho); it may change from cell to cell'),
+    (r'\nabla \mathbf{u}^{T}', 'the transposed velocity gradient: with one viscosity everywhere it drops out (its '
+                               'divergence is the gradient of div u = 0), between two fluids or where the viscosity '
+                               'varies it carries the shear across'),
+    (r'\mathbf{f}', 'body force per volume. The lattice recovers these equations up to errors of order Ma^2 (Ma: the '
+                    'flow speed over the lattice sound speed): nearly incompressible flow'))
+_TURBULENCE_EQUATIONS = {
+    'les_smagorinsky': (r'\nu_{t} &= \left( C_{s} \Delta x \right)^{2} S',
+                        ((r'C_{s}', 'Smagorinsky constant (setting)'),
+                         (r'\Delta x', 'cell size: the filter width of the large-eddy simulation'))),
+    'mixing_length': (r'\nu_{t} &= l^{2} S, \quad l = \mathrm{min}\left( \kappa d, l_{\mathrm{max}} \right)',
+                      ((r'l, \kappa', 'mixing length and the von Karman constant 0.41'),
+                       ('d', 'distance to the nearest no-slip surface (wall faces and solids)'),
+                       (r'l_{\mathrm{max}}', 'largest mixing length (setting; 0: no cap)'))),
+    'k_epsilon': (r'\nu_{t} &= C_{\mu} \frac{k^{2}}{\varepsilon}',
+                  ((r'k, \varepsilon', 'turbulent kinetic energy and its dissipation rate (next steps)'),
+                   (r'C_{\mu}', f'model constant {C_MU:g}'))),
+}
+_VISCOSITY_EQUATIONS = {
+    'power_law': (r'\mu\left( S \right) &= \mathrm{min}\left( K_{c} S^{n-1}, \mu_{0} \right)',
+                  ((r'K_{c}, n', 'consistency index and flow index (settings)'),
+                   (r'\mu_{0}', 'the material viscosity: the largest value'))),
+    'carreau': (r'\mu\left( S \right) &= \mu_{\infty} + \left( \mu_{0} - \mu_{\infty} \right) \left( 1 + \lambda^{2} '
+                r'S^{2} \right)^{\left( n - 1 \right) / 2}',
+                ((r'\mu_{0}, \mu_{\infty}', 'the material viscosity (at rest) and the high-shear viscosity'),
+                 (r'\lambda, n', 'Carreau time constant and flow index (settings)'))),
+    'bingham': (r'\mu\left( S \right) &= \mu_{0} + \tau_{y} \frac{1 - e^{-m S}}{S}',
+                ((r'\mu_{0}', 'the material viscosity: the plastic viscosity above the yield stress'),
+                 (r'\tau_{y}, m', 'yield stress and regularisation time (settings; Papanastasiou)'))),
+}
+_POROUS_SYMBOLS = (
+    (r'\varepsilon_{p}', 'porosity: the open fraction of a porous cell (1 outside porous media)'),
+    ('K', 'permeability of the porous medium (one per axis when anisotropic; infinite outside porous media)'),
+    (r'c_{F}', 'Forchheimer coefficient of the inertial drag (with the geometric mean of the axis permeabilities)'),
+    (r'\mathbf{u}', 'flow velocity; in porous cells the superficial (Darcy) velocity'))
+_PHASE_EQUATIONS = (
+    r'\frac{\partial \phi}{\partial t} + \nabla \cdot \left( \phi \mathbf{u} \right) &= \nabla \cdot \left[ M \left( '
+    r'\nabla \phi - \frac{4}{W} \phi \left( 1 - \phi \right) \frac{\nabla \phi}{\left| \nabla \phi \right|} \right) '
+    r'\right] \\ \mu_{\phi} &= \frac{48 \sigma}{W} \phi \left( \phi - 1 \right) \left( \phi - \frac{1}{2} \right) - '
+    r'\frac{3 \sigma W}{2} \nabla^{2} \phi \\ \rho &= \phi \rho_{1} + \left( 1 - \phi \right) \rho_{2}, \quad \mu = '
+    r'\phi \mu_{1} + \left( 1 - \phi \right) \mu_{2}')
+_PHASE_SYMBOLS = (
+    (r'\phi', 'phase: 1 in the first fluid (the material), 0 in the second, a smooth step across the interface'),
+    ('M, W', 'phase mobility and interface width (settings)'),
+    (r'\sigma', 'surface tension'),
+    (r'\mu_{\phi}', 'chemical potential: mu_phi grad phi is the surface-tension force'),
+    (r'\rho_{1}, \rho_{2}, \mu_{1}, \mu_{2}', 'density and viscosity of the two fluids'),
+    (r'\mathbf{g}', 'gravity (settings)'))
+
+
+def flow_equations(settings_values, porous) -> dict:
+    """SolveMethod teaching fields (equation, symbols) of the equations a laminar_flow / fluid_flow_3d model solves:
+    incompressible Navier-Stokes with the eddy viscosity nu_t of a turbulence closure, the viscosity law mu(S) of a
+    viscosity model, the Guo-Zhao porous medium (porous) or the conservative Allen-Cahn phase field of two fluids."""
+    model = settings_values.get('turbulence_model', 'none')
+    viscosity = settings_values.get('viscosity_model', 'newtonian')
+    phase = settings_values.get('multiphase', 'none') == 'phase_field'
+    if model not in TURBULENCE_MODELS or viscosity not in VISCOSITY_MODELS:
+        raise ValueError(f'unknown turbulence_model {model!r} or viscosity_model {viscosity!r}')
+    mu = (r'\left( \mu + \rho \nu_{t} \right)' if model != 'none'
+          else r'\mu\left( S \right)' if viscosity != 'newtonian' else r'\mu')
+    stress = (r'\nabla \cdot \left[ ' + mu + r' \left( \nabla \mathbf{u} + \nabla \mathbf{u}^{T} \right) \right]')
+    if porous:
+        momentum = (r'\rho \left( \frac{\partial \mathbf{u}}{\partial t} + \mathbf{u} \cdot \nabla \frac{\mathbf{u}}'
+                    r'{\varepsilon_{p}} \right) &= -\nabla \left( \varepsilon_{p} p \right) + ' + stress
+                    + r' - \frac{\varepsilon_{p} \mu}{K} \mathbf{u} - \frac{\varepsilon_{p} c_{F} \rho}{\sqrt{K}} '
+                      r'\left| \mathbf{u} \right| \mathbf{u} + \varepsilon_{p} \mathbf{f}')
+    else:
+        momentum = (r'\rho \left( \frac{\partial \mathbf{u}}{\partial t} + \mathbf{u} \cdot \nabla \mathbf{u} \right) '
+                    r'&= -\nabla p + ' + stress + r' + \mathbf{f}'
+                    + (r' + \mu_{\phi} \nabla \phi + \rho \mathbf{g}' if phase else ''))
+    rows = [r'\nabla \cdot \mathbf{u} &= 0', momentum]
+    symbols = list(_MOMENTUM_SYMBOLS)
+    if porous:
+        symbols = [pair for pair in symbols if pair[0] != r'\mathbf{u}'] + list(_POROUS_SYMBOLS)
+    if model != 'none':
+        row, extra = _TURBULENCE_EQUATIONS[model]
+        rows.append(row)
+        symbols += [(r'\nu_{t}', 'eddy viscosity of the turbulence model, added to the molecular one in each cell'
+                                 + ('' if model == 'les_smagorinsky' else
+                                    '; u and p are then the time-averaged flow (RANS)')),
+                    *extra, *((_STRAIN_SYMBOL,) if model != 'k_epsilon' else ())]
+    if viscosity != 'newtonian':
+        row, extra = _VISCOSITY_EQUATIONS[viscosity]
+        rows.append(row)
+        symbols += [*extra, _STRAIN_SYMBOL]
+    if phase:
+        rows.append(_PHASE_EQUATIONS)
+        symbols += list(_PHASE_SYMBOLS)
+    return dict(equation=r' \\ '.join(rows), symbols=tuple(symbols))
+
+
+_MIXING_LENGTH_TEACHING = dict(equation=_TURBULENCE_EQUATIONS['mixing_length'][0].replace('&', ''),
+                               symbols=((r'\nu_{t}', 'eddy viscosity of the first march'),
+                                        *_TURBULENCE_EQUATIONS['mixing_length'][1], _STRAIN_SYMBOL))
+_K_EPSILON_TEACHING = dict(
+    equation=(r'\frac{\partial k}{\partial t} + \mathbf{u} \cdot \nabla k &= \nabla \cdot \left[ \left( \nu + '
+              r'\frac{\nu_{t}}{\sigma_{k}} \right) \nabla k \right] + P_{k} - \varepsilon \\ \frac{\partial '
+              r'\varepsilon}{\partial t} + \mathbf{u} \cdot \nabla \varepsilon &= \nabla \cdot \left[ \left( \nu + '
+              r'\frac{\nu_{t}}{\sigma_{\varepsilon}} \right) \nabla \varepsilon \right] + \frac{\varepsilon}{k} '
+              r'\left( C_{1} P_{k} - C_{2} \varepsilon \right) \\ P_{k} &= \mathrm{min}\left( \nu_{t} S^{2}, '
+              + f'{PRODUCTION_LIMIT:g}' + r' \varepsilon \right), \quad \nu_{t} = C_{\mu} \frac{k^{2}}{\varepsilon}'),
+    symbols=((r'k, \varepsilon', 'turbulent kinetic energy and its dissipation rate'),
+             (r'\mathbf{u}', 'flow velocity (time-averaged)'),
+             (r'\nu, \nu_{t}', 'molecular and eddy kinematic viscosity'),
+             (r'P_{k}', 'production of turbulence by the mean shear (limited in stagnation regions)'), _STRAIN_SYMBOL,
+             (r'C_{\mu}, C_{1}, C_{2}, \sigma_{k}, \sigma_{\varepsilon}',
+              f'standard model constants {C_MU:g}, {C_EPS1:g}, {C_EPS2:g}, {SIGMA_K:g}, {SIGMA_EPS:g}. Next to wall '
+              'faces the log law of the wall sets k, epsilon and the wall shear force from the velocity of the first '
+              'cell (wall functions)')))
+FIELDS_TEACHING = dict(
     equation=(r'\mathbf{u} &= \frac{\Delta x}{\Delta t} \left( \sum_{q} \mathbf{c}_{q} g_{q} + \frac{1}{2} \mathbf{F} '
               r'\right), \quad p = \frac{\delta \rho}{3} \, \rho \left( \frac{\Delta x}{\Delta t} \right)^{2}, \quad '
               r'\delta \rho = \sum_{q} g_{q}'),
@@ -671,10 +884,21 @@ def _tex_number(value) -> str:
     return power if float(mantissa) == 1.0 else rf'{mantissa} \times {power}'
 
 
-def _lattice_step_teaching(settings_values, plan) -> dict:
-    """Teaching fields of the lattice step (lattice.py lbm_trt_step_host): stream and collide on the shifted
-    populations g = f - w, the He-Luo equilibrium, TRT relaxation and Guo forcing split into even and odd parts."""
+def lattice_step_teaching(settings_values, plan) -> dict:
+    """Teaching fields of the lattice step (lattice.py lbm_trt_step_host; 3D plan: lattice3d's D3Q19 step): stream and
+    collide on the shifted populations g = f - w, the He-Luo equilibrium, TRT relaxation (with an eddy viscosity per
+    cell under a turbulence closure) and Guo forcing split into even and odd parts."""
     tau = float(settings_values['relaxation_time'])
+    three_d = len(plan['window_shape']) == 3
+    turbulent = settings_values.get('turbulence_model', 'none') != 'none'
+    local = turbulent or settings_values.get('viscosity_model', 'newtonian') != 'newtonian'
+    nu = r'\left( \nu + \nu_{t} \right)' if turbulent else r'\nu'
+    if three_d:
+        directions = (N_DIRECTIONS_3D, 'rest, 6 neighbours along the axes, 12 diagonals in the axis planes',
+                      '1/3 at rest, 1/18 along the axes, 1/36 on the diagonals')
+    else:
+        directions = (N_DIRECTIONS, 'rest, 4 neighbours, 4 diagonals',
+                      '4/9 at rest, 1/9 along the axes, 1/36 on the diagonals')
     return dict(
         equation=(r'g_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) &= g_{q} - \omega^{+} '
                   r'\left( g_{q}^{+} - g_{q}^{\mathrm{eq}+} \right) - \omega^{-} \left( g_{q}^{-} - '
@@ -684,21 +908,25 @@ def _lattice_step_teaching(settings_values, plan) -> dict:
                   r'\frac{3}{2} \mathbf{u} \cdot \mathbf{u} \right) \\ S_{q} &= w_{q} \left( 3 \, \mathbf{c}_{q} '
                   r'\cdot \mathbf{F} + 9 \left( \mathbf{c}_{q} \cdot \mathbf{u} \right) \left( \mathbf{c}_{q} \cdot '
                   r'\mathbf{F} \right) - 3 \, \mathbf{u} \cdot \mathbf{F} \right) \\ \tau^{+} &= \frac{1}{2} + '
-                  r'\frac{3 \nu \Delta t}{\Delta x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( \tau^{-} '
-                  r'- \frac{1}{2} \right) = \frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
+                  r'\frac{3 ' + nu + r' \Delta t}{\Delta x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( '
+                  r'\tau^{-} - \frac{1}{2} \right) = \frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
         symbols=((r'g_{q}', f'population q minus its rest weight (f_q - w_q, kept small for float32 accuracy): the '
-                            f'share of the fluid in a cell moving along direction q ({N_DIRECTIONS} per cell)'),
-                 (r'\mathbf{c}_{q}', 'direction q: rest, 4 neighbours, 4 diagonals (one cell per lattice step)'),
-                 (r'w_{q}', 'weight of direction q: 4/9 at rest, 1/9 along the axes, 1/36 on the diagonals'),
+                            f'share of the fluid in a cell moving along direction q ({directions[0]} per cell)'),
+                 (r'\mathbf{c}_{q}', f'direction q: {directions[1]} (one cell per lattice step)'),
+                 (r'w_{q}', f'weight of direction q: {directions[2]}'),
                  (r'g_{q}^{\pm}, S_{q}^{\pm}', 'even and odd part: (value of q +- that of the opposite direction) / 2'),
                  (r'\delta \rho, \mathbf{u}', 'density deviation and velocity of the cell (see the last step)'),
                  (r'S_{q}', 'body force term (Guo forcing)'), (r'\mathbf{F}', 'body force in lattice units'),
                  (r'\tau^{+}', f'relaxation time of the most viscous fluid: {tau:g} (the setting); it fixes the '
-                               f"lattice step, {plan['dt_lattice']:.3g} s"),
+                               f"lattice step, {plan['dt_lattice']:.3g} s"
+                               + ('; each cell then relaxes at the rate of its own viscosity' if local else '')),
                  (r'\tau^{-}', 'second relaxation time: the 3/16 rule puts no-slip walls exactly halfway between '
                                'cells'),
-                 (r'\nu', 'kinematic viscosity'), (r'\Delta x, \Delta t', 'cell size and lattice step')),
-        diagram='lbm_d2q9')
+                 (r'\nu', 'kinematic viscosity' + (' of the cell, from its shear rate (viscosity model)'
+                                                   if local and not turbulent else '')),
+                 *(((r'\nu_{t}', 'eddy viscosity of the cell (turbulence model)'),) if turbulent else ()),
+                 (r'\Delta x, \Delta t', 'cell size and lattice step')),
+        diagram='' if three_d else 'lbm_d2q9')
 
 
 def _memory_estimate(settings_values, mesh, context):
