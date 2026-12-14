@@ -148,6 +148,9 @@ def _build_parser():
     show_parser.add_argument('--series', metavar='NAME',
                              help='with --figures: draw only this series of xy results and of the sweep result '
                                   'overlays (e.g. fraction_positive of a mode monitor)')
+    show_parser.add_argument('--vectors', choices=('streamlines', 'arrows'),
+                             help='with --figures: draw streamlines or arrows of the in-plane vector (e.g. B_x, B_y '
+                                  'beside B_abs) over every 2D field figure that has one')
     _add_set_argument(show_parser)
     show_parser.add_argument('--json', action='store_true', help='print show.json')
     show_parser.set_defaults(handler=_show)
@@ -545,7 +548,7 @@ def _show_results(path, args):
     for line in _summary_lines(summary):
         print(f'  {line}', file=stream)
     if args.figures:   # the figures of api.run(figures=True); --series only where the result has it
-        for name, draw in results._figure_jobs(args.series):
+        for name, draw in results._figure_jobs(args.series, vectors=args.vectors):
             _write_figure(name, draw, out_dir / 'figures' / f'{name}.png', stream)
     status = 0
     if args.html is not None:

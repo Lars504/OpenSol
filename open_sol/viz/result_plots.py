@@ -7,8 +7,8 @@ import numpy as np
 
 from ..core.wavelengths import wavelength_label
 from .common import color_limits, length_unit, normalised_db, time_unit
-from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _draw_far_field_panel, _draw_flux_panel,
-                            _draw_map, _draw_timeseries, _extent_length_unit, _field_label, _new_figure, _with_unit,
+from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
+                            _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _field_label, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
 
 # result kind -> figure size (inches); xy: one unit panel (+3 inches per further panel); table: minimum (rows add height)
@@ -23,11 +23,59 @@ _PREFIXABLE_UNITS = frozenset({'Hz', 'W', 'V', 'A', 'J', 'N', 'Pa', 'F', 'S', 'C
 _UNLABELLED = re.compile(r'_child\d+|')   # matplotlib's default label of an unlabelled line (or none)
 
 
-def save_field_figure(field_data, path, title='', show_mesh=False, contours=0):
+VECTOR_STYLES = ('streamlines', 'arrows')
+STREAMLINE_SIDE = 120   # uniform resampling samples along the longer side for streamplot (field_viewer._uniform_flow)
+ARROW_SIDE = 28         # arrows along the longer side
+
+
+def _draw_vectors(ax, vectors, extent, scale, style, color):
+    """In-plane vectors (field_viewer.ViewerVectors over the map's extent [m]) as matplotlib streamlines (line width
+    with the local magnitude, arrows along them) or quiver arrows (length with the magnitude, the largest one cell
+    long) over the map axes in the length unit scale; the vectors are first resampled on a uniform grid by the
+    field viewer's flow rule (`_uniform_flow`: cell means of the source samples, NaN = no flow), so the page's flow
+    arrows and the figure follow the same field."""
+    from .field_viewer import _uniform_flow
+    if style not in VECTOR_STYLES:
+        raise ValueError(f'vector style must be one of {VECTOR_STYLES}, got {style!r}')
+    u0, u1, v0, v1 = (float(edge) for edge in extent)
+    side = STREAMLINE_SIDE if style == 'streamlines' else ARROW_SIDE
+    width, height = u1 - u0, v1 - v0
+    if not (width > 0.0 and height > 0.0):
+        raise ValueError(f'vectors need a map extent with area, got {extent}')
+    short = max(2, int(round(side * min(width, height) / max(width, height))))
+    shape = (side, short) if width >= height else (short, side)
+    grid = _uniform_flow(vectors, (u0, u1, v0, v1), shape)
+    gu, gv = shape
+    u = (u0 + (np.arange(gu) + 0.5) * width / gu) / scale
+    v = (v0 + (np.arange(gv) + 0.5) * height / gv) / scale
+    x_part, y_part = grid[..., 0].T, grid[..., 1].T   # (gv, gu): rows along v for matplotlib
+    magnitude = np.hypot(x_part, y_part)
+    finite = np.isfinite(magnitude)
+    peak = float(np.max(magnitude[finite])) if finite.any() else 0.0
+    if peak <= 0.0:
+        return False
+    if style == 'streamlines':
+        x_masked = np.ma.masked_invalid(x_part)
+        y_masked = np.ma.masked_invalid(y_part)
+        widths = 0.4 + 1.6 * np.nan_to_num(magnitude / peak)
+        ax.streamplot(u, v, x_masked, y_masked, density=1.4, color=color, linewidth=widths, arrowsize=0.8,
+                      broken_streamlines=True)
+    else:
+        cell = max(width / gu, height / gv) / scale
+        ax.quiver(u, v, np.where(finite, x_part, np.nan), np.where(finite, y_part, np.nan), color=color,
+                  angles='xy', scale_units='xy', scale=peak / cell, width=0.003, pivot='middle')
+    ax.set_xlim(u0 / scale, u1 / scale)
+    ax.set_ylim(v0 / scale, v1 / scale)
+    return True
+
+
+def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, vectors=None,
+                      vector_style='streamlines', vector_label=''):
     """PNG of a FieldData styled by its FieldInfo (as plot_field_array); non-uniform native cells (x_centers /
     y_centers) draw over their exact cell edges, a triangle-mesh field (triangulation) by tripcolor with `contours`
-    lines; show_mesh: the default title names the field's mesh (models with several meshes). Creates the parent
-    directory; returns str(path)."""
+    lines; show_mesh: the default title names the field's mesh (models with several meshes). vectors: an in-plane
+    field_viewer.ViewerVectors over the same extent drawn as `vector_style` ('streamlines' or 'arrows', see
+    _draw_vectors), vector_label naming it in the title. Creates the parent directory; returns str(path)."""
     info = field_data.info
     axes = field_data_axes(field_data)
     extent = tuple(float(edge) for edge in field_data.extent)
@@ -39,6 +87,12 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0):
               color_limits(field_data.values, info.signed), _field_label(info), title or '  |  '.join(parts),
               *field_data_edges(field_data), triangulation=getattr(field_data, 'triangulation', None),
               contours=contours, axes=axes)
+    if vectors is not None:
+        ax = fig.axes[0]
+        drawn = _draw_vectors(ax, vectors, extent, _extent_length_unit(extent)[0], vector_style,
+                              _contour_color(info.cmap))
+        if drawn and vector_label:
+            ax.set_title(f'{ax.get_title()}  |  {vector_style} of {vector_label}')
     return _save_png(fig, path)
 
 

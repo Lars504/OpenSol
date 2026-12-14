@@ -25,6 +25,10 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - Per-pixel reductions of fields live in `display_reduce` (the one rule; model, app_state and io import it from viz):
   scene_figure's cut planes above `plane_cells` go through it too, never a strided pick. Open: `_draw_cells`
   (save_field_figure) still draws native arrays through pcolorfast without a peak reduction.
+- Vector overlays of static field figures (`result_plots._draw_vectors`: streamlines / arrows) resample through the
+  field viewer's `_uniform_flow`, and api picks the components through the page's `api.pages.flow_plan` (any_type
+  for figures): the figure and the page's flow arrows follow one field and one resampling rule; a change of either
+  rule changes both.
 - Every cell map goes through `_draw_cells` (pcolorfast: cost follows output pixels; never pcolormesh); native graded
   cells pass their edges (`field_data_edges` / `common.edges_from_centers`), never uniform cells over the extent.
 - Every wavelength axis / label in nm, as in the GUI (`visualization.WAVELENGTH_UNIT`,

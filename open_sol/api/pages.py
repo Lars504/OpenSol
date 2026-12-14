@@ -35,7 +35,8 @@ _NEGLIGIBLE_IMAGINARY = 1e-6   # imaginary displacement parts below this x the r
 # displacements): the vector a field's page animates, by base name: a field '<base>_abs' / '<base>_x' / '<base>_y' its
 # own base, else _FLOW_BASES (tried in order); components '<base>_x' / '<base>_y' (or '<base>x' / '<base>y'). heat has
 # no flux components: -grad T scaled to heat_flux_abs (_FLOW_GRADIENTS: type -> (potential, magnitude) names)
-_FLOW_TYPES = ('laminar_flow', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics', 'heat')
+_FLOW_TYPES = ('laminar_flow', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics',
+               'magnetic_fields_transient', 'heat')
 _FLOW_BASES = {'V': ('J', 'E', 'D'), 'q_joule': ('J',), 'current_source': ('J',), 'current_source_ext': ('J',),
                'rho_free': ('E',), 'rho_free_ext': ('E',), 'rho_ion': ('E',), 'A': ('B',), 'w_mag': ('B',),
                'J_coupled': ('B',), 'J_applied': ('B',), 'pressure': ('u',), 'vorticity': ('u',), 'viscosity': ('u',),
@@ -72,6 +73,57 @@ def _gradient_flow(potential, magnitude):
             factor = np.where(length > 0, size / length, 0.0)
         grad_x, grad_y = grad_x * factor, grad_y * factor
     return ViewerVectors(x=-grad_x, y=-grad_y, u_centres=u_centres, v_centres=v_centres)
+
+
+def flow_plan(spec, key, available, any_type=False):
+    """What the in-plane vector of field key ('physics.component') is read from, among the available field keys:
+    ('gradient', potential key, magnitude key or None) for _FLOW_GRADIENTS types, ('pair', x key, y key) for the
+    components of the field's own base ('<base>_abs' / '_x' / '_y') or of its _FLOW_BASES; None for 3D, polar /
+    spherical and 1D models, when no pair is available, and (any_type False: the page's flow particles) for types
+    outside _FLOW_TYPES. any_type True (static figures' streamlines and arrows): every 2D Cartesian physics with a
+    component pair."""
+    if spec is None or spec.domain.size_z is not None or spec.domain.coordinates != 'cartesian' \
+            or spec.dimensions == 1:
+        return None
+    physics, _, name = key.partition('.')
+    kind = next((entry.type for entry in spec.physics if entry.name == physics), None)
+    if kind is None or (not any_type and kind not in _FLOW_TYPES):
+        return None
+    if kind in _FLOW_GRADIENTS:
+        potential, magnitude = (f'{physics}.{part}' for part in _FLOW_GRADIENTS[kind])
+        if potential not in available:
+            return None
+        return ('gradient', potential, magnitude if magnitude in available else None)
+    bases = [*_FLOW_BASES.get(name, ())]
+    for suffix in ('_abs', '_x', '_y'):
+        if name.endswith(suffix):
+            bases.insert(0, name[:-len(suffix)])
+    pair = next(((f'{physics}.{base}{sep}x', f'{physics}.{base}{sep}y') for base in bases for sep in ('_', '')
+                 if f'{physics}.{base}{sep}x' in available and f'{physics}.{base}{sep}y' in available), None)
+    return None if pair is None else ('pair', *pair)
+
+
+def flow_vectors(plan, get):
+    """ViewerVectors of a flow_plan from the FieldData getter get(key) (one state: a snapshot or the current one)."""
+    if plan[0] == 'gradient':
+        return _gradient_flow(get(plan[1]), None if plan[2] is None else get(plan[2]))
+    x_field, y_field = get(plan[1]), get(plan[2])
+    if np.shape(x_field.values) != np.shape(y_field.values):
+        raise ValueError(f'{plan[1]} and {plan[2]} have different sample grids')
+    return ViewerVectors(x=x_field.values, y=y_field.values, u_centres=_raster_centres(x_field, 0),
+                         v_centres=_raster_centres(x_field, 1))
+
+
+def flow_label(plan, get):
+    """(ViewerFlow (label, unit), (x info, y info) whose parities mirror the flow) of a flow_plan."""
+    if plan[0] == 'gradient':
+        info = get(plan[1]).info
+        label = 'Heat flux' if plan[2] else f'-grad {info.label}'
+        unit = get(plan[2]).info.unit if plan[2] else f'{info.unit}/m'
+        return ViewerFlow(label=label, unit=unit), (info, info)
+    x_info, y_info = get(plan[1]).info, get(plan[2]).info
+    label = re.sub(r' (x|r)( \(.*\))?$', '', x_info.label)   # 'Magnetic flux density x (axisymmetric: r)'
+    return ViewerFlow(label=label, unit=x_info.unit), (x_info, y_info)
 
 
 def _shown(field_data, partner):
@@ -470,13 +522,7 @@ class ResultsPages:
         field key animates (_FLOW_TYPES / _FLOW_BASES / _FLOW_GRADIENTS) on every frame's layer as ViewerVectors, read
         from each frame's snapshot (snapshots, else the current / saved state); (None, None) for 3D, polar /
         spherical models, other types and when a frame lacks the components."""
-        spec = self.spec
-        if spec is None or spec.domain.size_z is not None or spec.domain.coordinates != 'cartesian' \
-                or spec.dimensions == 1:
-            return None, None
-        physics, _, name = key.partition('.')
-        kind = next((entry.type for entry in spec.physics if entry.name == physics), None)
-        if kind not in _FLOW_TYPES or any(len(frame.layers) != 1 for frame in frames):
+        if any(len(frame.layers) != 1 for frame in frames):
             return None, None
         if snapshots is not None:
             getters = [snapshot.fields.get for snapshot in snapshots]
@@ -486,35 +532,12 @@ class ResultsPages:
             getters = [lambda field_key: self.field(field_key) if field_key in available else None]
         if len(getters) != len(frames):
             raise RuntimeError(f'{len(frames)} page frames but {len(getters)} flow sources')
-        if kind in _FLOW_GRADIENTS:
-            potential, magnitude = (f'{physics}.{part}' for part in _FLOW_GRADIENTS[kind])
-            if potential not in available:
-                return None, None
-            magnitude = magnitude if magnitude in available else None
-            for frame, get in zip(frames, getters):
-                frame.layers[0].vectors = _gradient_flow(get(potential), None if magnitude is None else get(magnitude))
-            info = getters[0](potential).info
-            label = 'Heat flux' if magnitude else f'-grad {info.label}'
-            unit = getters[0](magnitude).info.unit if magnitude else f'{info.unit}/m'
-            return ViewerFlow(label=label, unit=unit), (info, info)
-        bases = [*_FLOW_BASES.get(name, ())]
-        for suffix in ('_abs', '_x', '_y'):
-            if name.endswith(suffix):
-                bases.insert(0, name[:-len(suffix)])
-        pair = next(((f'{physics}.{base}{sep}x', f'{physics}.{base}{sep}y') for base in bases for sep in ('_', '')
-                     if f'{physics}.{base}{sep}x' in available and f'{physics}.{base}{sep}y' in available), None)
-        if pair is None:
+        plan = flow_plan(self.spec, key, available)
+        if plan is None:
             return None, None
         for frame, get in zip(frames, getters):
-            x_field, y_field = get(pair[0]), get(pair[1])
-            if np.shape(x_field.values) != np.shape(y_field.values):
-                raise ValueError(f'{pair[0]} and {pair[1]} have different sample grids')
-            frame.layers[0].vectors = ViewerVectors(x=x_field.values, y=y_field.values,
-                                                    u_centres=_raster_centres(x_field, 0),
-                                                    v_centres=_raster_centres(x_field, 1))
-        x_info, y_info = getters[0](pair[0]).info, getters[0](pair[1]).info
-        label = re.sub(r' (x|r)( \(.*\))?$', '', x_info.label)   # 'Magnetic flux density x (axisymmetric: r)'
-        return ViewerFlow(label=label, unit=x_info.unit), (x_info, y_info)
+            frame.layers[0].vectors = flow_vectors(plan, get)
+        return flow_label(plan, getters[0])
 
     def _snapshot_partners(self, key, stored, held_fields, partner, held):
         """Per snapshot of stored the FieldData of the phasor partner key on the planes of held_fields (the field's

@@ -857,14 +857,16 @@ _RESULTS_NOTES = (
         'input, laid out by AppSpec.layout when given (default DIR/<model stem>_app.html; api.app_page); '
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
         'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
-        'show PATH [--out DIR] [--figures] [--series NAME] [--html [FILE]] [--what NAME] [--fields LIST] '
+        'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
         '[--no-geometry] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
         'outline and check counts of a model file, or the summary of a results directory (--figures re-renders its '
         'figures into <out>/figures/*.png, by default the run directory\'s figures/, a sweep also its sweep_*.png '
-        'overlays; --series NAME draws only that series of xy results and sweep overlays; a 3D run directory draws '
+        'overlays; --series NAME draws only that series of xy results and sweep overlays; --vectors draws '
+        'streamlines or arrows of the in-plane vector over every 2D field figure that has one; a 3D run directory '
+        'draws '
         'scene_3d.png with its saved cut planes: the mid-height z cut and the stored cuts of the last snapshot) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
         'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
@@ -1489,8 +1491,10 @@ _RESULTS_NOTES = (
         'y_centers, z_centers, metadata kind volume).',
         "Results.result(physics, feature, **options) or result('physics.feature', **options) -> result dict "
         "(dft_fields: freq_index=i adds freq_index and intensity); figure(what, path, title='', freq_index=None, "
-        'series=None) -> PNG path of a field (physics.component or a unique component) or a feature result '
-        '(physics.feature; series: only that series of an xy result); derived_curves() -> [(plot, xy result or '
+        'series=None, vectors=None) -> PNG path of a field (physics.component or a unique component) or a feature '
+        "result (physics.feature; series: only that series of an xy result; vectors 'streamlines' / 'arrows': the "
+        "field's in-plane vector drawn over a 2D Cartesian map, the components <base>_x / _y of its own base or of "
+        'the vector the web page flow follows, ValueError when it has none); derived_curves() -> [(plot, xy result or '
         'None, {curve name: error text})] of the derived curves over the final results.',
         'Results.scene_figure(path, field=None, physics=None, planes=None, z_stretch=1.0, view=None) -> path of a 3D '
         'run: the api scene_figure picture of its model (built parameters) with field on cut planes in one colour '
