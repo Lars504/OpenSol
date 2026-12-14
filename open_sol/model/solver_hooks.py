@@ -265,6 +265,15 @@ class LorentzForceSolver(Protocol):
     def lorentz_force_density(self): ...
 
 
+@runtime_checkable
+class SteadyStateStopSolver(Protocol):
+    """Optional on a time-stepping solver (time_dependent study): steady_state_stop() -> None (no stop rule), False
+    (rule set, not reached) or True (its periodic steady state is reached: the study may end). The study checks it
+    after every chunk and ends early when at least one physics has a rule and every physics with a rule returns
+    True; the run then ends at that chunk's time (status 'completed', a log line names the time)."""
+    def steady_state_stop(self): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

@@ -38,7 +38,8 @@ from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
+                           ReducedWavelengthSolver, SolutionStateSolver, SteadyStateStopSolver, WarmStartSolver,
+                           hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -1085,6 +1086,15 @@ def _seed_warm_start(session, warm_state, emit, value):
 
 
 # ---- built-in study types ----
+def _steady_state_reached(physics) -> bool:
+    """True when at least one physics has a steady-state stop rule (solver_hooks.SteadyStateStopSolver) and every
+    physics with a rule reports it reached."""
+    verdicts = [solver.steady_state_stop() for solver in physics.values()
+                if isinstance(solver, SteadyStateStopSolver)]
+    verdicts = [verdict for verdict in verdicts if verdict is not None]
+    return bool(verdicts) and all(verdicts)
+
+
 def _run_time_dependent(session, values, emit, control, service):
     """Advance the runner by `duration` in chunks of ~0.1 s wall time with live output and snapshots; flush the
     couplings at the end, also when cancelled."""
@@ -1128,6 +1138,9 @@ def _run_time_dependent(session, values, emit, control, service):
             progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=stepping_text))
             live.update()
             solver_warnings.check()
+            if _steady_state_reached(runner.physics):
+                emit(LogEvent('info', f'Periodic steady state reached: the run ends at t = {runner.t:.6g} s'))
+                break
     except Cancelled:
         status = 'cancelled'
     runner.flush()
