@@ -171,7 +171,7 @@ def _plain_parts(shapes, window, sizing, periodic_axes=(), size_field=None) -> d
                                                   sizing.pml_layers)
     layer_elements = np.zeros(len(triangles), dtype=bool)
     if layers is not None:
-        layer_elements[:len(raw.triangles)] = layers.zone_triangles(raw.triangles)
+        layer_elements[:len(raw.triangles)] = layers.zone_triangles(raw.triangles, raw.points)
     segment_tags = [pslg.segment_tags[segment] for segment in raw.constraint_segment]
     line_pairs = {}
     for pair, tags in zip(raw.constraint_edges, segment_tags):
@@ -207,7 +207,7 @@ def _mirrored_parts(shapes, window, sizing, periodic_axes=()) -> dict:
     points, triangles, pml_faces = add_layer_ring(raw.points, raw.triangles, half, widths, sizing.pml_layers)
     layer_elements = np.zeros(len(triangles), dtype=bool)
     if layers is not None:
-        layer_elements[:len(raw.triangles)] = layers.zone_triangles(raw.triangles)
+        layer_elements[:len(raw.triangles)] = layers.zone_triangles(raw.triangles, raw.points)
     tolerance = window_inset(window)
     curves = list(pslg.curves)
     pairs = raw.constraint_edges.astype(np.int64)
