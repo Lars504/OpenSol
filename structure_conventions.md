@@ -297,6 +297,14 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A
   coupling create (also in a physics definition) takes `after_source_step` from `index_terms.after_source_step(ctx,
   spec, every)`, never a stride test of its own.
+- A coupling that writes material arrays instead of a slot (a coupling-protocol object, not a CouplingTerm) is a
+  same-mesh writer under a mask that tells only its target's `materials_changed`; optional arrays it writes are named
+  in `CouplingType.target_material_arrays` (allocated whenever the coupling is enabled), never left to a material to
+  trigger (coupling sub file "Magneto-elastic").
+- Time-domain drives with a waveform (sine, constant, DC offset, sum of sines, free expression of t, ramped start)
+  take `physics/magnetic/waveforms.Waveform` and the Params / checks of `definition_waveforms`, never a copy;
+  per-period harmonic tables and the periodic steady-state stop use `harmonic_analysis` (RunningHarmonics,
+  PeriodicSteadyState) and the `solver_hooks.SteadyStateStopSolver` hook that the time-dependent study reads.
 - Axisymmetric (r, z) is the per-physics setting `geometry`, always through the `definition_helpers` 'geometry'
   helpers (`geometry_param`, `is_axisymmetric`, `AXISYMMETRIC_SPACE_SETTINGS`, `axisymmetric_issues`), so moving it
   to the domain touches one place; the BOR types carry it with the single choice 'axisymmetric'. The solver exposes
