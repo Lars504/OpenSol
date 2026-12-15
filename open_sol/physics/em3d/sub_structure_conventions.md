@@ -427,9 +427,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   read) runs eagerly from `update`: spectral monitors stay outside the step graphs (it is a host-side decision per
   sample). The block length SPECTRUM_BLOCK_SAMPLES (64) follows from the error target at its constant; changing it
   changes the spectrum_precision help numbers (`solvers/definition.py`) and the em3d_spectra_mixed_* tolerances.
-- The complex64 box pair kernel `em.monitors._dft_accum_pair` (DFTPlane3D) averages in the field dtype F: float16
-  arithmetic under half_storage (core sub file "Half storage" ptxas hazard); the mixed block kernels convert to float
-  first. Open: no self-test of mixed on half_storage, on a Bloch k != 0 set, on the cpu backend or with a mode monitor
+- The complex64 box pair kernel `em.monitors._dft_accum_pair` (DFTPlane3D per-sample path, B = 1) averages in the
+  field dtype F: float16 arithmetic under half_storage (core sub file "Half storage" ptxas hazard); the batched path
+  (`_dft_snapshot_pair_block`) and the mixed block kernels convert to float first. DFTPlane3D / HarmonicAccumulator3D
+  readers take `spectra` / `spectrum()` (they flush the sample ring: em sub file "Box DFTs"). Open: no self-test of mixed on half_storage, on a Bloch k != 0 set, on the cpu backend or with a mode monitor
   (they share the PlaneFlux3D path the dipole / column cases test).
 - Solve method: the 2D FDTD one (`em.fdtd_solve_methods`, em sub file "FDTD and shared EM"), fed by `_memory_estimate`
   with the labels it books; a new study item of the estimator joins its call.

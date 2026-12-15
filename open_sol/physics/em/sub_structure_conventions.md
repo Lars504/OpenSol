@@ -135,6 +135,14 @@ type's vocabulary and refusals are in its help texts and validation.
 - Line DFT monitors (flux, mode, NF2FF: `_LineSpectra`): on the gpu one `line_dft` RawKernel updates every spectrum and
   field set (gpu only, as `FieldProbeRows`: the cpu keeps the line twins); its spectra are column views of one buffer
   (the layout reads basic-index views: a fancy-indexed sample raises).
+- Box DFTs (DFTMonitor, em3d DFTPlane3D / HarmonicAccumulator3D) batch their samples (`monitors._BoxDFTBatch`;
+  method, B and memory caps at `DFT_BATCH_SAMPLES`): a sample waits in a float32 ring until the ring is full or the
+  spectra are read, so every reader and in-place writer (harmonic normalisation) goes through the flushing accessors
+  (`ez_dft` / `hz_dft` / `ex_dft` / `ey_dft`, `spectra`, `spectrum()`, `flush()`), never `_spectra` / `_wrapped`. A
+  new box DFT builds `_batch_terms` beside its per-sample launches (B = 1 keeps those) and books the ring
+  (`box_dft_batch_bytes`). The slot counter is host state: box DFTs stay eager (outside step graphs). The run-time
+  estimate still streams the spectra and the ring per step (an upper figure). Self-tests em_dft_batch_consistency /
+  em3d_dft_batch_consistency.
 - Wall re-pin: both engines re-pin the outer-face rows after injection (a new engine must too), so a source on a
   pinned row / face does nothing (line / point / mode sources warn). `_walls_need_repin` skips it only for the exact
   point-source types of `_point_source_cells` clear of the walls and no post-wall writer: a new source type or post-wall
