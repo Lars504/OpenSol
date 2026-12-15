@@ -16,7 +16,7 @@ from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
-from .nonlinear_start import LAST_START, solve_from_start
+from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
 from .tangent_update import newton_proposer
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
@@ -183,6 +183,7 @@ class FEMSolidCommon(HostInputCache):
     # a skipped frequency's direct solution the solver keeps itself (tetrahedra: piezoelectric; elastic ones stay in
     # the HarmonicSystem), else None
     _unpublished_solution = None
+    _nonlinear_residual = (math.nan, math.nan)   # (|free residual|, |free f_ext|) [N] of the last nonlinear state
 
     def _ensure_outputs(self, names=None):
         """Compute the pending output groups (_pending_outputs) holding any of `names` (None = every group)."""
@@ -193,12 +194,36 @@ class FEMSolidCommon(HostInputCache):
                 self._pending_outputs.discard(group)
 
     def _nonlinear_text(self) -> str:
-        """'N Newton iterations over M load step(s), <start>' of the last nonlinear solve (+ unconverged)."""
+        """'N Newton iterations over M load step(s), <start>' of the last nonlinear solve (+ halved increments,
+        unconverged)."""
         if self._nonlinear_record is None:
             return 'no nonlinear solve yet'
         converged, _, iterations, origin = self._nonlinear_record
+        cuts = self._nonlinear_start.step_cuts
         return (f'{iterations} Newton iteration(s) over {self.load_steps} load step(s), {origin}'
+                + (f', {cuts} halving(s) of a load increment ({self._nonlinear_start.increments} increments)'
+                   if cuts else '')
                 + ('' if converged else ', NOT converged'))
+
+    def _require_converged_state(self, purpose) -> None:
+        """ValueError naming the Newton record, the last update, the free residual and the remedies when the last
+        nonlinear static state did not converge (the pencils / responses of `purpose` would linearise about it)."""
+        record = self._nonlinear_record
+        if record is None or record[0]:
+            return
+        _, warning, iterations, origin = record
+        start, newton = self._nonlinear_start, self._newton
+        residual, load = self._nonlinear_residual
+        raise ValueError(
+            f'{self._label()}: the geometrically nonlinear static state for {purpose} did not converge '
+            f'({iterations} Newton iteration(s) of at most {newton.settings.max_iterations} per load increment, '
+            f'{start.increments} converged increment(s) of load_steps {self.load_steps} after {start.step_cuts} '
+            f'halving(s), {origin}; last update {newton.last_change:.2e} x the displacement scale, tolerance '
+            f'{newton.settings.tolerance:.1e}; free residual |f_int - f_ext| {residual:.3e} N against |f_ext| '
+            f'{load:.3e} N): {warning}. Remedies: raise load_steps (smaller first increments) or '
+            "nonlinear_max_iterations, tangent_update 'every_iteration', check that the supports stop every rigid "
+            'motion (a buckling or snapping solid has no nearby equilibrium), or lower the initial stress / thermal '
+            'strain')
 
     @property
     def prestressed(self) -> bool:
@@ -473,7 +498,8 @@ class FEMSolidCommon(HostInputCache):
         return self._harmonic_pair(shear, bulk, eta, frequency)
 
     # --- geometric nonlinearity (total-Lagrangian Newton, both kinds) ----------
-    def _nonlinear_state(self, with_loads=True, extra_load=None, load_steps=None, cold_fallback=True):
+    def _nonlinear_state(self, with_loads=True, extra_load=None, load_steps=None, cold_fallback=True,
+                         max_cuts=MAX_STEP_CUTS):
         """(displacement (n_dofs, c), residual f_int - f_ext (c n_dofs,)) of the geometrically nonlinear static state
         over the Newton unknowns (_newton_layout; triangles: the solid map, tetrahedra: the full map): Newton on
         f_int(u) = int (B + B_NL)^T S dV = f_ext (S = C E(u) + sigma0 - beta dT) over load_steps increments of the dead
@@ -484,7 +510,10 @@ class FEMSolidCommon(HostInputCache):
         newton_proposer). Start
         (nonlinear_start): a sweep seed or the last converged state of this assembly, ramped from its load and held
         values (the cold ramp from u = 0 when it fails; cold_fallback False: none, the record unconverged), else u = 0.
-        load_steps None: the setting (duffing_coefficients passes 1: its increments are already small)."""
+        load_steps None: the setting (duffing_coefficients passes 1 and max_cuts 0: its increments are already small,
+        its amplitude search retries smaller itself). Each Newton step is line-searched on the free residual norm; an
+        increment that does not converge is halved (max_cuts per ramp); a cold ramp brings sigma0 - beta dT in with the
+        loads (nonlinear_start.ramp). self._nonlinear_residual: (|free residual|, |free f_ext|) of the returned state."""
         system = self.system
         held, active = self._newton_layout()
         n_vector = held.size
@@ -501,7 +530,7 @@ class FEMSolidCommon(HostInputCache):
         half = window.size // 2
         floor = _NEWTON_SCALE_FLOOR * float(np.max(window[half:] - window[:half]))
         scale = np.array(floor)   # max |proposal| of the latest Newton step: updated in place by propose
-        latest = {}               # 'state', 'force': the displacement of the latest internal force and that force
+        latest = {}               # 'state', 'force', 'fraction': the latest internal force, its displacement and stress share
         policy = self._tangent_policy
         policy.reset()            # the runtime may have factorised K or a pencil since the last Newton solve
         propose_for = newton_proposer(policy, assembler, system, fixed_stress, held.reshape(-1), system.free, scale,
@@ -511,13 +540,16 @@ class FEMSolidCommon(HostInputCache):
         state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton, steps,
                                                          propose_for, scale, external, target,
                                                          on_cold_ramp=policy.reset, active=active,
-                                                         cold_fallback=cold_fallback)
+                                                         cold_fallback=cold_fallback, max_cuts=max_cuts)
         policy.reset()            # release the held tangent values
-        if latest and np.array_equal(latest['state'], state):
-            force = latest['force']
+        if latest and latest.get('fraction') == 1.0 and np.array_equal(latest['state'], state):
+            force = latest['force']   # an unconverged cold ramp may have stopped short of the full fixed stress
         else:
             force = assembler.force(state, initial_stress=fixed_stress)
-        return state.reshape(-1, held.shape[1]), force - external
+        residual = force - external
+        free = np.asarray(system.free, dtype=bool)
+        self._nonlinear_residual = (float(np.linalg.norm(residual[free])), float(np.linalg.norm(external[free])))
+        return state.reshape(-1, held.shape[1]), residual
 
     def _take_full_seed(self) -> None:
         """Hook: hand a pending sweep seed to the NonlinearStart (triangles map it onto the solid map here; tetrahedra
@@ -585,7 +617,7 @@ class FEMSolidCommon(HostInputCache):
                         unconverged = newton.n_unconverged
                         try:
                             state, _ = self._nonlinear_state(with_loads=True, extra_load=force * load_shape,
-                                                             load_steps=1, cold_fallback=False)
+                                                             load_steps=1, cold_fallback=False, max_cuts=0)
                             converged, warning, _, origin = self._nonlinear_record
                         except (ArithmeticError, RuntimeError) as error:   # non-finite update, singular factor
                             state, converged, warning, origin = None, False, f'{type(error).__name__}: {error}', ''

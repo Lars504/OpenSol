@@ -1,14 +1,18 @@
 """Start states of the total-Lagrangian Newton of the nonlinear solids (2D triangles, 3D tetrahedra): a sweep seed of
-another build, the last converged state of the same assembly or u = 0, the load ramp from that state, and the cold-ramp
-fallback when a warm start does not converge. numpy only."""
+another build, the last converged state of the same assembly or u = 0, the load ramp from that state (a cold ramp also
+brings the fixed stress sigma0 - beta dT in with the loads; an increment that does not converge is halved from the last
+converged state, up to max_cuts times per ramp, and grows back after each converged one), and the cold-ramp fallback
+when a warm start does not converge. numpy only."""
 import numpy as np
 
 COLD_START = 'cold start'
 SEED_START = 'warm start (sweep seed)'
 LAST_START = 'warm start (last solution)'
 FAILED_START = 'warm start failed: cold ramp'
-# what a failed warm start may raise inside the Newton loop (a non-finite update, a singular or rejected factor)
+# what a failed load increment may raise inside the Newton loop (a non-finite update, a singular or rejected factor)
 _WARM_FAILURES = (ArithmeticError, RuntimeError, ValueError)
+MAX_STEP_CUTS = 8      # halvings of the load increment per ramp before the ramp is given up (the smallest 1/256 step)
+_FULL_LOAD_EPS = 1e-12   # a ramp position this close below 1 is the full load
 
 
 class NonlinearStart:
@@ -20,6 +24,8 @@ class NonlinearStart:
         self.seed = None
         self.last = None
         self.note = ''   # why the last sweep seed was ignored ('' = none)
+        self.step_cuts = 0   # load-increment halvings of the last solve_from_start (every ramp it ran)
+        self.increments = 0  # converged load increments of the last solve_from_start
 
     def set_seed(self, with_loads, displacement, external, held_values) -> None:
         self.seed = (bool(with_loads), *(np.array(part, dtype=np.float64).reshape(-1)
@@ -48,25 +54,68 @@ class NonlinearStart:
         return None
 
 
-def ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, external, target) -> tuple:
-    """Newton (core.damped_iteration) on state in place over load_steps increments from (start_load, start_held) to
-    (external, target); propose_for(load, held values) -> propose. -> (converged every step, warning or None)."""
-    converged, warning = True, None
-    for step in range(1, load_steps + 1):
-        fraction = step / load_steps
+def ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, external, target, ramp_stress=False,
+         max_cuts=MAX_STEP_CUTS, on_retry=None) -> tuple:
+    """Newton (core.damped_iteration, with the line search of propose.merit when the proposal has one) on state in
+    place over load_steps increments from (start_load, start_held) to (external, target); propose_for(load, held values,
+    stress fraction) -> propose (ramp_stress: the fraction of the fixed stress follows the load, a cold ramp; else 1).
+    An increment that does not converge (or raises _WARM_FAILURES) restarts from the last converged state at half the
+    increment (on_retry() first: drop a held factor; its unconverged count taken back), the increment growing back to
+    1 / load_steps after each converged one; after max_cuts halvings (none from a non-finite start) the ramp gives up
+    with the failed increment's unconverged state (a raising one: the last converged state). -> (converged, warning or None, halvings,
+    converged increments)."""
+    load_steps = int(load_steps)
+    if load_steps < 1:
+        raise ValueError(f'a Newton ramp needs load_steps >= 1, got {load_steps}')
+    base = 1.0 / load_steps
+    increment, position = base, 0.0
+    cuts = increments = 0
+    saved = state.copy()   # the last converged state of the ramp
+    if not np.all(np.isfinite(saved)):   # a non-finite start (a bad seed) is not retried: the caller falls back
+        max_cuts = 0
+    while position < 1.0:
+        fraction = position + increment
+        if fraction >= 1.0 - _FULL_LOAD_EPS:
+            fraction = 1.0
         load = start_load + fraction * (external - start_load)
         held_values = start_held + fraction * (target - start_held)
-        if not newton.run(state, propose_for(load, held_values), scale):
-            converged, warning = False, f'load step {step} of {load_steps}: {newton.last_warning}'
-    return converged, warning
+        propose = propose_for(load, held_values, fraction if ramp_stress else 1.0)
+        unconverged_before = newton.n_unconverged
+        raised = False
+        try:
+            converged = newton.run(state, propose, scale, merit=getattr(propose, 'merit', None))
+            failure = None if converged else newton.last_warning
+        except _WARM_FAILURES as error:
+            converged, failure, raised = False, f'{type(error).__name__}: {error}', True
+        if converged:
+            position = fraction
+            increments += 1
+            saved[...] = state
+            increment = min(base, 2.0 * increment)
+            continue
+        if cuts >= max_cuts:
+            if raised:
+                state[...] = saved
+                newton.n_unconverged = unconverged_before + 1
+            return False, (f'load increment {position:.4g} -> {fraction:.4g} of the full load (load_steps '
+                           f'{load_steps}, {cuts} halving(s) of the increment): {failure}'), cuts, increments
+        newton.n_unconverged = unconverged_before   # retried: the halved increment decides
+        state[...] = saved
+        increment *= 0.5
+        cuts += 1
+        if on_retry is not None:
+            on_retry()
+    return True, None, cuts, increments
 
 
 def solve_from_start(start, with_loads, newton, load_steps, propose_for, scale, external, target,
-                     on_cold_ramp=None, active=None, cold_fallback=True) -> tuple:
+                     on_cold_ramp=None, active=None, cold_fallback=True, max_cuts=MAX_STEP_CUTS) -> tuple:
     """(state (n,), (converged, warning, Newton iterations, origin text)): the Newton ramp from start.candidate (the
-    warm ramp starts at its load and held values; active: bool (n,), a candidate's u zeroed off it), on failure
-    (unconverged or raising) on_cold_ramp() and the cold ramp from u = 0 (the failed attempt's unconverged count is
-    taken back); a converged state is remembered. cold_fallback False (duffing_coefficients: a cold ramp may land on
+    warm ramp starts at its load and held values with the full fixed stress; active: bool (n,), a candidate's u zeroed
+    off it), on failure (unconverged after max_cuts halvings) on_cold_ramp() and the cold ramp from u = 0 (the fixed
+    stress ramped with the loads; the failed attempt's unconverged count is taken back); a converged state is
+    remembered; start.step_cuts / start.increments: the halvings and converged increments of every ramp run.
+    on_cold_ramp also runs before each halved retry. cold_fallback False (duffing_coefficients: a cold ramp may land on
     another equilibrium branch): a failed warm start returns unconverged with origin FAILED_START, no cold ramp."""
     external = np.asarray(external, dtype=np.float64).reshape(-1)
     target = np.asarray(target, dtype=np.float64).reshape(-1)
@@ -75,17 +124,18 @@ def solve_from_start(start, with_loads, newton, load_steps, propose_for, scale, 
     iterations_before = newton.total_iterations
     origin = COLD_START if not start.note else f'{COLD_START} ({start.note})'
     start.note = ''
+    start.step_cuts = start.increments = 0
     if candidate is not None:
         origin, initial, start_load, start_held = candidate
         state = initial.copy()
         if active is not None:   # a seed of another solid set on the same mesh: values off this solid never move
             state[~active] = 0.0
         unconverged_before = newton.n_unconverged
-        try:
-            converged, warning = ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, external,
-                                      target)
-        except _WARM_FAILURES as error:
-            converged, warning = False, f'{type(error).__name__}: {error}'
+        converged, warning, cuts, increments = ramp(newton, load_steps, propose_for, scale, state, start_load,
+                                                    start_held, external, target, max_cuts=max_cuts,
+                                                    on_retry=on_cold_ramp)
+        start.step_cuts += cuts
+        start.increments += increments
         if converged:
             start.remember(with_loads, state, external, target)
             return state, (True, None, newton.total_iterations - iterations_before, origin)
@@ -97,7 +147,10 @@ def solve_from_start(start, with_loads, newton, load_steps, propose_for, scale, 
             on_cold_ramp()
     state = np.zeros(size)
     zeros = np.zeros(size)
-    converged, warning = ramp(newton, load_steps, propose_for, scale, state, zeros, zeros, external, target)
+    converged, warning, cuts, increments = ramp(newton, load_steps, propose_for, scale, state, zeros, zeros, external,
+                                                target, ramp_stress=True, max_cuts=max_cuts, on_retry=on_cold_ramp)
+    start.step_cuts += cuts
+    start.increments += increments
     if converged:
         start.remember(with_loads, state, external, target)
     return state, (converged, warning, newton.total_iterations - iterations_before, origin)

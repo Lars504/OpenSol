@@ -68,7 +68,8 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  KEPT_HARMONIC_ITEM, LOAD_OUTPUTS_ITEM, LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM,
                                  MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
                                  PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
-                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, cg_steps, coupled_solid, direct_static_steps,
+                                 LINE_SEARCH_FORCE_PASSES, STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM,
+                                 cg_steps, coupled_solid, direct_static_steps,
                                  drive_step, formulation_of, item_labels, linear_back_end, modal_method,
                                  newton_factorizations, newton_steps, prestress_steps, private_static_steps,
                                  response_method, static_method, unpriced, with_method)
@@ -2241,9 +2242,9 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
 
 
 def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, solves, kind, per_step):
-    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force
-    assemblies (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure),
-    one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations
+    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations
+    of 1 + LINE_SEARCH_FORCE_PASSES host internal-force assemblies (a held factor's iteration and a line-search trial
+    assemble the force alone: priced as full tangent passes, an upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations
     (count 'guess')."""
     discretization = settings_values.get('discretization', 'quadratic')
     load_steps = int(settings_values.get('load_steps') or 1)
@@ -2251,7 +2252,7 @@ def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, s
     factorizations = newton_factorizations(solves, load_steps, iterations,
                                            settings_values.get('tangent_update', 'when_slow'))
     count_kind = 'guess' if kind == 'exact' else kind
-    assembly = te.TimeItem(TANGENT_ITEM, 'iteration', iterations, count_kind,
+    assembly = te.TimeItem(TANGENT_ITEM, 'force pass', iterations * (1.0 + LINE_SEARCH_FORCE_PASSES), count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
                             te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(

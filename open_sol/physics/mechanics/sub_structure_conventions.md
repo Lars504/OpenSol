@@ -455,6 +455,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rows (`tangent_update.HeldRows`), dropped as soon as an iteration refactorises: the estimate books the full values
   in the 'Newton tangent assembly' phase. The reused factor's lift is rows^T correction, exact only for a symmetric
   tangent: a non-symmetric term (follower loads) must keep the held columns instead.
+- Robustness (`nonlinear_start.ramp`): every Newton step is line-searched on the free residual norm
+  (`tangent_update.ResidualMerit`), a cold ramp brings sigma0 - beta dT in with the loads (`scaled_stress`: a new
+  StressField object per increment, so the 3D device assembler re-uploads S0 once per increment), and an increment that
+  does not converge is retried from the last converged state at half size (`MAX_STEP_CUTS` per ramp, growing back
+  after each success). `latest` carries the stress fraction: a force kept from a partial-stress increment is never the
+  final residual. `solve_static_state` raises (`_require_converged_state`) on an unconverged state: the pencils never
+  linearise about one; a stationary solve keeps the warning path. duffing_coefficients passes `max_cuts=0` (its
+  amplitude search retries smaller itself).
 - Case gotcha: prescribed_displacement_domain on every node of a 3D selection locks cross-section rotation; a deflection
   hold on a whole end face of a thin structure adds a spurious quartic energy (Duffing alpha + 2 .. 5 %): the Duffing
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades

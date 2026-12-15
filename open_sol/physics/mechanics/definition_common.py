@@ -437,18 +437,22 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           help='Triangle and tetrahedron meshes: large deflections and rotations in every static solve (stationary, '
                'time_dependent, the static state of eigenfrequency / frequency_response). Total-Lagrangian Saint '
                'Venant-Kirchhoff (small strains, large rotations): Green-Lagrange strain E = (H + H^T + H^T H) / 2 (H '
-               'the displacement gradient), second Piola-Kirchhoff stress S = C E + sigma0 - beta dT; damped Newton on '
+               'the displacement gradient), second Piola-Kirchhoff stress S = C E + sigma0 - beta dT; Newton on '
                'K_T = int (B + B_NL)^T C (B + B_NL) dV + K_sigma(S) over load_steps equal increments (typically 3-6 '
-               'iterations each). Boundary loads and body forces are dead loads (fixed direction, reference area); the '
-               'steps scale them, prescribed displacements and coupled body forces; initial stress and thermal strain '
-               'enter in full every step. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff S, both '
+               'iterations each), each correction shortened by a backtracking line search on the free residual norm '
+               '(halved down to 1/64 until it falls); an increment that does not converge is retried as two half '
+               'increments from the last converged state (at most 8 halvings per ramp). Boundary loads and body '
+               'forces are dead loads (fixed direction, reference area); the steps scale them, prescribed '
+               'displacements and coupled body forces; from rest (a cold start) initial stress and thermal strain '
+               'ramp with them, from a warm start they enter in full. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff S, both '
                'on the undeformed mesh in material axes: the Cauchy stress is J^-1 F S F^T ~ R S R^T (R the local '
                'rotation), so von_mises equals the Cauchy one to first order in the strain, but at large rotations '
                'the components are not the Cauchy ones along fixed x / y (z) (a part turned by 90 deg shows its '
                'axial stress in stress_xx, Cauchy in sigma_yy); support reactions = int (B + B_NL)^T S dV - f at the '
                'held dofs (not K u - f). '
                'Eigenfrequency linearises about the nonlinear state (K_T, stress stiffening included whatever '
-               'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0). '
+               'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0); '
+               'both stop with an error when that state did not converge. '
                'A Bloch cell, elastic PML or free body has no static solve: K + K_sigma of the initial stress. Not '
                'with piezoelectric or on a tensor mesh; on triangles not with azimuthal_order >= 1, an elastic PML or '
                'generalized plane strain.',
@@ -458,8 +462,9 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
               'only.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, visible_if=_NONLINEAR_VISIBLE,
           help='Geometric nonlinearity: loads and prescribed displacements ramp in this many equal steps, each '
-               'Newton-converged from the previous (raise it when a large load does not converge; initial stress and '
-               'thermal strain are not ramped).',
+               'Newton-converged from the previous (a step that does not converge is halved automatically, at most 8 '
+               'times; raise it when a large load still does not converge). From rest the initial stress and thermal '
+               'strain ramp with them; a warm start (the last solution, a sweep seed) holds them in full.',
           tip='Number of steps the loads are applied in; more steps help a strongly nonlinear solve converge.'),
     Param('nonlinear_tolerance', 'float', 1e-8, label='Nonlinear tolerance', unit='1', min=0.0, min_exclusive=True,
           visible_if=_NONLINEAR_VISIBLE,
@@ -468,9 +473,11 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           tip='Accuracy of the nonlinear static solve: smaller is more accurate and takes an iteration more.'),
     Param('nonlinear_max_iterations', 'int', 25, label='Nonlinear iteration limit', min=1,
           visible_if=_NONLINEAR_VISIBLE,
-          help='Geometric nonlinearity: Newton iterations per load step; then a warning, and the next step continues '
-               'from the damped state.',
-          tip='Most Newton iterations per load step; when they run out a warning is shown and the next step goes on.'),
+          help='Geometric nonlinearity: Newton iterations per load increment; then the increment is halved and '
+               'retried from the last converged state (at most 8 halvings per ramp). A ramp that still does not '
+               'converge: a warning for a stationary solve, an error for the static state of eigenfrequency / '
+               'frequency_response (its pencils would linearise about an unconverged state).',
+          tip='Most Newton iterations per load step; when they run out the step is halved and retried.'),
     Param('tangent_update', 'choice', 'when_slow', label='Stiffness update', choices=TANGENT_UPDATES,
           choice_labels=(('every_iteration', 'Every iteration (full Newton)'),
                          ('when_slow', 'Only when convergence slows (modified Newton)')),

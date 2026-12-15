@@ -198,7 +198,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
                                                         max_iterations=int(nonlinear_max_iterations)),
                                         lambda: f'{self._label()} geometrically nonlinear solve',
-                                        physics=lambda: self.name, method='Newton iteration',
+                                        physics=lambda: self.name,
+                                        method='Newton iteration with a residual line search',
                                         task='finding the large-deflection equilibrium (stiffness follows the shape)',
                                         quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
@@ -523,6 +524,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                     if initial is not None else f'stress stiffening: {refused} without initial stress, K_sigma = 0')
         elif with_loads and self.geometric_nonlinearity:
             self._static_solve()
+            self._require_converged_state('the pencils (every load)')
             stress = None
             tangent = self._newton_assembler().tangent(system.unknown, initial_stress=self._fixed_stress(thermal=True))
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state '
@@ -540,6 +542,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                     'K_sigma = 0')
         elif self.geometric_nonlinearity:
             displacement, _ = self._nonlinear_state(with_loads=False)
+            self._require_converged_state('the pencils (initial stress and thermal strain, holds at 0)')
             stress = None
             tangent = self._newton_assembler().tangent(displacement, initial_stress=background)
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear state of the '
