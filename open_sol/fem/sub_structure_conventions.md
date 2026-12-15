@@ -81,9 +81,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pressure dofs, never a re-assembly on other rules): its mean normal stress goes in as B^T M_p^-1 int N_p s dV, since
   the non-P1 part of tr eps carries no bulk stiffness and a plain point drive excites it (elastic_drives header). Its
   normal rows must stay the rows `mixed_elasticity` sums into tr eps (fem_elastic_drive_pressure_projection).
-- Stable patterns: `_to_csr`, `blocks_csr`, `element_blocks_csr` and FixedPatternCsr keep explicit zeros, so every
-  assembly over one dof map (same free / fixed split) has one CSR pattern whatever the coefficients: the precondition
-  of cuDSS plan reuse. Never `eliminate_zeros` such an operator; sum terms per root "Solver contract"
+- Stable patterns: `_to_csr`, `blocks_csr`, `element_blocks_csr`, `assemble_nedelec_parts_3d` and FixedPatternCsr keep
+  explicit zeros, so every assembly over one dof map (same free / fixed split) has one CSR pattern whatever the
+  coefficients: the precondition of cuDSS plan reuse. Never `eliminate_zeros` such an operator; sum terms per root "Solver contract"
   (`pattern_sum`). `CsrAccumulator` adds its batches with `+` (exact-zero sums drop): not for a pattern refreshed in
   place.
 - FixedPatternCsr (`fixed_pattern.py` header and docstrings: numba row sum / block scatter, cold thresholds, kept
@@ -95,6 +95,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   the whole matrix make each bincount O(nnz) (root bincount rule). The numba paths are host twins compared by
   fem_fixed_pattern_row_sum_numba / fem_elastic_assembly_numba; in a cold process the first numba user pays the import
   + cache load (~1 s: on a 3D P2 profile it sat inside the pattern build).
+- Nedelec volume matrices (assembly3d header): repeated assemblies (em_fdfd_3d per driven frequency, magnetic AC 3D
+  per solve) go through `assemble_nedelec_parts_3d` (blocks streamed per chunk into the dof map's kept pattern / slot
+  maps), never whole-mesh `nedelec_blocks_3d` stacks into `element_blocks_csr` (degree 2, 64k elements: 13 s and > 2 GB
+  per call); a caller that edits blocks does it in its chunk function (magnetic AC small-signal bias). One element list
+  per dof map is tracked: its digest covers the part order and the chunk size, so keep both fixed across calls; another
+  list assembled between them (a one-off subset) restarts the PATTERN_REUSE_CALLS count, and each new list keeps a base
+  pattern (`fixed_pattern.KEPT_BASE_PATTERNS` per dof map, oldest dropped).
 - Block patterns (`FixedPatternCsr(block=3)`, interleaved vector dofs 3 d + component): which 3D terms share the kept
   base per mesh (stiffness, TangentAssembler3D, geometric stiffness, compact scalar mass): elasticity3d header;
   `check=False` rule: `FixedPatternCsr.add_elements`.
@@ -324,7 +331,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
   does: never `replace` points on a curved mesh).
   The digest includes the midpoints.
-- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
+- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, i.e. per streamed chunk of
+  `assemble_nedelec_parts_3d`, curved part point by point at the degree +
   CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
   `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
   `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces), the em3d far field and
