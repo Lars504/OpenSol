@@ -2408,11 +2408,12 @@ def _selftest_cases():
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
+    from .selftests_port_numeric import MEMBRANE_PORT_NUMERIC_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
             + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
-            + MEMBRANE_BEAM_SPOT_CASES)
+            + MEMBRANE_PORT_NUMERIC_CASES + MEMBRANE_BEAM_SPOT_CASES)
 
 
 def register(registry):

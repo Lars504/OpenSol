@@ -2,8 +2,9 @@
 
 Sub file of the root `structure_conventions.md`. The `membrane` type: tensioned film or Kirchhoff plate (equation,
 grids, studies, feature behaviour: the type's description and help texts in `definition.py`; numerics: the module
-headers of solver_common / solver_fem / solver_line / bending_fem / ports / plate_ports / squeeze_film). Coupling:
-coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_* slots).
+headers of solver_common / solver_fem / solver_line / bending_fem / ports / guide_modes / plate_ports /
+port_resonances / squeeze_film). Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the
+coupled_tension_* slots).
 
 ## Layout
 - Solvers are host numpy (scipy in fem), the state arrays on the Domain's xp. The package imports no other physics
@@ -21,6 +22,21 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
   `_discard_system` (the next solve rebuilds through `_ready_system`); a coefficient change (materials_changed,
   inject_source, restore_solution) only sets `_coefficients_dirty`, so the next solve re-applies the coefficients on
   the kept system.
+- Ports (`ports.py`, `plate_ports.py`, shared numerics `guide_modes.py`): a port object lives as long as its system;
+  its strip is built at the first assembly (the edges are fixed), positions / trace map / guide at every assembly from
+  the per-edge medium `_apply_coefficients` set before it (`set_coefficients` always dirties the operator, so a
+  coefficient change always reassembles). Twin guides (`link_twin_guides`, after all ports are assembled) reuse modes
+  only while both keep the guide objects of the link. Film strip modes are normalised to int |phi|^2 = W / 2, first
+  lobe positive: the analytic `strip_profiles` amplitudes, which the mirror-sector signs (`unfolded_modes`) and the
+  projection / port cross-checks in the self-tests rely on; plate modes to peak |w| 1.
+- Ports in an eigenfrequency study (`port_resonances.py`): the seed pencil holds Z frozen at the target, so
+  `_complex_pencil` counts ports there (not in frequency_response, whose modal pencil has no Z); the refinement factor
+  is the physics' own host SuperLU (memory `names['ports']`, time items with the `port_resonance_*` counters of
+  `MembraneFEMPhysics.work_counters`).
+- Mode projections: `linear_output` caches per key and plan, so the key's map (`ModeProjector.samples`) must not
+  depend on the frequency; the plate profiles (`set_frequency`) are applied after it. A plate projection fits the
+  first mode_count strip-mode shapes by least squares: a mode_count reaching a bending partner (same profile as a film
+  mode) is refused as linearly dependent.
 - Line plates (`solver_line.py`, k_y != 0) carry the Poisson terms of the strip energy like `plate_ports.PlateStrip`:
   2 (1 - nu) D k^2 in the slope term and -nu D k^2 (C + C^T), C = int phi phi''. A change to one strip energy changes
   the other (free-edge flexural modes depend on it).
@@ -33,14 +49,13 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
 
 ## Solve methods (model sub file "Solve methods")
 - `_response_method` (frequency_response: assemble at the first frequency, ports, combine,
-  `solve_steps.frequency_sweep_steps`, fields) and `_eigen_method` (assemble, what is searched,
-  `solve_steps.shift_invert_steps`, filter with a PML, squeeze films, fields) are built in `_memory_estimate` from the
-  `names` dict it fills beside each item: a new item goes into `names` (factor / solve / pencil / basis / assembled /
-  shown / reduced / modes) or it shows as "in no step". The job items carry `solver_item(role, ...)`, role 'linear'
-  in frequency_response, 'eigen' in eigenfrequency. `_build_items` reads `context.physics_spec.name` (not
+  `solve_steps.frequency_sweep_steps`, fields) and `_eigen_method` (assemble, what is searched, ports frozen at the
+  target, `solve_steps.shift_invert_steps`, filter with a PML, port refinement, squeeze films, fields) are built in
+  `_memory_estimate` from the `names` dict it fills beside each item: a new item goes into `names` (factor / solve /
+  pencil / basis / assembled / shown / reduced / modes / ports) or it shows as "in no step". The job items carry
+  `solver_item(role, ...)`, role 'linear' in frequency_response, 'eigen' in eigenfrequency. `_build_items` reads `context.physics_spec.name` (not
   `context.name`) because the memory estimator calls it too, for the build labels.
 
 ## Self-tests
 - Case notes: the comment above each case in selftests*.py.
-- Not built: error indicator, scalar outputs, mode_projection on plate modes, eigenfrequency with ports, line forces
-  on line objects, a port with coupled (non-uniform) tension.
+- Not built: error indicator, scalar outputs, line forces on line objects.
