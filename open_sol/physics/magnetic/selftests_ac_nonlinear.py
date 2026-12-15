@@ -262,7 +262,7 @@ def _small_signal_3d_spec():
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=1e-3, mesher='builtin')],
         solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('W', f'{_AC}_energy', [], GLOBAL_DERIVED_OPERATION),
-                        DerivedValueSpec('B_bias', 'B_abs', [], 'at', point='centre_point')])
+                        DerivedValueSpec('B_bias', f'{_STATIC}_B_abs', [], 'at', point='centre_point')])
 
 
 def _check_small_signal_3d(results_by_name):
