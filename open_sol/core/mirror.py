@@ -34,6 +34,8 @@ PARITIES = ('even', 'scalar', *_VECTOR_KINDS, *(_PHASE_PREFIX + kind for kind in
 # magnetic_field face is no mirror (their validation and solvers refuse it on a plane).
 FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetostatics', 'magnetic_fields_ac')},
+                      'magnetic_fields_transient': ({'symmetry': 1, 'perfect_magnetic_conductor': 1,
+                                                     'magnetic_insulation': -1}, -1),
                       **{type_name: ({'symmetry': 1, 'perfect_magnetic_conductor': 1, 'antisymmetry': -1,
                                       'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
@@ -51,7 +53,8 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                       for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
                        'heat', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics',
-                       'magnetic_fields_ac', 'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},
+                       'magnetic_fields_ac', 'magnetic_fields_transient', 'solid_mechanics', 'solid_mechanics_3d',
+                       'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
                    'magnetostatics_3d': {'symmetry': -1}}
@@ -67,6 +70,7 @@ EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
 AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
                      'solid_mechanics': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
                      'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1,
+                     'magnetic_fields_transient': -1,
                      'thermoviscous_acoustics': 1}
 # Feature params every parity-sector copy sets ({type: {feature type: {param: value}}}): a membrane port then drives
 # an incident mode of a guide ending on a mirror plane in the sector of its parity only, at twice its amplitude

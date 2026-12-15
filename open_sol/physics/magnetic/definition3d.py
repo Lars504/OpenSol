@@ -28,6 +28,7 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
                                         _scalar_outputs, _selected_material_properties, _validate_whole_window,
+                                        external_field_mirror_issues,
                                         KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes,
                                         magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
@@ -114,8 +115,9 @@ _SYMMETRY_DESCRIPTION = (
     'to it even; Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate '
     'x 2, odd ones to 0; max / min include the image), the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
     'its image in series (flux linkage and inductance x 2 per plane reached, result extra mirror_factor). So no longer '
-    'the plain face next to ideal iron (use ideal_iron). Errors: another magnetic face feature on the face, an '
-    'external_field, another physics with mirror bc settings not mirroring the face, parity sectors. The reverse of '
+    'the plain face next to ideal iron (use ideal_iron). An external_field beside it must be normal to it. Errors: '
+    'another magnetic face feature on the face, another physics with mirror bc settings not mirroring the face, '
+    'parity sectors. The reverse of '
     '2D magnetostatics (this type solves for the scalar potential). Anchors the solve.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y, B_z), selection 'all' only, one per physics: the outermost window cells "
@@ -123,7 +125,12 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'cell widths. Keep objects several object sizes from the window edges (error ~ (object size / distance)^3 of a '
     'dipole). The ring cells leave the solve (B, H read 0 there) and face features under it do nothing. Tetrahedra: '
     'phi_m held on the window faces, no ring (every element stays free; wins over face features). Anchors the solve. '
-    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')
+    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. Model mirror planes keep their own face '
+    'condition (no ring there) and the field must fit each: normal to a symmetry plane (phi_m = 0: only the component '
+    "along its normal), along an insulation plane (another physics' mirror plane with this physics' default "
+    'insulation: normal component 0); r is then measured from a reference point on every symmetry plane (else the '
+    'window corner), so a 1/8 model in a uniform field is the full model cut. Two symmetry planes on one axis with a '
+    'field normal to them are an error (phi_m cannot vanish on both).')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
@@ -314,6 +321,13 @@ def _single_precision_coil_issues(vctx, physics_spec, path):
                                    f"{_CANCELLATION_PERMEABILITY:g} on a 'single' precision linear solver: inside a "
                                    "core the coil field and the potential gradient cancel to a few digits; use "
                                    "precision 'double' or 'mixed'")]
+
+
+def _validate_external_field(vctx, physics_spec, feature_spec, values):
+    """Selection 'all' only; the applied field fitting every model mirror plane (external_field_mirror_issues,
+    potential 'scalar_3d': normal to a symmetry plane (phi_m = 0), along an insulation plane)."""
+    return (_validate_whole_window(vctx, physics_spec, feature_spec, values)
+            + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'scalar_3d', 'xyz'))
 
 
 def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
@@ -557,7 +571,7 @@ _FEATURES = (
                               tip='Strength of the applied field along z.\n\nThe Earth field is about 0.00005.')),
                 summary='Applies a uniform magnetic field, held at the domain faces, around the objects inside.',
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
-                validate=_validate_whole_window, grids=_GRIDS),
+                validate=_validate_external_field, grids=_GRIDS),
     FeatureType('ideal_iron', 'Ideal iron (fixed magnetic potential)', 'domain_condition', 'domain',
                 params=(Param('potential', 'float', 0.0, label='Magnetic scalar potential', unit='A',
                               help='Magnetomotive force against phi_m = 0; 0 for a single iron region.',

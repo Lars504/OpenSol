@@ -177,7 +177,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature
   of every non-EM type, membrane / pressure_acoustics / the 3D magnetic A types also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
   through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
-  reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. Results count the unfolded
+  reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. A magnetic applied field
+  beside a plane is allowed when its parity fits the plane (B0 normal to a 'B normal' plane, parallel to a
+  'B tangential' one, the reference point on the planes): one rule, `physics/magnetic/mirror_fields`. Results count the unfolded
   structure: a new signed renderer field declares `FieldInfo.parity`, a new feature total of a mirror-even quantity
   over a selection / line uses `touch_factor` (derived values never: they add the signed images,
   `FieldAccess._mirror_images`), a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine

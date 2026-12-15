@@ -249,13 +249,25 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._source_dirty = True
 
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
-        """Uniform applied flux density [T]: u = -B . r (r from the window corner) on every dof of the six window
-        faces, re-imposed at each assembly so it wins dofs shared with face features and held elements."""
+        """Uniform applied flux density [T]: u = -B . (r - c) on every dof of the window faces that are no model mirror
+        plane (c on every symmetry plane, else the window corner: mirror_fields.reference_point; a mirror face keeps
+        its own condition), re-imposed at each assembly so it wins dofs shared with face features and held elements.
+        After set_mirror_faces; ValueError when the field does not fit a plane."""
+        from .mirror_fields import check_external_field, reference_point
         system = self.system
-        faces = np.unique(np.concatenate([system.face_faces(face) for face in FACES_3D]))
+        field = np.array([B_x, B_y, B_z], dtype=np.float64)
+        mirrors = dict(self.mirror_faces)
+        check_external_field(mirrors, field, 'scalar_3d', f"{self.type_label} '{self.name}'")
+        held_faces = [face for face in FACES_3D if face not in mirrors]
+        if not held_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': every window face is a model mirror plane, so the "
+                             'external field holds no face')
+        x0, y0, z0, x1, y1, z1 = (float(value) for value in self.domain.mesh.window)
+        centre = reference_point(mirrors, ((x0, x1), (y0, y1), (z0, z1)), (x0, y0, z0))
+        faces = np.unique(np.concatenate([system.face_faces(face) for face in held_faces]))
         ids = system.full.face_dofs(faces)
-        offsets = system.full.dof_points()[ids] - np.asarray(self.domain.mesh.window[:3], dtype=np.float64)
-        self._external = (ids, -(offsets @ np.array([B_x, B_y, B_z], dtype=np.float64)))
+        offsets = system.full.dof_points()[ids] - centre
+        self._external = (ids, -(offsets @ field))
         if self._external_handle is None:
             self._external_handle = system.add_fixed_dofs(*self._external)
         self._source_dirty = True

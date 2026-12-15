@@ -248,8 +248,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     # --- magnetics API (the definition callbacks on triangles) ---------------
     def set_external_field(self, B_x: float, B_y: float) -> None:
-        """Uniform applied flux density amplitude [T] at phase 0 on the window-edge dofs (as magnetostatics)."""
-        self.system.set_external_field(B_x, B_y)
+        """Uniform applied flux density amplitude [T] at phase 0 on the window-edge dofs of the faces that are no model
+        mirror plane (as magnetostatics: the reference point on every odd plane, a misfitting field raises)."""
+        self.system.set_external_field(B_x, B_y, self.mirror_faces)
 
     def add_fixed_potential(self, mask, value) -> None:
         """Hold planar A_z [T m] / axisymmetric psi = r A_phi [T m^2] (phase 0) on every dof of the masked elements; no

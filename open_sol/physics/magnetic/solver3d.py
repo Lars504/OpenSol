@@ -332,8 +332,10 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         system.set_fixed(mask_window, MU0 * values)   # operator_dirty: the re-assembly refreshes the drives too
 
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
-        """Uniform external flux density [T]: the outermost window cells are held at u = -B . r evaluated at their faces
-        toward the free cells (r from the window's lower corner), so a uniform field is exact on any widths."""
+        """Uniform external flux density [T]: the outermost window cells of every face that is no model mirror plane
+        are held at u = -B . (r - c) evaluated at their faces toward the free cells (c on every symmetry plane, else the
+        window's lower corner: mirror_fields.reference_point), so a uniform field is exact on any widths; a mirror
+        face keeps its own condition. After set_mirror_faces; ValueError when the field does not fit a plane."""
         self._release_corner_anchor()
         values, mask = self._external_ring((float(B_x), float(B_y), float(B_z)))
         self.system.set_fixed(mask, values)
@@ -586,18 +588,27 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._corner_anchored = False
 
     def _external_ring(self, field):
-        """(values, mask) window device arrays of the held outer ring: u = -B . r on each outer cell layer at its face
-        toward the free cells (x layers first, then y, z: the shared edges touch no free cell)."""
+        """(values, mask) window device arrays of the held outer ring on the faces that are no model mirror plane: u =
+        -B . (r - c) on each such outer cell layer at its face toward the free cells (x layers first, then y, z: a cell
+        of two ringed layers touches no free cell; a cell whose other layer lies on a mirror plane keeps the value of
+        its ringed layer, toward its free neighbour); c = mirror_fields.reference_point (on every symmetry plane)."""
+        from .mirror_fields import check_external_field, reference_point
+        mirrors = dict(self.mirror_faces)
+        check_external_field(mirrors, field, 'scalar_3d', f"{self.type_label} '{self.name}'")
+        centre = reference_point(mirrors, tuple((0.0, faces[-1]) for faces in self._faces), (0.0, 0.0, 0.0))
         xp = self.xp
         system = self.system
         values = xp.zeros(system.window_shape, dtype=system.dtype)
         mask = xp.zeros(system.window_shape, dtype=bool)
         for axis in range(3):
             for edge, face_index in ((0, 1), (-1, -2)):   # the layer's face shared with the free neighbour layer
+                if f"{'xyz'[axis]}_{'lo' if edge == 0 else 'hi'}" in mirrors:
+                    continue
                 coordinates = list(self._centres)
                 coordinates[axis] = self._faces[axis][[face_index]]
                 grids = np.meshgrid(*coordinates, indexing='ij')
-                layer = np.take(-(field[0] * grids[0] + field[1] * grids[1] + field[2] * grids[2]), 0, axis=axis)
+                layer = np.take(-(field[0] * (grids[0] - centre[0]) + field[1] * (grids[1] - centre[1])
+                                  + field[2] * (grids[2] - centre[2])), 0, axis=axis)
                 index = [slice(None)] * 3
                 index[axis] = edge
                 values[tuple(index)] = xp.asarray(layer, dtype=system.dtype)

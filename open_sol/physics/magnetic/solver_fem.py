@@ -159,7 +159,8 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
         window = system.window_elements
         natural = np.zeros(mesh.n_edges, dtype=bool)
         for face, kind in system.face_kinds.items():
-            if kind == 'natural' and system.external_field is None and not (self._axisymmetric and face == 'x_lo'):
+            if (kind == 'natural' and face not in system.external_faces
+                    and not (self._axisymmetric and face == 'x_lo')):
                 natural[system.face_edges(face)] = True
         eta_squared = np.zeros(mesh.n_elements)
         candidates = np.unique(mesh.element_edges[window])
@@ -301,9 +302,11 @@ class MagneticFEMPhysics(TriangleMagneticBase):
 
     # --- magnetics API (the definition callbacks on triangles) ---------------
     def set_external_field(self, B_x: float, B_y: float) -> None:
-        """Uniform applied flux density [T]: the window-edge dofs hold A = B_x y - B_y x (axisymmetric A_phi = B_y r /
-        2, B_x must be 0); wins over the face conditions."""
-        self.system.set_external_field(B_x, B_y)
+        """Uniform applied flux density [T]: the window-edge dofs of the faces that are no model mirror plane hold A =
+        B_x (y - c_y) - B_y (x - c_x) (axisymmetric A_phi = B_y r / 2, B_x must be 0; c on every odd mirror plane:
+        mirror_fields); wins over the face conditions there. After set_mirror_faces; ValueError when the field does not
+        fit a mirror plane."""
+        self.system.set_external_field(B_x, B_y, self.mirror_faces)
 
     def add_fixed_potential(self, mask, value) -> None:
         """Hold planar A_z [T m] / axisymmetric psi = r A_phi [T m^2] (a number) on every dof of the masked elements."""

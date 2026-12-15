@@ -174,6 +174,21 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         fixed_mask[held] = True
         return np.flatnonzero(fixed_mask)
 
+    def _applied_potential_dofs(self, field) -> np.ndarray:
+        """Solve-map dofs of the uniform applied field's A0 = B0 x (r - c) / 2 (field: B0 (3,) [T]): Nedelec-1 edge
+        line integrals at the edge midpoints (exact: A0 lies in degree 1), prolongated for degree 2. c is
+        mirror_fields.reference_point: on every odd model mirror plane (n x A0 = 0 there), else the window centre; a
+        field that misfits a plane raises (mirror_fields.check_external_field)."""
+        from .mirror_fields import check_external_field, reference_point
+        field = np.asarray(field, dtype=np.float64).reshape(3)
+        check_external_field(self.mirror_faces, field, 'vector_3d', self._label())
+        mesh = self.domain.mesh
+        x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
+        centre = reference_point(self.mirror_faces, ((x0, x1), (y0, y1), (z0, z1)), self._centre)
+        start, end = mesh.points[mesh.edges[:, 0]], mesh.points[mesh.edges[:, 1]]
+        potential = 0.5 * np.cross(field, 0.5 * (start + end) - centre)
+        return self._to_solve_map(np.einsum('ec,ec->e', potential, end - start))
+
     def _field_face_load(self, rows, field):
         """(n_dofs,) -int W . (n x H) dS of a uniform applied H (3,) over the outer faces at positions `rows`, in the
         dtype of field."""

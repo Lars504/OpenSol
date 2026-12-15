@@ -25,7 +25,7 @@ from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
-from .definition_magnetostatics import mirror_plane_issues, validate_whole_window
+from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
@@ -150,15 +150,17 @@ _SYMMETRY_DESCRIPTION = (
     'plane along a bar through the middle of its cross-section. Only one side is drawn: fields unfold across the face, '
     'energy and losses count every image (x 2 per plane), a coil winding reaching the plane joins its image in series '
     '(voltage, flux linkage, inductance x 2) and a solid conductor reaching it joins its image in parallel (current x '
-    '2, impedance / 2). A solid-conductor terminal cannot lie on it (an electrode needs n x A = 0). Errors: another '
-    'face feature on the face, an applied magnetic_field or an external_field with any mirror plane, parity sectors.')
+    '2, impedance / 2). A solid-conductor terminal cannot lie on it (an electrode needs n x A = 0). An external_field '
+    'beside it must be normal to it. Errors: another face feature on the face, an applied magnetic_field on it, '
+    'parity sectors.')
 _ANTISYMMETRY_DESCRIPTION = (
     'n x A = 0 on the selected outer faces, which become model mirror planes with tangential A and J odd (current '
     'crosses at right angles, B along the face): e.g. the cross-section through the middle of a straight bar. A solid '
     'conductor may reach it only with a terminal there: the plane is then the equipotential middle of the unfolded '
     'conductor, whose image joins in series (voltage x 2, impedance x 2); reaching it elsewhere is an error (its image '
     'would carry the opposite current). A coil winding reaching it joins its oppositely wound image in series. Energy '
-    'and losses count every image. Errors as for symmetry.')
+    'and losses count every image. An external_field beside it must lie along it (normal component 0; the reference '
+    'point of A0 lies on the plane). Errors as for symmetry.')
 
 
 def mirror_feature_types(settings, grids) -> tuple:
@@ -239,8 +241,9 @@ def _parity_sectors_on(vctx) -> bool:
 
 def nedelec_mirror_issues(vctx, physics_spec, type_name) -> list:
     """Model mirror planes seen by a 3D vector-potential type (definition_magnetostatics.mirror_plane_issues with the
-    symmetry / antisymmetry features; an applied magnetic_field on a plane and an external_field with any plane are
-    errors) and parity sectors (error: coil and conductor results have no sector rule)."""
+    symmetry / antisymmetry features; an applied magnetic_field on a plane is an error; an external_field checks its
+    own parity: validate_external_field_3d) and parity sectors (error: coil and conductor results have no sector
+    rule)."""
     issues = mirror_plane_issues(vctx, physics_spec, NEDELEC_FACE_FEATURES,
                                  mirror_feature_types=NEDELEC_MIRROR_FEATURES,
                                  refused_face_types=frozenset({'magnetic_field'}),
@@ -253,6 +256,14 @@ def nedelec_mirror_issues(vctx, physics_spec, type_name) -> list:
                             'combination): switch parity_sectors off; the mirror planes keep the parity their face '
                             'features give'))
     return issues
+
+
+def validate_external_field_3d(vctx, physics_spec, feature_spec, values):
+    """external_field of the 3D vector-potential types: selection 'all' only, the applied field fitting every model
+    mirror plane (definition_magnetostatics.external_field_mirror_issues, potential 'vector_3d': normal to a symmetry
+    plane, along an antisymmetry / insulation plane)."""
+    return (validate_whole_window(vctx, physics_spec, feature_spec, values)
+            + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_3d', 'xyz'))
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -529,8 +540,11 @@ _FIELD_DESCRIPTION = (
     'beside it. Normal components of H0 do nothing.')
 _EXTERNAL_DESCRIPTION = (
     "Uniform applied flux density amplitude (phase 0), selection 'all' only, one per physics: every insulation face "
-    'holds n x A0, A0 = B x (r - window centre) / 2 (exact in the edge-element space). Keep conductors a few sizes '
-    'from the window faces.')
+    'holds n x A0, A0 = B x (r - c) / 2 (exact in the edge-element space), c the window centre. Keep conductors a few '
+    'sizes from the window faces. Beside model mirror planes the field must fit each: normal to a symmetry / perfect '
+    'magnetic conductor plane (n x H = 0), along an antisymmetry / insulation plane (n x A = 0; c then lies on it, so '
+    'n x A0 = 0 there); a 1/8 model in a uniform field is the full model cut. Two odd planes on one axis with a field '
+    'along them are an error (the reference point cannot lie on both).')
 _COIL_DESCRIPTION = (
     'Stranded coil around the axis (param axis) on the selected winding objects, e.g. a box minus a smaller one: every '
     'section normal to the axis must close around a hole inside the window (the magnetostatics_3d edge drive T, J = '
@@ -607,7 +621,7 @@ _FEATURES = (
                                    help='Peak amplitude at phase 0 of the uniform applied flux density.',
                                    tip=f'Strength of the applied alternating field along {axis}.') for axis in 'xyz'),
                 summary='Applies a uniform alternating magnetic field, held at the domain faces.',
-                description=_EXTERNAL_DESCRIPTION, apply=_apply_external_field, validate=validate_whole_window,
+                description=_EXTERNAL_DESCRIPTION, apply=_apply_external_field, validate=validate_external_field_3d,
                 grids=_GRIDS),
     FeatureType('coil', 'Coil', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('axis', 'choice', 'z', label='Coil axis', choices=('x', 'y', 'z'),

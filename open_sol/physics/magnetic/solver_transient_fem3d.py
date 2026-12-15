@@ -23,9 +23,16 @@ trapezoid JA energy being only sub-increment consistent). Energy bookkeeping (_b
 means of J x B (lorentz_force_density, the 3D Lorentz coupling). Moving conductors (motion3d, Eulerian): J = sigma (E +
 v x B) with a prescribed rigid translation / rotation, the operator term -C (nonsymmetric: RecycledFactor then factors
 LU, and Newton globalises by the residual-norm search), drag force / torque and the mechanical power in the
-bookkeeping."""
+bookkeeping. Drives are waveforms.Waveform objects (sine, step, sum of sines, expression; offset, ramp). External
+fields (add_external_field, superposed): A_held(t) = sum_k f_k(t) A0_k on the insulation-face dofs, A0_k = B_k x (r -
+c) / 2 (NedelecMagnetics3D._applied_potential_dofs, mirror-checked); the free rows carry its coupling as a load and the
+bookkeeping adds the boundary work dA_held . R_held. Permanent magnets: remanence_x / _y / _z on linear elements, H =
+nu (B - B_r) (the constant load int nu B_r . curl W; w = nu |B|^2 / 2 - nu B_r . B). Jiles-Atherton component-wise or
+vector (hysteresis_model; vector_hysteresis.py). bh_loop recorders (element means of B and H), the harmonic analysis
+(RunningHarmonics of one element field, the probes and the device series; PeriodicSteadyState and the study's
+steady_state_stop) and magnetic_stress_fields (element means of B and H for the Maxwell-stress coupling)."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -47,16 +54,18 @@ from .circuit import RecycledFactor
 from .coils3d import coil_edge_drive_per_ampere
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
-from .hysteresis3d import HysteresisPoints3D
+from .harmonic_analysis import PeriodicSteadyState, RunningHarmonics
+from .hysteresis3d import HYSTERESIS_MODELS, HysteresisPoints3D
 from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA, PERMEABILITY_3D_ARRAYS,
-                        SATURATION_ARRAY)
+                        REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, velocity_blocks
 from .nedelec_common3d import AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
-from .solver_transient_fem import WAVEFORMS, waveform_value
+from .solver_transient_fem import BHRecorder
 from .system_fem import ARMIJO_FRACTION, ENERGY_ROUNDING, MIN_STEP
+from .waveforms import Waveform, as_waveform, common_period
 
 DEFAULT_GAUGE = 1e-6        # alpha_e = gauge_regularization x nu0 / (mu_e L^2)
 TIME_SCHEMES = ('bdf2', 'backward_euler')
@@ -69,6 +78,9 @@ ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mech
                 'input_energy', 'numerical_dissipation')
 RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
 FIELD_ROUNDING = 1e-12      # round-off of a JA field H = B / mu0 - M relative to B / mu0 (the Newton residual floor)
+HARMONIC_FIELDS = ('B_x', 'B_y', 'B_z', 'H_x', 'H_y', 'H_z', 'J_x', 'J_y', 'J_z')   # harmonic_analysis field choices
+HARMONIC_FIELD_NAMES = ('harmonic_dc', 'harmonic_amplitude', 'harmonic_phase')       # its renderer fields
+_SIGNAL_UNITS = {'current': 'A', 'voltage': 'V', 'flux_linkage': 'Wb', 'power': 'W', 'axis_torque': 'N m'}
 
 
 def bdf_coefficients(dt, dt_previous, scheme) -> tuple:
@@ -132,9 +144,7 @@ class TransientCoil3D:
     load: np.ndarray
     drive: str
     amplitude: float
-    waveform: str
-    frequency: float
-    phase: float
+    waveform: Waveform
     resistance: float = math.nan
     circuit_current: complex = 0j
     current: float = 0.0
@@ -144,7 +154,7 @@ class TransientCoil3D:
 
     def prescribed(self, time) -> float:
         """The drive at `time` on the drawn winding (a voltage drive: the unfolded value / mirror_factor)."""
-        value = waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        value = self.amplitude * self.waveform(time)
         return value / self.mirror_factor if self.drive == 'voltage' else value
 
     @property
@@ -170,13 +180,76 @@ class FieldFaces3D:
     are still magnetic_field faces at the build): its load per unit waveform (n_dofs,), None before a build."""
     name: str
     field: np.ndarray
-    waveform: str
-    frequency: float
-    phase: float
+    waveform: Waveform
     load: np.ndarray = None
 
     def factor(self, time) -> float:
-        return waveform_value(self.waveform, 1.0, self.frequency, self.phase, time)
+        return self.waveform(time)
+
+
+@dataclass(eq=False)
+class ExternalField3D:
+    """Uniform applied flux density B(t) = field x waveform [T]: the build's lift A0 = field x (r - c) / 2 on the
+    insulation-face dofs (n_dofs,), its coupling (K_linear + M_alpha - C) A0 (stiffness) and M_sigma A0 (mass) per unit
+    waveform; None before a build."""
+    name: str
+    field: np.ndarray
+    waveform: Waveform
+    lift: np.ndarray = None
+    stiffness: np.ndarray = None
+    mass: np.ndarray = None
+
+
+@dataclass(eq=False)
+class HarmonicAnalysis3D:
+    """The harmonic_analysis feature: period [s] (0 = the drives' common period, resolved at finalize into
+    resolved_period), n_harmonics, n_periods per window, the element field (HARMONIC_FIELDS) and the order its
+    harmonic_amplitude / _phase show, the steady-state tolerance and stop rule. Bound at finalize: field_sums
+    (RunningHarmonics over the window elements), signals {name: RunningHarmonics} of the probes and device series,
+    sources {name: ('probe', index) or ('scalar', key)}, units {name: unit}, steady (PeriodicSteadyState)."""
+    name: str
+    period: float
+    n_harmonics: int
+    n_periods: int
+    field: str
+    field_order: int
+    tolerance: float
+    stop_enabled: bool
+    resolved_period: float = math.nan
+    field_sums: RunningHarmonics = None
+    signals: dict = None
+    sources: dict = None
+    units: dict = None
+    steady: PeriodicSteadyState = None
+    published: int = 0
+
+    def change(self) -> float:
+        """Largest window change over the field and the signals (NaN before two windows closed)."""
+        changes = [self.field_sums.change, *(signal.change for signal in self.signals.values())]
+        largest = max(changes)
+        return largest if math.isfinite(largest) else math.nan
+
+    def result(self) -> dict:
+        """'xy' of the last closed window: x = orders 0..n_harmonics, series <signal>_amplitude (order 0: |dc|) and
+        <signal>_phase [deg] (sine convention, absolute time), dc per signal, frequency [Hz] per order, period,
+        t_start, t_end and the steady-state report; ValueError before the first window closed."""
+        if self.field_sums.coefficients is None:
+            raise ValueError(f"harmonic analysis '{self.name}': no whole window of {self.n_periods} period(s) of "
+                             f'{self.resolved_period:.6g} s has closed yet (it starts at t = 0): run longer')
+        series, units, dc = {}, {}, {}
+        for name, signal in self.signals.items():
+            constant, amplitudes, phases = signal.table()
+            dc[name] = float(constant)
+            series[f'{name}_amplitude'] = [abs(float(constant))] + [float(value) for value in amplitudes]
+            series[f'{name}_phase'] = [0.0] + [float(value) for value in phases]
+            units[f'{name}_amplitude'], units[f'{name}_phase'] = self.units[name], 'deg'
+        orders = list(range(self.n_harmonics + 1))
+        end = self.field_sums.closed_at
+        return {'kind': 'xy', 'x': [float(order) for order in orders], 'x_label': 'harmonic order', 'x_unit': '1',
+                'y_label': 'amplitude / phase', 'series': series, 'series_units': units, 'dc': dc,
+                'frequency': [order / self.resolved_period for order in orders], 'period': self.resolved_period,
+                't_start': end - self.resolved_period * self.n_periods, 't_end': end,
+                'steady': self.steady.report()}
 
 
 @dataclass(eq=False)
@@ -194,9 +267,7 @@ class SolidConductor3D:
     minus_face: str
     drive: str
     amplitude: float
-    waveform: str
-    frequency: float
-    phase: float
+    waveform: Waveform
     elements: np.ndarray = None
     potential: np.ndarray = None
     gradient: np.ndarray = None
@@ -210,7 +281,7 @@ class SolidConductor3D:
 
     def prescribed(self, time) -> float:
         """The drive at `time` on the drawn part: the unfolded voltage / voltage_factor or current / current_factor."""
-        value = waveform_value(self.waveform, self.amplitude, self.frequency, self.phase, time)
+        value = self.amplitude * self.waveform(time)
         return value / (self.voltage_factor if self.drive == 'voltage' else self.current_factor)
 
     @property
@@ -228,7 +299,8 @@ class SolidConductor3D:
 
 
 class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
-    """Transient A on a fem.domain3d.TetrahedronDomain (window elements; insulation-face and untouched dofs held at 0):
+    """Transient A on a fem.domain3d.TetrahedronDomain (window elements; insulation-face dofs held at 0 or the external
+    fields' lift, untouched dofs at 0):
     BDF2 / backward Euler with a Newton loop per step on the saturating elements; the free unknowns (+ one border row
     per current- or circuit-driven solid conductor) factorised as one real symmetric system."""
 
@@ -239,9 +311,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def __init__(self, domain, time_step: float, discretization: str = 'quadratic', time_scheme: str = 'bdf2',
                  gauge_regularization: float = DEFAULT_GAUGE, nonlinear_tolerance: float = 1e-8,
-                 nonlinear_max_iterations: int = 30, host_solver=None):
+                 nonlinear_max_iterations: int = 30, host_solver=None, hysteresis_model: str = 'component'):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
+        if hysteresis_model not in HYSTERESIS_MODELS:
+            raise ValueError(f"hysteresis_model must be one of {', '.join(HYSTERESIS_MODELS)}, got "
+                             f'{hysteresis_model!r}')
+        self.hysteresis_model = hysteresis_model
         if discretization not in ORDERS:
             raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
         if time_scheme not in TIME_SCHEMES:
@@ -275,6 +351,17 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.conductors = []
         self.moving = []             # MovingConductor3D regions (motion3d)
         self._bh_curves = []         # (host element mask, BHCurve)
+        self.external_fields = []    # ExternalField3D (superposed)
+        self.bh_loops = []           # BHRecorder (element means of B and H per accepted step)
+        self._probe_names = []       # feature name per probe (harmonic analysis signals), None when unnamed
+        self._harmonics = None       # HarmonicAnalysis3D, None without
+        self._harmonic_values = {}   # HARMONIC_FIELD_NAMES -> (n_elements,) host values once a window closed
+        self._remanent = None        # (n, 3) nu B_r of the linear magnet elements, None without
+        self._remanence_load = None  # (n_dofs,) int nu B_r . curl W, None without
+        self._lift_rows = None       # insulation-face dofs holding the external fields' lift, None without
+        self._step_lift = None       # (n_dofs,) lift of the step being solved, None without external fields
+        self._last_force = None      # converged nonlinear internal force of the latest step (boundary work)
+        self._mean_field = np.zeros((n_elements, 3))   # element mean of H [A/m] at the latest step
         self.values = np.zeros(self.dofs.n_dofs)   # A at self.time (full numbering)
         self._previous = None        # A one step earlier (BDF2 history), None before the second step
         self._dt_previous = None
@@ -316,6 +403,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                              'from the circuit (a V source)')
         self._check_mirror_face_kinds()
         self._build()
+        self._bind_harmonics()
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
@@ -326,14 +414,18 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                  'hysteresis state would lose its meaning)')
             self._hysteresis = None   # rebuilt from the new arrays (demagnetised) at the next build
             self._host_dirty = True
-        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {SATURATION_ARRAY, *REMANENCE_3D_ARRAYS}):
             self._host_dirty = True
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): back to rest at t = 0 (A, history, energies, loss window, circuit) and
-        clear the probe series."""
+        clear the probe series, the B-H loops and the harmonic analysis (seeded again at rest)."""
         for probe, _element, _reference in self.probes:
             probe.clear()
+        for loop in self.bh_loops:
+            loop.clear()
+        self._mean_field[...] = 0.0
+        self._last_force = None
         self.values = np.zeros(self.dofs.n_dofs)
         self._previous = None
         self._dt_previous = None
@@ -361,6 +453,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             region.power = 0.0
         if self.circuit is not None:
             self.circuit.reset()
+        if self._harmonics is not None and self._harmonics.sources is not None:
+            self._seed_harmonics()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """One BDF2 / backward-Euler step over [t, t + dt] (fields, probes and terminal values belong to t + dt); dt
@@ -372,7 +466,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
         self._advance(t + float(dt), float(dt))
-        self._record_probes(t + float(dt))
+        probe_values = self._record_probes(t + float(dt))
+        if self._harmonics is not None:
+            self._feed_harmonics(t + float(dt), probe_values)
 
     def dt_limit(self) -> float:
         return self.time_step
@@ -400,8 +496,38 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return True
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, 'magnetic', MAGNETIC_TRANSIENT_3D_FIELD_INFOS,
-                                      lambda: f't = {self.time:.4g} s, step {self.n_steps}')
+        """LagrangeSampleRenderer with this instance's harmonic field units and parities (those of the analysed field:
+        B / H axial, J polar; the phase in rad as 'phase_<kind>'; unset without a harmonic analysis)."""
+        infos = dict(MAGNETIC_TRANSIENT_3D_FIELD_INFOS)
+        if self._harmonics is not None:
+            field = self._harmonics.field
+            kind = f"{'polar' if field[0] == 'J' else 'axial'}_{field[-1]}"
+            unit = 'A/m' if field[0] == 'H' else infos[field].unit
+            infos['harmonic_dc'] = replace(infos['harmonic_dc'], parity=kind, unit=unit)
+            infos['harmonic_amplitude'] = replace(infos['harmonic_amplitude'], unit=unit)
+            infos['harmonic_phase'] = replace(infos['harmonic_phase'], parity=f'phase_{kind}')
+        return LagrangeSampleRenderer(self, 'magnetic', infos, lambda: f't = {self.time:.4g} s, step {self.n_steps}')
+
+    def lagrange_field(self, component) -> tuple:
+        """NedelecMagnetics3D.lagrange_field plus the harmonic fields (NaN without a harmonic_analysis feature and
+        before its first whole window)."""
+        if component in HARMONIC_FIELD_NAMES:
+            values = self._harmonic_values.get(component)
+            return self.element_map, (np.full(self.window.size, math.nan) if values is None else values)
+        return super().lagrange_field(component)
+
+    def steady_state_stop(self):
+        """SteadyStateStopSolver: None without a harmonic analysis or with its stop rule off, else whether its periodic
+        steady state is reached."""
+        if self._harmonics is None or not self._harmonics.stop_enabled:
+            return None
+        return bool(self._harmonics.steady.stop)
+
+    def magnetic_stress_fields(self) -> tuple:
+        """((B_x, B_y, B_z) [T], (H_x, H_y, H_z) [A/m]) float32 element means (n_elements,) of the latest step."""
+        xp = self.xp
+        flux = tuple(xp.asarray(self._element_values[f'B_{axis}'], dtype=DTYPE) for axis in AXES)
+        return flux, tuple(xp.asarray(self._mean_field[:, axis], dtype=DTYPE) for axis in range(3))
 
     # --- properties and records ------------------------------------------------
     @property
@@ -422,7 +548,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         _energies entries x the window mirror factor (2 per model mirror plane; 1 without), per coil <coil>_current /
         _voltage / _flux_linkage, per solid conductor <conductor>_current / _voltage (the unfolded terminal values),
         per moving conductor <region>_power [W] (with its joined mirror images) and, for a rotation,
-        <region>_axis_torque [N m] (about its axis); {} before a step."""
+        <region>_axis_torque [N m] (about its axis); with a harmonic analysis <feature>_steady (1 / 0),
+        <feature>_steady_time [s] (NaN before) and <feature>_change (NaN before two windows); {} before a step."""
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
@@ -438,6 +565,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for conductor in self.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.terminal_voltage})
+        analysis = self._harmonics
+        if analysis is not None:
+            values.update({f'{analysis.name}_steady': float(analysis.steady.reached),
+                           f'{analysis.name}_steady_time': analysis.steady.time,
+                           f'{analysis.name}_change': analysis.change()})
         return values
 
     def field_energy(self) -> float:
@@ -511,7 +643,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                      name='magnetic_field') -> None:
         """Condition on outer window faces (mesh face indices; a later call wins shared faces): 'insulation',
         'perfect_magnetic_conductor' or 'magnetic_field' (n x H = n x field f(t), field the H amplitude [A/m] (3,), f
-        the waveform)."""
+        the waveform: a waveforms.Waveform, or 'sine' / 'constant' with frequency [Hz] and phase [deg])."""
         positions = self._face_positions(faces, kind)
         self._face_kind[positions] = ('insulation', 'perfect_magnetic_conductor', 'magnetic_field').index(kind)
         self._face_group[positions] = -1
@@ -519,10 +651,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             field = np.asarray(field, dtype=np.float64).reshape(3)
             if not np.isfinite(field).all():
                 raise ValueError(f'{self._label()}: the applied H must be finite, got {field}')
-            if waveform not in WAVEFORMS:
-                raise ValueError(f'{self._label()}: waveform must be one of {WAVEFORMS}, got {waveform!r}')
             self._face_group[positions] = len(self.boundaries)
-            self.boundaries.append(FieldFaces3D(name, field, waveform, float(frequency), float(phase)))
+            self.boundaries.append(FieldFaces3D(name, field, as_waveform(waveform, frequency, phase)))
         self._host_dirty = True
 
     def add_coil(self, name, mask, axis, turns, amplitude=1.0, waveform='constant', frequency=0.0, phase=0.0,
@@ -530,22 +660,20 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis, coils3d): J = turns I curl(T per ampere), no eddy current in the winding; drive
         'current' (I = amplitude f(t)), 'voltage' (terminal V = amplitude f(t), V = R_dc I + d(flux linkage)/dt) or
-        'circuit'."""
+        'circuit'; waveform as set_boundary."""
         if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
             raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
         if axis not in AXES:
             raise ValueError(f"coil '{name}': axis must be 'x', 'y' or 'z', got {axis!r}")
         if drive not in COIL_DRIVES:
             raise ValueError(f"coil '{name}': drive must be one of {COIL_DRIVES}, got {drive!r}")
-        if waveform not in WAVEFORMS:
-            raise ValueError(f"coil '{name}': waveform must be one of {WAVEFORMS}, got {waveform!r}")
+        waveform = as_waveform(waveform, frequency, phase)
         self._refuse_duplicate(name)
         winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
         per_ampere, _length = coil_edge_drive_per_ampere(self.domain.mesh, winding, axis, int(turns),
                                                          f"coil '{name}'", self.domain.locate)
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
-                               self._curl_load(per_ampere), drive, float(amplitude), waveform, float(frequency),
-                               float(phase),
+                               self._curl_load(per_ampere), drive, float(amplitude), waveform,
                                mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
@@ -555,17 +683,16 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                             waveform='constant', frequency=0.0, phase=0.0) -> SolidConductor3D:
         """Solid conductor on the masked elements (sigma_dc > 0 on every axis, no coil winding or other conductor)
         between its faces on the window sides plus_face and minus_face (insulation faces): drive 'voltage' (V =
-        amplitude f(t)), 'current' (I = amplitude f(t), entering at plus) or 'circuit'."""
+        amplitude f(t)), 'current' (I = amplitude f(t), entering at plus) or 'circuit'; waveform as set_boundary."""
         if plus_face not in FACES_3D or minus_face not in FACES_3D or plus_face == minus_face:
             raise ValueError(f"solid conductor '{name}': plus_face and minus_face must be two different window sides "
                              f'of {FACES_3D}, got {plus_face!r}, {minus_face!r}')
         if drive not in CONDUCTOR_DRIVES:
             raise ValueError(f"solid conductor '{name}': drive must be one of {CONDUCTOR_DRIVES}, got {drive!r}")
-        if waveform not in WAVEFORMS:
-            raise ValueError(f"solid conductor '{name}': waveform must be one of {WAVEFORMS}, got {waveform!r}")
+        waveform = as_waveform(waveform, frequency, phase)
         self._refuse_duplicate(name)
         conductor = SolidConductor3D(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, plus_face,
-                                     minus_face, drive, float(amplitude), waveform, float(frequency), float(phase))
+                                     minus_face, drive, float(amplitude), waveform)
         if not conductor.mask.any():
             raise ValueError(f"{self._label()}: solid conductor '{name}' selects no window element")
         conductor.current_factor, conductor.voltage_factor = self._conductor_mirror_factors(
@@ -589,6 +716,62 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.moving.append(region)
         self._host_dirty = True
         return region
+
+    def add_external_field(self, name, field, waveform='constant', frequency=0.0, phase=0.0) -> ExternalField3D:
+        """Uniform applied flux density B(t) = field f(t) [T] (field (3,), waveform as set_boundary): every insulation
+        face holds n x A = n x A0(t), A0 = B(t) x (r - c) / 2 (c on every odd model mirror plane, else the window
+        centre; the field must fit the mirror planes: the build raises otherwise). Several superpose (e.g. a rotating
+        field from two of them in quadrature)."""
+        field = np.asarray(field, dtype=np.float64).reshape(3)
+        if not np.isfinite(field).all():
+            raise ValueError(f'{self._label()}: the external field must be finite, got {field}')
+        if any(item.name == name for item in self.external_fields):
+            raise ValueError(f"{self._label()}: duplicate external field name '{name}'")
+        external = ExternalField3D(name, field, as_waveform(waveform, frequency, phase))
+        self.external_fields.append(external)
+        self._host_dirty = True
+        return external
+
+    def add_probe_at(self, point, component='B_abs', name=None):
+        """NedelecMagnetics3D.add_probe_at; name: the feature name its harmonic-analysis series carries."""
+        probe = super().add_probe_at(point, component)
+        self._probe_names.append(name)
+        return probe
+
+    def add_bh_loop(self, point, axis='x') -> BHRecorder:
+        """B-H loop recorder at the window element holding point (x, y, z) [m], component axis 'x' / 'y' / 'z': the
+        element means of B and H per accepted step."""
+        if axis not in AXES:
+            raise ValueError(f"bh_loop axis must be 'x', 'y' or 'z', got {axis!r}")
+        elements, _ = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
+        if elements[0] < 0 or not self.window[elements[0]]:
+            raise ValueError(f'bh_loop point {tuple(float(value) for value in point)} m lies outside the window '
+                             'elements')
+        recorder = BHRecorder(int(elements[0]), AXES.index(axis))
+        self.bh_loops.append(recorder)
+        return recorder
+
+    def set_harmonic_analysis(self, name, period=0.0, n_harmonics=5, n_periods=1, field='B_x', field_order=1,
+                              steady_tolerance=1e-3, stop_at_steady_state=False) -> HarmonicAnalysis3D:
+        """Harmonic analysis over windows of n_periods whole periods from t = 0 (period [s]; 0: the common period of
+        the drives' waveforms, resolved at finalize): the element field `field` (HARMONIC_FIELDS; renderer fields
+        harmonic_dc / _amplitude / _phase at order field_order), every probe and the coil / conductor / moving-region
+        series; the periodic steady state when every window change is <= steady_tolerance (stop_at_steady_state: the
+        study may end there). One per physics."""
+        if self._harmonics is not None:
+            raise ValueError(f'{self._label()}: one harmonic analysis per physics')
+        if field not in HARMONIC_FIELDS:
+            raise ValueError(f"harmonic analysis field must be one of {', '.join(HARMONIC_FIELDS)}, got {field!r}")
+        if not (math.isfinite(period) and period >= 0.0):
+            raise ValueError(f'harmonic analysis period must be finite and >= 0 s, got {period}')
+        if int(n_harmonics) < 1 or int(n_periods) < 1 or not 1 <= int(field_order) <= int(n_harmonics):
+            raise ValueError(f'harmonic analysis needs n_harmonics >= 1, n_periods >= 1 and 1 <= field_order <= '
+                             f'n_harmonics, got {n_harmonics}, {n_periods}, {field_order}')
+        if not (math.isfinite(steady_tolerance) and steady_tolerance > 0.0):
+            raise ValueError(f'harmonic analysis steady_tolerance must be finite and > 0, got {steady_tolerance}')
+        self._harmonics = HarmonicAnalysis3D(name, float(period), int(n_harmonics), int(n_periods), field,
+                                             int(field_order), float(steady_tolerance), bool(stop_at_steady_state))
+        return self._harmonics
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] on the masked window elements (isotropic, mu_dc ignored there;
@@ -616,7 +799,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                 for conductor in self.conductors],
                  'lorentz': (self._lorentz.copy(), dict(self._lorentz_totals)),
                  'moving': [region.power for region in self.moving],
-                 'hysteresis': None if self._hysteresis is None else self._hysteresis.state}
+                 'hysteresis': None if self._hysteresis is None else self._hysteresis.state,
+                 'mean_field': self._mean_field.copy(), 'harmonics': self._harmonic_state()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -640,6 +824,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._lorentz, self._lorentz_totals = lorentz.copy(), dict(totals)
         for region, power in zip(self.moving, state['moving']):
             region.power = power
+        self._mean_field = state['mean_field'].copy()
+        self._last_force = None
+        self._restore_harmonics(state['harmonics'])
         if state['hysteresis'] is not None and self._hysteresis is None and self._host_dirty:
             self._build()   # the JA rows exist from the build on
         if (state['hysteresis'] is None) != (self._hysteresis is None):
@@ -656,7 +843,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def circuit_ports(self, host) -> list:
         """[(target, column, voltage_scale, series, offset)] of the circuit-driven coils and conductors in the current
         step (s = c0 / dt), unfolded over the model mirror planes: coil V = m (R I + s load . A - load . history / dt)
-        (column load[free], border rows 0; m its mirror_factor); conductor V = voltage_factor s q (column
+        (column load[free], border rows 0, the external fields' held part of load . A in the offset; m its
+        mirror_factor); conductor V = voltage_factor s q (column
         1 / current_factor on its border row: the drawn share of the unfolded current)."""
         scale, dt, history = self._step_context
         n_free = self._free.size
@@ -667,8 +855,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 column = np.zeros(size)
                 column[:n_free] = coil.load[self._free]
                 factor = coil.mirror_factor
-                ports.append((coil, column, factor * scale, factor * coil.resistance,
-                              -factor * float(coil.load @ history) / dt))
+                offset = -factor * float(coil.load @ history) / dt
+                if self._step_lift is not None:   # the held part of s load . A
+                    offset += factor * scale * float(coil.load @ self._step_lift)
+                ports.append((coil, column, factor * scale, factor * coil.resistance, offset))
         for position, conductor in enumerate(self._bordered):
             if conductor.drive == 'circuit':
                 column = np.zeros(size)
@@ -733,7 +923,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         first step: the state would be lost); ja_c / ja_alpha default to 0 without their arrays, ja_a / ja_k are NaN
         then (JilesAtherton refuses them)."""
         elements = np.flatnonzero(curve_index == HYSTERETIC)
-        if self._hysteresis is not None and np.array_equal(self._hysteresis.elements, elements):
+        if (self._hysteresis is not None and np.array_equal(self._hysteresis.elements, elements)
+                and self._hysteresis.kind == self.hysteresis_model):
             return
         if self.n_steps:
             raise ValueError(f'{self._label()}: the set of Jiles-Atherton elements changed during a run')
@@ -746,7 +937,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                       else np.full(elements.size, defaults.get(name, math.nan)) for name in JA_PARAMETERS]
         # degree 1: the curl is constant per element (one JA row); degree 2: one row per Newton rule point
         points = 1 if self.order == 1 else tetrahedron_rule(2 * self.order).points.shape[0]
-        self._hysteresis = HysteresisPoints3D(elements, parameters, points, f'{self._label()} Jiles-Atherton')
+        self._hysteresis = HysteresisPoints3D(elements, parameters, points, f'{self._label()} Jiles-Atherton',
+                                              self.hysteresis_model)
 
     def _build(self):
         """Operator data on the window elements: linear curl (non-saturating elements), gauge and eddy masses summed
@@ -840,10 +1032,194 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             for index, conductor in enumerate(self.conductors):
                 self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
         self._bind_motion(sigma_eddy, winding, curve_index, initial)
+        self._bind_remanence(curve_index)
+        self._bind_external()
         self._operator_key = None
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
+
+    def _bind_remanence(self, curve_index) -> None:
+        """self._remanent = nu B_r (n, 3) and the load int nu B_r . curl W of the elements with a remanence (None
+        without); refused on saturating / hysteretic elements (no saturating magnet law) and moving conductors (B_r
+        would have to move)."""
+        self._remanent = self._remanence_load = None
+        names = self.domain.materials.property_names()
+        if not any(name in names for name in REMANENCE_3D_ARRAYS):
+            return
+        remanence = np.stack([self._host_material(name) if name in names else np.zeros(self.window.size)
+                              for name in REMANENCE_3D_ARRAYS], axis=1)
+        remanence = np.where(self.window[:, None], remanence, 0.0)
+        if not np.isfinite(remanence).all():
+            raise ValueError(f'{self._label()}: remanence must be finite in every window element')
+        magnets = remanence.any(axis=1)
+        if not magnets.any():
+            return
+        if (magnets & (curve_index != -2)).any():
+            raise ValueError(f'{self._label()}: an element has a remanence beside {SATURATION_ARRAY}, a bh_curve or '
+                             'ja_ms: a permanent magnet is linear here (H = nu (B - B_r)); give it mu_dc only')
+        if (magnets & (self._moving_of >= 0)).any():
+            raise ValueError(f'{self._label()}: a moving conductor holds a remanence (B_r would have to move with it)')
+        self._remanent = self._reluctivity * remanence
+        elements = np.flatnonzero(magnets)
+        degree = 2 * self.order
+        _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
+        zeros = np.zeros(self.dofs.n_dofs)
+        load = np.zeros(self.dofs.n_dofs)
+        for start in range(0, elements.size, NONLINEAR_CHUNK):
+            chunk = elements[start:start + NONLINEAR_CHUNK]
+            _, _, weights = rule_values_3d(self.dofs, zeros, chunk, degree)
+            curls = piola_curls_3d(reference_curls, tetrahedron_geometry(self.domain.mesh, chunk))
+            scatter_add(load, self.dofs.element_dofs[chunk],
+                        np.einsum('mqnc,mc,mq->mn', curls, self._remanent[chunk], weights))
+        self._remanence_load = load
+
+    def _bind_external(self) -> None:
+        """Lift and couplings of the external fields (ExternalField3D), the held insulation-face rows and their rows
+        of K_linear + M_alpha - C and M_sigma (the boundary work); none without external fields. ValueError without an
+        insulation face (nothing would hold the field)."""
+        self._lift_rows = self._lift_stiffness = self._lift_sigma = None
+        if not self.external_fields:
+            return
+        rows = np.unique(self.dofs.face_dofs(self.outer_faces[self._face_kind == 0]))
+        if rows.size == 0:
+            raise ValueError(f'{self._label()}: an external field needs magnetic_insulation faces (they hold A0); '
+                             'every outer face is a perfect magnetic conductor or an applied-field face')
+        data = self._curl_data + self._gauge_data
+        if self._velocity_data is not None:
+            data = data - self._velocity_data
+        stiffness = self._pattern.full(data)
+        for external in self.external_fields:
+            lift = np.zeros(self.dofs.n_dofs)
+            lift[rows] = self._applied_potential_dofs(external.field)[rows]
+            external.lift, external.stiffness, external.mass = lift, stiffness @ lift, self._sigma_matrix @ lift
+        self._lift_rows = rows
+        self._lift_stiffness = stiffness[rows]
+        self._lift_sigma = self._sigma_matrix[rows]
+
+    def _lift(self, time):
+        """(n_dofs,) sum_k f_k(t) A0_k of the external fields at `time`, None without."""
+        if self._lift_rows is None:
+            return None
+        lift = np.zeros(self.dofs.n_dofs)
+        for external in self.external_fields:
+            lift += external.waveform(time) * external.lift
+        return lift
+
+    def _lift_coupling(self, time, scale) -> np.ndarray:
+        """(n_dofs,) sum_k f_k(t) (K_linear + M_alpha - C + s M_sigma) A0_k: the free rows' load of the held lift."""
+        coupling = np.zeros(self.dofs.n_dofs)
+        for external in self.external_fields:
+            factor = external.waveform(time)
+            if factor:
+                coupling += factor * (external.stiffness + scale * external.mass)
+        return coupling
+
+    # --- harmonic analysis ----------------------------------------------------------
+    def _drive_waveforms(self) -> list:
+        """Waveforms of every drive (current / voltage coils and conductors, applied-field faces, external fields);
+        ValueError when a circuit drives a device (its sources are not known here)."""
+        if any(item.drive == 'circuit' for item in (*self.coils, *self.conductors)):
+            raise ValueError(f"{self._label()}: harmonic analysis with period 0 (the drives' period) beside an "
+                             'external circuit: give the period')
+        return ([item.waveform for item in (*self.coils, *self.conductors)]
+                + [boundary.waveform for boundary in self.boundaries]
+                + [item.waveform for item in self.external_fields])
+
+    def _bind_harmonics(self) -> None:
+        """Resolve the period, name the signals (probes: their feature name or probe_<k>; device series) and build
+        the RunningHarmonics and the steady-state rule, seeded at rest (t = 0)."""
+        analysis = self._harmonics
+        if analysis is None:
+            return
+        period = analysis.period
+        if period == 0.0:
+            period = common_period(self._drive_waveforms())
+            if period is None:
+                raise ValueError(f"{self._label()}: harmonic analysis '{analysis.name}' with period 0 needs drives "
+                                 'with one common period (sine or sum-of-sines waveforms of whole orders whose periods '
+                                 'divide the longest): give the period')
+        analysis.resolved_period = float(period)
+        sources, units = {}, {}
+        for index, (probe, _element, _reference) in enumerate(self.probes):
+            name = self._probe_names[index] or f'probe_{index}'
+            sources[name] = ('probe', index)
+            units[name] = MAGNETIC_TRANSIENT_3D_FIELD_INFOS[probe.field_component].unit
+        series = [(coil.name, ('current', 'voltage', 'flux_linkage')) for coil in self.coils]
+        series += [(conductor.name, ('current', 'voltage')) for conductor in self.conductors]
+        series += [(region.name, ('power', 'axis_torque') if region.motion == 'rotation' else ('power',))
+                   for region in self.moving]
+        for owner, keys in series:
+            for key in keys:
+                sources[f'{owner}_{key}'] = ('scalar', f'{owner}_{key}')
+                units[f'{owner}_{key}'] = _SIGNAL_UNITS[key]
+        if len(sources) != len(self.probes) + sum(len(keys) for _, keys in series):
+            raise ValueError(f"{self._label()}: harmonic analysis '{analysis.name}': two probes / series share a name")
+        analysis.sources, analysis.units = sources, units
+        self._seed_harmonics()
+
+    def _seed_harmonics(self) -> None:
+        """Fresh sums (and NaN fields) with the rest state at t = 0 as the first sample; refused after a step."""
+        analysis = self._harmonics
+        if self.n_steps:
+            raise ValueError(f"{self._label()}: harmonic analysis '{analysis.name}' must start at rest (t = 0)")
+        arguments = (analysis.resolved_period, analysis.n_harmonics, analysis.n_periods)
+        analysis.field_sums = RunningHarmonics(*arguments, shape=(self.elements.size,))
+        analysis.signals = {name: RunningHarmonics(*arguments) for name in analysis.sources}
+        analysis.field_sums.add(0.0, np.zeros(self.elements.size))
+        for signal in analysis.signals.values():
+            signal.add(0.0, 0.0)
+        analysis.steady = PeriodicSteadyState({analysis.field: analysis.field_sums, **analysis.signals},
+                                              analysis.tolerance, stop_enabled=analysis.stop_enabled)
+        analysis.published = 0
+        self._harmonic_values = {}
+
+    def _feed_harmonics(self, time, probe_values) -> None:
+        """Add the accepted step's samples; publish the harmonic fields when a window closed."""
+        analysis = self._harmonics
+        field = analysis.field
+        if field[0] == 'H':
+            values = self._mean_field[self.elements, AXES.index(field[-1])]
+        else:
+            values = self._element_values[field][self.elements]
+        analysis.field_sums.add(time, values)
+        scalars = self.scalars()
+        for name, signal in analysis.signals.items():
+            kind, key = analysis.sources[name]
+            signal.add(time, probe_values[key] if kind == 'probe' else scalars[key])
+        analysis.steady.update()
+        if analysis.field_sums.closed_windows != analysis.published:
+            dc, amplitudes, phases = analysis.field_sums.table()
+            harmonic = {}
+            for name, part in zip(HARMONIC_FIELD_NAMES, (dc, amplitudes[analysis.field_order - 1],
+                                                         np.radians(phases[analysis.field_order - 1]))):
+                harmonic[name] = np.full(self.window.size, math.nan)
+                harmonic[name][self.elements] = part
+            self._harmonic_values = harmonic
+            analysis.published = analysis.field_sums.closed_windows
+
+    def _harmonic_state(self):
+        analysis = self._harmonics
+        if analysis is None or analysis.field_sums is None:
+            return None
+        steady = analysis.steady
+        return (analysis.field_sums.state(), {name: signal.state() for name, signal in analysis.signals.items()},
+                (steady._seen, steady._held, steady.reached, steady.time), analysis.published,
+                {name: values.copy() for name, values in self._harmonic_values.items()})
+
+    def _restore_harmonics(self, state) -> None:
+        analysis = self._harmonics
+        if (state is None) != (analysis is None or analysis.field_sums is None):
+            raise ValueError(f'{self._label()}: a saved state and this build disagree on the harmonic analysis')
+        if state is None:
+            return
+        field_state, signal_states, steady_state, analysis.published, values = state
+        analysis.field_sums.restore(field_state)
+        for name, signal in analysis.signals.items():
+            signal.restore(signal_states[name])
+        steady = analysis.steady
+        steady._seen, steady._held, steady.reached, steady.time = steady_state
+        self._harmonic_values = {name: array.copy() for name, array in values.items()}
 
     def _bind_motion(self, sigma_eddy, winding, curve_index, initial) -> None:
         """Elements, refusals (overlaps, an element without sigma_dc, the Peclet limit, a mirror-plane misfit) and the
@@ -1005,8 +1381,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     # --- time step ------------------------------------------------------------------
     def _prescribed_load(self, time) -> np.ndarray:
-        """(n_dofs,) current-driven coil, applied-field and voltage-driven conductor (-V c) loads at `time`."""
-        load = np.zeros(self.dofs.n_dofs)
+        """(n_dofs,) current-driven coil, applied-field, voltage-driven conductor (-V c) and remanence loads at
+        `time` (the remanence load is constitutive: the bookkeeping books it with H = nu (B - B_r), not as input)."""
+        load = np.zeros(self.dofs.n_dofs) if self._remanence_load is None else self._remanence_load.copy()
         for coil in self.coils:
             if coil.drive == 'current':
                 load += coil.prescribed(time) * coil.load
@@ -1053,6 +1430,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         _, columns, responses = self._voltage_responses
         impedance = scale * (columns.T @ responses) + np.diag([coil.resistance for coil in driven])
         open_voltage = scale * (columns.T @ solution) - np.array([float(coil.load @ history) / dt for coil in driven])
+        if self._step_lift is not None:   # the held part of s load . A
+            open_voltage += scale * np.array([float(coil.load @ self._step_lift) for coil in driven])
         currents = np.linalg.solve(impedance, np.array([coil.prescribed(time) for coil in driven]) - open_voltage)
         for coil, current in zip(driven, currents):
             coil.circuit_current = complex(current)
@@ -1070,11 +1449,17 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if weight_previous:
             history = history + weight_previous * self._previous
         self._step_context = (scale, dt, history)
+        lift = self._step_lift = self._lift(time)
+        self._last_force = None
         free = self._free
         n_free = free.size
         load = self._prescribed_load(time) + (self._sigma_matrix @ history) / dt
+        if lift is not None:   # the held external-field lift moves to the right-hand side
+            load -= self._lift_coupling(time, scale)
         border = np.array([(conductor.prescribed(time) if conductor.drive == 'current' else 0.0)
-                           + float(conductor.coupling @ history) / dt for conductor in self._bordered])
+                           + float(conductor.coupling @ history) / dt
+                           - (0.0 if lift is None else scale * float(conductor.coupling @ lift))
+                           for conductor in self._bordered])
         rhs = np.concatenate((load[free], border))
         constant_data, constant = self._constant_operator(scale)
         state = np.concatenate((self.values[free], [conductor.voltage / scale for conductor in self._bordered]))
@@ -1090,13 +1475,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             old_hysteresis = self._hysteresis.state
             self._hysteresis.commit()
         self._newton_iterations += iterations
-        values = np.zeros(self.dofs.n_dofs)
-        values[free] = state[:n_free]
-        self._finish_step(values, state[n_free:], history, scale, time, dt, old_hysteresis)
+        self._finish_step(self._full(state), state[n_free:], history, scale, time, dt, old_hysteresis)
 
-    def _full(self, state) -> np.ndarray:
+    def _full(self, state, lift=True) -> np.ndarray:
+        """Full dof vector of the free unknowns, with the step's external-field lift on the held rows (lift)."""
         values = np.zeros(self.dofs.n_dofs)
         values[self._free] = state[:self._free.size]
+        if lift and self._step_lift is not None:
+            values[self._lift_rows] = self._step_lift[self._lift_rows]
         return values
 
     def _newton(self, state, rhs, constant_data, constant, scale, time, dt) -> tuple:
@@ -1135,6 +1521,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 log.add(stream, iterations, relative)
             if (iterations and largest <= self.tolerance * norm_scale + rounding * self._hysteretic_curl_mass[0]
                     and change <= self.tolerance):
+                self._last_force = force   # the boundary work's nonlinear rows
                 return state, iterations
             if iterations >= self.max_iterations:
                 raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge '
@@ -1169,7 +1556,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                     raise RuntimeError(f'{self._label()}: the line search of Newton step {iterations + 1} (t = '
                                        f'{time:.6g} s) found no energy decrease down to step {MIN_STEP:g}')
             state = state + step * direction
-            step_flux = step * self._flux_peak(self._full(direction))
+            step_flux = step * self._flux_peak(self._full(direction, lift=False))
             iterations += 1
 
     def _residual_step(self, state, direction, constant, loads, residual, floor, iteration, time) -> float:
@@ -1227,8 +1614,25 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         and numerical_dissipation (the rest: (1/2) dH . dB of the right-point rule, the gauge and BDF2 terms), so
         energy_balance_error closes to the Newton residual. Moving conductors add -C A_n+1 to the dissipative row
         (dt rate . (M_sigma rate - C A_n+1) = dt (ohmic loss + int v . (J x B) dV) on the rule points: their eddy and
-        mechanical_energy shares) and C's share of the BDF2 remainder."""
+        mechanical_energy shares) and C's share of the BDF2 remainder. External fields move the held dofs: their
+        boundary work dA_held . R_held (R the residual rows of the step equation there: the reaction) joins the
+        input."""
         supplied = 0.0
+        if self._lift_rows is not None:
+            rows = self._lift_rows
+            reaction = self._lift_stiffness @ self.values + self._lift_sigma @ rate
+            if self._last_force is not None:
+                reaction += self._last_force[rows]
+            if self._remanence_load is not None:
+                reaction -= self._remanence_load[rows]
+            for coil in self.coils:
+                reaction -= coil.current * coil.load[rows]
+            for boundary in self.boundaries:
+                if boundary.load is not None:
+                    reaction -= boundary.factor(time) * boundary.load[rows]
+            for conductor in self.conductors:
+                reaction += conductor.voltage * conductor.coupling[rows]
+            supplied += float(change[rows] @ reaction)
         for coil in self.coils:
             supplied += coil.current * float(coil.load @ change)
         for boundary in self.boundaries:
@@ -1289,6 +1693,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._stored_before = self._energies['energy']
         hysteresis = self._hysteresis
         work_density = np.zeros(count)   # hysteretic trapezoid work density [J/m^3] of this step
+        mean_field = np.zeros((count, 3))
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             _, flux, weights = rule_values_3d(self.dofs, self.values, chunk, degree)
@@ -1296,6 +1701,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             volume = weights.sum(axis=1)
             field = self._reluctivity[chunk][:, None, :] * flux
             density = 0.5 * np.einsum('mqc,mqc->mq', flux, field)
+            if self._remanent is not None:   # H = nu (B - B_r), w = nu |B|^2 / 2 - nu B_r . B
+                shift = self._remanent[chunk][:, None, :]
+                density -= np.einsum('mqc,mc->mq', flux, self._remanent[chunk])
+                field = field - shift
             nonlinear = np.flatnonzero(~self._linear_elements[chunk])
             hysteretic_rows = self._hysteretic_position[chunk[nonlinear]] >= 0
             single = nonlinear[~hysteretic_rows]
@@ -1348,6 +1757,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             values['J_abs'][chunk] = np.sqrt(np.einsum('mc,mc->m', mean_current, mean_current))
             values['H_abs'][chunk] = np.einsum('mq,mq->m', np.sqrt(np.einsum('mqc,mqc->mq', field, field)),
                                                weights) / volume
+            mean_field[chunk] = np.einsum('mqc,mq->mc', field, weights) / volume[:, None]
             element_energy = np.einsum('mq,mq->m', density, weights)
             element_loss = np.einsum('mq,mq->m', loss, weights)
             values['w_mag'][chunk] = element_energy / volume
@@ -1356,6 +1766,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             eddy += float(element_loss.sum())
         values['w_hyst'] += work_density
         self._element_values = values
+        self._mean_field = mean_field
+        for loop in self.bh_loops:
+            loop.H.append(float(mean_field[loop.element, loop.axis]))
+            loop.B.append(float(values[f'B_{AXES[loop.axis]}'][loop.element]))
+            loop.times.append(self.time)
         self._lorentz = lorentz
         self._lorentz_totals = {name: (body_force[index], body_moment[index]) for index, name in enumerate(bodies)}
         self._lorentz_totals['lorentz'] = (window_force, window_moment)
@@ -1373,30 +1788,37 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         return right_work, hysteresis_work
 
-    def _record_probes(self, time) -> None:
+    def _record_probes(self, time) -> list:
         """B components / |B| or |J| (coil density + sigma E, E with v x B on a moving conductor) at the probe points,
-        one sample per call."""
+        one sample per call; returns the float64 values (the harmonic analysis)."""
+        values = []
         for probe, element, reference in self.probes:
-            component = probe.field_component
-            if component == 'J_abs':
-                rate, _ = evaluate_nedelec_3d(self.dofs, self._rate, np.array([element]), reference[None, :])
-                electric = -rate[0]
-                owner = self._conductor_of[element] if self._built else -1
-                if owner >= 0:
-                    conductor = self.conductors[owner]
-                    gradient, _ = evaluate_nedelec_3d(self.dofs, conductor.gradient, np.array([element]),
-                                                      reference[None, :])
-                    electric = electric - conductor.voltage * gradient[0]
-                moving = self._moving_of[element] if self._built else -1
-                if moving >= 0:
-                    _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
-                    point = rule_positions(self.domain.mesh, [element], reference[None, :])[0, 0]
-                    electric = electric + np.cross(self.moving[moving].velocity_at(point), flux[0])
-                current = self._coil_current_density[element] + self._sigma_eddy[element] * electric \
-                    if self._built else self._coil_current_density[element]
-                value = float(np.sqrt(np.sum(current ** 2)))
-            else:
-                _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
-                value = (float(np.sqrt(np.sum(flux[0] ** 2))) if component == 'B_abs'
-                         else float(flux[0][AXES.index(component[-1])]))
+            value = self._probe_value(probe.field_component, element, reference)
             probe.record_value(np.float32(value), time, True)
+            values.append(value)
+        return values
+
+    def _probe_value(self, component, element, reference) -> float:
+        """One probe quantity at the reference point of a window element (the latest step)."""
+        if component == 'J_abs':
+            rate, _ = evaluate_nedelec_3d(self.dofs, self._rate, np.array([element]), reference[None, :])
+            electric = -rate[0]
+            owner = self._conductor_of[element] if self._built else -1
+            if owner >= 0:
+                conductor = self.conductors[owner]
+                gradient, _ = evaluate_nedelec_3d(self.dofs, conductor.gradient, np.array([element]),
+                                                  reference[None, :])
+                electric = electric - conductor.voltage * gradient[0]
+            moving = self._moving_of[element] if self._built else -1
+            if moving >= 0:
+                _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+                point = rule_positions(self.domain.mesh, [element], reference[None, :])[0, 0]
+                electric = electric + np.cross(self.moving[moving].velocity_at(point), flux[0])
+            current = self._coil_current_density[element] + self._sigma_eddy[element] * electric \
+                if self._built else self._coil_current_density[element]
+            value = float(np.sqrt(np.sum(current ** 2)))
+        else:
+            _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+            value = (float(np.sqrt(np.sum(flux[0] ** 2))) if component == 'B_abs'
+                     else float(flux[0][AXES.index(component[-1])]))
+        return value

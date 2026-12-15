@@ -183,8 +183,9 @@ _SYMMETRY_DESCRIPTION = (
     'Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate x 2, odd '
     'ones to 0; max / min include the image), the totals count the image (energy, eddy_loss, magnetic_loss x 2 per mirror plane; a coil or conductor reaching the '
     'face joins its image: see coil), so no longer the plain face of a half model next to ideal iron. Both y faces '
-    '(a 1D slice) count x 4. Errors: another magnetic face feature on the face, an external_field, another physics '
-    'with mirror bc settings not mirroring the face, non-Cartesian domains, parity sectors. Does not anchor: with '
+    '(a 1D slice) count x 4. An external_field beside it must be normal to it (see external_field). Errors: another '
+    'magnetic face feature on the face, another physics with mirror bc settings not mirroring the face, non-Cartesian '
+    'domains, parity sectors. Does not anchor: with '
     'symmetry on all four faces add an external_field or fixed_potential. Axisymmetric: refused on x_lo (the axis) '
     'and x_hi (the cylinder r = r_max has no mirror image).')
 _EXTERNAL_FIELD_DESCRIPTION = (
@@ -193,7 +194,13 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     '2, exact on uniform r cells only: graded r cells add a first-order error). Keep objects several object sizes from '
     'the edges (the ring holds the undisturbed field). The ring cells leave the solve: B and H read 0 there and '
     'outer-face features do nothing. Triangle mesh: A held on the window-edge nodes, no ring (the whole window is '
-    'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')
+    'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. Model mirror planes '
+    'keep their own face condition (no ring there) and the field must fit each: normal to a symmetry plane (dA/dn = '
+    '0: only the component along the plane normal), along a plane where A is odd (magnetic insulation on another '
+    "physics' mirror plane: normal component 0); A = B_x (y - c_y) - B_y (x - c_x) with the reference point c on "
+    'every odd plane (else the window corner), so a half or quarter model in a uniform field is the full model cut; '
+    'two odd planes on one axis with a field along them are an error (a uniform field cannot vanish on both). A 1D '
+    'slice (symmetry on both y faces) takes B_y only.')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
@@ -341,14 +348,30 @@ def _type_settings(vctx, physics_spec):
     return vctx.registry.physics_type(physics_spec.type).settings
 
 
+def external_field_mirror_issues(vctx, physics_spec, feature_spec, values, potential, axes='xy'):
+    """Errors of an external_field beside the model mirror planes (every magnetic type; mirror_fields): the applied
+    field (B_<axis> values of `axes`) must be normal to a plane where B crosses it and along a plane where it runs along
+    it (the plane's sign is this physics' own: core.mirror.mirror_faces(spec, physics)), and no two odd planes on one
+    axis may enclose a potential that changes between them. Non-numeric values (reported elsewhere) are skipped."""
+    from .mirror_fields import external_field_mirror_problems   # numpy-only module
+    faces = mirror_faces(vctx.spec, physics_spec.name)
+    field = [values.get(f'B_{axis}', 0.0) for axis in axes]
+    if not faces or not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in field):
+        return []
+    path = feature_path(physics_spec, feature_spec)
+    return [Issue('error', path, f'{problem}. Turn the applied field to fit the plane, or model the full window')
+            for problem in external_field_mirror_problems(faces, [float(value) for value in field], potential)]
+
+
 def _validate_external_field(vctx, physics_spec, feature_spec, values):
-    """Selection 'all' only; axisymmetric: B_x = 0."""
+    """Selection 'all' only; axisymmetric: B_x = 0; the mirror-plane parity (external_field_mirror_issues)."""
     path = feature_path(physics_spec, feature_spec)
     issues = _validate_whole_window(vctx, physics_spec, feature_spec, values)
     if (is_axisymmetric(vctx.values(_type_settings(vctx, physics_spec), physics_spec.settings))
             and values.get('B_x', 0.0) != 0.0):
         issues.append(Issue('error', path, 'an axisymmetric external field is axial only: set B_x (= B_r) to 0 and '
                                            'the axial field in B_y'))
+    issues.extend(external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_2d'))
     return issues
 
 
@@ -367,10 +390,11 @@ def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=Fal
                         choose_text=_CHOOSE_PARITY):
     """Model mirror planes (core.mirror.mirror_faces) seen by a magnetic physics (2D and 3D): no other face feature on
     its own mirror-feature faces (mirror_feature_types; error), no refused_face_types feature (no mirror condition,
-    e.g. an applied magnetic_field) on any other mirror plane (error), no external_field with any mirror plane (error:
-    its held outer ring replaces the face there), never another physics' mirror on the axisymmetric axis x_lo or the
-    r_max cylinder x_hi (error), and a warning per mirror plane of another physics on a face no magnetic face feature
-    sets (the default insulation then fixes the image parity; choose_text: the type's sentence on choosing it)."""
+    e.g. an applied magnetic_field) on any other mirror plane (error), never another physics' mirror on the
+    axisymmetric axis x_lo or the r_max cylinder x_hi (error), and a warning per mirror plane of another physics on a
+    face no magnetic face feature sets (the default insulation then fixes the image parity; choose_text: the type's
+    sentence on choosing it). An external_field beside the planes is the feature's own check
+    (external_field_mirror_issues: its applied field must fit each plane's parity)."""
     path = ('physics', physics_spec.name)
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     issues = own_mirror_face_conflicts(vctx, physics_spec, face_feature_types - mirror_feature_types, own_mirrors)
@@ -385,13 +409,6 @@ def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=Fal
                                 f"plane{'' if len(on_plane) == 1 else 's'}, but a {feature.type} feature is no mirror "
                                 'condition (its applied field has no image of either parity): remove it from the '
                                 'plane, or model the full window'))
-    for feature in physics_spec.features:
-        if feature.enabled and feature.type == 'external_field':
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f"{', '.join(sorted(faces))} {'is a' if len(faces) == 1 else 'are'} model mirror "
-                                f"plane{'' if len(faces) == 1 else 's'}, but external_field holds the outer cells (or "
-                                'nodes) of every face at the applied potential, which replaces the mirror condition '
-                                'there: model the full window, or drop the external field'))
     other_faces = [face for face in sorted(faces) if face not in own_mirrors]
     if axisymmetric and 'x_lo' in other_faces:
         issues.append(Issue('error', path, f"x_lo is the rotation axis (r = 0) of axisymmetric '{physics_spec.name}', "
@@ -1053,7 +1070,8 @@ def _selftest_cases():
     from .selftests import SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES
+    from .selftests_mirror_fields import MIRROR_FIELD_CASES
+    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES
 
 
 def register(registry):

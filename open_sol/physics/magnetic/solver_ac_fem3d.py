@@ -180,16 +180,16 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
         plane or an oversized system fails before the first solve; warns on slivers. A coil / conductor with drive
-        'circuit' that no external circuit names is an error; so is an external field with mirror planes."""
+        'circuit' that no external circuit names is an error; so is an external field that misfits a mirror plane
+        (mirror_fields)."""
         unbound = [item.name for item in (*self.coils, *self.conductors)
                    if item.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(item))]
         if unbound:
             raise ValueError(f"{self._label()}: {', '.join(unbound)} have drive 'circuit' but no external_circuit "
                              'feature names them')
-        if self.mirror_faces and self._external is not None:
-            raise ValueError(f"{self._label()}: an external field holds n x A0 on every insulation face, which is no "
-                             f"mirror condition on the model mirror planes {', '.join(sorted(self.mirror_faces))}: "
-                             'model the full window, or drop the external field')
+        if self._external is not None:
+            from .mirror_fields import check_external_field
+            check_external_field(self.mirror_faces, self._external, 'vector_3d', self._label())
         self._check_mirror_face_kinds()
         self._build_host()
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
@@ -306,8 +306,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
-        """Uniform applied flux density amplitude [T] at phase 0: n x A = n x A0, A0 = B x (r - centre) / 2, on every
-        insulation face (the default of the outer faces)."""
+        """Uniform applied flux density amplitude [T] at phase 0: n x A = n x A0, A0 = B x (r - c) / 2, on every
+        insulation face (the default of the outer faces; an odd mirror plane is one, where n x A0 = 0); c on every odd
+        mirror plane, else the window centre (mirror_fields.reference_point). Beside mirror planes B must fit each
+        (finalize raises otherwise)."""
         field = np.array([B_x, B_y, B_z], dtype=np.float64)
         if not np.isfinite(field).all():
             raise ValueError(f'{self.type_label}: the external field must be finite, got {field}')
@@ -419,6 +421,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Time-averaged magnetic energy (1/4) Re int B* . nu B dV [J] (unfolded)."""
         return self.scalars().get('energy', math.nan)
 
+    def magnetic_stress_fields(self) -> tuple:
+        """((B_x, B_y, B_z), (H_x, H_y, H_z)) complex64 peak phasors (exp(+j omega t)) on the backend: element means of
+        the last solve (n_elements,), H = nu B with the solve's complex reluctivity (constant per element)."""
+        if self._n_harmonic_solves == 0 or self._host is None:
+            raise RuntimeError(f'{self._label()}: the magnetic stress fields need a solve first')
+        xp = self.xp
+        flux = [self._element_values[f'B_{axis}_re'] + 1j * self._element_values[f'B_{axis}_im'] for axis in AXES]
+        nu = self._host.nu
+        return (tuple(xp.asarray(values, dtype=np.complex64) for values in flux),
+                tuple(xp.asarray(nu[:, index] * values, dtype=np.complex64) for index, values in enumerate(flux)))
+
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) host (n_elements,) [N/m^3]: element means of the time-averaged force density Re(J x B*) / 2
         of the last solve, J = coil + eddy + solid-conductor current density; the element integral is exact on the
@@ -526,12 +539,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return 1.0 / (MU0 * (mu - 1j * loss[:, None]))
 
     def _external_dofs(self):
-        """Full-map dofs of A0 = B x (r - centre) / 2 (exactly in Nedelec degree 1: edge line integrals at the edge
-        midpoints, prolongated for degree 2)."""
-        mesh = self.domain.mesh
-        start, end = mesh.points[mesh.edges[:, 0]], mesh.points[mesh.edges[:, 1]]
-        potential = 0.5 * np.cross(self._external, 0.5 * (start + end) - self._centre)
-        return self._to_solve_map(np.einsum('ec,ec->e', potential, end - start))
+        """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
+        prolongated for degree 2; c on every odd mirror plane)."""
+        return self._applied_potential_dofs(self._external)
 
     def _constraints(self):
         """(fixed dofs, fixed values): the insulation faces' tangential dofs (0, or the applied field's A0) and every

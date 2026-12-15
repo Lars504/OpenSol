@@ -1,11 +1,15 @@
-"""Self-tests of magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles): an air-cored coil pair
+"""Self-tests of magnetic_fields_transient (MagneticTransientFEMPhysics, triangles): an air-cored coil pair
 switched onto a DC source through a resistor by an external circuit (the backward-Euler RL recursion with L from a
 current-driven run on the same mesh), and a sample in a uniform applied sine field (Jiles-Atherton: the reversible
 limit against B = mu0 (H + c Ms L(H / a)), the hysteretic loop against the inverse model integrated on its own, the
 hysteresis energy scalar against the loop area), and a turning rotor coil in a uniform field through a moving band
 (the interaction torque 2 d N I L B0 cos theta), permanent magnets (a magnet layer's field; a magnet rotor's dipole
-torque against the angle), solid conductors (net current or voltage drive against R = thickness / (sigma W H)).
-Specs built fresh; registered by definition_transient."""
+torque against the angle), solid conductors (net current or voltage drive against R = thickness / (sigma W H)), a
+copper slab in an external sine field (the 1D skin-effect phasor through the harmonic analysis, backward Euler and
+BDF2), half and quarter models with symmetry planes against the full model, axisymmetric fields (a uniform axial
+field, an infinite solenoid) and saturating curves under a slow ramp (bh_curve, saturation_polarization). Specs built
+fresh; registered by definition_transient."""
+import cmath
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
@@ -24,13 +28,16 @@ def _scalar_value(name, scalar):
     return DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
 
 
-def _spec(title, size, features, element, materials, geometry, settings, duration, backend='cpu', derived_values=()):
-    """Time-dependent one-physics model on uniform triangles (Automatic 'linear': host SuperLU on cpu, cuDSS on gpu)."""
+def _spec(title, size, features, element, materials, geometry, settings, duration, backend='cpu', derived_values=(),
+          mirror=(False, False)):
+    """Time-dependent one-physics model on uniform triangles (Automatic 'linear': host SuperLU on cpu, cuDSS on gpu);
+    mirror: MeshSpec.mirror_x / mirror_y (a mesh symmetric about the window centre lines)."""
     return ModelSpec(
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=dict(settings), features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element, mirror_x=mirror[0],
+                         mirror_y=mirror[1])],
         solver_defaults=SolverDefaultsSpec(backend=backend),
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
         derived_values=list(derived_values))
@@ -382,6 +389,291 @@ def _check_sc(results_by_name):
     return checks.result(resistance=resistance)
 
 
+# ---- magnetic_transient_slab_skin_depth (external_field, harmonic_analysis; backward Euler and BDF2) ----
+_SLAB_WINDOW = (4e-3, 0.2e-3)          # m: symmetry on y_lo / y_hi (a 1D cut along x), A held on x_lo / x_hi
+_SLAB_HALF = 2e-3                      # m: copper x < a (x_lo the slab's mid-plane, held A 0 there), air above
+_SLAB_SIGMA, _SLAB_FREQUENCY = 5.8e7, 1e3   # S/m, Hz: skin depth 2.09 mm, |k a| = 1.35
+_SLAB_FIELD = 1e-3                     # T, amplitude of the applied B_y (sine)
+_SLAB_ELEMENT = 0.05e-3                # m: (h |k|)^2 = 1.1e-3
+_SLAB_STEPS_PER_PERIOD, _SLAB_PERIODS = 400, 4   # the slowest decay ~7e-5 s: the start-up has died out after 1 period
+_SLAB_PROBE = (1.0e-3, 0.07e-3)        # m, in the copper
+# Backward Euler replaces j w by (1 - exp(-j w dt)) / dt, shifting k by w dt / 4 = 3.9e-3 (relative), BDF2 by (w dt)^2
+# / 6 = 4e-5; d ln A / d ln k is about 1 here, P1 adds ~(h |k|)^2 / 12 ~ 1e-4 and the linear interpolation of A at the
+# probe (h^2 / 8) |k|^2 = 1.4e-4: tolerances 1.5e-2 (backward Euler) and 2e-3 (BDF2) of the complex amplitude
+_SLAB_TOLERANCE = {'backward_euler': 1.5e-2, 'bdf2': 2e-3}
+_SLAB_HARMONIC_TOLERANCE = 1e-3        # orders 2, 3 / the fundamental: a linear model driven by one sine
+_SLAB_BALANCE_TOLERANCE = 1e-8         # energy_balance_error / eddy_energy: a linear solve per step (round-off)
+_BALANCE_VALUE, _INPUT_VALUE, _EDDY_ENERGY_VALUE = 'E_balance', 'E_input', 'E_eddy'
+
+
+def _balance_values():
+    return [_scalar_value(_BALANCE_VALUE, 'energy_balance_error'), _scalar_value(_INPUT_VALUE, 'input_energy'),
+            _scalar_value(_EDDY_ENERGY_VALUE, 'eddy_energy')]
+
+
+def _slab_spec(scheme):
+    """Copper 0 < x < a, air a < x < W, a 1D cut (symmetry y faces) in external_field B_y = B0 sin(2 pi f t) (A held
+    at -B_y x on x_lo / x_hi: the reference point is the window corner), an A_z probe and a harmonic_analysis."""
+    x_size, y_size = _SLAB_WINDOW
+    geometry = [GeometrySpec('slab', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _SLAB_HALF, 'y1': y_size}),
+                GeometrySpec('inside', 'point', {'x': _SLAB_PROBE[0], 'y': _SLAB_PROBE[1]})]
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': 0.0, 'B_y': _SLAB_FIELD, 'waveform': 'sine', 'frequency': _SLAB_FREQUENCY}),
+                FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi']),
+                FeatureSpec('A_probe', 'probe', ['inside'], {'component': 'A_z'}),
+                FeatureSpec('harmonics', 'harmonic_analysis', [], {'period': 0.0, 'n_harmonics': 3, 'field': 'B_y'})]
+    period = 1.0 / _SLAB_FREQUENCY
+    return _spec(f'Transient magnetics: copper slab in a sine field ({scheme})', _SLAB_WINDOW, features, _SLAB_ELEMENT,
+                 [MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA}, selection=['slab'])], geometry,
+                 {'time_step': period / _SLAB_STEPS_PER_PERIOD, 'time_scheme': scheme}, _SLAB_PERIODS * period,
+                 derived_values=_balance_values())
+
+
+def _slab_potential(x) -> complex:
+    """Phasor of A_z (sine convention) at x in the copper: B_y = B_s cosh(k x) / cosh(k a), k = sqrt(j w mu0 sigma),
+    A = -int_0^x B_y dx; the surface field B_s from the held flux B0 W = B_s (tanh(k a) / k + W - a)."""
+    sigma = float32_value(_SLAB_SIGMA)
+    k = cmath.sqrt(1j * 2.0 * math.pi * _SLAB_FREQUENCY * MU0 * sigma)
+    a, width = _SLAB_HALF, _SLAB_WINDOW[0]
+    surface = _SLAB_FIELD * width / (width - a + cmath.tanh(k * a) / k)
+    return -surface * cmath.sinh(k * x) / (k * cmath.cosh(k * a))
+
+
+def _check_slab(results_by_name):
+    """Per scheme: the fundamental of the A_z probe series (harmonic_analysis, last closed window) against the 1D
+    skin-effect phasor, higher orders against 0, the periodic steady state reached, the energy balance; BDF2 closer
+    than backward Euler."""
+    checks = SubChecks()
+    expected = _slab_potential(_SLAB_PROBE[0])
+    errors = {}
+    for scheme, results in results_by_name.items():
+        result = results.result(_PHYSICS, 'harmonics')
+        amplitudes = [float(value) for value in result['series']['A_probe_amplitude']]
+        phase = float(result['series']['A_probe_phase'][1])
+        measured = amplitudes[1] * cmath.exp(1j * math.radians(phase))
+        errors[scheme] = abs(measured - expected) / abs(expected)
+        checks.add_error(f'{scheme}_fundamental', errors[scheme], _SLAB_TOLERANCE[scheme],
+                         amplitude=amplitudes[1], expected_amplitude=abs(expected), phase_deg=phase,
+                         expected_phase_deg=math.degrees(cmath.phase(expected)))
+        checks.add_error(f'{scheme}_higher_orders', max(amplitudes[2:]) / amplitudes[1], _SLAB_HARMONIC_TOLERANCE)
+        checks.add(f'{scheme}_steady', bool(result['steady']['reached']), result['steady']['time'])
+        derived = results.summary()['derived']
+        checks.add_error(f'{scheme}_energy_balance',
+                         abs(float(derived[_BALANCE_VALUE])) / abs(float(derived[_EDDY_ENERGY_VALUE])),
+                         _SLAB_BALANCE_TOLERANCE, input_energy=float(derived[_INPUT_VALUE]))
+    if len(errors) == 2:
+        checks.add('bdf2_closer', errors['bdf2'] < errors['backward_euler'], errors)
+    return checks.result(expected_amplitude=abs(expected))
+
+
+# ---- magnetic_transient_mirror_planes (symmetry: half and quarter models against the full one) ----
+_MIR_HALF = 10e-3                      # m: the full window is 20 x 20 mm, mirror-symmetric about x = y = 10 mm
+_MIR_COIL = 2e-3                       # m: half side of the centred coil square
+_MIR_BAR = (6e-3, 4e-3, 6e-3)          # m: bar half length along x, inner and outer distance from y = 10 mm
+_MIR_FREQUENCY, _MIR_TURNS, _MIR_CURRENT = 1e3, 10, 1.0   # Hz, turns, A
+_MIR_VOLTAGE, _MIR_SIGMA, _MIR_THICKNESS = 1e-3, 5.8e7, 0.1   # V on each copper bar, S/m, m
+_MIR_STEPS_PER_PERIOD, _MIR_DURATION_PERIODS = 50, 1.2
+_MIR_ELEMENT = 0.5e-3                  # m
+# Independent P1 meshes of one element size (the full one mirror_x / mirror_y, the half one mirror_y, so all are
+# symmetric): the models differ by their meshes' discretisation errors only; a wrong image factor is off by 2
+_MIR_TOLERANCE = 1e-2
+_MIR_BALANCE_TOLERANCE = 1e-8          # energy_balance_error / eddy_energy (a linear solve per step)
+_MIR_VALUES = {'V_coil': 'coil_voltage', 'lambda_coil': 'coil_flux_linkage', 'I_bottom': 'bottom_current',
+               'P_eddy': 'eddy_loss', 'W_magnetic': 'magnetic_energy', 'E_in': 'input_energy'}
+
+
+def _mirror_spec(model):
+    """'full': a centred 10-turn coil square between two voltage-driven copper bars (solid conductors) in a 20 mm box;
+    'half': x < 10 mm with symmetry on x_hi; 'quarter': x, y < 10 mm with symmetry on x_hi and y_hi."""
+    centre = _MIR_HALF
+    x_end = 2.0 * centre if model == 'full' else centre
+    y_end = centre if model == 'quarter' else 2.0 * centre
+
+    def rectangle(name, x0, x1, y0, y1):
+        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': min(x1, x_end), 'y1': min(y1, y_end)})
+    length, inner, outer = _MIR_BAR
+    geometry = [rectangle('coil', centre - _MIR_COIL, centre + _MIR_COIL, centre - _MIR_COIL, centre + _MIR_COIL),
+                rectangle('bottom', centre - length, centre + length, centre - outer, centre - inner)]
+    if model != 'quarter':
+        geometry.append(rectangle('top', centre - length, centre + length, centre + inner, centre + outer))
+    bars = [shape.name for shape in geometry[1:]]
+    drive = {'waveform': 'sine', 'frequency': _MIR_FREQUENCY}
+    features = [FeatureSpec('coil', 'coil', ['coil'], {'current': _MIR_CURRENT, 'turns': _MIR_TURNS, **drive})]
+    features += [FeatureSpec(bar, 'solid_conductor', [bar], {'drive': 'voltage', 'voltage': _MIR_VOLTAGE, **drive})
+                 for bar in bars]
+    faces = {'full': [], 'half': ['x_hi'], 'quarter': ['x_hi', 'y_hi']}[model]
+    if faces:
+        features.append(FeatureSpec('mirror', 'symmetry', faces))
+    period = 1.0 / _MIR_FREQUENCY
+    return _spec(f'Transient magnetics: coil and bars, {model} model', (x_end, y_end), features, _MIR_ELEMENT,
+                 [MaterialSpec('copper', properties={'sigma_dc': _MIR_SIGMA}, selection=bars)], geometry,
+                 {'time_step': period / _MIR_STEPS_PER_PERIOD, 'thickness': _MIR_THICKNESS},
+                 _MIR_DURATION_PERIODS * period,
+                 derived_values=[_scalar_value(name, scalar) for name, scalar in _MIR_VALUES.items()]
+                 + _balance_values(), mirror=(model == 'full', model != 'quarter'))
+
+
+def _check_mirror(results_by_name):
+    """Half and quarter models against the full one at the last step: the coil's terminal voltage and flux linkage
+    (images in series), the bottom bar's terminal current (images in parallel), eddy_loss, magnetic_energy and
+    input_energy (x 2 per plane); the energy balance of every model."""
+    checks = SubChecks()
+    full = results_by_name['full'].summary()['derived']
+    for model, results in results_by_name.items():
+        derived = results.summary()['derived']
+        checks.add_error(f'{model}_energy_balance',
+                         abs(float(derived[_BALANCE_VALUE])) / abs(float(derived[_EDDY_ENERGY_VALUE])),
+                         _MIR_BALANCE_TOLERANCE)
+        if model == 'full':
+            continue
+        for name in _MIR_VALUES:
+            checks.add_relative(f'{model}_{name}', derived[name], full[name], _MIR_TOLERANCE)
+    return checks.result(**{name: float(value) for name, value in full.items() if name in _MIR_VALUES})
+
+
+# ---- magnetic_transient_axisymmetric (uniform axial field, infinite solenoid) ----
+_AXI_WINDOW = (10e-3, 10e-3)           # m (r, z): external_field B_z in air
+_AXI_FIELD = 0.1                       # T
+_AXI_POINT = (3.3e-3, 4.1e-3)          # m
+_AXI_UNIFORM_TOLERANCE = 1e-6          # A_phi = B r / 2 is in the P1 space and solves the weak form: float32 probes
+_SOL_WINDOW = (20e-3, 2e-3)            # m: symmetry on the z faces (an infinite solenoid), ideal iron at r_max
+_SOL_RADII = (10e-3, 12e-3)            # m: winding R1 < r < R2 over the whole height
+_SOL_TURNS, _SOL_CURRENT = 100, 1.0    # turns in the drawn height, A (constant)
+_SOL_ELEMENT = 0.25e-3                 # m
+_SOL_INSIDE, _SOL_OUTSIDE = (5.1e-3, 1.1e-3), (16.1e-3, 0.9e-3)   # m
+# P1 on (h / R1)^2 = 6e-4 (A ~ 1 / r outside the winding, quadratic B inside it), the axial field and the flux linkage
+_SOL_TOLERANCE = 2e-3
+
+
+def _axisymmetric_uniform_spec():
+    geometry = [GeometrySpec('point', 'point', {'x': _AXI_POINT[0], 'y': _AXI_POINT[1]})]
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': 0.0, 'B_y': _AXI_FIELD, 'waveform': 'constant'}),
+                *(FeatureSpec(f'probe_{component}', 'probe', ['point'], {'component': component})
+                  for component in ('B_x', 'B_y', 'A_z'))]
+    return _spec('Transient magnetics: axisymmetric uniform axial field', _AXI_WINDOW, features, 1e-3, [], geometry,
+                 {'geometry': 'axisymmetric', 'time_step': 1e-3}, 2e-3)
+
+
+def _solenoid_spec():
+    r1, r2 = _SOL_RADII
+    height = _SOL_WINDOW[1]
+    geometry = [GeometrySpec('winding', 'rectangle', {'x0': r1, 'y0': 0.0, 'x1': r2, 'y1': height}),
+                GeometrySpec('inside', 'point', {'x': _SOL_INSIDE[0], 'y': _SOL_INSIDE[1]}),
+                GeometrySpec('outside', 'point', {'x': _SOL_OUTSIDE[0], 'y': _SOL_OUTSIDE[1]})]
+    features = [FeatureSpec('coil', 'coil', ['winding'],
+                            {'current': _SOL_CURRENT, 'turns': _SOL_TURNS, 'waveform': 'constant'}),
+                FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi']),
+                FeatureSpec('rim', 'perfect_magnetic_conductor', ['x_hi']),
+                FeatureSpec('B_inside', 'probe', ['inside'], {'component': 'B_y'}),
+                FeatureSpec('B_outside', 'probe', ['outside'], {'component': 'B_y'})]
+    return _spec('Transient magnetics: axisymmetric infinite solenoid', _SOL_WINDOW, features, _SOL_ELEMENT, [],
+                 geometry, {'geometry': 'axisymmetric', 'time_step': 1e-3}, 2e-3)
+
+
+def _solenoid_flux_linkage(field) -> float:
+    """Flux linkage of the drawn winding, N / (R2 - R1) int_R1^R2 Phi(r) dr with Phi(r) the flux inside r: B_z = B0
+    for r < R1, B0 (R2 - r) / (R2 - R1) across the winding (Simpson, 2000 intervals)."""
+    r1, r2 = _SOL_RADII
+    width = r2 - r1
+
+    def flux(r):
+        return math.pi * field * (r1 ** 2 + 2.0 / width * (r2 * (r * r - r1 ** 2) / 2.0 - (r ** 3 - r1 ** 3) / 3.0))
+    intervals = 2000
+    step = width / intervals
+    total = flux(r1) + flux(r2) + sum((4.0 if index % 2 else 2.0) * flux(r1 + index * step)
+                                      for index in range(1, intervals))
+    return _SOL_TURNS / width * total * step / 3.0
+
+
+def _check_axisymmetric(results_by_name):
+    """Uniform: B_z = B0, B_r = 0 and A_phi = B0 r / 2 at the probe. Solenoid: B_z = mu0 N I / l inside, 0 outside the
+    winding, the coil's terminal flux linkage = 4 x the drawn winding's (its images across both z planes in series)."""
+    checks = SubChecks()
+    uniform = results_by_name['uniform']
+    checks.add_relative('uniform_B_z', last_value(uniform, _PHYSICS, 'probe_B_y'), _AXI_FIELD, _AXI_UNIFORM_TOLERANCE)
+    checks.add_error('uniform_B_r', abs(last_value(uniform, _PHYSICS, 'probe_B_x')) / _AXI_FIELD,
+                     _AXI_UNIFORM_TOLERANCE)
+    checks.add_relative('uniform_A_phi', last_value(uniform, _PHYSICS, 'probe_A_z'), 0.5 * _AXI_FIELD * _AXI_POINT[0],
+                        _AXI_UNIFORM_TOLERANCE)
+    solenoid = results_by_name['solenoid']
+    field = MU0 * _SOL_TURNS * _SOL_CURRENT / _SOL_WINDOW[1]
+    checks.add_relative('solenoid_B_inside', last_value(solenoid, _PHYSICS, 'B_inside'), field, _SOL_TOLERANCE)
+    checks.add_error('solenoid_B_outside', abs(last_value(solenoid, _PHYSICS, 'B_outside')) / field, _SOL_TOLERANCE)
+    coil = solenoid.result(_PHYSICS, 'coil')
+    checks.add_relative('solenoid_flux_linkage', coil['flux_linkage'], 4.0 * _solenoid_flux_linkage(field),
+                        _SOL_TOLERANCE)
+    return checks.result(solenoid_field=field)
+
+
+# ---- magnetic_transient_saturation_ramp (bh_curve and saturation_polarization under a slow ramp) ----
+_SAT_SIZE, _SAT_THICKNESS = (4e-3, 4e-3), 0.01   # m: H_x applied on y_lo / y_hi, perfect magnetic conductor x faces
+_SAT_FIELD, _SAT_STEPS = 8000.0, 20    # A/m at the end of the linear ramp, steps
+_SAT_ROWS = [[0.0, 0.0], [100.0, 0.5], [300.0, 1.0], [1000.0, 1.4], [5000.0, 1.7]]   # (H A/m, B T): past the last row
+_SAT_MU, _SAT_POLARIZATION = 1000.0, 2.0   # Frohlich-Kennelly run: initial mu_dc, J_s [T]
+_SAT_NEWTON = 1e-12                    # nonlinear_tolerance of the runs
+_SAT_TOLERANCE = 1e-8                  # uniform field: P1 exact, Newton converged to _SAT_NEWTON on a 1D curve
+_SAT_RUNS = {'bh_curve': {'bh_curve': _SAT_ROWS},
+             'saturation': {'mu_dc': _SAT_MU, 'saturation_polarization': _SAT_POLARIZATION}}
+_MAGNETIC_ENERGY_VALUE = 'W_magnetic'
+
+
+def _saturation_spec(run):
+    duration = _SAT_STEPS * 1e-4
+    geometry = [GeometrySpec('centre', 'point', {'x': 2.3e-3, 'y': 2.2e-3})]
+    features = [FeatureSpec('drive', 'magnetic_field', ['y_lo', 'y_hi'],
+                            {'H_x': _SAT_FIELD, 'waveform': 'expression', 'waveform_expression': f't / {duration!r}'}),
+                FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                FeatureSpec('loop', 'bh_loop', ['centre'], {'axis': 'x'})]
+    return _spec(f'Transient magnetics: {run} sample under a slow ramp', _SAT_SIZE, features, 1e-3,
+                 [MaterialSpec('iron', properties=dict(_SAT_RUNS[run]), selection=['all'])], geometry,
+                 {'time_step': duration / _SAT_STEPS, 'thickness': _SAT_THICKNESS, 'nonlinear_tolerance': _SAT_NEWTON,
+                  'nonlinear_max_iterations': 100}, duration,
+                 derived_values=[_scalar_value(_MAGNETIC_ENERGY_VALUE, 'magnetic_energy')])
+
+
+def _table_point(field) -> tuple:
+    """(B, int_0^B H dB) of the bh_curve rows at H = field >= 0 (B linear in H between rows, mu0 slope past them)."""
+    energy = 0.0
+    for (h0, b0), (h1, b1) in zip(_SAT_ROWS, _SAT_ROWS[1:]):
+        if field <= h1:
+            flux = b0 + (field - h0) * (b1 - b0) / (h1 - h0)
+            return flux, energy + 0.5 * (h0 + field) * (flux - b0)
+        energy += 0.5 * (h0 + h1) * (b1 - b0)
+    h_last, b_last = _SAT_ROWS[-1]
+    extra = MU0 * (field - h_last)
+    return b_last + extra, energy + h_last * extra + extra * extra / (2.0 * MU0)
+
+
+def _frohlich_point(field) -> tuple:
+    """(B, w) of the J_s curve at H = field >= 0: B = mu0 H + J_s a H / (1 + a H), w = B H - mu0 H^2 / 2 - J_s (a H -
+    ln(1 + a H)) / a, a = mu0 (mu_dc - 1) / J_s."""
+    mu, polarization = float32_value(_SAT_MU), float32_value(_SAT_POLARIZATION)
+    slope = MU0 * (mu - 1.0) / polarization
+    scaled = slope * field
+    flux = MU0 * field + polarization * scaled / (1.0 + scaled)
+    return flux, flux * field - 0.5 * MU0 * field * field - polarization * (scaled - math.log1p(scaled)) / slope
+
+
+def _check_saturation(results_by_name):
+    """Per run and step: H of the sample against the applied ramp, B against the static curve at that H; the stored
+    magnetic_energy at the end against w(B) x volume."""
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        curve = _table_point if run == 'bh_curve' else _frohlich_point
+        loop = results.result(_PHYSICS, 'loop')
+        H, B, times = [float(v) for v in loop['x']], [float(v) for v in loop['series']['B_x']], loop['time']
+        duration = _SAT_STEPS * 1e-4
+        field_error = max(abs(h - _SAT_FIELD * float(t) / duration) for h, t in zip(H, times)) / _SAT_FIELD
+        checks.add_error(f'{run}_field', field_error, _SAT_TOLERANCE, steps=len(H))
+        scale = curve(_SAT_FIELD)[0]
+        checks.add_error(f'{run}_curve', max(abs(b - curve(h)[0]) for h, b in zip(H, B)) / scale, _SAT_TOLERANCE)
+        energy = float(results.summary()['derived'][_MAGNETIC_ENERGY_VALUE])
+        expected = curve(H[-1])[1] * _SAT_SIZE[0] * _SAT_SIZE[1] * _SAT_THICKNESS
+        checks.add_relative(f'{run}_energy', energy, expected, _SAT_TOLERANCE)
+    return checks.result()
+
+
 TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_solid_conductor',
@@ -451,4 +743,62 @@ TRANSIENT_SELFTEST_CASES = (
                      'sub-increments); one evaluation past the sub-increment cap raises.'),
         specs=lambda: {'hysteretic': _ja_spec(_JA_HYSTERETIC), 'reversible': _ja_spec(_JA_REVERSIBLE)},
         check=_check_ja),
+    SelfTestCase(
+        name='magnetic_transient_slab_skin_depth',
+        label='Magnetic fields transient: copper slab in a sine field (external field, harmonics, BDF2)',
+        description=(f'magnetic_fields_transient on {_SLAB_ELEMENT * 1e3:g} mm triangles: a 1D cut (symmetry on the y '
+                     f'faces, {_SLAB_WINDOW[1] * 1e3:g} mm high) of copper 0 < x < {_SLAB_HALF * 1e3:g} mm (sigma_dc '
+                     f'{_SLAB_SIGMA:g} S/m, x = 0 its mid-plane) and air up to {_SLAB_WINDOW[0] * 1e3:g} mm in an '
+                     f'external_field B_y = {_SLAB_FIELD:g} sin(2 pi {_SLAB_FREQUENCY:g} t) T, held on the x faces '
+                     f'(A = -B_y x), {_SLAB_STEPS_PER_PERIOD} steps per period, {_SLAB_PERIODS} periods, a '
+                     'harmonic_analysis with the automatic period. Per time scheme (backward_euler, bdf2): the '
+                     'fundamental of the A_z probe series at x = 1 mm (last closed window, amplitude and phase) '
+                     'against the 1D skin-effect phasor with the surface field set by the held flux, B0 W = B_s '
+                     f'(tanh(k a) / k + W - a), tolerances {_SLAB_TOLERANCE} of the complex amplitude (the schemes\' '
+                     f'shift of k plus P1); orders 2 and 3 below {_SLAB_HARMONIC_TOLERANCE:g} of it; the periodic '
+                     f'steady state reached; energy_balance_error below {_SLAB_BALANCE_TOLERANCE:g} of eddy_energy '
+                     '(the held potential\'s work closes the bookkeeping); BDF2 closer to the phasor than backward '
+                     'Euler.'),
+        specs=lambda: {scheme: _slab_spec(scheme) for scheme in ('backward_euler', 'bdf2')}, check=_check_slab),
+    SelfTestCase(
+        name='magnetic_transient_mirror_planes',
+        label='Magnetic fields transient: half and quarter models with symmetry planes',
+        description=(f'magnetic_fields_transient on {_MIR_ELEMENT * 1e3:g} mm triangles, thickness '
+                     f'{_MIR_THICKNESS:g} m: a {_MIR_TURNS}-turn coil square ({2 * _MIR_COIL * 1e3:g} mm, '
+                     f'{_MIR_CURRENT:g} A sine at {_MIR_FREQUENCY:g} Hz) centred in a {2 * _MIR_HALF * 1e3:g} mm box '
+                     f'between two copper bars (solid conductors, {_MIR_VOLTAGE:g} V sine), backward Euler with '
+                     f'{_MIR_STEPS_PER_PERIOD} steps per period for {_MIR_DURATION_PERIODS:g} periods. The half model '
+                     '(symmetry on x_hi) and the quarter model (symmetry on x_hi and y_hi) against the full one at '
+                     'the last step: the coil voltage and flux linkage (its images in series), the bottom bar current '
+                     '(its image in parallel), eddy_loss, magnetic_energy and input_energy (x 2 per plane), tolerance '
+                     f'{_MIR_TOLERANCE:g} (independent symmetric meshes of one element size); energy_balance_error '
+                     f'below {_MIR_BALANCE_TOLERANCE:g} of eddy_energy in every model.'),
+        specs=lambda: {model: _mirror_spec(model) for model in ('full', 'half', 'quarter')}, check=_check_mirror),
+    SelfTestCase(
+        name='magnetic_transient_axisymmetric',
+        label='Magnetic fields transient: axisymmetric uniform field and infinite solenoid',
+        description=(f'magnetic_fields_transient with geometry axisymmetric (A_phi). Uniform: an external_field B_z = '
+                     f'{_AXI_FIELD:g} T (constant) in a {_AXI_WINDOW[0] * 1e3:g} mm air window on 1 mm triangles: B_z, '
+                     'B_r = 0 and A_phi = B r / 2 at a probe (A = B r / 2 is in the P1 space and the 6-point rule '
+                     f'integrates its weak form exactly; float32 probes, {_AXI_UNIFORM_TOLERANCE:g}). Solenoid: a '
+                     f'{_SOL_TURNS}-turn winding {_SOL_RADII[0] * 1e3:g} < r < {_SOL_RADII[1] * 1e3:g} mm over a '
+                     f'{_SOL_WINDOW[1] * 1e3:g} mm slice with symmetry on both z faces (an infinite solenoid) and a '
+                     f'perfect magnetic conductor at r = {_SOL_WINDOW[0] * 1e3:g} mm, {_SOL_CURRENT:g} A constant, '
+                     f'{_SOL_ELEMENT * 1e3:g} mm triangles: B_z = mu0 N I / l inside, 0 outside, and the coil flux '
+                     'linkage against 4 x N / (R2 - R1) int Phi(r) dr (the images across both planes in series), '
+                     f'tolerance {_SOL_TOLERANCE:g} (P1).'),
+        specs=lambda: {'uniform': _axisymmetric_uniform_spec(), 'solenoid': _solenoid_spec()},
+        check=_check_axisymmetric),
+    SelfTestCase(
+        name='magnetic_transient_saturation_ramp',
+        label='Magnetic fields transient: saturating sample under a slow field ramp',
+        description=(f'magnetic_fields_transient: a {_SAT_SIZE[0] * 1e3:g} mm square sample (no conductivity), H_x '
+                     f'ramped linearly to {_SAT_FIELD:g} A/m in {_SAT_STEPS} steps (waveform expression) on y_lo / '
+                     'y_hi, perfect magnetic conductor on the x faces (a uniform field). Runs bh_curve '
+                     f'({_SAT_ROWS}, past the last row mu0 slope) and saturation_polarization (mu_dc {_SAT_MU:g}, J_s '
+                     f'{_SAT_POLARIZATION:g} T): per step the B-H loop H against the applied ramp and B against the '
+                     'static curve at that H, and magnetic_energy at the end against the exact curve energy int H dB '
+                     f'x volume, tolerance {_SAT_TOLERANCE:g} (P1 exact for a uniform field, Newton to '
+                     f'{_SAT_NEWTON:g}).'),
+        specs=lambda: {run: _saturation_spec(run) for run in _SAT_RUNS}, check=_check_saturation),
 )

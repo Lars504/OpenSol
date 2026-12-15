@@ -97,6 +97,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   odd plane raises). A new total of these solvers multiplies by the same factors. Validation:
   `definition_magnetostatics.mirror_plane_issues` (also 3D); parity sectors refuse (one sign only). The 3D
   vector-potential types (AC 3D, transient 3D) have symmetry AND antisymmetry planes: see magnetic_fields_ac_3d.
+- External field beside mirror planes (every magnetic type): `mirror_fields.py` holds the rule (B normal to the plane
+  where the vector potential is even or the scalar potential odd, along it otherwise; the reference point c of the
+  applied potential on every odd plane, `reference_point`; two odd planes on one axis with the potential varying
+  between them refused). Validation `definition_magnetostatics.external_field_mirror_issues` (potential 'vector_2d' /
+  'vector_3d' / 'scalar_3d'), build twin `check_external_field`. The hold skips the mirror faces: the tensor
+  `_external_ring` (2D and 3D) leaves the ring layers of mirror faces free, `system_fem.set_external_field(...,
+  mirror_faces=)` and the tetrahedra magnetostatics hold only non-mirror faces, the Kelly natural-edge test excludes
+  the held faces. A new type with an applied field goes through the same three calls.
 - RerunSolver (sweep reuse_build): MagneticPhysics follows current_source densities (`add_source` of the difference)
   and coil currents (`set_coil_current`; the live current is `_coil_currents`, CoilRegion.current stays the build
   value); magnetic_fields_ac follows `frequency` (`set_frequency`), not its coil values. The triangle and 3D
@@ -128,6 +136,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Against 2D: no xx / yy swap (c = mu_dc per axis); face kinds swapped (insulation = Neumann default, symmetry =
   Dirichlet u = 0), so FACE_FEATURE_SIGNS are opposite (insulation +1 = phi_m even): B / H declare `polar_*`
   parities, J `axial_*`. Currents only through `coil` (a free J has no T without a solve).
+- External field beside mirror planes: potential 'scalar_3d' (symmetry phi_m = 0 is the odd plane: B normal to it;
+  insulation B along it); phi_m0 = -B0 . (r - c) / mu0 with c = `mirror_fields.reference_point` (default the window's
+  lower corner), on the tensor ring and the tetrahedra faces alike.
 - Corner anchor: a new holding method must call `_release_corner_anchor` BEFORE holding cells, else the next assembly
   may clear a user-held corner cell.
 - W = Lambda I / 2 holds to the CG residual only when every held cell is at 0 (corner anchor); a ring, ideal iron at a
@@ -210,6 +221,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `host_direct.factor_label`); cusolver_qr is a validation error.
 - Memory (`harmonic_direct.cudss_ldlt_items`, `host_ldlt_factor_items`): uncalibrated; circuit border entries, assembly,
   post-processing and GMRES are left out.
+- External field beside symmetry planes: the tensor solver inherits `_external_ring` from MagneticPhysics, the
+  triangles pass `mirror_faces` to `system_fem.set_external_field` (rule: see MagneticPhysics).
 - Couplings across meshes: induction heat / Lorentz force read per-element `fields` on the same mesh; the transforms'
   `magnetic.fields` reads across meshes are not covered (mesh_transfer 'value' passes the source field only).
 
@@ -243,8 +256,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Mirror planes (both 3D A types; validation `definition_ac3d.nedelec_mirror_issues`, face-kind check
   `_check_mirror_face_kinds` in finalize): symmetry = n x H = 0 (+1, PMC numerics), antisymmetry = n x A = 0 (-1,
   insulation numerics); a plane declared by another physics takes the sign of THIS physics' face kind there (PMC +1,
-  insulation -1, magnetic_field refused). Refused: parity sectors, an external_field beside a plane (A0 is not
-  mirrored). Factors: coils `mirror_factor` 2 per plane reached (series: V, flux linkage, R_dc x m); conductors
+  insulation -1, magnetic_field refused). Refused: parity sectors. An external_field must fit every plane
+  (`validate_external_field_3d`, build `mirror_fields.check_external_field`): B normal to a symmetry plane, along an
+  antisymmetry plane, the reference point c of A0 = B x (r - c) / 2 on every antisymmetry plane (`reference_point`,
+  default the window centre; `nedelec_common3d._applied_potential_dofs`, shared with transient 3D). At most one
+  external_field per AC 3D physics. Factors: coils `mirror_factor` 2 per plane reached (series: V, flux linkage, R_dc x m); conductors
   `current_factor` 2 per even plane reached (parallel), `voltage_factor` 2 per odd plane holding a terminal (series);
   an odd plane reached elsewhere, a terminal on an even plane or both terminals on planes raise. Drive values
   belong to the UNFOLDED device (the drawn part gets V / voltage_factor, I / current_factor; coil voltage / m),
@@ -253,90 +269,122 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `window_mirror_factor` in `scalars()`: a new total or a new energy (e.g. hysteresis) must go the same way.
 - `lorentz_force_density()` -> (f_x, f_y, f_z) element means of Re(J x B*) / 2 (coil + eddy + conductor J) from the
   solution_state data only (A, conductor voltages, circuit currents).
+- `magnetic_stress_fields()` -> ((B_x, B_y, B_z), (H_x, H_y, H_z)) complex64 PEAK phasors (exp(+j omega t)), element
+  means of the latest solve, H = nu B with the solve's complex nu; raises before a solve.
 - Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic
   (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
 
-## magnetic_fields_transient (MagneticTransientFEMPhysics, planar triangles only; hysteresis, moving band)
-- Own step loop (not `quasi_static_step`): backward Euler over [t, t + dt], fields and probes belong to t + dt; dt None
-  / inf only samples the probes. dt_limit = time_step.
-- P1 A_z on the window: B is constant per element, so the hysteresis state (`hysteresis.JilesAtherton`) lives per
-  window element (window positions `_hysteretic`, where ja_ms > 0). The model is inverse (B in, H out) and
-  component-wise; `evaluate` never mutates, `accept(trial)` commits after the Newton loop converged. Its JA arrays are
-  optional material arrays (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`); a JA change after the first step raises.
-  Explicit Euler sub-increments are never coarsened: an evaluation needing more than `MAX_SUBSTEPS` raises (also on a
-  diverging Newton trial, which then reads as a time-step error; there is no step rejection).
-- Newton: operator = K(dH/dB, swapped per axis as the linear nu) + M_sigma / dt, one new revision per iteration
-  (RecycledFactor recycles the previous factor by GMRES first); a model without hysteretic elements keeps one
-  operator per dt and solves each step once. Non-convergence raises (no silent last iterate).
-- Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, voltage_scale thickness / dt, series
-  R_dc, offset -thickness / dt load . A_start; the circuit's transient solve is pending until `circuit.commit()`
-  after convergence (a Newton loop solves a step several times). The factor is complex (RecycledFactor) though the
-  system is real: real parts are kept.
-- Eddy currents outside a solid_conductor have no electric potential (such a conductor may carry net current, joined
-  at infinity); windings carry no eddy current. Solid conductors (feature solid_conductor, `SolidConductor`): one
-  uniform potential gradient u per conductor, J = sigma (-dA/dt + u), voltage u thickness. Voltage drive puts
-  coupling V(t) / thickness on the load (coupling = int sigma phi); current drive borders the free block with one
-  row per conductor in the unknown w = u dt (`_with_border`, symmetric: column -coupling / dt, diagonal G / dt, G =
-  int sigma; row rhs I(t) - coupling . A_start / dt), so every solve, factor and Newton update sees the augmented
-  size and `circuit_ports` columns are zero-padded on the border. Each needs sigma_dc > 0 on every element and must
-  miss coils, other conductors and the band (build raise). q_eddy / eddy_loss use the exact P1 mean of
-  sigma (u - dA/dt)^2. Not circuit-drivable yet (a circuit port would add a voltage unknown to the border).
-  `w_hyst` / `hysteresis_energy` integrate H . dB by trapezoids per step (stored plus dissipated;
-  the loss only over closed cycles). `q_eddy` is the exact P1 element mean of sigma (dA/dt)^2 (its integral x
-  thickness is eddy_loss).
-- Permanent magnets: remanence_x / _y (the magnetostatics Params, optional arrays) enter the constitutive law of the
-  linear elements, H = nu (B - B_r) (`_remanent` = nu B_r), so the residual carries the load int nu B_r . curl phi
-  (the weak form of the face sources magnetostatics uses) and the tangent is unchanged. Not beside ja_ms (validation
-  error, build raise) and not in the moving band. A remanence change rebuilds like a material change. Torque against
-  angle: with no conductor and no hysteresis each step is static, so a turning band traces the static torque curve
-  in one run (or speed 0, one step and a parameter sweep of initial_angle).
+## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
+- Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
+  samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2' (`bdf_coefficients`,
+  a local copy in the solver: importing the shared one is circular). BDF2 takes backward Euler for its first step and
+  keeps A_n-1 and dt_n-1 (solution_state; reset_records clears them). An external circuit steps by backward Euler:
+  BDF2 beside it raises at finalize and is a validation error.
+- Geometry (`geometry` setting, AXISYMMETRIC_SPACE_SETTINGS): planar A_z x thickness, or axisymmetric A_phi per
+  radian (depth 2 pi, r weights, x_lo is the axis: A_phi = 0 held, no natural feature there, validation error with a
+  feature on x_lo). Curl at points: planar one point per element (exact for P1), axisymmetric the degree-4 rule
+  (`AXISYMMETRIC_DEGREE`, 6 points; B ~ A / r varies). Every new element pass must loop over `self._weights` points,
+  not assume one.
+- Materials per element (`_set_materials`, curve index LINEAR / SATURATION_CURVE / bh_curve table k / HYSTERETIC):
+  linear H = diag(nu) (B - B_r); saturating curves (saturation_polarization of the initial mu_dc, or a bh_curve
+  table through `add_bh_curve`): isotropic only (J_s refuses differing mu_dc axes), H = nu(|B|) B per point with the
+  full symmetric tangent nu I + (nu_d - nu) e e^T and the exact energy int H dB; refused beside remanence (no
+  saturating magnets) and beside ja_ms (the model saturates itself), at validation and build.
+- Hysteresis (ja_ms > 0): the model is inverse (B in, H out), driven by the element-mean B (`_mean_operator`; P1
+  planar: B is constant, axisymmetric: the r-weighted mean); H is constant over the element and its tangent is G^T S G
+  / V (G = int Q dV). hysteresis_model 'component' (`hysteresis.JilesAtherton`, diagonal slope) or 'vector'
+  (`vector_hysteresis.VectorJilesAtherton`, imported lazily, full symmetrised slope); `clamped_tangent` floors the
+  slope at MIN_TANGENT_FRACTION nu0 (also imported by the 3D type). `evaluate` never mutates; `accept(trial)` commits
+  after the step converged. A remanence beside ja_ms gives H = H_JA(B - B_r); the rest state (t = 0) seeds `_last_B`
+  / `_last_H` from H_JA(-B_r) without accepting it. JA arrays may not change after the first step (raise). Explicit
+  sub-increments are never coarsened: more than `MAX_SUBSTEPS` raises (no step rejection).
+- Newton per step (`_solve_field`): tangent K_t + (c0 / dt) M_sigma, one new factor revision per iteration
+  (RecycledFactor tries GMRES on the previous factor first). Converged when a full step changes A by <= the tolerance
+  relative to |A| (A change, not residual). Otherwise a residual-norm line search (RESIDUAL_DECREASE, halving down to
+  MIN_STEP, FIELD_ROUNDING slack) at frozen circuit currents; no decrease or non-convergence raises (never a silent
+  last iterate). A linear model solves once per step and keeps its operator while (c0 / dt, angle) holds (BDF2 at
+  fixed dt: two factorisations).
+- Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, zero on the conductor border rows;
+  voltage_scale m depth / dt, series m R_dc, offset m depth / dt load . (A_held - A_start) (m = coil.mirror_factor);
+  the circuit's solve is pending until `circuit.commit()` after convergence. The factor is complex though the system
+  is real: real parts are kept.
+- Eddy currents outside solid conductors carry no electric potential; windings carry none. Solid conductors
+  (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
+  load coupling v(t) (coupling = int sigma g phi); current drive borders the free block with one symmetric row per
+  conductor (`_with_border`, unknown w = v / scale, conductance G = int sigma g^2), so every solve, factor and Newton
+  update sees the augmented size. Each needs sigma_dc > 0 on all its elements, must miss coils, other conductors and
+  the band, and (axisymmetric) the axis (build raise). Not circuit-drivable. q_eddy / eddy_loss: exact mean of sigma
+  (g v - dA/dt)^2.
+- Model mirror planes (`set_mirror_faces(mirror_faces(spec, name))` before coils and conductors: their factors read
+  the touched faces). Even (symmetry feature, sign +1) needs every plane edge natural; odd (-1) needs insulation:
+  `_bind_held` raises otherwise. magnetic_field on a plane is refused (no image of either parity), so is the moving
+  band. Scalars x window_mirror_factor; a coil reaching planes is in series with its images (terminal_* x
+  mirror_factor), a solid conductor in parallel (terminal current x current_factor; on an odd plane raises,
+  `_coil_mirror_factor`). Needs the core/mirror tables for this type (FACE_FEATURE_SIGNS, MIRROR_FEATURES,
+  AXIS_UNFOLD_TYPES): without them a symmetry feature is only a natural face. Parity sectors are refused.
+- External field (feature external_field, one per physics, `mirror_fields`): A0 f(t) held on every window face that
+  is no mirror plane and not the axis; planar A0 = B_x (y - c_y) - B_y (x - c_x) with c = `reference_point` (on each
+  odd plane), axisymmetric A0 = B_y r / 2 (B_x must be 0). `check_external_field` refuses a field that does not fit
+  the planes; a natural feature on a held face raises. Its held work dA_held . R_held enters input_energy.
+- Waveforms: every drive holds a `waveforms.Waveform` (`as_waveform` accepts the script form kind, frequency,
+  phase); the definition builds them from `waveform_params` and checks them with `waveform_issues`.
+- Harmonic analysis (feature harmonic_analysis, one per physics, `transient_harmonics.HarmonicRecorder`): the
+  solver keeps the request and builds the recorder at the first build (period 0: `common_period` of the drive
+  waveforms, none raises; external-circuit sources are not read), binds the signal names (coil, conductor, band,
+  probe series) and feeds a rest sample at the first step's start, so windows start at t = 0. Maps harmonic_dc /
+  _amplitude / _phase [rad, sine convention] of one signed element field at field_order; state in solution_state;
+  reset by reset_records. `steady_state_stop` ends the study only with stop_at_steady_state.
+- Permanent magnets: remanence_x / _y (optional arrays) in linear elements, H = nu (B - B_r), residual load int nu
+  B_r . curl phi, tangent unchanged; not in the moving band. A remanence or curve change rebuilds like a material
+  change. With no conductor and no hysteresis each step is static: a turning band traces the static torque curve.
 - Heat port `take_loss_power(out)` (coupling magnetic_transient_heat_loss, transform `loss_couplings.py`): the
-  accumulated q_eddy dt plus the hysteretic step work per element since the last call, divided by that window's
-  time, then the window restarts (one reader; saved by solution_state, cleared by reset_records). False for an empty
+  accumulated q_eddy dt plus the hysteretic step work per element since the last call, divided by that window's time,
+  then the window restarts (one reader; saved by solution_state, cleared by reset_records). False for an empty
   window: the coupling hands None and heat keeps its last source.
-- Moving band (`moving_band.py`, feature moving_band, one per physics): the annulus elements leave the FEM (`active`
-  = window minus band; every element array of the solver is over `active`, not the window) and an analytic Fourier
-  annulus couples the circle dofs: a dense block whose rotor-stator part turns with exp(-i n theta); the rotor is never
-  re-meshed or moved, so rotor fields, probes, loops and B / H components are in the rotor frame. Both circles must be
-  mesh lines (draw circle objects of the band radii) and no element may straddle them (checked at build). Harmonics
-  stay <= half the nodes of the coarser circle (aliasing). The torque is the exact -dE_band/dtheta of the discrete
-  system (= Maxwell stress = Arkkio for the Laplace band). Only the rotor-stator part depends on theta: `bind` fixes
-  the pattern, the other blocks and the field basis at the band centroids (`flux` evaluates there only). A model
-  without hysteresis keeps the whole factor matrix (`_turning_operator`, border included) and overwrites just those
-  entries per angle (`_turned_operator`; located by NaN placeholders, so nothing may drop or combine them); hysteresis
-  re-adds `band.matrix(theta)` to each new tangent. The matrices of all angles share their index arrays: never sort or
-  edit them in place. The band block is linear in A, so it cancels from the Newton right-hand side (FEM part only
-  there). Several bands
-  (several rotors) are refused: `add_moving_band` raises on a second one and validation errors.
+- Moving band (`moving_band.py`, feature moving_band, one per physics; planar only, refused beside mirror planes and
+  axisymmetric geometry): the annulus elements leave the FEM (`active` = window minus band; every element array of
+  the solver is over `active`) and an analytic Fourier annulus couples the circle dofs: a dense block whose
+  rotor-stator part turns with exp(-i n theta); the rotor is never re-meshed, so rotor fields, probes, loops and B / H
+  are in the rotor frame. Both circles must be mesh lines and no element may straddle them (build check); no held dof
+  on the circles. Harmonics stay <= half the nodes of the coarser circle. Torque = exact -dE_band/dtheta of the
+  discrete system. `bind` fixes the pattern, the other blocks and the field basis at the band centroids. A linear
+  model keeps the whole factor matrix (`_turning_operator`, border included) and overwrites just the turning entries
+  per angle (`_turned_operator`; located by NaN placeholders, so nothing may drop or combine them); a nonlinear one
+  re-adds `band.matrix(theta)` to each new tangent. The matrices of all angles share index arrays: never sort or edit
+  them in place. The band block is linear in A and cancels from the Newton right-hand side.
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
-  theta_n + dt w, coupled by `_solve_motion`: a secant on the scalar r(theta) = theta_n + dt w(T_em(theta)) - theta,
-  each iterate a full field solve (`_solve_field`, the Newton loop) at that angle, first a fixed-point step from
-  theta_n + dt w_n. Do not replace it by the plain fixed point: it diverges once dt^2 k / J > 1 (stiff magnetic
-  spring) or dt c / J > 1 (eddy damping c). The accepted speed is (theta_n+1 - theta_n) / dt, so field, torque and
-  angle agree to angle_tolerance; non-convergence raises. `MovingBand.speed_after` solves the scalar speed equation
-  (secant; nonlinear loads in w are fine). The band state (theta, speed, bookkeeping) is in solution_state.
-- Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / numerical_dissipation /
-  energy_balance_error, band _mechanical_work): exact for the backward-Euler step up to the solve residual, because
-  dA . R(A_n+1) = 0 splits into trapezoid work + (1/2) dH . dB and the band term dA . K_b(theta_n+1) A_n+1 into the
-  band energy change + the frozen-flux rotor work E_b(A_n, theta_n) - E_b(A_n, theta_n+1) + (1/2) dA . K_b dA. Keep
-  it exact when adding terms: B / H at rest (magnets: H = -nu B_r) seed `_last_B` / `_last_H` before the first step,
-  `_finish_step` must take `band.matrix` at the ACCEPTED angle, and a time-dependent held A (not
-  present: held dofs are 0) would break it. The mechanical side (kinetic + friction + load energy) is NOT exactly
-  the rotor work: backward Euler damps the swing by (1/2) J dw^2 per step and T(theta_n+1) dtheta differs from the
-  frozen-flux work by O(dt).
-- Run-time estimate (`definition_transient._time_estimate`): the constants `_SOLVE_*`, `_OPERATOR_*`, `_TURNED_*`,
-  `_STEP_*`, `_JA_*`, `_BAND_*` count the passes and numpy calls of `_solve_field`, `_operator`, `_turned_operator`,
-  `_finish_step`, `JilesAtherton.evaluate` and `MovingBand.cross_block` / `matrix` / `flux`: change them with that
-  code. newton_iterations counts field solves (all angles and Newton iterations). Circle nodes come from
-  `_band_counts` (shared with the memory estimate; circle objects of the radii).
+  theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
+  a full field solve, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
+  diverges once dt^2 k / J > 1 or dt c / J > 1. The accepted speed is (theta_n+1 - theta_n) / dt; non-convergence
+  raises. `MovingBand.speed_after` solves the scalar speed equation. The band state is in solution_state.
+- Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / hysteresis_energy / eddy_energy /
+  numerical_dissipation / energy_balance_error, band _mechanical_work): exact up to the solve residual for either
+  scheme, because dA . R(A_n+1) = 0 on the free rows. Input = coil, applied-face, conductor (dt v I) and held external
+  work; it splits into the right-point work sum H_n+1 . dB dV (= stored change + trapezoid hysteresis work + (1/2) dH
+  . dB), the band terms (energy change at the ACCEPTED angle, frozen-flux rotor work, (1/2) dA . K_b dA), dt x ohmic
+  loss and the BDF2 remainder (dA - dt dA/dt) . (M dA/dt - sum v coupling) (0 for backward Euler), the rest is
+  numerical_dissipation. Keep it exact when adding terms: the rest state seeds `_last_*` before the first step, held
+  values enter through the held-row residual. The mechanical side (kinetic + friction + load) is NOT exactly the rotor
+  work (backward Euler damps the swing).
+- Estimates (`definition_transient`): memory counts the rule points (`_rule_points`), _POINT_VALUES /
+  _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
+  (_CURVE_POINT_VALUES), JA arrays (_JA_ARRAYS, _VECTOR_JA_ARRAYS), the harmonic windows (_HARMONIC_COMPLEX_COPIES x
+  (n_harmonics + 1) x elements) and band copies. Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*,
+  _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*, _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*,
+  _VECTOR_JA_FACTOR, _HARMONIC_*, _BAND_* count the passes and numpy calls of `_constitutive`, `_tangent_matrix`,
+  `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
+  `add` and `MovingBand.cross_block` / `matrix` / `flux`: change them with that code. JA sub-increments follow the
+  fastest drive frequency (sum_of_sines: f x highest order). newton_iterations counts field solves; line-search
+  steps add evaluations and residual norms. Circle nodes come from `_band_counts`.
 - Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
   <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
   ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
   or cell centres (tensor), totals x window_mirror_factor (2D) and rings; the transient type keeps windows per element
-  (`TimeDomainCoreLoss`): sums of |dB/dt|^p dt per step and 16 projection extremes for dB_pp (refined by a parabola),
-  closed every `period` of accumulated step time; q_core holds the last closed window (0 before the first). Elements
-  in the moving band are refused. Overlapping core_loss selections raise. Densities from the region parameters only:
-  a core with sigma_dc or Jiles-Atherton also has that loss resolved, so the heat coupling would count it twice.
+  (`TimeDomainCoreLoss`, on the element-mean B; first windows start from B at rest): sums of |dB/dt|^p dt per step
+  and 16 projection extremes for dB_pp (refined by a parabola), closed every `period` of accumulated step time;
+  q_core holds the last closed window (0 before the first). Elements in the moving band are refused. Overlapping
+  core_loss selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also
+  has that loss resolved, so the heat coupling would count it twice.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
@@ -385,7 +433,34 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (FIELD_ROUNDING x max |B| / mu0 x int |curl W_i| over the JA elements, `_curl_mass`): where the applied field passes
   0 the loads and internal force vanish while B stays remanent, so a purely relative test cannot pass. Refused: ja_ms beside J_s or a bh_curve, JA parameters changed after the first step
   (materials_changed), a changed JA element set during a run. The gauge takes the initial JA permeability 1 +
-  chi_an(0) / (1 - alpha chi_an(0)). Component-wise along x, y, z: no rotational (vector) hysteresis.
+  chi_an(0) / (1 - alpha chi_an(0)). Setting `hysteresis_model`: 'component' (default, independent along x, y, z,
+  diagonal tangent) or 'vector' (`vector_hysteresis.VectorJilesAtherton`, the vector inverse model of Leite et al. 2004
+  with the Bergqvist pinning term: dM/dB = (I + mu0 (1 - alpha) X)^-1 X per sub-increment, rotational loss). The
+  vector tangent is I / mu0 - dM/dB of the last sub-increment with its start held, symmetrised; `HysteresisPoints3D`
+  floors its eigenvalues (eigh) at MIN_TANGENT_FRACTION / mu0. Along one fixed direction both models give the scalar
+  JA loop (self-test); a model change rebinds the state.
+- Waveforms: every drive (coil, solid_conductor, magnetic_field face, external_field) carries a `waveforms.Waveform`
+  (`definition_waveforms.waveform_params` / `waveform_from_values`, sine / constant / sum_of_sines / expression),
+  value = amplitude f(t). A new drive takes the same Params and `as_waveform`, never its own frequency / phase.
+- External fields (feature external_field, several superpose: two in quadrature give a rotating field): A0(t) = B(t)
+  x (r - c) / 2 held on the insulation faces only (`_bind_external`; none raises). The held part is a lift: the free
+  rows carry -(K_lin + M_alpha - C) lift - s M_sigma lift, a voltage coil its open-voltage part. Its boundary work
+  (`_bookkeeping`: dA_held . reaction, the reaction from the held rows of the stiffness, M_sigma rate, the last Newton
+  force, remanence, coil / face / conductor loads) enters input_energy, so the balance closes as without a field. A
+  conductor touching an insulation face then sees a prescribed tangential E: keep conductors off those faces.
+- Remanence (remanence_x / _y / _z): H = nu (B - B_r), load int nu B_r . curl W, w = nu |B|^2 / 2 - nu B_r . B (zero
+  at rest; constitutive in the balance, not an input). Linear elements only: refused beside ja_ms / J_s / bh_curve in
+  the same element and in moving conductors (`_bind_remanence`).
+- bh_loop (probe feature): element means of B and H along one axis per accepted step (`solver_transient_fem.
+  BHRecorder`); H means (`_mean_field`, n x 3) include the JA H and the remanence shift.
+- harmonic_analysis (at most one; `harmonic_analysis.RunningHarmonics` / `PeriodicSteadyState`): sine convention,
+  absolute time, windows of n_periods whole periods from t = 0 (period 0 = the drives' `common_period`, an error
+  with circuit drives). Fields harmonic_dc / _amplitude / _phase of one element field at field_order (NaN until the first
+  window closes; phase in rad for the mirror parity 'phase_<kind>', the 'xy' result in degrees); signals = probes (by
+  feature name) and coil / conductor / moving-region series. Scalars `<name>_steady`, `_steady_time`, `_change`;
+  `steady_state_stop()` (None with the stop rule off) reports a reached steady state. The state survives solution_state.
+- `magnetic_stress_fields()` -> ((B_x, B_y, B_z), (H_x, H_y, H_z)) float32 element means of the latest step on the
+  domain's array module (instantaneous, the JA H where hysteretic).
 - Energy bookkeeping (`_bookkeeping`; scalars input_energy, numerical_dissipation, energy_balance_error): the step
   equation dotted with dA, input = int H_n+1 . dB (right-point work) + dA . M_alpha A_n+1 + dt (eddy + mechanical
   power) + (dA - dt rate) . (M_sigma rate + sum V c - C A_n+1) (the BDF2 remainder). `energy` / w_mag count the
@@ -434,4 +509,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
   `selftests_transient3d.py`. The busbar (`selftests_ac_fem3d.bus_spec`) fills the window between PMC y sides and
   insulation z faces: the 1D sheet Z = L k / (2 sigma W tanh(k d / 2)); its DC run at 1 Hz has a gauge error ~1e-7.
+- `selftests_mirror3d.py` also cuts an AC copper cube in an external B_z to its eighth (antisymmetry x_lo / y_lo,
+  symmetry z_lo; tolerance 5e-3, a 3D eddy field). `selftests_mirror_fields.py` (definition_magnetostatics): the
+  mirror_fields rules on a CPU table, and the 1D permeable band in an applied B_y normal to symmetry y faces, exact
+  on the tensor cells and on triangles (holding the mirror faces would bend the field).
+- `selftests_transient3d_fields.py`: the harmonic analysis of a sine-driven slab against the 1D phasor mu0 H0 /
+  cosh((1 + j) d / 2 delta) (magnetic_field faces, not an external field: the lift prescribes tangential E on a
+  conductor touching insulation faces); a copper cube in an external field against the AC 3D run on the same mesh;
+  the vector JA against the scalar loop along a fixed direction (CPU, 1e-9); a rotating field on a JA cube
+  (balance and a non-vanishing second-period loss, vector and component).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
