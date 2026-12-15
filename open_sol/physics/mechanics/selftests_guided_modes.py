@@ -381,7 +381,10 @@ _TRI_OP_TOLERANCE = 1e-11
 # r)^2 / 2 ~ 4e-4), torsion v_g = omega / k (warping ~1e-3). Run 'tensioned' (initial_stress_zz T, stress_stiffening; a
 # free body: K_sigma of the initial stress = k^2 T / rho M exactly): omega_t^2 = omega^2 + k^2 T / rho per mode. Run
 # 'lossy' (mechanical_loss_factor eta everywhere: K (1 + j eta)): omega_l = omega sqrt(1 + j eta), v_g,l = Re sqrt(1 + j
-# eta) v_g and loss_db_per_cm = 20 log10(e) Im omega_l / |v_g,l| / 100 per mode.
+# eta) v_g and loss_db_per_cm = 20 log10(e) Im omega_l / |v_g,l| / 100 per mode. Round-off floor: every solved omega^2
+# carries an absolute error of order eps ||K|| (~ 10 rad^2/s^2 measured on cuDSS, ~ 1.3e-10 of the longitudinal omega^2,
+# the same for every mode), which is ~ 6e-7 of the near-rigid flexural omega^2 (k a = 0.05): the shift / loss
+# comparisons allow _TRI_EIGENVALUE_ROUNDOFF x omega_long^2 absolute in omega^2 (tolerance max(own, that floor) per mode).
 _TRI_ROD_STEP = _ROD_SIDE / 8.0
 _TRI_ROD_WAVENUMBER = 50.0        # rad/m
 _TRI_ROD_TENSION = 1e8            # Pa
@@ -391,6 +394,7 @@ _TRI_FLEXURAL_TOLERANCE = 2e-3
 _TRI_TORSION_VELOCITY_TOLERANCE = 5e-3
 _TRI_SHIFT_TOLERANCE = 1e-7       # omega^2 / complex f of the tensioned / lossy runs against the plain ones
 _TRI_VELOCITY_TOLERANCE = 1e-6
+_TRI_EIGENVALUE_ROUNDOFF = 1e-9   # absolute omega^2 floor / longitudinal omega^2 (measured ~1.3e-10)
 
 # solid_guided_triangle_pml_bar: the leaky Fabry-Perot bar of selftests_pml2d (nu 0, clamped x_lo, rollers on y,
 # E 100 / 400 GPa, 16-layer PML on x_hi) at axial_wavenumber 0: the guided spectrum is plane strain plus antiplane, so beside the
@@ -598,7 +602,9 @@ def _check_triangle_rod(results_by_name):
     shift = wavenumber ** 2 * _TRI_ROD_TENSION / _DENSITY
     factor = complex(np.sqrt(1.0 + 1j * _TRI_ROD_LOSS))
     db_per_neper = 20.0 / math.log(10.0)
+    roundoff = _TRI_EIGENVALUE_ROUNDOFF * omega[3] ** 2   # absolute omega^2 floor (module comment)
     for index in range(_ROD_MODES):
+        floor = roundoff / omega[index] ** 2              # relative omega^2 floor of this mode
         omega_tensioned = 2.0 * math.pi * tensioned['frequency'][index]
         errors[f'tensioned {index + 1}'] = abs(omega_tensioned ** 2 - omega[index] ** 2 - shift) / omega_tensioned ** 2
         damped = complex(lossy['frequency'][index], lossy['frequency_imag'][index])
@@ -608,10 +614,12 @@ def _check_triangle_rod(results_by_name):
         expected_loss = db_per_neper * omega[index] * factor.imag / (factor.real * abs(velocity[index])) / 100.0
         errors[f'loss dB/cm {index + 1}'] = abs(lossy['loss_db_per_cm'][index] / expected_loss - 1.0)
         errors[f'plain loss {index + 1}'] = abs(plain['loss_db_per_cm'][index])
-        tolerances[f'tensioned {index + 1}'] = tolerances[f'lossy f {index + 1}'] = _TRI_SHIFT_TOLERANCE
-        tolerances[f'lossy v_g {index + 1}'] = tolerances[f'loss dB/cm {index + 1}'] = _TRI_VELOCITY_TOLERANCE
+        tolerances[f'tensioned {index + 1}'] = max(_TRI_SHIFT_TOLERANCE, roundoff / omega_tensioned ** 2)
+        tolerances[f'lossy f {index + 1}'] = max(_TRI_SHIFT_TOLERANCE, 0.5 * floor)   # f ~ sqrt(omega^2)
+        tolerances[f'lossy v_g {index + 1}'] = tolerances[f'loss dB/cm {index + 1}'] = max(_TRI_VELOCITY_TOLERANCE,
+                                                                                            floor)
         tolerances[f'plain loss {index + 1}'] = _TRI_VELOCITY_TOLERANCE
-    return scaled_worst_result(errors, tolerances, omega=omega, group_velocity=velocity,
+    return scaled_worst_result(errors, tolerances, omega=omega, group_velocity=velocity, eigenvalue_floor=roundoff,
                                lossy_loss_db_per_cm=lossy['loss_db_per_cm'], lame_lambda=lame_lambda, mu=mu)
 
 
@@ -738,7 +746,9 @@ GUIDED_MODES_CASES = (
                     f"T / rho per mode ({_TRI_SHIFT_TOLERANCE:g}). Run 'lossy' (mechanical_loss_factor "
                     f'{_TRI_ROD_LOSS:g}): complex f = f sqrt(1 + j eta) ({_TRI_SHIFT_TOLERANCE:g}), group_velocity = '
                     'Re sqrt(1 + j eta) v_g and loss_db_per_cm = 20 log10(e) Im omega / |v_g| / 100 '
-                    f'({_TRI_VELOCITY_TOLERANCE:g}). Pins the triangle guided pencil, its K_sigma(k_z), the damped '
+                    f'({_TRI_VELOCITY_TOLERANCE:g}); each of these tolerances is at least the round-off floor '
+                    f'{_TRI_EIGENVALUE_ROUNDOFF:g} x the longitudinal omega^2 (absolute in omega^2, which loosens only '
+                    'the near-rigid flexural pair). Pins the triangle guided pencil, its K_sigma(k_z), the damped '
                     'pencil, the Hellmann-Feynman group velocity and the loss column.',
         specs=_triangle_rod_specs, check=_check_triangle_rod),
     SelfTestCase(

@@ -56,8 +56,14 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   app theme from a `message` {open_sol_theme: 'light' | 'dark'} of its parent (same origin only; not stored, so a page
   opened on its own keeps its own choice); a new theme-dependent drawing redraws there as in its Theme button.
 - Page choices (`store`: colormap, plot settings, part offsets, 3D, flow, contours) are sessionStorage: they last
-  for the browser tab (a page the Viewer panel rewrites keeps them), never across browser sessions. The one exception
-  is the page's own theme (store key 'theme': localStorage), as the user asked the light / dark choice be kept.
+  for the browser tab (a page the Viewer panel rewrites keeps them), never across browser sessions. Two
+  exceptions in localStorage: the page's own theme (store key 'theme'), as the user asked the light / dark choice be
+  kept, and field_viewer's 3D view (key 'view3d').
+- Changing the field never changes the 3D view: each field is its own page (Qt opens a new browser tab, the web GUI
+  reloads its iframe), so a 3D page opens on the view the last page of the same box was left with (`saveView` /
+  `keptView` / `restoreView`; dropped after `VIEW3D_HOURS`). A new view control (camera, what is drawn) joins
+  `currentView` and `restoreView`; what belongs to the field (levels, colours, limits, frame) stays out. Without a kept
+  view a volume page opens on 'cloud', signed or not.
 - Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'
   (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit

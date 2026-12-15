@@ -875,7 +875,8 @@ class MembraneBase(PhysicsSolver):
     def stretching(self, system=None):
         """transient.Stretching of the stretching_stiffness material values C [N/m] (module of materials.py:
         Kirchhoff-Carrier / Berger) on the system's free dofs, None when no window element has C > 0: K_1 the tension
-        form of unit isotropic tension on those elements (a copy assembled like _region_operators), int C dA, A."""
+        form of unit isotropic tension on those elements (a copy assembled like _region_operators), int C dA, A. Raises
+        on a Bloch cell with C > 0 (validate refuses it too)."""
         from .transient import Stretching
         system = self.system if system is None else system
         materials = self.domain.materials
@@ -888,6 +889,9 @@ class MembraneBase(PhysicsSolver):
         elements = (stiffness > 0.0) & self._stretch_window() & ~coefficients.hole
         if not elements.any():
             return None
+        if getattr(self, 'bloch_wavenumbers', None):
+            raise ValueError(f'{self._label()}: stretching_stiffness needs a non-periodic membrane (the Berger mean '
+                             'strain of a Bloch mode is not that of one cell)')
         key = ('stretching', elements.tobytes())
         cached = self._region_systems.get(key)
         if cached is not None and cached[0] is system:
@@ -910,9 +914,6 @@ class MembraneBase(PhysicsSolver):
         stretching_stiffness."""
         if self.eigen_solve is None or self.system is None or self.system.pencil is None:
             return None
-        if getattr(self, 'bloch_wavenumbers', None):
-            raise ValueError(f'{self._label()}: the Duffing coefficients need a non-periodic membrane (the Berger mean '
-                             'strain of a Bloch mode is not that of one cell)')
         system = self.system
         stretch = self.stretching(system)
         if stretch is None:
