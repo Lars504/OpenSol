@@ -46,21 +46,19 @@ def _triangle_specs():
 
 
 def _check_tensor(results_by_name):
-    """The ring columns x_lo / x_hi hold A0 = -B0 x_c at their centres, the mirror rows are free: one H_y = H0 over
-    every face between them (no current), H0 = B0 (x_hi_c - x_lo_c) / sum of the face reluctances (half cells mu dx /
-    2), so B_y = mu H0 and B_x = 0 in the free cells; energy = sum over the free cells of mu H0^2 / 2 dx dy, x 4 (the
-    two y mirror images)."""
+    """The ring columns x_lo / x_hi hold A0 = -B0 x at their faces toward the free cells (the held-free links count
+    the free half cell only), the mirror rows are free: one H_y = H0 over the free columns (no current), H0 = B0 (inner
+    face distance) / sum over the free columns of mu dx, so B_y = mu H0 and B_x = 0 in the free cells; energy = sum
+    over the free cells of mu H0^2 / 2 dx dy, x 4 (the two y mirror images)."""
     results = results_by_name['run']
     flux_x, edges, _ = _window_field(results, 'B_x')
     flux_y, _, _ = _window_field(results, 'B_y')
     field_y, _, _ = _window_field(results, 'H_y')
     widths = np.diff(edges)
-    centres = 0.5 * (edges[:-1] + edges[1:])
     permeability = MU0 * np.where(_in_range(edges, *_BAND), float(np.float32(_BAND_PERMEABILITY)), 1.0)
-    half = 0.5 * widths * permeability                     # dA / H over a half cell
-    resistance = float(np.sum(half[:-1] + half[1:]))       # the faces between the ring column centres
-    field = _APPLIED_FIELD * (centres[-1] - centres[0]) / resistance
-    free = slice(1, -1)                                    # every row is free (both y faces are mirror planes)
+    free = slice(1, -1)                                    # the free columns (every row: both y faces are mirrors)
+    resistance = float(np.sum(widths[free] * permeability[free]))   # dA / H over the free columns
+    field = _APPLIED_FIELD * (edges[-2] - edges[1]) / resistance
     expected_y = permeability[free, None] * field
     energy_expected = (_Y_MIRROR_FACTOR * _WIDTH * 0.5 * field ** 2
                        * float(np.sum(permeability[free] * widths[free])))
@@ -151,9 +149,10 @@ MIRROR_FIELD_CASES = (
     SelfTestCase(
         name='magnet_mirror_field_tensor', label='Magnetostatics: applied field beside symmetry planes',
         description=(f'Magnetostatics on uniform 10 um cells, float64 exact CG: {_LAYOUT}. The outer ring is held '
-                     'at A0 = -B0 x except the mirror rows, so the free cells hold the exact finite-volume 1D '
-                     'solution: one H_y = H0 over the faces between the x ring columns, H0 = B0 (column distance) / '
-                     '(sum of the face reluctances), B_y = mu H0, B_x = 0, and the energy over the free cells (x '
+                     'at A0 = -B0 x (at its faces toward the free cells) except the mirror rows, so the free cells hold '
+                     'the exact finite-volume 1D solution: one H_y = H0 over the free columns, H0 = B0 (inner face '
+                     'distance) / (sum of mu dx over the free columns), B_y = mu H0, B_x = 0, and the energy over the '
+                     'free cells (x '
                      f'{_Y_MIRROR_FACTOR:g}). Tolerance {_TOLERANCE:g}: CG residual and float32 field storage.'),
         specs=_tensor_specs, check=_check_tensor),
     SelfTestCase(
