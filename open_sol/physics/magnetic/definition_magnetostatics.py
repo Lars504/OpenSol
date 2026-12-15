@@ -119,7 +119,8 @@ _REMANENCE_HELP = (
     'sources at the magnet boundary (exact for a uniformly magnetised region). Typical: NdFeB 1.2 - 1.4 T with mu_dc '
     '1.05, SmCo 1.0 T, ferrite 0.4 T with mu_dc 1.1. Unset = 0.{extra}')
 _SATURATION_HELP = (
-    'Saturation polarisation J_s of an anhysteretic B-H curve (magnetostatics only): Frohlich-Kennelly B = mu0 H + '
+    'Saturation polarisation J_s of an anhysteretic B-H curve (magnetostatics; magnetic_fields_transient has its '
+    'own help): Frohlich-Kennelly B = mu0 H + '
     'J_s a H / (1 + a H), a = mu0 (mu_dc - 1) / J_s (initial permeability mu_dc, B -> mu0 H + J_s), no hysteresis. '
     'Tensor mesh: per axis with mu_dc_xx / mu_dc_yy at the cell-centre |B|, a fixed point on ln of the secant '
     'reluctivity nu = H(|B|) / |B| (settings nonlinear_*); energy and coil inductances are then secant values. '
