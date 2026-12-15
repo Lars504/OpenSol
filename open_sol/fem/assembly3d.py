@@ -16,6 +16,15 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 # elements of a SplitCoefficient: the PML shell) are integrated point by point. A dof map's element set assembled
 # PATTERN_REUSE_CALLS times keeps its slot map (fixed_pattern.FixedPatternCsr): later terms and re-assemblies sum
 # blocks by bincount instead of COO -> CSR (same canonical pattern, explicit zeros kept).
+# Nedelec matrices (assemble_nedelec_3d, assemble_nedelec_parts_3d: em_fdfd_3d assembles K, M, W once per driven
+# frequency): blocks are computed per STREAM_ELEMENTS chunk and summed straight into the CSR data, never as whole
+# (m, n, n) stacks (degree 2 on 64k elements: 400-800 MB each). The value-free pattern of the listed elements' dofs is
+# kept per dof map from the first call (fixed_pattern.kept_pattern); until a slot map is kept each chunk is scattered
+# by a slot search (numba binary search, else one searchsorted per chunk shared by every matrix); the
+# PATTERN_REUSE_CALLS-th call on one element list (parts, order and chunk size: the digest) keeps the chunks' slot
+# maps (int32 per block entry, <= PATTERN_MAX_SLOT_BYTES), later calls sum by the row-parallel numba row sum / bincount.
+# The free restriction is fixed_pattern.free_restriction (kept per pattern arrays: K, M, W and later calls share it).
+# nedelec_blocks_3d stays public (raw stacks for callers that edit blocks; the curved split per call / chunk).
 # Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
 # call into straight elements (the affine path, unchanged) and curved ones, integrated point by point with the P2 map
 # (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
@@ -24,13 +33,14 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 import functools
 import hashlib
 import math
+import weakref
 from dataclasses import dataclass
 
 import numpy as np
 
-from .assembly import (PATTERN_REUSE_CALLS, DirichletSystem, _tensor_blocks, _to_csr, append_blocks,   # noqa: F401
-                       blocks_csr, eliminate_dirichlet, restrict)   # DirichletSystem, eliminate_dirichlet, restrict,
-#                                                                     PATTERN_REUSE_CALLS re-exported
+from .assembly import (PATTERN_MAX_SLOT_BYTES, PATTERN_REUSE_CALLS, DirichletSystem,   # noqa: F401
+                       _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
+                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS re-exported
 from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
@@ -39,6 +49,8 @@ from .quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule, triangle_fac
 CHUNK_ELEMENTS = 1000   # elements per vectorised block: (chunk, q <= 64, 20, 3) complex arrays stay <= ~60 MB
 CURVED_EXTRA_DEGREE = 2   # extra rule degree on curved elements (non-polynomial P2 Jacobian inverses)
 FACE_QUADRATURE_ENTRIES = 32      # face sets kept per DofMap3D (_face_entities), then the cache is cleared
+STREAM_ELEMENTS = 8192   # elements per streamed chunk of assemble_nedelec_parts_3d (degree 2: ~52 MB complex / matrix)
+_NEDELEC_PATTERNS = weakref.WeakKeyDictionary()   # DofMap3D -> [list digest, calls, slot pattern | None, element_dofs]
 
 
 def element_chunks_3d(mesh, elements):
@@ -85,10 +97,128 @@ def coefficient_at(coefficient, points, elements, n_elements, n_points) -> np.nd
 def assemble_nedelec_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
     """(K, M) scipy CSR (n_dofs, n_dofs): K = int curl W_i . nu curl W_j, M = int W_i . eps W_j over `elements` (None =
     all, indices or a bool mask) with diagonal-tensor coefficients nu = curl_coefficient, eps = mass_coefficient (None
-    skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); K and M share
-    one COO -> CSR slot map (element_blocks_csr)."""
-    elements, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, curl_coefficient, mass_coefficient, elements, degree)
-    return element_blocks_csr(dofs.n_dofs, dofs.element_dofs[elements], (curl_blocks, mass_blocks))
+    skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); blocks streamed
+    into one kept pattern (assemble_nedelec_parts_3d)."""
+    def blocks(chunk):
+        return nedelec_blocks_3d(dofs, curl_coefficient, mass_coefficient, chunk, degree)[1:]
+    return assemble_nedelec_parts_3d(dofs, [(elements, blocks)])
+
+
+def assemble_nedelec_parts_3d(dofs, parts, free=None, stream_elements=STREAM_ELEMENTS) -> tuple:
+    """Canonical CSRs (explicit zeros kept) of several matrices of a Nedelec dof map summed over element parts, the
+    blocks streamed per chunk of stream_elements (never whole (m, n, n) stacks): parts = [(elements (None = all,
+    indices or a bool mask; sorted, unique), blocks(chunk int64 ascending) -> tuple of (k, n, n) blocks or None per
+    matrix)], every chunk giving one tuple length and None for a matrix in all chunks or none (then None returned).
+    Full (n_dofs, n_dofs), or with free (sorted dof indices) the free rows / columns renumbered (element_blocks_csr's
+    free). The pattern of the part elements is kept per dof map; the slot map once PATTERN_REUSE_CALLS calls asked for
+    one element list (module header). Each matrix owns its index arrays (as element_blocks_csr)."""
+    import scipy.sparse
+
+    from .fixed_pattern import free_restriction, kept_pattern
+    if dofs.family != 'nedelec':
+        raise ValueError('assemble_nedelec_parts_3d needs a Nedelec dof map')
+    if not parts:
+        raise ValueError('assemble_nedelec_parts_3d: no element parts')
+    stream_elements = int(stream_elements)
+    if stream_elements < 1:
+        raise ValueError(f'assemble_nedelec_parts_3d: stream_elements must be >= 1, got {stream_elements}')
+    mesh, n, n_local = dofs.mesh, int(dofs.n_dofs), dofs.n_local
+    parts = [(_element_list(mesh, elements), blocks_of) for elements, blocks_of in parts]
+    listed = np.concatenate([elements for elements, _ in parts])
+    # one (possibly empty) chunk per empty part, so every part's blocks tell which matrices it makes
+    chunks = [(elements[start:start + stream_elements], blocks_of) for elements, blocks_of in parts
+              for start in range(0, max(len(elements), 1), stream_elements)]
+    base = kept_pattern(dofs, n, dofs.element_dofs[listed])
+    grouped = _kept_nedelec_slots(dofs, base, listed, [len(elements) for elements, _ in parts], stream_elements,
+                                  [chunk for chunk, _ in chunks if len(chunk)])
+    keys = base._slot_keys() if grouped is None else None   # searched by the slot-free scatter of every chunk
+    datas, present, group = [], None, 0
+    for chunk, blocks_of in chunks:
+        blocks = tuple(blocks_of(chunk))
+        made = [block is not None for block in blocks]
+        if present is None:
+            present, datas = made, [None] * len(blocks)
+        elif made != present:
+            raise ValueError(f'assemble_nedelec_parts_3d: a chunk gave matrices {made}, an earlier one {present}')
+        if not len(chunk):
+            continue
+        terms = []
+        for index, block in enumerate(blocks):
+            if block is None:
+                continue
+            block = np.asarray(block)
+            if block.shape != (len(chunk), n_local, n_local):
+                raise ValueError(f'assemble_nedelec_parts_3d: blocks of shape {block.shape} for {len(chunk)} elements '
+                                 f'of {n_local} dofs')
+            datas[index] = _widened(datas[index], block, base.nnz)
+            terms.append((datas[index], block))
+        if grouped is not None:
+            for data, block in terms:
+                grouped.add(data, group, block)
+        else:   # base is the pattern of exactly these element dofs: no slot check
+            base.add_element_terms(terms, dofs.element_dofs[chunk], check=False, slot_keys=keys)
+        group += 1
+        del blocks, terms
+    del keys
+    pattern = base if grouped is None else grouped
+    free_mask = None
+    if free is not None:
+        free_mask = np.zeros(n, dtype=bool)
+        free_mask[np.asarray(free, dtype=np.int64)] = True
+    matrices = []
+    for index, made in enumerate(present):
+        if not made:
+            matrices.append(None)
+            continue
+        data = np.zeros(pattern.nnz) if datas[index] is None else datas[index]
+        datas[index] = None
+        if free_mask is None:
+            matrix = scipy.sparse.csr_matrix((data, pattern.indices.copy(), pattern.indptr.copy()), shape=(n, n))
+        else:   # the restriction is kept per pattern arrays (fixed_pattern.free_restriction): K, M, ... share it
+            full = pattern.full(data)
+            full.has_canonical_format = True
+            reduced = free_restriction(full, free_mask)
+            del full
+            matrix = scipy.sparse.csr_matrix((reduced.data, reduced.indices.copy(), reduced.indptr.copy()),
+                                             shape=reduced.shape)
+            del reduced
+        del data
+        matrix.has_canonical_format = True
+        matrices.append(matrix)
+    return tuple(matrices)
+
+
+def _widened(data, blocks, nnz) -> np.ndarray:
+    """The float64 / complex128 data (nnz,) a chunk's blocks are summed into: allocated at the first chunk, widened to
+    complex when a later chunk is complex."""
+    complex_blocks = np.iscomplexobj(blocks)
+    if data is None:
+        return np.zeros(nnz, dtype=np.complex128 if complex_blocks else np.float64)
+    if complex_blocks and not np.iscomplexobj(data):
+        return data.astype(np.complex128)
+    return data
+
+
+def _kept_nedelec_slots(dofs, base, listed, lengths, stream_elements, groups):
+    """The kept FixedPatternCsr with the slot maps of the streamed chunks (groups: their element ids) of one element
+    list (listed, the part lengths and the chunk size: the digest), built from the slot-free base pattern at the
+    PATTERN_REUSE_CALLS-th call on that list (slot map <= PATTERN_MAX_SLOT_BYTES), else None (slot-free scatter);
+    one list per dof map, as assembly.kept_block_pattern."""
+    hasher = hashlib.blake2b(np.ascontiguousarray(listed, dtype=np.int64), digest_size=16)
+    hasher.update(np.array(list(lengths) + [stream_elements], dtype=np.int64).tobytes())
+    digest = hasher.hexdigest()
+    try:
+        state = _NEDELEC_PATTERNS.get(dofs)
+    except TypeError:   # not weak-referenceable: no reuse
+        return None
+    if state is None or state[0] != digest or state[3] is not dofs.element_dofs:
+        state = [digest, 0, None, dofs.element_dofs]
+        _NEDELEC_PATTERNS[dofs] = state
+    state[1] += 1
+    if (state[2] is None and state[1] >= PATTERN_REUSE_CALLS
+            and 4 * len(listed) * dofs.n_local ** 2 <= PATTERN_MAX_SLOT_BYTES):
+        state[2] = base.with_groups([dofs.element_dofs[chunk] for chunk in groups])
+    return state[2]
 
 
 def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
