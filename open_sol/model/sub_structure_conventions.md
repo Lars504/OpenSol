@@ -169,6 +169,15 @@ templates, describe. Current state, no changelog.
   layers, rectangles across y = 0. Not yet: GUI (forms, canvas, Add physics: `schema.type_spaces` ignores 1, GUI
   solver_misfit calls pass no grid), 1D EM other than em_fdfd_sphere (slab_modes), point-source units in 1D (the 1D
   slab's P unit reads W/m; it is W/m^2, the help says so: `SPACES` has no 1D entry).
+- Splines (kind 'spline', `geometry.SPLINE_KIND`, `spline_vertices`): resolved into their sampled polygon, so the
+  resolved values['points'] are the `segments`-per-span vertices and the spec's points are values['control_points']:
+  code on polygon geometry tests `kind in geometry.POLYGON_KINDS` (never == 'polygon'), code on spec params (canvas
+  transforms) moves / maps the control points, array copies move both. No curved elements: meshers and gmsh see
+  straight chords (every chord end a PSLG vertex, so `segments` sets the boundary element size), auto sizing reads
+  values['curvature_radius']; a fem.Curve per spline (P2 midside projection) is not built. `SPLINE_MAX_VERTICES` caps
+  one curve (the meshers' O(n^2) crossing tests). Not yet: canvas handles (not in canvas_edit.POSITION_PARAMS; the
+  GUI 'spline' draw tool still makes a polygon). Self-tests: geometry_spline, fem_spline_triangle_mesh,
+  membrane_spline_drum.
 - Arrays (kind 'array'; `geometry._array_copies`; root file "Arrays, coordinates"): copy values = base + i pitch
   (exact float sums, so written-out copies mesh identically); the resolved array's values['inputs'] = the copies. So
   code walking composites treats an array as a union (`geometry.UNION_KINDS`; `composite_inputs` of a resolved array =

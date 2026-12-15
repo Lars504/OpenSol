@@ -125,6 +125,48 @@ def _check_drum(results_by_name):
                                frequency_expected=expected, frequency_measured=measured)
 
 
+# ---- membrane_spline_drum: the drum outline as a through_points spline of 24 points on the circle, 8 chords per span
+# (geometry kind 'spline': a 192-gon, straight element edges). Expected j_mn c / (2 pi R_eq), R_eq = sqrt(A / pi) of
+# the sampled polygon: its area deficit (~2e-4) is the first-order shift; the 24-fold ripple moves the lowest modes only
+# at second order and keeps j_11 degenerate.
+_SPLINE_DRUM_POINTS = 24
+_SPLINE_DRUM_SEGMENTS = 8
+_SPLINE_DRUM_MODES = 3   # j_01, j_11 (x2)
+_SPLINE_DRUM_TOLERANCE = 3e-4
+
+
+def _spline_drum_spec():
+    side = 2.2 * _DRUM_RADIUS
+    centre = 0.5 * side
+    angles = 2.0 * math.pi * np.arange(_SPLINE_DRUM_POINTS) / _SPLINE_DRUM_POINTS
+    points = [(centre + _DRUM_RADIUS * math.cos(angle), centre + _DRUM_RADIUS * math.sin(angle)) for angle in angles]
+    return ModelSpec(
+        title='Self-test: clamped spline drum (Bessel modes of the equal-area circle)',
+        domain=DomainSpec(size_x=side, size_y=side),
+        geometry=[GeometrySpec('drum', 'spline', {'points': points, 'curve': 'through_points',
+                                                  'segments': _SPLINE_DRUM_SEGMENTS})],
+        materials=[MaterialSpec('film', properties=dict(_FILM), selection=['drum'])],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
+            FeatureSpec('rim', 'clamped', ['drum']), FeatureSpec(_TABLE, 'resonance_table')])],
+        meshes=[_triangles(_DRUM_H)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _SPLINE_DRUM_MODES}))
+
+
+def _check_spline_drum(results_by_name):
+    from ...model.geometry import resolve_geometry
+
+    vertices = np.asarray(resolve_geometry(_spline_drum_spec(), {})['drum'].values['points'], dtype=np.float64)
+    following = np.roll(vertices, -1, axis=0)
+    area = 0.5 * abs(float(np.sum(vertices[:, 0] * following[:, 1] - following[:, 0] * vertices[:, 1])))
+    radius = math.sqrt(area / math.pi)
+    expected = [zero * _wave_speed() / (2.0 * math.pi * radius) for zero in _DRUM_ZEROS[:_SPLINE_DRUM_MODES]]
+    measured = _table_frequencies(results_by_name['spline_drum'], _SPLINE_DRUM_MODES)
+    errors = {'frequency': max(abs(value / reference - 1.0) for value, reference in zip(measured, expected))}
+    return scaled_worst_result(errors, {'frequency': _SPLINE_DRUM_TOLERANCE}, frequency_expected=expected,
+                               frequency_measured=measured, equal_area_radius=radius,
+                               area_deficit=1.0 - area / (math.pi * _DRUM_RADIUS ** 2))
+
+
 # ---- membrane_line_clamp_strips: the template rectangle with a clamped_line across it at x = a1 (a zero-thickness
 # wall from y_lo to y_hi, frame clamped): the modes are those of the two clamped rectangles a1 x b and (a - a1) x b
 # together. P2 h = a / 80 (a1 = 32 h: the line on element edges either way); the sixth mode sits near the template's
@@ -773,6 +815,14 @@ MEMBRANE_SELFTEST_CASES = (
         'square around it a hole (no material: excluded elements): the six lowest frequencies against j_mn c / (2 pi '
         f'R) with j_01, j_11 (twice), j_21 (twice), j_02, to {_DRUM_TOLERANCE:g} relative.',
         lambda: {'drum': _drum_spec()}, _check_drum),
+    SelfTestCase(
+        'membrane_spline_drum', 'Membrane: drum outlined by a spline (equal-area circle)',
+        f'The drum of membrane_drum_modes outlined by a through_points spline of {_SPLINE_DRUM_POINTS} points on the '
+        f'circle, {_SPLINE_DRUM_SEGMENTS} chords per span (geometry kind spline: a polygon, straight P2 element '
+        'edges, h = R / 20): the three lowest frequencies against j_mn c / (2 pi R_eq) with j_01, j_11 (twice) and '
+        'R_eq = sqrt(A / pi) of the sampled polygon (the area deficit is the first-order shift), to '
+        f'{_SPLINE_DRUM_TOLERANCE:g} relative.',
+        lambda: {'spline_drum': _spline_drum_spec()}, _check_spline_drum),
     SelfTestCase(
         'membrane_line_clamp_strips', 'Membrane: clamped line across a rectangle (two clamped rectangles)',
         f'The clamped template rectangle with a clamped_line from (a1, 0) to (a1, b), a1 = {_IRIS_X * 1e3:g} mm, on '
