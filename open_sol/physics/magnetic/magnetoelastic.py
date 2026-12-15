@@ -210,7 +210,7 @@ def _grid_force(domain, B, H, d, axisymmetric):
 
 class MaxwellForceDensity:
     """The (f_x, f_y[, f_z]) of the last magnetic solve as float32 arrays of the field shape (recomputed when
-    magnetic.n_solves moved; every call when the solver has no n_solves)."""
+    magnetic.n_solves, else (n_steps, time), moved; every call when the solver has neither)."""
 
     def __init__(self, dims):
         self.dims = int(dims)
@@ -220,6 +220,8 @@ class MaxwellForceDensity:
 
     def update(self, magnetic):
         revision = getattr(magnetic, 'n_solves', None)
+        if revision is None and getattr(magnetic, 'n_steps', None) is not None:   # time steppers: step count and time
+            revision = (magnetic.n_steps, getattr(magnetic, 'time', None))
         if self.values is not None and revision is not None and revision == self._revision:
             return
         B, H, d = stress_fields(magnetic)
