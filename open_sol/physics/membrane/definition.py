@@ -30,8 +30,9 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          selected_material_data, squeeze_film_gas_issues, study_frequencies,
                                          validate_points_inside)
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue,
-                             Param, PhysicsType, SolverRole, feature_path, resolve_values, solver_backend)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values,
+                             solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
@@ -42,14 +43,18 @@ from ...solvers.host_direct import (double_of, factor_label, host_direct_precisi
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
 from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
-from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, STRETCH_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
+from .definition_transient import (TIME_FUNCTION_PARAM, TRANSIENT_FEATURES, TRANSIENT_PARAMS, membrane_dynamics,
+                                   steps_in_time, time_domain, time_function, transient_issues, transient_memory,
+                                   transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
 from .solver_common import DISCRETIZATIONS, ResonanceTableMonitor
+from .transient import MEMBRANE_SCALARS
 from .squeeze_film import MEMBRANE_VENT_CHOICES
 
 MEMBRANE_TYPE_NAME = 'membrane'   # = selftests._MEMBRANE_TYPE (selftests never import this)
@@ -62,7 +67,7 @@ _PML_FACE_SETTINGS = tuple(f'pml_{face}' for face in FACES)
 # factorises host matrices only); the opt-in MUMPS / PARDISO back ends factorise the host A(omega) on triangles (LDL^T,
 # analysis reused per frequency); a 1D model keeps the host SuperLU factor (validation refuses cuDSS / MUMPS / PARDISO
 # nodes there; 'auto' stays SuperLU on a line)
-MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_RESPONSE_STUDY,),
+MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
                                   precisions=('double',), setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                   auto_back_ends={TRIANGLE_MESH: 'cudss_mixed'})
 
@@ -165,7 +170,7 @@ def _periodic_params():
 
 
 _SETTINGS = (_DISCRETIZATION_PARAM, _TARGET_FREQUENCY_PARAM, _AXIAL_WAVENUMBER_PARAM, *_pml_params(),
-             *_periodic_params())
+             *_periodic_params(), *TRANSIENT_PARAMS)
 
 
 def _pml_faces(settings_values) -> tuple:
@@ -241,6 +246,33 @@ _MATERIAL_PROPERTIES = (
                        'sqrt(1 + j eta)). Unset = 0 (array allocated only when set). Typical 1e-6 to 1e-3.',
                        'Internal damping of the film; the quality factor of a resonance is about 1 over it.\n\n'
                        'Empty means no loss.'),
+    _material_property('rayleigh_alpha', 'Mass damping (alpha)', '1/s', 0.0,
+                       'Viscous mass-proportional damping: adds j omega alpha rho_s w (C = alpha M), a modal Q = omega '
+                       '/ alpha (low modes damped most, e.g. gas drag). Unset = 0. Variable in space (per material); '
+                       'in every study (the eigenfrequency study then solves the damped quadratic problem, the '
+                       'time_dependent study integrates it).',
+                       'Damping proportional to the mass: the quality factor of a resonance is about 2 pi f / alpha.'
+                       '\n\nEmpty means none.'),
+    _material_property('rayleigh_beta', 'Stiffness damping (beta)', 's', 0.0,
+                       'Viscous stiffness-proportional damping: adds j omega beta (the tension and bending terms of '
+                       'K) w (C = beta K), a modal Q = 1 / (omega beta) (high modes damped most). Unset = 0. Variable '
+                       'in space (per material); in every study. Unlike loss_factor it is a real time-domain '
+                       'damping (loss_factor is refused in the time_dependent study).',
+                       'Damping proportional to the stiffness: the quality factor of a resonance is about 1 / (2 pi '
+                       'f beta).\n\nEmpty means none.'),
+    _material_property('stretching_stiffness', 'Stretching stiffness', 'N/m', 0.0,
+                       'C of the geometric nonlinearity (tension from stretching, Kirchhoff-Carrier / Berger: the '
+                       'in-plane displacement relaxes to a uniform mean strain e = int |grad w|^2 dA / (2 A) over the '
+                       'stretching film A (the window elements with C > 0), the tension rising by dT = int C dA e / A '
+                       'isotropically). E h / (1 - nu) for a biaxially stretched film (250 GPa x 50 nm / 0.77 = 16 '
+                       'kN/m), E h for a strip, E A / width for a string. Unset = 0: linear. eigenfrequency: the '
+                       'resonance_table adds modal_mass, duffing_k3 = int C dA G^2 / (2 A^2) (G = int |grad phi|^2 dA, '
+                       'phi at 1 m peak) and amplitude_frequency_coefficient kappa = 3 k3 / (8 k): f(a) = f0 (1 + '
+                       'kappa a^2) at peak amplitude a (Duffing backbone, hardening). time_dependent: the force -dT K_1 '
+                       'w enters every step (fixed point on the kept factor). frequency_response stays linear.',
+                       'In-plane stiffness of the film that makes large vibrations stiffen (tension rises with '
+                       'stretching): Young modulus times thickness over (1 - Poisson ratio).\n\nEmpty keeps the '
+                       'vibration linear.'),
     _material_property('bending_stiffness', 'Bending stiffness', 'N m', 0.0,
                        'D = E h^3 / (12 (1 - nu^2)) (e.g. 250 GPa, 80 nm, nu 0.23: 1.13e-11 N m), adding D (1 + j '
                        'eta) del^4 w (a tensioned Kirchhoff plate). Set in any material (0 included), it switches the '
@@ -472,24 +504,40 @@ def _mode_projection_result(session, solver, monitor, feature_spec, options):
 
 def _apply_pressure(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.add_pressure(mask, ctx.eval_field(values['pressure'], mask), values['phase'])
+    solver.add_pressure(mask, ctx.eval_field(values['pressure'], mask), values['phase'],
+                        time_function=time_function(ctx, values['time_function']))
     return None
 
 
 def _apply_line_force(ctx, solver, feature_spec, values, selection):
     force = complex(values['force']) * _rotation(values['phase'])
+    function = time_function(ctx, values['time_function'])
     for face in selection.outer_faces:
-        solver.add_face_force(face, force)
+        solver.add_face_force(face, force, time_function=function)
     if selection.objects:
         if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"line_force '{feature_spec.name}': a 1D membrane takes end forces on x_lo / x_hi only")
-        solver.add_edge_force(ctx.boundary_edges(selection.objects), force)
+        solver.add_edge_force(ctx.boundary_edges(selection.objects), force, time_function=function)
+    return None
+
+
+def _apply_line_force_line(ctx, solver, feature_spec, values, selection):
+    """A force per length along interior line objects (the mesh edges of the line: both elements share it)."""
+    if ctx.domain.grid_kind != TRIANGLE_MESH:
+        raise ValueError(f"line_force_line '{feature_spec.name}': line objects need a 2D model on a triangle mesh")
+    edges = ctx.boundary_edges(selection.objects)
+    if not len(edges):
+        raise ValueError(f"line_force_line '{feature_spec.name}': its line objects hold no mesh edge (are they "
+                         'embedded in the mesh?)')
+    solver.add_edge_force(edges, complex(values['force']) * _rotation(values['phase']),
+                          time_function=time_function(ctx, values['time_function']))
     return None
 
 
 def _apply_point_force(ctx, solver, feature_spec, values, selection):
+    function = time_function(ctx, values['time_function'])
     for name in selection.objects:
-        solver.add_point_force(ctx.point(name), values['force'], values['phase'])
+        solver.add_point_force(ctx.point(name), values['force'], values['phase'], time_function=function)
     return None
 
 
@@ -504,12 +552,61 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
-    """harmonic_probe_result + sector_rule 'linear' (parity sectors: the drawn point's phasor is the sector mean)."""
+    """harmonic_probe_result + sector_rule 'linear' (parity sectors: the drawn point's phasor is the sector mean);
+    time domain: w [m] vs t [s]."""
+    series = solver.probe_series(probe)
+    if series is not None:
+        times, values = series
+        return {'kind': 'xy', 'x': times, 'x_label': 't', 'x_unit': 's', 'y_label': 'w', 'series': {'w': values},
+                'series_units': {'w': 'm'}}
     return {**harmonic_probe_result(probe.record), 'sector_rule': 'linear'}
 
 
+_DUFFING_COLUMNS = ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient')
+_DUFFING_UNITS = ('kg', 'N/m^3', '1/m^2')
+
+
 def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
+    """ResonanceTableMonitor; with a selection the region (element mask) and min_region_fraction go to the solver."""
+    if selection.entities:
+        if selection.is_all:
+            raise ValueError(f"resonance_table '{feature_spec.name}' selects 'all': select the domains of the region")
+        solver.set_resonance_region(ctx.domain_mask(selection.entities), values['min_region_fraction'])
+    elif values['min_region_fraction']:
+        raise ValueError(f"resonance_table '{feature_spec.name}': min_region_fraction > 0 needs a domain selection")
     return ResonanceTableMonitor(feature_spec.name)
+
+
+_MIN_REGION_FRACTION_PARAM = Param(
+    'min_region_fraction', 'float', 0.0, label='Minimum region fraction', unit='1', min=0.0, max=1.0,
+    help='Resonances whose region_energy_fraction lies below this are dropped (counted in the study log; the search '
+         'widens as for PML modes). 0 keeps all; > 0 needs a domain selection. Typical 0.5: keep the modes of a drum, '
+         'drop those of its frame or of an attached strip.',
+    tip='Keeps only the resonances with at least this share of their energy inside the selected domains.\n\nNeeds a '
+        'selection; 0 keeps every resonance and only lists the share.')
+
+
+def _apply_domain_energy(ctx, solver, feature_spec, values, selection):
+    """The element masks of the selected domains, one per entity (read by _domain_energy_result)."""
+    if selection.is_all:
+        return [('all', ctx.domain_mask(selection.entities))]
+    return [(name, ctx.domain_mask([name])) for name in selection.entities]
+
+
+def _domain_energy_result(session, solver, masks, feature_spec, options):
+    """Table: per selected domain kinetic_energy, strain_energy, total_energy [J] and its share of the whole
+    membrane's total (of the shown resonance / response: cycle averages; time domain: the current state)."""
+    energies = solver.domain_energies([mask for _, mask in masks])
+    whole = solver.scalars()
+    total = whole.get('kinetic_energy', math.nan) + whole.get('strain_energy', math.nan)
+    rows = []
+    for (name, _), energy in zip(masks, energies):
+        domain_total = energy['kinetic_energy'] + energy['strain_energy']
+        rows.append([name, energy['kinetic_energy'], energy['strain_energy'], domain_total,
+                     domain_total / total if total > 0.0 else math.nan])
+    return {'kind': 'table', 'columns': ['domain', 'kinetic_energy', 'strain_energy', 'total_energy', 'energy_share'],
+            'units': ['', 'J', 'J', 'J', '1'], 'rows': rows, 'total_energy': total,
+            'time': getattr(solver, 'transient_time', None)}
 
 
 def _resonance_table_result(session, solver, monitor, feature_spec, options):
@@ -517,6 +614,11 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
     if solver.eigen_solve is None:
         raise ValueError(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
     result = resonance_table(solver.eigen_solve, solver.selected_resonance)
+    duffing = solver.duffing_rows()   # stretching_stiffness set: modal mass, k3, amplitude-frequency coefficient
+    if duffing is not None and len(duffing) == len(result['rows']):
+        result['columns'] = result['columns'] + list(_DUFFING_COLUMNS)
+        result['units'] = result['units'] + list(_DUFFING_UNITS)
+        result['rows'] = [row + extra for row, extra in zip(result['rows'], duffing)]
     totals = gas_damping_totals(getattr(solver, 'squeeze_films', ()))
     if totals is None or len(totals) != len(result['rows']):
         return result
@@ -781,10 +883,10 @@ def _validate_mode_projection(vctx, physics_spec, feature_spec, values):
 
 def _validate_probe(vctx, physics_spec, feature_spec, values):
     issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
+    if vctx.study_type not in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY):
         issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
-                            f"field_probe records only in a {FREQUENCY_RESPONSE_STUDY} study (this model runs "
-                            f'{vctx.study_type}): its result will be missing'))
+                            f"field_probe records only in a {FREQUENCY_RESPONSE_STUDY} or {TIME_DEPENDENT_STUDY} study "
+                            f'(this model runs {vctx.study_type}): its result will be missing'))
     return issues
 
 
@@ -805,11 +907,33 @@ def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
-    if vctx.study_type == EIGENFREQUENCY_STUDY:
-        return []
-    return [Issue('warning', feature_path(physics_spec, feature_spec),
-                  f'resonance_table is filled only by an {EIGENFREQUENCY_STUDY} study (this model runs '
-                  f'{vctx.study_type}): its result will be missing')]
+    """Warning outside the eigenfrequency study; errors for min_region_fraction > 0 without a selection and for a
+    second resonance_table with a selection."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    if vctx.study_type != EIGENFREQUENCY_STUDY:
+        issues.append(Issue('warning', path, f'resonance_table is filled only by an {EIGENFREQUENCY_STUDY} study (this '
+                                             f'model runs {vctx.study_type}): its result will be missing'))
+    selected = bool(feature_spec.selection)
+    if (values.get('min_region_fraction') or 0.0) > 0.0 and not selected:
+        issues.append(Issue('error', path, f"resonance_table '{feature_spec.name}': min_region_fraction > 0 needs a "
+                                           'domain selection (the region)'))
+    if selected:
+        others = [feature.name for feature in _enabled_features(physics_spec, 'resonance_table')
+                  if feature.name != feature_spec.name and feature.selection]
+        if others:
+            issues.append(Issue('error', path, f"resonance_table '{feature_spec.name}' and {', '.join(others)} both "
+                                               'select a region: one region per physics'))
+    return issues
+
+
+def _validate_line_force_line(vctx, physics_spec, feature_spec, values):
+    """Triangle meshes only (line objects are embedded mesh edges there)."""
+    if vctx.spec.dimensions == 1 or not on_triangles(vctx, physics_spec):
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      f"line_force_line '{feature_spec.name}' needs a 2D model on a triangle mesh")]
+    return []
+
 
 
 def _material_issues(vctx, physics_spec, path, one_d):
@@ -936,7 +1060,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     mesh = vctx.mesh
     if mesh is None or mesh.kind != TRIANGLE_MESH:
         return []
-    if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+    if vctx.study_type in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY):
         if cudss_linear:
             return []
         library = factor_label(host_direct_back_end(solvers))
@@ -991,7 +1115,26 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(_sweep_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec, path, one_d))
     issues.extend(_parity_sector_issues(vctx, physics_spec))
+    issues.extend(transient_issues(vctx, physics_spec, settings_values, path, pml, _periodic_axes(settings_values),
+                                   one_d))
+    issues.extend(_stretching_issues(vctx, physics_spec, settings_values, path))
     return issues
+
+
+def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
+    """stretching_stiffness: an error in a Bloch cell (periodic axes), an info in a frequency_response study (linear
+    there)."""
+    if not any(evaluates_to(properties.get(STRETCH_ARRAY), vctx.parameters, lambda value: value != 0.0)
+               for _, properties, _ in selected_material_data(vctx.spec)):
+        return []
+    if _periodic_axes(settings_values):
+        return [Issue('error', path, 'stretching_stiffness (Duffing coefficients, stretching nonlinearity) is not '
+                                     'available in a Bloch cell: the mean strain of a Bloch mode is not one cell\'s')]
+    if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+        return [Issue('info', path, 'stretching_stiffness is read by the eigenfrequency (Duffing columns of the '
+                                    'resonance_table) and time_dependent studies; the frequency_response study stays '
+                                    'linear')]
+    return []
 
 
 def _parity_sector_issues(vctx, physics_spec) -> list:
@@ -1065,6 +1208,10 @@ def _sweep_issues(vctx, physics_spec, settings_values, path) -> list:
                                            "'direct'"))
     if method != 'modal':
         return issues
+    viscous = [name for name in (ALPHA_ARRAY, BETA_ARRAY) if _materials_setting(vctx, name)]
+    if viscous:
+        issues.append(Issue('error', path, f"sweep_method 'modal' with viscous damping ({', '.join(viscous)}): the "
+                                           "modal basis comes from the undamped pencil; use sweep_method 'adaptive'"))
     if _pml_faces(settings_values):
         issues.append(Issue('warning', path, "sweep_method 'modal' with a PML: the stretched modes do not decouple the "
                                              'response; check the logged residual and verified error, or use '
@@ -1082,7 +1229,8 @@ def _create(ctx, physics_spec, values):
     """MembraneFEMPhysics (triangles) or MembraneLinePhysics (1D model) with the 'linear' and 'eigen' runtimes."""
     runtimes = ctx.solvers(physics_spec.name)
     common = {'linear_solver': runtimes.get('linear'), 'eigen_solver': runtimes.get('eigen'),
-              'target_frequency': values['target_frequency'], 'discretization': values[DISCRETIZATION_SETTING]}
+              'target_frequency': values['target_frequency'], 'discretization': values[DISCRETIZATION_SETTING],
+              'dynamics': membrane_dynamics(ctx.spec, physics_spec.name, values)}
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_fem import MembraneFEMPhysics
         return MembraneFEMPhysics(ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
@@ -1173,24 +1321,34 @@ def _requested_resonances(context) -> int:
     return int(_study_values(context.spec, context.registry, context.parameters).get('n_resonances') or 1)
 
 
+def _viscous(context) -> bool:
+    """A selected material sets rayleigh_alpha or rayleigh_beta (the damping term C of the pencil; eigenfrequency:
+    the damped quadratic solve on 2 n rows)."""
+    return bool(context.material_sets(ALPHA_ARRAY) or context.material_sets(BETA_ARRAY))
+
+
 def _complex_pencil(settings_values, context) -> bool:
-    """A PML, a loss factor or a Bloch phase makes K complex (the eigen solve's complex paths)."""
+    """A PML, a loss factor, a Bloch phase or viscous damping (the factor K + j sigma C - sigma^2 M) makes the eigen
+    solve's factor complex."""
     bloch = any(_bloch_wavenumber(settings_values, axis) != 0.0 for axis in _periodic_axes(settings_values))
-    return bool(_pml_faces(settings_values)) or bloch or context.material_sets('loss_factor')
+    return (bool(_pml_faces(settings_values)) or bloch or bool(context.material_sets('loss_factor'))
+            or _viscous(context))
 
 
 def _response_term_bytes(settings_values, context) -> tuple:
-    """Value bytes of fem.harmonic's frequency_response pencil terms (K, M) in their own dtype: K complex with a loss
-    factor or a PML stretch, M only with a PML (no damping term: membrane conditions are Dirichlet / Neumann)."""
+    """Value bytes of fem.harmonic's frequency_response pencil terms (K, M, + C with rayleigh damping) in their own
+    dtype: K complex with a loss factor or a PML stretch, M and C only with a PML."""
     pml = bool(_pml_faces(settings_values))
-    return (COMPLEX128_BYTES if pml or context.material_sets(LOSS_ARRAY) else 8, COMPLEX128_BYTES if pml else 8)
+    terms = (COMPLEX128_BYTES if pml or context.material_sets(LOSS_ARRAY) else 8, COMPLEX128_BYTES if pml else 8)
+    return terms + ((COMPLEX128_BYTES if pml else 8,) if _viscous(context) else ())
 
 
 def _complex_response(settings_values, context) -> bool:
     """frequency_response: the factor of a DevicePencil / HostPencil (cuDSS, MUMPS, PARDISO) is complex only with a
     complex term (_response_term_bytes) or a port (complex DtN values added per frequency); else real, the complex rhs
     solved as its two real parts (host SuperLU always factors the complex copy pencil.reduced(omega))."""
-    return max(_response_term_bytes(settings_values, context)) > 8 or bool(_feature_count(context, 'port'))
+    return (max(_response_term_bytes(settings_values, context)) > 8 or bool(_feature_count(context, 'port'))
+            or _viscous(context))   # j omega C
 
 
 def _eigen_tolerance(context) -> float:
@@ -1237,6 +1395,14 @@ def _memory_estimate(settings_values, mesh, context):
         local = 12 if plate else (6 if element_order(settings_values) == 2 else 3)
     else:
         local = 4 if plate else element_order(settings_values) + 1
+    if time_domain(context):   # definition_transient: real K, C, M, one effective factor, the step vectors
+        return transient_memory(
+            dofs, entries, factor_bytes, triangles and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS,
+            ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)',
+              _N_DEVICE_FIELDS * FLOAT32_BYTES * elements),),
+            (('pencil CSR copies (complex128)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+             ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs),
+             ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)), ())
     cudss = _cudss_factor(settings_values, context)
     study = context.spec.study.type
     complex_pencil = _complex_pencil(settings_values, context)
@@ -1334,9 +1500,13 @@ def _memory_estimate(settings_values, mesh, context):
         # SINGLE_BASIS_MIN_TOLERANCE (Rayleigh-polished); a Bloch phase (the general pencil) keeps complex128
         from ...solvers.arpack_shift_invert import SINGLE_BASIS_MIN_TOLERANCE
         single = cudss is not None and not bloch and _eigen_tolerance(context) >= SINGLE_BASIS_MIN_TOLERANCE
-        on_device, basis_bytes = ((False, basis * COMPLEX128_BYTES * dofs) if not complex_pencil
-                                  else arnoldi_basis_bytes(dofs, basis, solver_backend(context.spec),
-                                                           device_matvec=cudss is not None, single_basis=single))
+        if _viscous(context):   # harmonic_resonances.solve_damped_resonances: host ARPACK on 2 n complex rows
+            basis = arnoldi_basis_size(wanted, 2 * dofs)
+            on_device, basis_bytes = False, basis * COMPLEX128_BYTES * 2 * dofs
+        else:
+            on_device, basis_bytes = ((False, basis * COMPLEX128_BYTES * dofs) if not complex_pencil
+                                      else arnoldi_basis_bytes(dofs, basis, solver_backend(context.spec),
+                                                               device_matvec=cudss is not None, single_basis=single))
         if on_device:
             # and the device M of its matvec (device_matrix: float64 unless a PML / Bloch phase makes it complex, its
             # lower triangle unless a Bloch reduction makes the pencil general)
@@ -1721,6 +1891,8 @@ def _time_estimate(settings_values, mesh, context):
             return {'factor_scale': cudss_scale, 'solve_scale': cudss_scale}
         return {'factor_scale': host_factor, 'solve_scale': host_fill, 'backend': 'cpu'}
     study = context.study.type
+    if time_domain(context):   # definition_transient: per-step products and back substitution, dt_limit time_step
+        return transient_time(build, settings_values, context, unknowns, nnz, scales)
     if study == EIGENFREQUENCY_STUDY:
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
         complex_pencil = _complex_pencil(settings_values, context)
@@ -1741,7 +1913,8 @@ def _time_estimate(settings_values, mesh, context):
         # (factorize_pencil extra=, a few entries), else with the reduced operator by pattern_sum on the host
         ports = _feature_count(context, 'port')
         frequency_items = harmonic_frequency_items(
-            unknowns, nnz, sweep, device_pencil=cudss, term_value_bytes=(stiffness_bytes, 16 if pml else 8),
+            unknowns, nnz, sweep, device_pencil=cudss,
+            term_value_bytes=(stiffness_bytes, 16 if pml else 8) + ((16 if pml else 8,) if _viscous(context) else ()),
             frequency_terms=bool(ports))
         port_items = ()
         if triangles and _plate(context) and ports:   # dense strip pencil per port and frequency
@@ -1846,20 +2019,23 @@ _PRESSURE_PARAMS = (
           help='Positive along +w; the PML ring takes none.',
           tip='Amplitude of the pressure pushing the membrane out of its plane.'),
     Param('phase', 'float', 0.0, label='Phase', unit='deg',
-          help='Drive phase (exp(+j omega t)).',
+          help='Drive phase (exp(+j omega t)); frequency domain only (a time_dependent study needs 0).',
           tip='Phase shift of this drive in degrees.'),
+    TIME_FUNCTION_PARAM,
 )
 _LINE_FORCE_PARAMS = (
     Param('force', 'float', 1.0, label='Force per length', unit='N/m',
           help='Positive along +w. Several on one face add; on a clamped face it does nothing.',
           tip='Out-of-plane force per length of edge.'),
     _PRESSURE_PARAMS[1],
+    TIME_FUNCTION_PARAM,
 )
 _POINT_FORCE_PARAMS = (
     Param('force', 'float', 1e-6, label='Force', unit='N',
           help='Positive along +w; 1D models: per unit length along y (N/m).',
           tip='Out-of-plane force at the point.'),
     _PRESSURE_PARAMS[1],
+    TIME_FUNCTION_PARAM,
 )
 _PORT_PARAMS = (
     Param('mode_count', 'int', 10, label='Modes', unit='1', min=1, max=200,
@@ -2061,40 +2237,57 @@ _FEATURES = (
                             'squeeze_film_damping film vents on its faces (odd pressure).',
                 apply=_apply_antisymmetry, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('pressure_load', 'Pressure load', 'source', 'domain', params=_PRESSURE_PARAMS,
-                summary='Drives the membrane with a pressure on the selected domains (frequency response).',
-                description='p e^(j phase) on the selected elements (1D: cells), int p v dA; frequency_response '
-                            'only.',
+                summary='Drives the membrane with a pressure on the selected domains (frequency response or time '
+                        'dependent).',
+                description='p e^(j phase) on the selected elements (1D: cells), int p v dA; frequency_response, or '
+                            'time_dependent as p time_function(t) (phase 0).',
                 apply=_apply_pressure, grids=_GRIDS),
     FeatureType('line_force', 'Line force', 'source', 'boundary', params=_LINE_FORCE_PARAMS,
-                summary='Drives the membrane with a force along the selected edges (frequency response).',
+                summary='Drives the membrane with a force along the selected edges (frequency response or time '
+                        'dependent).',
                 description='F e^(j phase) along the selected outer faces (window edge) and object outlines (both '
                             'sides of an interior outline share it); 1D: at its ends, per unit length along y. '
-                            'frequency_response only; not on a PML face.',
+                            'frequency_response, or time_dependent as F time_function(t); not on a PML face. Interior '
+                            'line objects: line_force_line.',
                 apply=_apply_line_force, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('point_force', 'Point force', 'source', 'point', params=_POINT_FORCE_PARAMS, object_kinds=('point',),
-                summary='Drives the membrane with a force at the selected points (frequency response).',
+                summary='Drives the membrane with a force at the selected points (frequency response or time '
+                        'dependent).',
                 description='F e^(j phase) at each selected point (exact delta load of the element holding it); 1D: a '
-                            'line across the strip. frequency_response only.',
+                            'line across the strip. frequency_response, or time_dependent as F time_function(t).',
                 apply=_apply_point_force, validate=validate_points_inside, grids=_GRIDS),
+    FeatureType('line_force_line', 'Line force on a line', 'source', 'line', params=_LINE_FORCE_PARAMS,
+                object_kinds=('line',),
+                summary='Drives the membrane with a force per length along interior line objects, for example the '
+                        'contact line of a stylus or an electrode edge.',
+                description='F e^(j phase) [N/m] along the mesh edges of the selected line objects (the mesher embeds '
+                            'them; both elements of an edge share its nodes: int F v ds once); triangles only. '
+                            'frequency_response, or time_dependent as F time_function(t).',
+                apply=_apply_line_force_line, validate=_validate_line_force_line, grids=(TRIANGLE_MESH,)),
     FeatureType('field_probe', 'Displacement probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 result_kind='xy',
                 summary='Records the complex out-of-plane displacement at a point for every frequency of a frequency '
-                        'response.',
+                        'response, or the displacement over time in a time-dependent study.',
                 description='Complex w at the point (triangles: its mesh node; 1D: x on the line) vs frequency [Hz]: '
                             'series w_re, w_im, w_abs [m], w_phase [rad] (a repeated frequency replaces its sample); '
                             'a two_wave_fit pairs w_re with w_im, a lorentz_fit of w_abs*w_abs gives Q. '
-                            'frequency_response only.',
+                            'time_dependent: w [m] vs t [s] every step (recorded on the run backend, no host sync).',
                 apply=_apply_probe, result=_probe_result, validate=_validate_probe, grids=_GRIDS),
-    FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
+    FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(_MIN_REGION_FRACTION_PARAM,),
+                min_entities=0, result_kind='table',
                 summary="Lists the resonances found by an 'Eigenfrequency' study: frequency, damping and quality "
-                        'factor.',
+                        'factor. With a selection it also lists the share of each mode inside the selected domains '
+                        'and can drop the modes that live elsewhere.',
                 description='Resonances of the last eigenfrequency solve, nearest target_frequency first: columns '
                             'resonance_number, frequency [Hz], frequency_imag [Hz, > 0 decays], q_factor (inf when '
                             'lossless), pml_fraction (energy share in the PML); extras target_frequency, '
                             'selected_resonance. Frequency vs a parameter: a derived value with source '
                             "'<physics>.<this feature>', expression frequency, operation at, at = 0. With "
                             f"{_SQUEEZE_FILM} features it appends {', '.join(GAS_TABLE_COLUMNS)}: the totals over the "
-                            'enabled films.',
+                            'enabled films. An optional domain selection adds region_energy_fraction (the share of '
+                            '1/2 v^H M v + 1/2 w^H K w of the selected elements, their forms assembled alone) and drops '
+                            'resonances below min_region_fraction like PML modes (the search widens). One '
+                            'resonance_table with a selection per physics.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS),
     FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
@@ -2196,7 +2389,19 @@ _FEATURES = (
                             'field probes).',
                 apply=_apply_mode_projection, result=_mode_projection_result, validate=_validate_mode_projection,
                 grids=(TRIANGLE_MESH,)),
-)
+    FeatureType('domain_energy', 'Domain energy', 'monitor', 'domain', result_kind='table',
+                summary='Lists the kinetic and strain energy in each selected domain and its share of the whole '
+                        'membrane, for the shown resonance, the latest frequency or the current time.',
+                description='Per selected domain (one row each; all: one row): kinetic_energy, strain_energy, '
+                            'total_energy [J] and energy_share of the whole membrane (scalar outputs). eigenfrequency: '
+                            'the selected resonance scaled to 1 m peak, frequency_response: the latest frequency (cycle '
+                            'averages 1/4 omega^2 w^H M_D w, 1/4 Re w^H K_D w), time_dependent: the latest step (1/2 v M_D '
+                            'v, 1/2 w K_D w). M_D, K_D: the forms of the domain alone (one extra assembly per domain, '
+                            'kept until the system changes; plate interior-penalty edges on the domain outline count '
+                            'half to each side; a port or PML ring outside the domain takes no share). Extras '
+                            'total_energy, time.',
+                apply=_apply_domain_energy, result=_domain_energy_result, grids=_GRIDS),
+) + TRANSIENT_FEATURES
 
 _FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS.values())
 _STATE_FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS[name] for name in STATE_FIELD_NAMES)
@@ -2218,6 +2423,14 @@ _DESCRIPTION = (
     'frequency (study setting snapshots). Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
     '/ w_abs per element (1D: per cell).')
 
+_SCALARS_HELP = ('time_dependent: kinetic_energy 1/2 v^T M v, strain_energy 1/2 w^T K w, total_energy their sum, '
+                 'work_done int f . v dt of the loads and port drives, dissipated_energy work_done - (total_energy - '
+                 'total at the start) (rayleigh damping and absorbing rings), all of the latest step [J]. '
+                 'eigenfrequency (selected resonance, 1 m peak) / frequency_response (latest frequency): cycle '
+                 'averages kinetic_energy 1/4 omega^2 w^H M w, strain_energy 1/4 Re w^H K w, total_energy, and '
+                 'effective_mass w^H M w / max |w|^2 [kg]; NaN where a study does not define a value. 1D models per m '
+                 'along y.')
+
 MEMBRANE = PhysicsType(
     name=MEMBRANE_TYPE_NAME,
     label='Membrane',
@@ -2237,8 +2450,11 @@ MEMBRANE = PhysicsType(
     state_fields=_STATE_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': EIGENFREQUENCY_STUDY},
+    steps_in_time=steps_in_time,   # time_dependent: dt_limit = time_step
+    scalar_outputs=lambda settings_values, physics_spec: MEMBRANE_SCALARS,
+    scalar_outputs_help=_SCALARS_HELP,
     create=_create,
     validate=_validate_membrane,
     domain_requirements=_domain_requirements,
@@ -2265,9 +2481,10 @@ def _selftest_cases():
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
+    from .selftests_transient import MEMBRANE_TRANSIENT_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
             + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
-            + MEMBRANE_BEAM_SPOT_CASES)
+            + MEMBRANE_BEAM_SPOT_CASES + MEMBRANE_TRANSIENT_CASES)
 
 
 def register(registry):

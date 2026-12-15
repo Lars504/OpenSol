@@ -2,7 +2,9 @@
 
 Sub file of the root `structure_conventions.md`. The `membrane` type: tensioned film or Kirchhoff plate (equation,
 grids, studies, feature behaviour: the type's description and help texts in `definition.py`; numerics: the module
-headers of solver_common / solver_fem / solver_line / bending_fem / ports / plate_ports / squeeze_film). Coupling:
+headers of solver_common / solver_fem / solver_line / bending_fem / ports / plate_ports / squeeze_film / transient).
+Model layer of the time domain: `definition_transient.py` (settings, time_function, initial_values / energy_monitor /
+time_domain_port, validation, estimates); definition.py wires it in. Coupling:
 coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_* slots).
 
 ## Layout
@@ -31,6 +33,30 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
   (`SPOT_RESOLUTION_ELEMENTS`): validation judges the mesh estimate's dx_min (warns only when even the finest elements
   are too coarse: a refinement at the spot is invisible to it), the run adds a table note from the elements at the spot.
 
+- Viscous damping (rayleigh_alpha / rayleigh_beta, per element) is the pencil's damping part C (K, C, M on one
+  pattern): eigenfrequency then runs `harmonic_resonances.solve_damped_resonances` (2 n linearisation, host ARPACK,
+  one factor of K + j sigma C - sigma^2 M), frequency_response adds j omega C, the time domain integrates it. The
+  modal sweep refuses it (its modes are of K, M). A new damping-type form goes into `_damping_coefficients` (FEM) /
+  `_stiffness_forms` (line) and into the estimates' `_viscous`.
+- Time domain (`transient.py`, `MembraneStepper`): built lazily at the first `step` from the CURRENT system's real
+  free-dof K, C, M (refused: a complex part, i.e. loss_factor or a PML stretch; held values must be 0). Loads are
+  recorded twice: into the frequency-domain system as before AND into `_load_groups` by `_record_load` (one column per
+  time function object, None = 1) — a new load method must do both, and `_group_load` (FEM / line) must assemble that
+  kind. Probes / ports / energies are recorded on the run backend into `SeriesBuffer`s (no host sync per step);
+  `_sync_shown` copies the state into the shown fields only when a field / state / result is read. A coefficient or
+  condition change mid-run is refused (`_advance`), not re-assembled.
+- PML faces in the time domain are graded mass-proportional damping rings (`_absorbing_layer`, no stretch; outer side
+  clamped), not a PML: sigma_max ~ omega makes them reflect, so they need rings of ~1-3 wavelengths (pml_cells up to
+  100). Frequency-domain ports are refused there; `time_domain_port` drives on the window edge of a ringed face.
+- Stretching nonlinearity (stretching_stiffness, Kirchhoff-Carrier / Berger) is NOT a linear coefficient: it is read
+  only by `MembraneBase.stretching` (the unit-tension form K_1 of a masked copy system, cached in `_region_systems`)
+  for the Duffing columns of the resonance table and the time-domain fixed point. frequency_response stays linear.
+- Masked copy systems (`_region_operators` for domain_energy / resonance regions, `stretching`) rebuild the system
+  with modified coefficients and must keep the free numbering (checked); `_region_systems` is cleared whenever the
+  coefficients are re-read or the system discarded.
+- `scalars()` reports the fixed name set `transient.MEMBRANE_SCALARS` in every study (NaN where undefined): the
+  type's `scalar_outputs` cannot see the study.
+
 ## Solve methods (model sub file "Solve methods")
 - `_response_method` (frequency_response: assemble at the first frequency, ports, combine,
   `solve_steps.frequency_sweep_steps`, fields) and `_eigen_method` (assemble, what is searched,
@@ -40,7 +66,10 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
   in frequency_response, 'eigen' in eigenfrequency. `_build_items` reads `context.physics_spec.name` (not
   `context.name`) because the memory estimator calls it too, for the build labels.
 
+- The time domain (`time_domain(context)`) returns its own complete estimate from `definition_transient`
+  (`transient_memory` / `transient_time`): the frequency-domain items (complex factor, eigen basis) do not apply.
+
 ## Self-tests
-- Case notes: the comment above each case in selftests*.py.
-- Not built: error indicator, scalar outputs, mode_projection on plate modes, eigenfrequency with ports, line forces
-  on line objects, a port with coupled (non-uniform) tension.
+- Case notes: the comment above each case in selftests*.py (time domain, damping, Duffing: selftests_transient.py).
+- Not built: time-domain ports on plate guides, a nonlinear static start (static_equilibrium with stretching), the
+  error indicator on plates.

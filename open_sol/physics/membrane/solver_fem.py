@@ -45,6 +45,8 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
     def __init__(self, mesh, order=2, linear_solver=None, *, pml=None, label=lambda: 'membrane fem'):
         super().__init__(mesh, order, linear_solver, pml=pml, label=label)
         self.bending = None                          # (rigidity (n_elements,), poisson (n_elements,)) or None
+        self.bending_damping = None                  # viscous beta D (n_elements,) of the damping C, or None
+        self.absorbing_faces = ()                    # time domain: faces whose layer ring is a damping layer
         self.slope_edges = np.zeros(0, dtype=np.int64)
         self.ports = []                              # MembranePort
         self._port_layout = None                     # (key, entry slots, indptr, indices) of the DtN pattern
@@ -54,6 +56,29 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
             raise ValueError(f'{self.label()}: plate bending needs quadratic elements (discretization quadratic)')
         self.bending = (np.asarray(rigidity).copy(), np.asarray(poisson, dtype=np.float64).copy())
         self.operator_dirty = True
+
+    def set_bending_damping(self, rigidity) -> None:
+        """Viscous bending damping beta D per element (real; None or all 0 = none): the plate form of D with rigidity
+        beta D, assembled into the damping C."""
+        if rigidity is not None and np.any(np.asarray(rigidity) != 0.0):
+            if self.order != 2:
+                raise ValueError(f'{self.label()}: plate bending needs quadratic elements (discretization quadratic)')
+            self.bending_damping = np.asarray(rigidity, dtype=np.float64).copy()
+        else:
+            self.bending_damping = None
+        self.operator_dirty = True
+
+    def set_absorbing_faces(self, faces) -> None:
+        """Time domain: faces whose PML ring is a damping layer (no stretch): their face conditions act on the ring's
+        outer side as a PML face's do (face_entities)."""
+        self.absorbing_faces = tuple(faces)
+        self.operator_dirty = True
+
+    def face_entities(self, face) -> np.ndarray:
+        """ScalarHarmonicSystem.face_entities, but an absorbing face's condition acts on its ring's outer side."""
+        if face in self.absorbing_faces:
+            return np.asarray(self.mesh.edge_tags.get(face, np.zeros(0)), dtype=np.int64)
+        return super().face_entities(face)
 
     def set_slope_edges(self, edges) -> None:
         """Mesh edges whose slope dw/dn is held with bending (clamped / symmetry faces and outlines, PML outer sides)."""
@@ -70,6 +95,9 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
             rigidity, poisson = self.bending
             terms['stiffness'].append(assemble_plate_bending(self.dofs, rigidity, poisson, self.slope_edges,
                                                              stretch=self.pml))
+            if self.bending_damping is not None:   # linear in the rigidity (Nitsche terms included): beta K_bending
+                terms['damping'].append(assemble_plate_bending(self.dofs, self.bending_damping, poisson,
+                                                               self.slope_edges, stretch=self.pml))
         if self.ports:   # explicit zeros: the DtN pattern, so the reduced operator's pattern is the same every omega
             rows, cols = [], []
             for port in self.ports:
@@ -138,7 +166,7 @@ class MembraneFEMPhysics(MembraneBase):
 
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
                  discretization='quadratic', pml_faces=(), pml_reflection=DEFAULT_PML_REFLECTION, pml_frequency=None,
-                 periodic=(False, False), bloch_k=(0.0, 0.0)):
+                 periodic=(False, False), bloch_k=(0.0, 0.0), dynamics=None):
         if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError('membrane: MembraneFEMPhysics needs a triangle mesh (fem TriangleDomain); a 1D model uses '
                              'MembraneLinePhysics')
@@ -153,8 +181,11 @@ class MembraneFEMPhysics(MembraneBase):
         ringed = [face for face in self.pml_faces if 'xy'.index(face[0]) in self.bloch_wavenumbers]
         if ringed:
             raise ValueError(f"membrane: PML on the periodic face(s) {', '.join(ringed)}")
+        if dynamics is not None and self.bloch_wavenumbers:
+            raise ValueError('membrane: periodic axes (Bloch cells) are eigenfrequency only, not time domain')
         super().__init__(domain, linear_solver=linear_solver, eigen_solver=eigen_solver,
-                         target_frequency=target_frequency, discretization=discretization, pml_frequency=pml_frequency)
+                         target_frequency=target_frequency, discretization=discretization, pml_frequency=pml_frequency,
+                         dynamics=dynamics)
 
     # --- geometry hooks -------------------------------------------------------------
     def _prepare_geometry(self) -> None:
@@ -199,16 +230,27 @@ class MembraneFEMPhysics(MembraneBase):
     def _field_array(self, values) -> np.ndarray:
         return np.asarray(values)
 
+    def _stretch_window(self) -> np.ndarray:
+        return self._window
+
+    def _element_measures(self, system) -> np.ndarray:
+        return np.asarray(self.domain.element_areas(), dtype=np.float64)
+
     def _default_elements(self) -> np.ndarray:
         """Bool per element of the solved region before holes: every element with a PML, else the window ones."""
         if self.pml_faces:
             return np.ones(self._n_elements(), dtype=bool)
         return self._window
 
-    def _new_system(self, pml):
+    def _new_system(self, pml, ports=True):
+        """The MembraneTriangleSystem of the conditions and loads (ports False: without the ports, a region copy);
+        time domain: the PML faces absorbing (their rings damping layers, outer sides held), no stretch."""
         system = MembraneTriangleSystem(self.domain.mesh, self.order, self.linear_solver, pml=pml, label=self._label)
+        absorbing = self.pml_faces if self.dynamics is not None else ()
+        if absorbing:
+            system.set_absorbing_faces(absorbing)
         for face in FACES:
-            if face in self._face_clamps or face in self._face_supports:
+            if face in self._face_clamps or face in self._face_supports or face in absorbing:
                 system.set_face_condition(face, _CLAMPED)
             elif face in self._face_forces:
                 system.set_face_condition(face, HarmonicCondition('neumann', self._face_forces[face]))
@@ -219,11 +261,14 @@ class MembraneFEMPhysics(MembraneBase):
         if np.any(self._pressure != 0.0):
             system.set_source(self._pressure.copy())
         if self.bending:   # a PML face's outer side is clamped: w by the system (pml_outer), the slope here
-            ringed = set(pml.faces) if pml is not None else set()
+            ringed = set(pml.faces) if pml is not None else set(absorbing)
             held = ([system.face_entities(face) for face in sorted(self._face_clamps | self._face_symmetries | ringed)]
                     + list(self._slope_edge_sets))
             system.set_slope_edges(np.concatenate(held) if held else np.zeros(0, dtype=np.int64))
-        if self._ports:
+        if self._ports and ports:
+            if self.dynamics is not None:
+                raise ValueError(f"{self._label()}: frequency-domain ports in a time_dependent study: use "
+                                 'time_domain_port features')
             coefficients = self._read_coefficients()
             active = self._default_elements() & ~coefficients.hole
             for port in self._ports:
@@ -361,12 +406,54 @@ class MembraneFEMPhysics(MembraneBase):
         if not active.any():
             raise ValueError(f'{self._label()}: every element of the solved region is a hole (no tension, no areal '
                              'density)')
-        system.set_coefficients(a=tensor, b=0.0, mass=coefficients.density.copy(), damping=0.0)
+        damping, damping_a = self._damping_coefficients(coefficients)
+        system.set_coefficients(a=tensor, b=0.0, mass=coefficients.density.copy(), damping=damping,
+                                damping_a=damping_a)
         system.set_active(active)
         if self.bending:
             system.set_bending(coefficients.complex_bending(), coefficients.poisson)
+            system.set_bending_damping(coefficients.beta * coefficients.bending if coefficients.viscous else None)
         for port in system.ports:
             self._set_port_medium(port, coefficients)
+
+    def _damping_coefficients(self, coefficients) -> tuple:
+        """(mass-type damping coefficient: rho_s alpha per element, plus in the time domain the absorbing layer's
+        graded rho_s sigma(x) as a callable of the quadrature points; gradient damping beta T tensor per element, or
+        0.0) of the system's C."""
+        damping = coefficients.damping_density() if np.any(coefficients.alpha != 0.0) else 0.0
+        layer = self._absorbing_layer(coefficients)
+        if layer is not None:
+            uniform = damping
+
+            def damping(points, elements, uniform=uniform, layer=layer, density=coefficients.density):
+                values = density[elements][:, None] * layer(points)
+                return values + (uniform[elements][:, None] if np.ndim(uniform) else 0.0)
+        damping_a = 0.0
+        if np.any(coefficients.beta != 0.0):
+            beta = coefficients.beta
+            damping_a = np.zeros((self._n_elements(), 2, 2))
+            damping_a[:, 0, 0] = beta * coefficients.tension_xx
+            damping_a[:, 1, 1] = beta * coefficients.tension_yy
+            damping_a[:, 0, 1] = damping_a[:, 1, 0] = beta * coefficients.tension_xy
+        return damping, damping_a
+
+    def _absorbing_layer(self, coefficients):
+        """Time domain with PML faces: sigma(points) [1/s] of the rings as graded damping layers (transient.
+        absorbing_profile for the fastest wave of the ring at the absorbing reference frequency, 0 Hz = the film
+        speed), else None."""
+        if self.dynamics is None or not self.pml_faces:
+            return None
+        from ...fem.pml import ring_widths
+        from .transient import absorbing_profile
+        frequency = self.dynamics.absorbing_frequency
+        omega = 0.0 if frequency is None else 2.0 * math.pi * float(frequency)
+        ring = ~self._window & ~coefficients.hole
+        speed = coefficients.wave_speed(ring, omega) or coefficients.wave_speed(~coefficients.hole, omega)
+        if not speed > 0.0:
+            raise ValueError(f'{self._label()}: the absorbing ring needs a wave speed > 0: tension > 0 there, or set '
+                             'pml_frequency for a plate without tension')
+        widths = {face: width for face, width in ring_widths(self.domain.mesh).items() if face in self.pml_faces}
+        return absorbing_profile(self.domain.mesh.window, widths, speed, self.dynamics.absorbing_reflection)
 
     def _set_port_medium(self, port, coefficients) -> None:
         """Mean T_nn, T_ss (1 + j eta), rho_s (a plate port also D (1 + j eta), nu) of the port's elements (the cut);
@@ -421,7 +508,7 @@ class MembraneFEMPhysics(MembraneBase):
     def _pml(self, omega_reference, coefficients):
         """fem.pml ring stretch of the pml faces for the fastest wave of the ring at omega_reference (sqrt(T / rho_s),
         with bending the propagating plate wave: MembraneCoefficients.wave_speed); None without."""
-        if not self.pml_faces:
+        if not self.pml_faces or self.dynamics is not None:   # time domain: the ring is a damping layer instead
             return None
         if not omega_reference > 0.0:
             raise ValueError(f'{self._label()}: a PML needs a reference frequency > 0: set target_frequency > 0 (or '
@@ -504,28 +591,42 @@ class MembraneFEMPhysics(MembraneBase):
         return self._bloch_shift_solver(system)
 
     def _bloch_shift_solver(self, system):
-        """pencil_shift_solver of P^H K P, P^H M P (+ the bending seam terms) on the free Bloch masters."""
-        eigen = system.eigen_pencil()
+        """pencil_shift_solver of P^H K P, P^H M P (+ the bending seam terms; with viscous damping P^H C P, whose
+        bending part takes the seam terms of beta D) on the free Bloch masters."""
+        filters = self._region_filters()
+        eigen = system.eigen_pencil(filters.get('region_elements'), damped=True)
         pencil, dofs = system.pencil, system.dofs
         master, phase = bloch_masters(dofs, self.bloch_wavenumbers)
         free = np.zeros(dofs.n_dofs, dtype=bool)
         free[pencil.free] = True
         columns, prolongation = bloch_prolongation(master, phase, free)
         reduce = prolongation.tocsr()[pencil.free]
-        stiffness = eigen.stiffness
+        stiffness, damping = eigen.stiffness, eigen.damping
+        coefficients = self._read_coefficients()
         if self.bending:
-            coefficients = self._read_coefficients()
+            viscous_bending = coefficients.beta * coefficients.bending
             for axis, wavenumber in sorted(self.bloch_wavenumbers.items()):
-                seam = assemble_seam_bending(dofs, coefficients.complex_bending(), coefficients.poisson, axis,
-                                             seam_phase(dofs.mesh, axis, wavenumber), stretch=system.pml).tocsr()
+                phase = seam_phase(dofs.mesh, axis, wavenumber)
+                seam = assemble_seam_bending(dofs, coefficients.complex_bending(), coefficients.poisson, axis, phase,
+                                             stretch=system.pml).tocsr()
                 seam = seam[pencil.free][:, pencil.free]
                 stiffness = stiffness + (seam if np.any(seam.data.imag) else seam.real)
+                if damping is not None and np.any(viscous_bending != 0.0):
+                    seam = assemble_seam_bending(dofs, viscous_bending, coefficients.poisson, axis, phase,
+                                                 stretch=system.pml).tocsr()[pencil.free][:, pencil.free]
+                    damping = damping + (seam if np.any(seam.data.imag) else seam.real)
         adjoint = reduce.conj().T.tocsr()
         reduced_stiffness = (adjoint @ stiffness @ reduce).tocsr()
         reduced_mass = (adjoint @ eigen.mass @ reduce).tocsr()
+        reduced_damping = None if damping is None else (adjoint @ damping @ reduce).tocsr()
         kind = 'general' if np.iscomplexobj(reduce.data) else 'auto'
+        in_region = None
+        if eigen.in_region is not None:   # a master row is in the region when any dof it gathers is
+            in_region = np.asarray(abs(reduce).T @ eigen.in_region.astype(np.float64) > 0.0).ravel()
         return pencil_shift_solver(
-            reduced_stiffness, reduced_mass, self.eigen_solver, pencil=kind, in_window=system.in_window[columns],
+            reduced_stiffness, reduced_mass, self.eigen_solver, pencil=kind, damping=reduced_damping,
+            in_window=system.in_window[columns], in_region=in_region,
+            min_region_fraction=filters.get('min_region_fraction', 0.0),
             energy_weights=np.asarray(abs(reduced_mass).sum(axis=1), dtype=np.float64).ravel(),
             field_of=lambda vector: eigen.spread(reduce @ vector))
 
@@ -622,24 +723,153 @@ class MembraneFEMPhysics(MembraneBase):
         self._edge_conditions.append((np.asarray(edges, dtype=np.int64), _CLAMPED))
         self._discard_system()
 
-    def add_edge_force(self, edges, force) -> None:
-        """Add a transverse force per length [N/m] (complex amplitude) on mesh edges (object outlines)."""
-        self._edge_conditions.append((np.asarray(edges, dtype=np.int64), HarmonicCondition('neumann', complex(force))))
+    def add_edge_force(self, edges, force, time_function=None) -> None:
+        """Add a transverse force per length [N/m] (complex amplitude; time domain: x time_function(t)) on mesh edges
+        (object outlines, interior line objects: integrated once along the line)."""
+        edges = np.asarray(edges, dtype=np.int64)
+        self._edge_conditions.append((edges, HarmonicCondition('neumann', complex(force))))
+        self._record_load(time_function, 'edges', edges, complex(force))
         self._discard_system()
 
-    def add_pressure(self, mask, pressure, phase=0.0) -> None:
+    def add_pressure(self, mask, pressure, phase=0.0, time_function=None) -> None:
         """Add a pressure amplitude [Pa] (number or per-element array) at phase [deg] on the window elements under the
-        element mask (the PML ring takes none)."""
+        element mask (the PML ring takes none); time domain: x time_function(t) (None = 1)."""
         elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self._window
         values = np.asarray(to_host(pressure), dtype=np.float64)
         values = np.broadcast_to(values.reshape(-1) if values.ndim else values, elements.shape)
-        self._pressure += np.where(elements, complex_amplitude(values, phase), 0.0)
+        added = np.where(elements, complex_amplitude(values, phase), 0.0)
+        self._pressure += added
+        self._record_load(time_function, 'pressure', added)
         self._discard_system()
 
-    def add_point_force(self, point, force, phase=0.0) -> None:
-        """Add a transverse point force [N] at phase [deg] at (x, y) [m]."""
-        self._point_forces.append((tuple(float(value) for value in point), complex(complex_amplitude(force, phase))))
+    def add_point_force(self, point, force, phase=0.0, time_function=None) -> None:
+        """Add a transverse point force [N] at phase [deg] at (x, y) [m]; time domain: x time_function(t)."""
+        point, value = tuple(float(value) for value in point), complex(complex_amplitude(force, phase))
+        self._point_forces.append((point, value))
+        self._record_load(time_function, 'point', point, value)
         self._discard_system()
+
+    # --- time domain hooks (solver_common) ----------------------------------------------------
+    def _probe_row(self, probe):
+        import scipy.sparse
+        return scipy.sparse.csr_matrix(([1.0], ([0], [int(probe.location)])), shape=(1, self._n_full()))
+
+    def _group_load(self, system, items) -> np.ndarray:
+        """System-numbering load of one time-function group: its pressure and point forces through the system's
+        source load, face / edge forces as edge loads (a held face drops its force, as in _new_system)."""
+        from ...fem.assembly import assemble_edge_load
+        load = np.zeros(len(system.global_ids), dtype=np.complex128)
+        pressure = np.zeros(self._n_elements(), dtype=np.complex128)
+        points = []
+        held = self._face_clamps | self._face_supports | set(system.absorbing_faces)
+        for kind, payload in items:
+            if kind == 'pressure':
+                pressure += payload[0]
+            elif kind == 'point':
+                points.append((np.asarray(payload[0], dtype=np.float64), complex(payload[1])))
+            elif kind == 'face':
+                if payload[0] not in held:
+                    load += assemble_edge_load(system.dofs, system.face_entities(payload[0]), payload[1])
+            elif kind == 'edges':
+                load += assemble_edge_load(system.dofs, payload[0], payload[1])
+            else:
+                raise RuntimeError(f'{self._label()}: unknown load kind {kind!r}')
+        saved = (system.source, system.point_loads)
+        system.source, system.point_loads = (pressure if np.any(pressure != 0.0) else None), points
+        try:
+            load += system._source_load()
+        finally:
+            system.source, system.point_loads = saved
+            system._load = None
+        return load
+
+    def _initial_rows(self, system, elements, value) -> tuple:
+        rows = np.flatnonzero(system._element_rows(elements))
+        if callable(value):
+            values = np.asarray(value(system.dofs.dof_points()[rows]), dtype=np.float64)
+            values = np.broadcast_to(values, rows.shape)
+        else:
+            values = np.full(rows.size, float(value))
+        return rows, values
+
+    def add_time_port(self, port):
+        """A transient.TimeDomainPort on a PML face (its ring the absorbing layer of the drive) -> the port."""
+        if port.face not in self.pml_faces:
+            raise ValueError(f"{self._label()}: time-domain port '{port.name}' needs pml_{port.face} on (the ring "
+                             'absorbs the outgoing waves behind the drive line)')
+        if any(other.face == port.face for other in self.time_ports):
+            raise ValueError(f'{self._label()}: one time-domain port per face ({port.face} has one already)')
+        if self.bending:
+            raise ValueError(f"{self._label()}: time-domain port '{port.name}': film guides only (the plate line-force "
+                             'drive also launches evanescent waves)')
+        self.time_ports.append(port)
+        self._discard_system()
+        return port
+
+    def _setup_time_port(self, system, port) -> None:
+        """The drive line (window edge of the port face), its walls and mean medium (uniform within
+        port.tension_tolerance), then port.setup on the system dofs."""
+        coefficients = self._read_coefficients()
+        active = self._default_elements() & ~coefficients.hole
+        edges, start, width = port_edges(self.domain.mesh, port.face, active)
+        cross_axis = 1 if port.face[0] == 'x' else 0
+        free_walls = self._free_walls(cross_axis, start, start + width, f"time-domain port '{port.name}'")
+        mirror_walls = self._mirror_walls(cross_axis, start, start + width)
+        elements = self._port_elements(edges)
+        normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if port.face[0] == 'x'
+                              else (coefficients.tension_yy, coefficients.tension_xx))
+        for what, values in (('normal tension', normal[elements]), ('transverse tension', transverse[elements]),
+                             ('areal density', coefficients.density[elements])):
+            spread = float(np.ptp(values)) / max(float(np.abs(values).max()), 1e-300)
+            if spread > port.tension_tolerance:
+                raise ValueError(f"{self._label()}: time-domain port '{port.name}': the {what} varies by {spread:.3g} "
+                                 f'along the drive line (above tension_tolerance {port.tension_tolerance:.3g})')
+        port.setup(system.dofs, edges, start, width, free_walls, mirror_walls, float(np.mean(normal[elements])),
+                   float(np.mean(transverse[elements])), float(np.mean(coefficients.density[elements])))
+
+    def error_indicator(self):
+        """eta^2 per element (float64 (n_elements,)) of the shown solution for mesh refinement: Kelly jumps h_E / T_K
+        int_E |[T grad w . n]|^2 ds over edges between solved elements (1/2 per side; T_K the mean diagonal tension),
+        one-sided on free (natural) outer edges and hole outlines, none on held edges, 0 in a PML ring; complex w by
+        its modulus. Film only (a plate is refused)."""
+        from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
+        if self.bending:
+            raise ValueError(f'{self._label()}: the error indicator is built for films (no bending_stiffness) only')
+        self._sync_shown()
+        if self.system is None or (self.selected_resonance is None and self.response_frequency is None
+                                   and self.stepper is None):
+            raise ValueError(f'{self._label()}: the error indicator needs a solve')
+        mesh = self.domain.mesh
+        coefficients = self._read_coefficients()
+        tensor = np.zeros((mesh.n_elements, 2, 2))
+        tensor[:, 0, 0], tensor[:, 1, 1] = coefficients.tension_xx, coefficients.tension_yy
+        tensor[:, 0, 1] = tensor[:, 1, 0] = coefficients.tension_xy
+        solved = self._default_elements() & ~coefficients.hole   # the ring too: its edge with the window is interior
+        diagonal = 0.5 * (tensor[:, 0, 0] + tensor[:, 1, 1])
+        compliance = np.where(diagonal > 0.0, 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
+        held = np.zeros(mesh.n_edges, dtype=bool)
+        for face in self._face_clamps | self._face_supports:
+            held[window_face_edges(mesh, face)] = True
+        for edges, condition in self._edge_conditions:
+            if condition.kind == 'dirichlet':
+                held[edges] = True
+        values = np.asarray(self.values, dtype=np.complex128)
+        eta_squared = np.zeros(mesh.n_elements)
+        candidates = np.unique(mesh.element_edges[solved])
+        for start in range(0, candidates.size, CHUNK_ITEMS):
+            sides = edge_sides(mesh, candidates[start:start + CHUNK_ITEMS], solved, self.full_dofs.geometry_order)
+            keep = ~held[sides.edges]
+            if not keep.any():
+                continue
+            sides = sides.select(keep)
+            _, gradients = lagrange_at(self.full_dofs, values, sides.elements[:, 0], sides.reference_points(0))
+            jump = np.einsum('kqc,kcd,kqd->kq', sides.normals, tensor[sides.elements[:, 0]], gradients)
+            rows = np.flatnonzero(sides.two_sided)
+            if rows.size:
+                _, other = lagrange_at(self.full_dofs, values, sides.elements[rows, 1], sides.reference_points(1, rows))
+                jump[rows] -= np.einsum('kqc,kcd,kqd->kq', sides.normals[rows], tensor[sides.elements[rows, 1]], other)
+            add_edge_terms(eta_squared, sides, np.sum(np.abs(jump) ** 2 * sides.weights, axis=1), compliance)
+        return np.where(self._window, eta_squared, 0.0)
 
     def add_probe_node(self, name, node):
         """Harmonic probe of w at a mesh node (a point object's node)."""
@@ -730,8 +960,11 @@ class MembraneFEMPhysics(MembraneBase):
         return self.element_map
 
     def fem_field(self, component) -> tuple:
-        """(DofMap, host coefficients): the w phasor parts on the full P1 / P2 map, tension / areal density per
-        element."""
+        """(DofMap, host coefficients): the w phasor parts (time domain: w(t)) and w_velocity on the full P1 / P2 map,
+        tension / areal density per element."""
+        self._sync_shown()
+        if component == 'w_velocity':
+            return self.full_dofs, self.velocity_values()
         if component in PHASOR_FIELD_NAMES:
             values = self.values
             parts = {'w_re': values.real, 'w_im': values.imag, 'w_abs': np.abs(values), 'w_phase': np.angle(values)}

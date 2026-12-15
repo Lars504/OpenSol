@@ -584,7 +584,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
   self-tests.
-- `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
+- `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime, viscous damping, time domain and its
+  load groups, absorbing rings, stretching nonlinearity, masked copy systems), self-tests.
 - `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
   derivatives, time schemes per field, coupled slots, moving-mesh views, ALE mesh-velocity term.
 - `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
