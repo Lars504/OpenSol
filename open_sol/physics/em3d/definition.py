@@ -29,6 +29,7 @@ from ..em.definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harm
 from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
 from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
 from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
+from ..em.monitors import box_dft_batch_bytes
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
@@ -490,8 +491,15 @@ def _flux_plane_memory(values, n_selected_cells, mesh, context):
 
 def _dft_plane_memory(values, n_selected_cells, mesh):
     n_wavelengths = int(values['n_wavelengths'])
-    return MemoryEstimate.from_items(((f'layer spectra (3 x {n_wavelengths} wavelengths x complex64)',
-                                       3 * n_wavelengths * COMPLEX64_BYTES * plane_cells(mesh, 2, window=True)),))
+    cells = plane_cells(mesh, 2, window=True)
+    items = [(f'layer spectra (3 x {n_wavelengths} wavelengths x complex64)',
+              3 * n_wavelengths * COMPLEX64_BYTES * cells)]
+    # em.monitors._BoxDFTBatch: one float32 value per component and cell (the face mean is formed into the slot), real
+    # field set only (Bloch k != 0 doubles it: not known to a feature estimate)
+    batch = box_dft_batch_bytes(n_wavelengths, 3 * cells)
+    if batch:
+        items.append(('layer sample batch (float32 ring, phases, flush chunk)', batch))
+    return MemoryEstimate.from_items(tuple(items))
 
 
 def _pec_memory(values, n_selected_cells, mesh):
@@ -785,6 +793,9 @@ def _memory_estimate(settings_values, mesh, context):
         window = math.prod(mesh.window_axis_cells)
         harmonic = f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)'
         run_items.append((harmonic, 3 * n_wavelengths * COMPLEX64_BYTES * window))
+        batch = box_dft_batch_bytes(n_wavelengths, n_sets * 3 * window)   # harmonic3d's em.monitors._BoxDFTBatch
+        if batch:
+            run_items.append(('harmonic sample batch (float32 ring, phases, flush chunk)', batch))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
     chunk_cells = min(n_cells, _INDEX_CHUNK_CELLS)

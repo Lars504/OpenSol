@@ -41,6 +41,7 @@ from .materials import GYRATION_Z
 from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM_MODE_ASSEMBLY_ITEM,
                            MODE_ASSEMBLY_ITEM, conical_driven_method, conical_resonance_method,
                            cross_section_mode_method, resonance_search_sizes, study_wavelengths)
+from .monitors import box_dft_batch_bytes
 from .placement import PERMITTIVITY_ARRAYS
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
@@ -744,6 +745,10 @@ def fdtd_memory_estimate(polarization):
                 spectrum_values += (int(mesh.nx) - sides['x_lo'] - sides['x_hi']
                                     + int(mesh.ny) - sides['y_lo'] - sides['y_hi'])
             run_items.append((harmonic, n_wavelengths * COMPLEX64_BYTES * spectrum_values))
+            batch = box_dft_batch_bytes(n_wavelengths, spectrum_values * (2 if bloch_active_axes(settings_values)
+                                                                          else 1))
+            if batch:   # monitors._BoxDFTBatch: float32 sample ring, phases, one flush chunk
+                run_items.append(('harmonic sample batch (float32 ring, phases, flush chunk)', batch))
         method = fdtd_solve_method(
             context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_2D_STEP_ITEM,
             coefficients_text='computes the update coefficients of every cell from its materials', traces=traces,
@@ -1515,8 +1520,13 @@ def dft_monitor_memory_estimate(polarization):
     def estimate(values, n_selected_cells, mesh):
         n_wavelengths = int(values['n_wavelengths'])
         recorded_cells = -(-int(n_selected_cells) // int(values['downsample']) ** 2)
-        return MemoryEstimate.from_items(((f'DFT spectra ({n_spectra} x {n_wavelengths} wavelengths x complex64)',
-                                           n_spectra * n_wavelengths * COMPLEX64_BYTES * recorded_cells),))
+        items = [(f'DFT spectra ({n_spectra} x {n_wavelengths} wavelengths x complex64)',
+                  n_spectra * n_wavelengths * COMPLEX64_BYTES * recorded_cells)]
+        # monitors._BoxDFTBatch of the real field set (Bloch k != 0 doubles it: not known to a feature estimate)
+        batch = box_dft_batch_bytes(n_wavelengths, n_spectra * recorded_cells)
+        if batch:
+            items.append(('DFT sample batch (float32 ring, phases, flush chunk)', batch))
+        return MemoryEstimate.from_items(tuple(items))
     return estimate
 
 
