@@ -178,6 +178,8 @@ class TriangleSizing:
     geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
+    # triangles and swept footprints: BoundaryLayerSizing per MeshSpec.boundary_layers entry (graded side layers)
+    boundary_layers: tuple = ()
 
 
 @dataclass
@@ -235,6 +237,108 @@ class TriangleMeshEstimate:
     @property
     def auto_refinements(self):
         return self.sizing.auto_refinements
+
+
+@dataclass(frozen=True)
+class BoundaryLayerSizing:
+    """A resolved MeshBoundaryLayerSpec: entity (outer face or domain object), face ('' or a bounding-box face of the
+    object), side ('inside' / 'outside'; outer faces 'inside' = into the window), first thickness [m], growth (>= 1),
+    count (fem.boundary_layers.layer_heights)."""
+    entity: str
+    face: str
+    side: str
+    first: float
+    growth: float
+    count: int
+
+    @property
+    def label(self) -> str:
+        return f"'{self.entity}'" + (f' ({self.face})' if self.face else '')
+
+    @property
+    def thickness(self) -> float:
+        growth = self.growth
+        return self.first * (self.count if growth == 1.0 else (growth ** self.count - 1.0) / (growth - 1.0))
+
+
+BOUNDARY_LAYER_SIDES = ('inside', 'outside')
+
+
+def boundary_layer_sizing(spec, mesh_spec, parameters, shapes, three_d, swept, mesher, periodic_axes,
+                          mirror_axes) -> tuple:
+    """BoundaryLayerSizing per MeshSpec.boundary_layers entry; ValueError naming the entry on bad input or a mesh
+    that cannot hold them (tetrahedra without sweep_axis 'z', mesher gmsh, a z face, a face on a periodic axis, an
+    outer face with side 'outside', an unpaired outer face of a mirror axis)."""
+    if not mesh_spec.boundary_layers:
+        return ()
+    label = f"mesh '{mesh_spec.name}'"
+    if three_d and not swept:
+        raise ValueError(f"{label}: boundary_layers need triangles or tetrahedra with sweep_axis 'z' (the layers are "
+                         'built in the triangle footprint); remove them or sweep the mesh')
+    if mesher != 'builtin':
+        raise ValueError(f"{label}: boundary_layers need mesher 'builtin'")
+    resolved = []
+    for index, entry in enumerate(mesh_spec.boundary_layers):
+        entry_label = f'{label} boundary layer {index + 1} ({entry.entity!r})'
+        first = _positive_length(entry.first, parameters, f'{entry_label} first')
+        growth = evaluate_scalar(entry.growth, parameters)
+        if not (math.isfinite(growth) and 1.0 <= growth <= 3.0):
+            raise ValueError(f'{entry_label}: growth must be in [1, 3], got {growth:g}')
+        count = evaluate_scalar(entry.layers, parameters)
+        if not (float(count).is_integer() and 1 <= count <= 60):
+            raise ValueError(f'{entry_label}: layers must be a whole number 1 .. 60, got {count:g}')
+        if entry.side not in BOUNDARY_LAYER_SIDES:
+            raise ValueError(f'{entry_label}: side must be one of {BOUNDARY_LAYER_SIDES}, got {entry.side!r}')
+        if entry.entity in FACES_3D:
+            if entry.entity in Z_FACES:
+                raise ValueError(f'{entry_label}: z faces are layered by the z grading of the swept mesh (face_sizes '
+                                 'z_lo / z_hi); boundary layers take x / y faces and objects')
+            if entry.face or entry.side != 'inside':
+                raise ValueError(f"{entry_label}: an outer face takes face '' and side 'inside' (into the window)")
+            if entry.entity[0] in periodic_axes:
+                raise ValueError(f'{entry_label}: {entry.entity} is periodic (no layers on a periodic side)')
+        else:
+            shape = shapes.get(entry.entity)
+            if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+                raise ValueError(f'{entry_label}: the entity must be an outer face ({", ".join(FACES)}) or a domain '
+                                 'object')
+            if entry.face not in ('', *FACES):
+                raise ValueError(f"{entry_label}: face must be '' or one of {', '.join(FACES)}, got {entry.face!r}")
+        resolved.append(BoundaryLayerSizing(entry.entity, entry.face, entry.side, float(first), float(growth),
+                                            int(count)))
+    for axis in mirror_axes:   # the half mesh carries the lo face's layers to the hi face
+        faces = {item.entity: item for item in resolved if item.entity in (f'{axis}_lo', f'{axis}_hi')}
+        if len(faces) == 1 or (len(faces) == 2 and (faces[f'{axis}_lo'].first, faces[f'{axis}_lo'].growth,
+                                                    faces[f'{axis}_lo'].count)
+                               != (faces[f'{axis}_hi'].first, faces[f'{axis}_hi'].growth, faces[f'{axis}_hi'].count)):
+            raise ValueError(f'{label}: mirror_{axis} needs equal boundary layers on {axis}_lo and {axis}_hi, or '
+                             'none')
+    return tuple(resolved)
+
+
+def boundary_layer_triangles(sizing, shapes, window) -> tuple:
+    """(extra triangles, smallest layer thickness [m]) of sizing.boundary_layers for the element-count estimates:
+    2 x layers x (side length / element size along it) per entry (the side length: the window side, the object's
+    bounding-box face, or its outline polylines); (0, inf) without layers."""
+    if not sizing.boundary_layers:
+        return 0, math.inf
+    from .triangle_meshing import _outline_polylines, _primitives
+    size_x, size_y = window
+    total, smallest = 0.0, math.inf
+    for item in sizing.boundary_layers:
+        size = min(float(sizing.object_sizes.get(item.entity, sizing.h_max)), float(sizing.h_max))
+        if item.entity in FACES:
+            length = size_y if item.entity[0] == 'x' else size_x
+        elif item.face:
+            x0, y0, x1, y1 = bounding_box(item.entity, shapes)[:4]
+            length = (y1 - y0) if item.face[0] == 'x' else (x1 - x0)
+        else:
+            length = sum(float(np.linalg.norm(np.diff(polyline, axis=0), axis=1).sum())
+                         for primitive in _primitives(item.entity, shapes)
+                         for polyline in _outline_polylines(primitive, size))
+        total += 2.0 * item.count * length / size
+        smallest = min(smallest, item.first)
+    return int(math.ceil(total)), smallest
 
 
 class TetrahedronSizing(TriangleSizing):
@@ -1523,7 +1627,9 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
                     else {}),
         mirror_axes=mirror_axes,
         face_sizes=(*_sized_faces(spec, mesh_spec, parameters, shapes, h_max), *sheet_faces) if three_d else (),
-        surface_sizes=surface_sizes)
+        surface_sizes=surface_sizes,
+        boundary_layers=boundary_layer_sizing(spec, mesh_spec, parameters, shapes, three_d, swept, mesh['mesher'],
+                                              periodic_axes, mirror_axes))
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
         return replace(sizing, sweep_axis='z', layer_edges=edges,
@@ -1828,7 +1934,9 @@ def _triangle_estimate(spec, mesh_spec, parameters, registry, shapes):
         density = np.maximum(density, np.flip(density, axis='xy'.index(axis)))
     widths = sizing.pml_widths
     counted = triangle_counts(density, pixel_sides, widths, sizing.pml_layers)
-    n_elements = max(int(math.ceil(counted['window'])) + counted['ring'], 2)
+    layer_triangles, thinnest = boundary_layer_triangles(sizing, shapes, (size_x, size_y))
+    smallest = min(smallest, thinnest)
+    n_elements = max(int(math.ceil(counted['window'])) + counted['ring'] + layer_triangles, 2)
     if n_elements > MAX_MESH_CELLS:
         raise ValueError(f"mesh '{mesh_spec.name}' too large: ~{n_elements:,} triangles; the limit is "
                          f'{MAX_MESH_CELLS:,}; lengths are in m, so check the domain size and element sizes')

@@ -153,6 +153,19 @@ class MeshFaceSizeSpec:
     distance: float | int | str = 0.0            # half-thickness [m] of the band at `size` around the face
 
 
+@dataclass
+class MeshBoundaryLayerSpec:
+    """Graded boundary layers (stretched element rows) of a triangle mesh (and the footprint of swept prism layers)
+    along an outer face or the sides of a domain object (all, or those on one bounding-box face), `layers` rows from
+    `first` [m] growing by `growth`, inside or outside the object."""
+    entity: str                                  # outer face 'x_lo' .. 'y_hi' or a domain object
+    first: float | int | str                     # first layer thickness [m]
+    growth: float | int | str = 1.2              # thickness ratio of consecutive layers (>= 1)
+    layers: int | str = 5                        # number of layers
+    side: str = 'inside'                         # objects: 'inside' / 'outside' (outer faces: into the window)
+    face: str = ''                               # objects: one bounding-box face ('x_lo' .. 'y_hi'), '' = every side
+
+
 _MESH_DEFAULTS = {param.name: param.default for param in MESH_PARAMS}
 
 
@@ -184,6 +197,8 @@ class MeshSpec:
     # tetrahedra [x, y, z, h]
     size_points: list = field(default_factory=list)
     face_sizes: list = field(default_factory=list)   # tetrahedra: MeshFaceSizeSpec (sizes near plane faces)
+    # triangles (and swept prism footprints): MeshBoundaryLayerSpec (graded layers along chosen sides)
+    boundary_layers: list = field(default_factory=list)
 
 
 @dataclass
@@ -599,6 +614,9 @@ class ModelSpec:
         for face_size in (face_size for mesh_spec in self.meshes for face_size in mesh_spec.face_sizes):
             if face_size.entity == old:
                 face_size.entity = new
+        for layer in (layer for mesh_spec in self.meshes for layer in mesh_spec.boundary_layers):
+            if layer.entity == old:
+                layer.entity = new
         for derived in self.derived_values:
             if derived.point == old:
                 derived.point = new
@@ -794,6 +812,9 @@ class ModelSpec:
             for face_size in mesh_spec.face_sizes:
                 face_size.size = _rename_value(face_size.size, rename)
                 face_size.distance = _rename_value(face_size.distance, rename)
+            for layer in mesh_spec.boundary_layers:
+                for name in ('first', 'growth', 'layers'):
+                    setattr(layer, name, _rename_value(getattr(layer, name), rename))
             for axis_spec in mesh_spec.axes:
                 axis_spec.max_ratio = _rename_value(axis_spec.max_ratio, rename)
                 axis_spec.edges = _rename_value(axis_spec.edges, rename)
@@ -906,6 +927,7 @@ class ModelSpec:
         for mesh_spec in self.meshes:
             mesh_spec.refinements = [refinement for refinement in mesh_spec.refinements if refinement.object != name]
             mesh_spec.face_sizes = [face_size for face_size in mesh_spec.face_sizes if face_size.entity != name]
+            mesh_spec.boundary_layers = [layer for layer in mesh_spec.boundary_layers if layer.entity != name]
         for derived in self.derived_values:
             if derived.point == name:
                 derived.point = ''
@@ -1182,7 +1204,7 @@ _NESTED_FIELDS = {
     AppSpec: {'inputs': (AppInputSpec, 'list'), 'outputs': (AppOutputSpec, 'list')},
     PhysicsSpec: {'features': (FeatureSpec, 'list')},
     MeshSpec: {'refinements': (RefinementSpec, 'list'), 'axes': (MeshAxisSpec, 'list'),
-               'face_sizes': (MeshFaceSizeSpec, 'list')},
+               'face_sizes': (MeshFaceSizeSpec, 'list'), 'boundary_layers': (MeshBoundaryLayerSpec, 'list')},
     MeshAxisSpec: {'bands': (MeshBandSpec, 'list'), 'segments': (MeshSegmentSpec, 'list')},
     StudySpec: {'sweep': (SweepSpec, 'optional'), 'adaptation': (AdaptationSpec, 'optional'),
                 'estimation': (EstimationSpec, 'optional')},

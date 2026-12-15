@@ -264,6 +264,12 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+- Boundary layers (MeshSpec.boundary_layers, `meshing.boundary_layer_sizing` refusals, `TriangleSizing.boundary_layers`):
+  `triangle_meshing._layered` turns them into fem LayerChainRequests (outer faces by segment tag, objects by an offset
+  containment test at segment midpoints, mirror hi faces from the lo image); swept prisms get them through the
+  footprint (x / y faces and objects; z faces use face_sizes). The estimate adds `boundary_layer_triangles` (2 x rows
+  x side length / h per side) and the thinnest layer as the smallest size: a change to the row rule changes both.
+  `mesh_refinement` scales `first` by the level factor like every size.
 - Estimate sequence: one `estimates.estimate_model` per spec (parameters and geometry once, used meshes, estimate_memory
   with parts per mesh / physics, `fitted_memory_estimate` -> plain roles; the run-time stages on first call) feeds
   validate (`estimates=`), build, api.check / `_specs_time_estimate` and the GUI (cached per revision and budget);

@@ -33,6 +33,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Periodic sides (`TriangleSizing.periodic_axes`): side nodes match exactly (`periodic_pslg` + paired splits); gmsh
   pins them by `Transfinite Curve = 2` (`write_geo`). A mirror axis pairs through the reflection (only the other axis
   is paired in the half mesh). No periodic size field.
+- Boundary layers (`boundary_layers.py`, rules in its header): the layer nodes are fixed PSLG vertices placed before
+  refinement; `mesh_pslg(layers=)` keeps refinement out of the zone quads (no centre inside, zone triangles never bad)
+  and never splits an `exempt` segment (the layer rows' ends). The zone is identified structurally
+  (`LayerSet.zone_triangles`: chain / row / column neighbours), never by a point test, so a stretched cell is never
+  re-flagged as a quality failure; the quality report and size-ratio checks skip `layer_elements`. An exempt segment
+  that is no Delaunay edge raises (the rows are not boxed by other constraints): a new constraint near a zone goes
+  through `_check_zones`. Built-in mesher only (gmsh refuses).
 
 ## gmsh (optional)
 - An external process (never imported, linked or vendored): rules in the `gmsh_io` / `gmsh3d` headers (pinned output

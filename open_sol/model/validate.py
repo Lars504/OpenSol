@@ -46,7 +46,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
                      restricted_feature_precisions, short_repr, solver_backend, solver_grid, solver_misfit,
                      state_field_names, subpixel_smoothing_physics, valid_every)
-from .spec import OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
+from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
 
@@ -1205,6 +1205,15 @@ class _Validator:
             else:
                 for index, face_size in enumerate(mesh_spec.face_sizes):
                     self._check_face_size(path, index, face_size)
+        if mesh_spec.boundary_layers:
+            swept = mesh_spec.kind == TETRAHEDRON_MESH and mesh_spec.sweep_axis == 'z'
+            if not (triangles or swept):
+                self.error(path, f"boundary_layers apply to triangle meshes and tetrahedra with sweep_axis 'z' only; "
+                                 f'remove them for kind {mesh_spec.kind}')
+            elif mesh_spec.mesher != 'builtin':
+                self.error(path, "boundary_layers need mesher 'builtin'")
+            for index, layer in enumerate(mesh_spec.boundary_layers):
+                self._check_boundary_layer(path, index, layer)
         if triangles:
             self._check_triangle_mesh(path, mesh_spec)
         elif mesh_spec.kind == TETRAHEDRON_MESH:
@@ -1543,6 +1552,34 @@ class _Validator:
                              f"{', '.join(OUTER_FACES_3D)}, got {short_repr(face)}")
         self._check_number(path, f'{where} size', face_size.size)
         self._check_number(path, f'{where} distance', face_size.distance, strict=False)
+
+    def _check_boundary_layer(self, path, index, layer):
+        """One MeshBoundaryLayerSpec: an x / y outer face (face '', side 'inside') or a domain object (face '' or a
+        bounding-box face x_lo .. y_hi, side inside / outside), first > 0, growth and layers numbers (their ranges
+        are the sizing's)."""
+        where = f'boundary layer {index + 1}'
+        entity, face = layer.entity, layer.face
+        shape = self.vctx.shapes.get(entity) if isinstance(entity, str) else None
+        if entity in OUTER_FACES_3D:
+            if entity in ('z_lo', 'z_hi'):
+                self.error(path, f'{where}: z faces take face_sizes on swept meshes; layers go on x / y faces and '
+                                 'objects')
+            if face or layer.side != 'inside':
+                self.error(path, f"{where}: an outer face takes face '' and side 'inside' (into the window)")
+        elif entity not in self.objects:
+            self.error(path, f'{where}: unknown entity {entity!r}; give an outer face ({", ".join(OUTER_FACES)}) or a '
+                             f'domain object ({_name_list(self.objects)})')
+        elif shape is not None and GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+            self.error(path, f'{where}: {entity!r} is a {shape.kind} object; layers go along domain objects or outer '
+                             'faces')
+        if entity not in OUTER_FACES_3D and face not in ('', *OUTER_FACES):
+            self.error(path, f"{where}: face must be '' (every side) or one of {', '.join(OUTER_FACES)}, got "
+                             f'{short_repr(face)}')
+        if layer.side not in ('inside', 'outside'):
+            self.error(path, f"{where}: side must be 'inside' or 'outside', got {short_repr(layer.side)}")
+        self._check_number(path, f'{where} first', layer.first)
+        self._check_number(path, f'{where} growth', layer.growth)
+        self._check_number(path, f'{where} layers', layer.layers)
 
     # ---- solvers ----
     def check_solvers(self):

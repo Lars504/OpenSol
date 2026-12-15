@@ -334,6 +334,30 @@ _SPEC_FIELD_HELP = {
     'MeshFaceSizeSpec.face': "Objects: one bounding-box face ('x_lo' ... 'z_hi'), '' = all six; outer faces: ''.",
     'MeshFaceSizeSpec.distance': 'Half-thickness in m (>= 0) of the band held at size; beyond it the size grows by '
                                  'max_ratio up to dx.',
+    'MeshSpec.boundary_layers': "Triangles and tetrahedra with sweep_axis 'z' (in the triangle footprint, so along "
+                                'vertical side walls over the whole height), mesher builtin: graded layers of '
+                                'stretched elements along chosen sides (MeshBoundaryLayerSpec), for skin layers and '
+                                'boundary layers of thin regions. The layer rows are fixed nodes the Delaunay '
+                                'refinement leaves alone; choose first, growth and layers so the last layer is about '
+                                'the element size along the side (else the elements above it stay flat). Layered '
+                                'sides keep the node spacing of the size field along them. Fails loudly (model '
+                                'error) when layers fold over (a concave side tighter than their thickness), overlap, '
+                                'cover other geometry or are crossed by a side. Open chain ends follow a side that '
+                                'leaves the end towards the layers within 60 deg of the normal (that side is split at '
+                                'the layer heights); corners inside a chain turn by at most 120 deg. Mirror meshes '
+                                '(mirror_x / mirror_y) layer symmetrically: an object entry also layers its mirror '
+                                'image, outer faces of a mirror axis need equal entries on lo and hi. Refined levels '
+                                '(mesh refinement studies) scale first with the sizes. [] = none.',
+    'MeshBoundaryLayerSpec.entity': "Outer face ('x_lo' ... 'y_hi'; layers into the window) or a domain object (its "
+                                    'boundary: every side, or the sides on one bounding-box face).',
+    'MeshBoundaryLayerSpec.first': 'Thickness in m (> 0) of the layer on the side; e.g. a tenth of the skin depth.',
+    'MeshBoundaryLayerSpec.growth': 'Thickness ratio of consecutive layers, in [1, 3] (1 = equal layers).',
+    'MeshBoundaryLayerSpec.layers': 'Number of layers, 1 .. 60; total thickness first (growth^layers - 1) / '
+                                    '(growth - 1).',
+    'MeshBoundaryLayerSpec.side': "Objects: 'inside' (into the object, e.g. a conductor's skin) or 'outside'; outer "
+                                  "faces: 'inside'.",
+    'MeshBoundaryLayerSpec.face': "Objects: one bounding-box face ('x_lo' ... 'y_hi': the object's sides lying on it, "
+                                  "e.g. the long sides of a strip), '' = every side; outer faces: ''.",
     'MeshAxisSpec.axis': "'x', 'y' or 'z' (z only in 3D models).",
     'MeshAxisSpec.max_ratio': 'Maximum growth ratio of this axis (> 1; also its PML ramp); null = the mesh '
                               'max_ratio.',
