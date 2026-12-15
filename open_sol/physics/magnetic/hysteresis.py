@@ -23,7 +23,8 @@ JA_PARAMETERS = ('ja_ms', 'ja_a', 'ja_k', 'ja_c', 'ja_alpha')   # material array
 MAX_SUBSTEP_FRACTION = 2e-3     # largest |dB| per Euler sub-increment / (mu0 Ms)
 MAX_SUBSTEPS = 20000            # sub-increments of one evaluation past which evaluate raises (|dB| > 40 mu0 Ms)
 _SMALL_ARGUMENT = 1e-4          # |x| below which L(x) and L'(x) use their series
-_COLD_VALUES = 10_000_000       # values x numpy passes (~60 ns each) after which a model imports numba for its twin
+_SINH_LIMIT = 350.0             # |x| clip of sinh(x) in L'(x): its square stays finite in float64 (1 / sinh^2 ~ 1e-303)
+_COLD_VALUES = 10_000_000      # values x numpy passes (~60 ns each) after which a model imports numba for its twin
 _PASS_OVERHEAD_VALUES = 500     # numpy calls of one pass in values
 
 
@@ -33,7 +34,7 @@ def langevin(x):
     small = np.abs(x) < _SMALL_ARGUMENT
     safe = np.where(small, 1.0, x)
     value = np.where(small, x / 3.0 - x ** 3 / 45.0, 1.0 / np.tanh(safe) - 1.0 / safe)
-    hyperbolic = np.sinh(np.clip(safe, -700.0, 700.0))
+    hyperbolic = np.sinh(np.clip(safe, -_SINH_LIMIT, _SINH_LIMIT))
     slope = np.where(small, 1.0 / 3.0 - x ** 2 / 15.0, 1.0 / safe ** 2 - 1.0 / hyperbolic ** 2)
     return value, slope
 
@@ -84,7 +85,7 @@ def _integrate_numba(numba):
                     if abs(x) < _SMALL_ARGUMENT:
                         value, derivative = x / 3.0 - x ** 3 / 45.0, 1.0 / 3.0 - x * x / 15.0
                     else:
-                        hyperbolic = np.sinh(min(max(x, -700.0), 700.0))
+                        hyperbolic = np.sinh(min(max(x, -_SINH_LIMIT), _SINH_LIMIT))
                         value = 1.0 / np.tanh(x) - 1.0 / x
                         derivative = 1.0 / (x * x) - 1.0 / (hyperbolic * hyperbolic)
                     gap = row_ms * value - irreversible_part

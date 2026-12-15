@@ -15,7 +15,7 @@ from ...model.selftest_helpers import SubChecks, last_value, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
-from .selftests_ac_fem3d import _COIL_CURRENT, _coil_spec, _slab_spec
+from .selftests_ac_fem3d import _COIL_CELL, _COIL_CURRENT, _coil_spec, _slab_spec
 
 TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'   # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
 _MAGNETIC = 'magnetic'
@@ -139,12 +139,21 @@ _ENERGY_VALUE = 'W_mag'
 # gauge of the identity / exactness checks: its relative effect on the solution is of this order (the default 1e-6
 # would sit at their tolerances)
 _QUIET_GAUGE = 1e-9
+# the coil's boxes lie on even cells, so twice its cell still fits them: these checks are identities or compare runs on
+# one mesh, the discretisation error drops out
+COARSE_COIL_CELL = 2.0 * _COIL_CELL
+
+
+def with_coarse_cells(spec):
+    """The coil model `spec` on Kuhn cubes of COARSE_COIL_CELL (in place)."""
+    spec.meshes[0].dx = COARSE_COIL_CELL
+    return spec
 
 
 def _transient_coil_spec(order, drive='current', backend='cpu'):
-    """The magnetic_ac_3d_coil_inductance coil (mu_dc 50 core, no sigma_dc) as a transient model: one backward-Euler
-    step at constant current, or _RL_STEPS steps in the _RL_NETLIST circuit."""
-    spec = _coil_spec(order, backend, type_name=TRANSIENT_3D_TYPE_NAME)
+    """The magnetic_ac_3d_coil_inductance coil (mu_dc 50 core, no sigma_dc) on coarse cells as a transient model: one
+    backward-Euler step at constant current, or _RL_STEPS steps in the _RL_NETLIST circuit."""
+    spec = with_coarse_cells(_coil_spec(order, backend, type_name=TRANSIENT_3D_TYPE_NAME))
     physics = spec.physics[0]
     physics.settings.update({'time_step': _RL_STEP, 'time_scheme': 'backward_euler',
                              'gauge_regularization': _QUIET_GAUGE})
@@ -193,7 +202,7 @@ def _check_rl(results_by_name):
 
 
 def _energy_runs():
-    ac = _coil_spec('quadratic')
+    ac = with_coarse_cells(_coil_spec('quadratic'))
     return {'quadratic': _transient_coil_spec('quadratic'), 'linear': _transient_coil_spec('linear'),
             'quadratic_gpu': _transient_coil_spec('quadratic', backend='gpu'), 'ac': ac}
 
@@ -227,24 +236,31 @@ _SINE_TOLERANCE = 1e-2
 _ENERGY_SCALAR = 'E_eddy'
 
 
-def _sine_spec(periods):
-    return _spec(f'3D transient eddy currents: copper slab in a sine field, {periods} periods', _SLAB_SIZE,
+def _sine_spec():
+    """Two periods with a derived_series point (eddy_energy) at each period end."""
+    spec = _spec('3D transient eddy currents: copper slab in a sine field, 2 periods', _SLAB_SIZE,
                  _slab_features('sine', _SINE_FREQUENCY, 'B_abs'), _SLAB_CELL,
                  [MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA}, selection=['slab'])], _slab_geometry(),
                  {'time_step': _SINE_STEP, 'time_scheme': 'bdf2', 'discretization': 'quadratic'},
-                 periods / _SINE_FREQUENCY, derived_values=[_scalar_value(_ENERGY_SCALAR, 'eddy_energy')])
+                 2.0 / _SINE_FREQUENCY, derived_values=[_scalar_value(_ENERGY_SCALAR, 'eddy_energy')])
+    spec.study.settings['output_interval'] = 1.0 / _SINE_FREQUENCY
+    return spec
 
 
 def _sine_runs():
-    return {'one_period': _sine_spec(1), 'two_periods': _sine_spec(2), 'ac': _slab_spec('quadratic')}
+    return {'two_periods': _sine_spec(), 'ac': _slab_spec('quadratic')}
 
 
 def _check_sine(results_by_name):
     """Mean eddy loss over the second period (eddy_energy(2T) - eddy_energy(T)) / T and the peak centre |B| of the
     second period against magnetic_fields_ac_3d (time average and amplitude) on the same mesh."""
     period = 1.0 / _SINE_FREQUENCY
-    mean_loss = (_derived(results_by_name['two_periods'], _ENERGY_SCALAR)
-                 - _derived(results_by_name['one_period'], _ENERGY_SCALAR)) / period
+    series = results_by_name['two_periods'].summary()['derived_series']
+    periods = np.asarray(series['x'], dtype=np.float64) / period
+    if periods.size != 3 or np.abs(periods - np.arange(3)).max() > 1e-6:
+        raise ValueError(f'slab steady state: derived_series at {periods.tolist()} periods, expected 0, 1 and 2')
+    energies = series['series'][_ENERGY_SCALAR]
+    mean_loss = (float(energies[2]) - float(energies[1])) / period
     ac = results_by_name['ac']
     times, values = _series(results_by_name['two_periods'], 'centre_B')
     peak = float(values[times > period * (1.0 + 1e-9)].max())
@@ -337,7 +353,8 @@ def _check_tangent(_):
 
 
 # ---- magnetic_transient_3d_solid_conductor ----
-_BAR_SIZE = (4e-3, 1e-3, 1e-3)         # m: the bar fills the window, terminals x_lo (plus) / x_hi (minus)
+# m: the bar fills the window, terminals x_lo (plus) / x_hi (minus); the field does not vary along x
+_BAR_SIZE = (2e-3, 1e-3, 1e-3)
 _BAR_CELL = 2.5e-4
 _BAR_SIGMA = 5.8e7
 _BAR_VOLTAGE, _BAR_CURRENT = 1e-3, 10.0   # V, A
@@ -389,34 +406,36 @@ TRANSIENT_3D_SELFTEST_CASES = (
                      '(max error / mu0 H0) and the final eddy_loss against area 8 H0^2 / (sigma d) sum_k odd '
                      'exp(-2 k^2 t / tau); quadratic + BDF2: 1e-2 / 1e-2, linear + backward Euler: 3e-2 / 5e-2 '
                      '(its damping error on the slowest mode).'),
-        specs=lambda: {order: _slab_step_spec(order) for order in _SLAB_RUNS}, check=_check_slab_step, heavy=True),
+        specs=lambda: {order: _slab_step_spec(order) for order in _SLAB_RUNS}, check=_check_slab_step),
     SelfTestCase(
         name='magnetic_transient_3d_rl_circuit',
         label='Magnetic fields transient 3D: coil switched onto a DC source through a resistor',
-        description=('The magnetic_ac_3d_coil_inductance coil (linear edge elements, mu_dc 50 core, no sigma_dc) in '
-                     f"the external_circuit '{_RL_NETLIST.replace(chr(10), '; ')}', backward Euler dt {_RL_STEP:g} s "
+        description=('The magnetic_ac_3d_coil_inductance coil (linear edge elements, mu_dc 50 core, no sigma_dc) on '
+                     f"{COARSE_COIL_CELL * 1e6:g} um Kuhn cubes in the external_circuit "
+                     f"'{_RL_NETLIST.replace(chr(10), '; ')}', backward Euler dt {_RL_STEP:g} s "
                      f'x {_RL_STEPS}: the R1 current per step against I_n = (V dt + L I_n-1) / ((R1 + R) dt + L), L '
                      'and R of the same coil current-driven on the same mesh, KVL at the last step and the coil '
                      f'current, tolerance {_RL_TOLERANCE:g}; tau / dt within {_RL_TAU_STEPS}.'),
-        specs=_rl_runs, check=_check_rl, heavy=True),
+        specs=_rl_runs, check=_check_rl),
     SelfTestCase(
         name='magnetic_transient_3d_coil_energy',
         label='Magnetic fields transient 3D: coil energy identity and inductance',
-        description=('The magnetic_ac_3d_coil_inductance coil at constant current, one backward-Euler step, no '
-                     f'sigma_dc: energy = I lambda / 2 (quadratic and linear, {_IDENTITY_TOLERANCE:g}), the quadratic '
+        description=('The magnetic_ac_3d_coil_inductance coil at constant current, '
+                     f'{COARSE_COIL_CELL * 1e6:g} um Kuhn cubes, one backward-Euler step, no sigma_dc: energy = '
+                     f'I lambda / 2 (quadratic and linear, {_IDENTITY_TOLERANCE:g}), the quadratic '
                      f'L = lambda / I against magnetic_fields_ac_3d on the same mesh ({_AC_TOLERANCE:g}), the gpu '
                      f'run against the cpu one ({_BACKEND_TOLERANCE:g}, skipped without a GPU).'),
-        specs=_energy_runs, check=_check_energy, backends=('cpu', 'gpu'), heavy=True),
+        specs=_energy_runs, check=_check_energy, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='magnetic_transient_3d_slab_steady_state',
         label='Magnetic fields transient 3D: sine steady state of a slab against the AC solver',
         description=(f'The slab of magnetic_transient_3d_slab_step in H_x = {_SLAB_FIELD:g} sin(2 pi {_SINE_FREQUENCY:g} '
-                     f't) A/m, quadratic, BDF2 dt {_SINE_STEP:g} s, runs of one and two periods: the mean eddy loss '
-                     'over the second period (difference of eddy_energy / T) against the time-averaged eddy_loss of '
+                     f't) A/m, quadratic, BDF2 dt {_SINE_STEP:g} s, two periods: the mean eddy loss over the second '
+                     'one (difference of eddy_energy at the period ends / T) against the time-averaged eddy_loss of '
                      'magnetic_fields_ac_3d and the peak centre |B| of the second period against its amplitude, on '
                      f'the same mesh, tolerance {_SINE_TOLERANCE:g} (the start-up transient decays as exp(-t / 118 '
                      'us)).'),
-        specs=_sine_runs, check=_check_sine, heavy=True),
+        specs=_sine_runs, check=_check_sine),
     SelfTestCase(
         name='magnetic_transient_3d_saturation',
         label='Magnetic fields transient 3D: saturating layer in a uniform field',
@@ -445,6 +464,5 @@ TRANSIENT_3D_SELFTEST_CASES = (
                      f'{_BAR_STEPS} steps of {_BAR_STEP:g} s against V / R; current drive {_BAR_CURRENT:g} A: the '
                      f'current held ({_BAR_CURRENT_TOLERANCE:g}) and the voltage against I R '
                      f'({_BAR_STEADY_TOLERANCE:g}).'),
-        specs=lambda: {drive: _bar_spec(drive) for drive in ('voltage', 'current')}, check=_check_bar,
-        heavy=True),
+        specs=lambda: {drive: _bar_spec(drive) for drive in ('voltage', 'current')}, check=_check_bar),
 )

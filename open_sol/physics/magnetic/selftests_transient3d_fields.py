@@ -3,20 +3,22 @@ of the copper slab in a sine field against the 1D skin-effect phasor; an externa
 magnetic_fields_ac_3d on the same mesh, with the energy balance closing over the held faces' boundary work; the vector
 Jiles-Atherton model against the scalar one along a fixed direction (CPU, no run); a rotating external field (two
 external_field features in quadrature) on a Jiles-Atherton cube with the vector model (energy balance, positive
-rotational loss). Specs built fresh; registered by definition_transient3d."""
+rotational loss). The numba twin of the vector model has its own CPU case. Specs built fresh; registered by
+definition_transient3d."""
 import math
 
 import numpy as np
 
 from ...core.constants import MU0
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import SubChecks, last_value
+from ...model.selftest_helpers import (NUMBA_MISSING_DETAILS, SubChecks, host_twin_difference, last_value,
+                                       numba_twin_result)
 from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec
 from .selftests_3d import _box
 from .selftests_ac_fem3d import _ac_spec
 from .selftests_transient3d import (_QUIET_GAUGE, _SLAB_CELL, _SLAB_FIELD, _SLAB_RANGE, _SLAB_SIGMA, _SLAB_SIZE,
                                     _derived, _scalar_value, _slab_features, _slab_geometry, _spec)
-from .selftests_transient3d_hysteresis import _JA
+from .selftests_transient3d_hysteresis import _JA, _values_after_periods
 
 _MAGNETIC = 'magnetic'
 _HARMONICS = 'harmonics'
@@ -34,9 +36,9 @@ def _phase_error(measured, expected) -> float:
 
 # ---- magnetic_transient_3d_harmonic_slab ----
 _HARMONIC_FREQUENCY = 1e3          # Hz (skin depth 2.09 mm in the 4 mm copper slab)
-_HARMONIC_STEPS = 100              # BDF2 steps per period
-_HARMONIC_PERIODS = 6              # ramp over the first; transient tau = 118 us decays long before the last window
-_HARMONIC_AMPLITUDE_TOLERANCE = 1e-2   # quadratic edges at 0.25 mm and BDF2 at omega dt = 0.063 (~1e-3 each)
+_HARMONIC_STEPS = 50               # BDF2 steps per period
+_HARMONIC_PERIODS = 5              # ramp over the first; transient tau = 118 us decays long before the last window
+_HARMONIC_AMPLITUDE_TOLERANCE = 1e-2   # at omega dt = 0.126: BDF2 2e-3, the samples joined linearly 1.3e-3
 _HARMONIC_PHASE_TOLERANCE = 1.0        # deg
 _HARMONIC_ORDER_TOLERANCE = 1e-3       # orders 2, 3 and |dc| / fundamental: a linear model in a pure sine
 _STEADY_VALUE, _STEADY_TIME_VALUE = 'steady', 'steady_time'
@@ -86,13 +88,13 @@ def _check_harmonic_slab(results_by_name):
 
 # ---- magnetic_transient_3d_external_field_cube ----
 _CUBE_WINDOW = 3e-3                # m: the window cube
-_CUBE_CELL = 3.75e-4               # m: 8 Kuhn cubes per side
-_CUBE_RANGE = (1.125e-3, 1.875e-3)   # m: the copper cube (2 cells per side), centred
+_CUBE_CELL = 5e-4                  # m: 6 Kuhn cubes per side (both solvers on one mesh: its error cancels)
+_CUBE_RANGE = (1e-3, 2e-3)         # m: the copper cube (2 cells per side), centred
 _CUBE_SIGMA = 5.8e7                # S/m
 _CUBE_FIELD = 1e-3                 # T, B_z
-_CUBE_FREQUENCY = 5e3              # Hz: skin depth 0.93 mm against the 0.75 mm cube
-_CUBE_STEPS, _CUBE_PERIODS = 100, 5
-_CUBE_TOLERANCE = 1e-2             # transient steady state vs AC on one mesh (BDF2 at omega dt = 0.063)
+_CUBE_FREQUENCY = 5e3              # Hz: skin depth 0.93 mm against the 1 mm cube
+_CUBE_STEPS, _CUBE_PERIODS = 50, 3   # the cube's eddy currents decay in ~3 us: steady after the first (ramp) period
+_CUBE_TOLERANCE = 1e-2             # transient steady state vs AC on one mesh (omega dt = 0.126: ~1.5e-3)
 _BALANCE_TOLERANCE = 1e-8          # |energy_balance_error| / input_energy: linear, direct solves (round-off)
 _INPUT_VALUE, _BALANCE_VALUE = 'W_in', 'balance_error'
 
@@ -108,8 +110,8 @@ def _cube_materials():
 
 
 def _cube_runs():
-    """'transient': B_z(t) = B0 cos(omega t) (sine at 90 deg) ramped over one period, 5 periods of BDF2, probe B_z at the
-    cube centre and the harmonic analysis; 'ac': magnetic_fields_ac_3d with the same external_field (phase 0 = the
+    """'transient': B_z(t) = B0 cos(omega t) (sine at 90 deg) ramped over one period, BDF2, probe B_z at the cube centre
+    and the harmonic analysis (its last period); 'ac': magnetic_fields_ac_3d with the same external_field (phase 0 = the
     cosine), probe |B| there."""
     field = {'B_x': 0.0, 'B_y': 0.0, 'B_z': _CUBE_FIELD}
     step = 1.0 / (_CUBE_FREQUENCY * _CUBE_STEPS)
@@ -180,22 +182,124 @@ def _check_vector_uniaxial(_):
     return checks.result()
 
 
+# ---- magnetic_transient_3d_vector_ja_numba (CPU) ----
+_TWIN_TOLERANCE = 1e-9             # round-off of M (~Ms) over up to ~500 unsaturated sub-increments
+_TWIN_ROWS = 64                    # random paths per leg; half of the rows rest in the 'half at rest' leg
+_TWIN_FLUX, _TWIN_SATURATED_FLUX = 1.0, 3.0   # T, largest |B| of the unsaturated and saturated legs (mu0 Ms = 2 T)
+# in saturation a full sub-increment closes the gap Man - Mirr dB / (mu0 k) ~ 8 times: round-off grows ~7 x per active
+# one, so there the twins are compared over paths of 1 to 3 sub-increments
+_TWIN_SHORT_LEGS, _TWIN_SHORT_FLUX = 8, 8e-3  # legs, largest T moved in one
+_TWIN_SPEED_ROWS, _TWIN_SPEED_FLUX = 4224, 0.05   # rows (384 elements x 11 rule points), T moved
+_TWIN_SPEED_CALLS = (1, 20)        # numpy, numba
+
+
+def _random_flux(rng, rows, components, amplitude):
+    """(rows, components) vectors of uniform random direction and magnitude uniform in [0.5, 1] x amplitude [T]."""
+    vectors = rng.standard_normal((rows, components))
+    return vectors / np.linalg.norm(vectors, axis=1)[:, None] * rng.uniform(0.5, 1.0, (rows, 1)) * amplitude
+
+
+def _random_vector_model(rng, rows, components):
+    """VectorJilesAtherton of `rows` rows with the _JA parameters each scaled by 0.95 - 1.05 per row (keeps alpha Ms /
+    3 < a)."""
+    from .vector_hysteresis import VectorJilesAtherton
+    return VectorJilesAtherton(*(value * rng.uniform(0.95, 1.05, rows) for value in _JA.values()),
+                               label='vector twin model', components=components)
+
+
+def _limited_rows(arguments) -> int:
+    """Rows whose first sub-increment of _integrate_host `arguments` has its part across the path limited to closing
+    (an unsymmetric dMirr / dBe)."""
+    from .vector_hysteresis import _slopes
+    *parameters, largest_increment, _start, distance, direction, H, M, Mirr, _last_slope = arguments
+    increment = direction * np.minimum(distance[:, None], largest_increment)
+    irreversible = _slopes(*parameters, H, M, Mirr, direction, increment)[1]
+    asymmetry = np.abs(irreversible - np.swapaxes(irreversible, 1, 2)).max(axis=(1, 2))
+    return int(np.count_nonzero(asymmetry > 1e-6 * np.abs(irreversible).max(axis=(1, 2))))
+
+
+def _nudged(twin):
+    """The sub-increment twin started from Mirr changed by a few units of round-off."""
+    def run(*arguments):
+        arguments[-2][...] *= 1.0 + 4.0 * np.finfo(np.float64).eps
+        twin(*arguments)
+    return run
+
+
+def _check_vector_numba(_):
+    """numba vs numpy vector sub-increment loop leg by leg along random paths, 2 and 3 components; raises when no row
+    reaches the limiter of the part across the path. Details, not judged: the long saturated legs of numba against
+    numpy beside numpy against numpy from a start nudged by round-off (the law's own sensitivity)."""
+    from ...core.kernels import numba_available
+    from . import vector_hysteresis
+    if not numba_available():
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _TWIN_TOLERANCE,
+                'details': dict(NUMBA_MISSING_DETAILS)}
+    import numba
+    twins = (vector_hysteresis._integrate_host, vector_hysteresis._integrate_numba(numba))
+    rng = np.random.default_rng(20261215)
+    comparisons, limited, saturated_paths = {}, {}, {}
+
+    def leg_arguments(model, flux):
+        """The arguments of the path to `flux`, which becomes the model's state."""
+        arguments, _passes = model._path_arguments(model._parameters(None), model.state, flux)
+        model.accept(model.evaluate(flux, tangent=False)[2])
+        return arguments
+
+    for components in (2, 3):
+        model = _random_vector_model(rng, _TWIN_ROWS, components)
+        first, turned = (_random_flux(rng, _TWIN_ROWS, components, _TWIN_FLUX) for _ in range(2))
+        resting = np.where(np.arange(_TWIN_ROWS)[:, None] % 2 == 0, first, turned)
+        for leg, flux in (('first magnetisation', first), ('half at rest', resting), ('turn', turned),
+                          ('reversal', -turned)):
+            comparisons[f'{components} components, {leg}'] = (*twins, leg_arguments(model, flux))
+        for leg in ('saturation', 'turn in saturation'):
+            arguments = leg_arguments(model, _random_flux(rng, _TWIN_ROWS, components, _TWIN_SATURATED_FLUX))
+            saturated_paths[f'{components} components, {leg}'] = {
+                'numba_vs_numpy': host_twin_difference(*twins, arguments),
+                'numpy_vs_nudged_numpy': host_twin_difference(twins[0], _nudged(twins[0]), arguments)}
+        limited[components] = 0
+        for number in range(_TWIN_SHORT_LEGS):
+            arguments = leg_arguments(model, model.state.B + _random_flux(rng, _TWIN_ROWS, components,
+                                                                          _TWIN_SHORT_FLUX))
+            comparisons[f'{components} components, saturated step {number + 1}'] = (*twins, arguments)
+            limited[components] += _limited_rows(arguments)
+    if not all(limited.values()):
+        raise ValueError(f'vector Jiles-Atherton twin self-test: limited rows {limited} (components: rows), expected '
+                         'some in both')
+    model = _random_vector_model(rng, _TWIN_SPEED_ROWS, 3)
+    arguments, passes = model._path_arguments(model._parameters(None), model.state,
+                                              _random_flux(rng, _TWIN_SPEED_ROWS, 3, _TWIN_SPEED_FLUX))
+    result = numba_twin_result(comparisons, {'3 components': (*twins, arguments, *_TWIN_SPEED_CALLS)}, _TWIN_TOLERANCE,
+                               numba)
+    result['details'].update(limited_rows={str(key): value for key, value in limited.items()},
+                             long_saturated_paths=saturated_paths, speed_rows=_TWIN_SPEED_ROWS,
+                             speed_sub_increments=passes)
+    return result
+
+
 # ---- magnetic_transient_3d_rotating_vector_ja ----
-_ROTATING_WINDOW, _ROTATING_CELL = 2e-3, 2.5e-4   # m
-_ROTATING_RANGE = (0.5e-3, 1.5e-3)                # m: the Jiles-Atherton cube
+_ROTATING_WINDOW, _ROTATING_CELL = 2e-3, 5e-4     # m: 4 Kuhn cubes per side (energy identities: exact on any mesh)
+_ROTATING_RANGE = (0.5e-3, 1.5e-3)                # m: the Jiles-Atherton cube (2 cells per side)
 _ROTATING_FIELD, _ROTATING_FREQUENCY = 0.2, 50.0  # T applied (H0 = 1.6e5 A/m; ~1e3 A/m inside the cube), Hz
-_ROTATING_STEPS = 40
-_ROTATING_BALANCE_TOLERANCE = 1e-6   # |energy_balance_error| / hysteresis_energy (Newton to 1e-10)
+_ROTATING_STEPS = 40                 # per period (9 deg each: the vector model's first turn takes 9 Newton passes)
+_ROTATING_PERIODS = {'vector': 2, 'component': 1}   # run (= hysteresis_model) -> periods
+# a cuDSS factorisation costs ~5 ms at any small size (SuperLU here ~0.3 ms): the shorter run covers its
+# refactorisation per Newton iteration
+_ROTATING_BACKENDS = {'vector': 'cpu', 'component': 'gpu'}
+_ROTATING_NEWTON_TOLERANCE = 1e-8
+_ROTATING_BALANCE_TOLERANCE = 1e-6   # |energy_balance_error| / hysteresis_energy
 _ROTATING_LOSS_FRACTION = 1e-3       # the second period's hysteresis work >= this x the first's (a rotational loss)
 _HYSTERESIS_VALUE = 'W_hyst'
 
 
 def _rotating_spec(model, periods):
     """A non-conducting Jiles-Atherton cube in B = B0 (cos, sin, 0)(omega t): two external_field features in quadrature,
-    linear elements, backward Euler, hysteresis_model `model`."""
+    linear elements, backward Euler, hysteresis_model `model` on its _ROTATING_BACKENDS, a snapshot (derived_series
+    point) per period; one refactorisation per Newton iteration (cpu: SuperLU, gpu: cuDSS)."""
     common = {'waveform': 'sine', 'frequency': _ROTATING_FREQUENCY}
     step = 1.0 / (_ROTATING_FREQUENCY * _ROTATING_STEPS)
-    return _spec(f'3D transient rotating field on a Jiles-Atherton cube ({model}, {periods} period(s))',
+    spec = _spec(f'3D transient rotating field on a Jiles-Atherton cube ({model}, {periods} period(s))',
                  (_ROTATING_WINDOW,) * 3,
                  [FeatureSpec('rotating_x', 'external_field', ['all'],
                               {'B_x': _ROTATING_FIELD, 'B_y': 0.0, 'B_z': 0.0, **common, 'phase': 90.0}),
@@ -204,15 +308,17 @@ def _rotating_spec(model, periods):
                  _ROTATING_CELL, [MaterialSpec('steel', properties=dict(_JA), selection=['cube'])],
                  [_box('cube', (_ROTATING_RANGE[0],) * 3, (_ROTATING_RANGE[1],) * 3)],
                  {'time_step': step, 'time_scheme': 'backward_euler', 'discretization': 'linear',
-                  'hysteresis_model': model, 'nonlinear_tolerance': 1e-10, 'gauge_regularization': _QUIET_GAUGE},
-                 step * _ROTATING_STEPS * periods,
+                  'hysteresis_model': model, 'nonlinear_tolerance': _ROTATING_NEWTON_TOLERANCE,
+                  'gauge_regularization': _QUIET_GAUGE},
+                 step * _ROTATING_STEPS * periods, backend=_ROTATING_BACKENDS[model],
                  derived_values=[_scalar_value(_HYSTERESIS_VALUE, 'hysteresis_energy'),
                                  _scalar_value(_BALANCE_VALUE, 'energy_balance_error')])
+    spec.study.settings['output_interval'] = step * _ROTATING_STEPS
+    return spec
 
 
 def _rotating_runs():
-    return {'vector_1': _rotating_spec('vector', 1), 'vector_2': _rotating_spec('vector', 2),
-            'component_2': _rotating_spec('component', 2)}
+    return {model: _rotating_spec(model, periods) for model, periods in _ROTATING_PERIODS.items()}
 
 
 def _check_rotating(results_by_name):
@@ -222,8 +328,9 @@ def _check_rotating(results_by_name):
     for run, results in results_by_name.items():
         balance = abs(_derived(results, _BALANCE_VALUE)) / abs(_derived(results, _HYSTERESIS_VALUE))
         checks.add_error(f'{run}_balance', balance, _ROTATING_BALANCE_TOLERANCE)
-    first = _derived(results_by_name['vector_1'], _HYSTERESIS_VALUE)
-    second = _derived(results_by_name['vector_2'], _HYSTERESIS_VALUE) - first
+    first, total = _values_after_periods(results_by_name['vector'], _HYSTERESIS_VALUE, _ROTATING_FREQUENCY,
+                                         _ROTATING_PERIODS['vector'])
+    second = total - first
     checks.add_bound('vector_rotational_loss', second, _ROTATING_LOSS_FRACTION * abs(first), at_least=True)
     return checks.result(first_period=first, second_period=second)
 
@@ -240,7 +347,7 @@ TRANSIENT_3D_FIELD_CASES = (
                      f'{_HARMONIC_AMPLITUDE_TOLERANCE:g} relative, {_HARMONIC_PHASE_TOLERANCE:g} deg), orders 2 and 3 '
                      f'and the mean below {_HARMONIC_ORDER_TOLERANCE:g} of the fundamental, harmonics_steady = 1 by '
                      'the end of the run.'),
-        specs=lambda: {'run': _harmonic_slab_spec()}, check=_check_harmonic_slab, heavy=True),
+        specs=lambda: {'run': _harmonic_slab_spec()}, check=_check_harmonic_slab),
     SelfTestCase(
         name='magnetic_transient_3d_external_field_cube',
         label='Magnetic fields transient 3D: conducting cube in an external sine field against the AC solver',
@@ -252,7 +359,7 @@ TRANSIENT_3D_FIELD_CASES = (
                      f'magnetic_fields_ac_3d with the same external_field on the same mesh ({_CUBE_TOLERANCE:g}); '
                      f'|energy_balance_error| / input_energy <= {_BALANCE_TOLERANCE:g} (the held faces\' boundary work '
                      'in the input).'),
-        specs=_cube_runs, check=_check_cube, heavy=True),
+        specs=_cube_runs, check=_check_cube),
     SelfTestCase(
         name='magnetic_transient_3d_vector_ja_uniaxial',
         label='Magnetic fields transient 3D: vector Jiles-Atherton along a fixed direction',
@@ -264,15 +371,32 @@ TRANSIENT_3D_FIELD_CASES = (
                      'path are central differences).'),
         specs=lambda: {}, check=_check_vector_uniaxial),
     SelfTestCase(
+        name='magnetic_transient_3d_vector_ja_numba',
+        label='Magnetic fields transient 3D: numba vs numpy vector Jiles-Atherton sub-increments (CPU)',
+        description=(f'The numba twin of the vector_hysteresis sub-increment loop against its numpy twin: {_TWIN_ROWS} '
+                     f'rows ({_JA}, each scaled by 0.95 - 1.05) with 2 and 3 components along random paths up to '
+                     f'{_TWIN_FLUX:g} T (first magnetisation, half of the rows at rest, a turn, a reversal), then '
+                     f'{_TWIN_SHORT_LEGS} random steps of at most {_TWIN_SHORT_FLUX:g} T from saturated states (up to '
+                     f'{_TWIN_SATURATED_FLUX:g} T), where the part of Man - Mirr across the path is limited: H, M, '
+                     'Mirr and the last dM / dB of every leg from the same start state; measured = error = the worst '
+                     f'max |numba - numpy| relative to the peak of each output, tolerance {_TWIN_TOLERANCE:g}. Details: '
+                     'the long saturated paths (round-off grows along them in either twin: numpy from a nudged start '
+                     f'beside numba; not judged), ms per call of both at {_TWIN_SPEED_ROWS} rows. Without numba '
+                     'nothing is compared (error 0).'),
+        specs=lambda: {}, check=_check_vector_numba, max_wall_time=600.0, backends=('cpu',)),
+    SelfTestCase(
         name='magnetic_transient_3d_rotating_vector_ja',
         label='Magnetic fields transient 3D: Jiles-Atherton cube in a rotating field',
-        description=(f'A non-conducting Jiles-Atherton cube ({_JA}) of {(_ROTATING_RANGE[1] - _ROTATING_RANGE[0]) * 1e3:g}'
-                     f' mm in a {_ROTATING_WINDOW * 1e3:g} mm window, B = {_ROTATING_FIELD:g} (cos, sin, 0)(2 pi '
+        description=(f'A non-conducting Jiles-Atherton cube ({_JA}) of '
+                     f'{(_ROTATING_RANGE[1] - _ROTATING_RANGE[0]) * 1e3:g} mm in a {_ROTATING_WINDOW * 1e3:g} mm window '
+                     f'of {_ROTATING_CELL * 1e3:g} mm Kuhn cubes, B = {_ROTATING_FIELD:g} (cos, sin, 0)(2 pi '
                      f'{_ROTATING_FREQUENCY:g} t) T from two external_field features in quadrature, linear elements, '
-                     f'backward Euler with {_ROTATING_STEPS} steps per period, Newton tolerance 1e-10: '
-                     f'|energy_balance_error| / hysteresis_energy <= {_ROTATING_BALANCE_TOLERANCE:g} (vector model 1 '
-                     'and 2 periods, component model 2 periods: boundary work with hysteretic reactions) and the '
+                     f'backward Euler with {_ROTATING_STEPS} steps per period, Newton tolerance '
+                     f'{_ROTATING_NEWTON_TOLERANCE:g}: |energy_balance_error| / hysteresis_energy <= '
+                     f'{_ROTATING_BALANCE_TOLERANCE:g} (vector model {_ROTATING_PERIODS["vector"]} periods on the '
+                     f'{_ROTATING_BACKENDS["vector"]}, component model {_ROTATING_PERIODS["component"]} on the '
+                     f'{_ROTATING_BACKENDS["component"]} with cuDSS: boundary work with hysteretic reactions) and the '
                      'vector model\'s second-period hysteresis work (the rotational loss) >= '
                      f'{_ROTATING_LOSS_FRACTION:g} of the first period\'s.'),
-        specs=_rotating_runs, check=_check_rotating, heavy=True),
+        specs=_rotating_runs, check=_check_rotating),
 )

@@ -15,8 +15,9 @@ from .selftests_ac_fem3d import (_COIL_BOXES, _COIL_CELL, _COIL_CELLS, _COIL_CUR
                                  _COIL_TURNS, BUS_SIZE, MAGNETIC_AC_3D_TYPE_NAME, _ac_spec, _coil_spec, bus_spec,
                                  complex_result, result_impedance)
 from .selftests_transient3d import (_BAR_CELL, _BAR_CURRENT, _BAR_SIGMA, _BAR_SIZE, _BAR_STEP, _BAR_STEPS,
-                                    _BAR_VOLTAGE, _ENERGY_VALUE, _QUIET_GAUGE, _RL_STEP, TRANSIENT_3D_TYPE_NAME,
-                                    _derived, _scalar_value, _spec, _transient_coil_spec)
+                                    _BAR_VOLTAGE, _ENERGY_VALUE, _QUIET_GAUGE, _RL_STEP, COARSE_COIL_CELL,
+                                    TRANSIENT_3D_TYPE_NAME, _derived, _scalar_value, _spec, _transient_coil_spec,
+                                    with_coarse_cells)
 
 _MAGNETIC = 'magnetic'
 _ENERGY = 'W_unfolded'
@@ -132,8 +133,8 @@ def _check_ac_coil(results_by_name):
 
 
 def _transient_half_coil_spec():
-    """_half_coil_spec as one backward-Euler step at constant current (the _transient_coil_spec settings)."""
-    spec = _half_coil_spec(TRANSIENT_3D_TYPE_NAME)
+    """_half_coil_spec as one backward-Euler step at constant current (the _transient_coil_spec cells and settings)."""
+    spec = with_coarse_cells(_half_coil_spec(TRANSIENT_3D_TYPE_NAME))
     physics = spec.physics[0]
     physics.settings.update({'time_step': _RL_STEP, 'time_scheme': 'backward_euler',
                              'gauge_regularization': _QUIET_GAUGE})
@@ -276,14 +277,15 @@ MIRROR_TRANSIENT_3D_CASES = (
                      f'DC resistance against L / (sigma a b) ({_BAR_RESISTANCE_TOLERANCE:g}), the unfolded current '
                      f'(voltage drive) and voltage (current drive) after {_BAR_STEPS} steps against the full bar '
                      f'({_BAR_STEADY_TOLERANCE:g}) and its energy ({_BAR_ENERGY_TOLERANCE:g}: other tetrahedra).'),
-        specs=_bar_runs, check=_check_bar, heavy=True),
+        specs=_bar_runs, check=_check_bar),
     SelfTestCase(
         name='magnetic_transient_3d_mirror_coil',
         label='Magnetic fields transient 3D: coil cut by its midplane',
-        description=('The magnetic_transient_3d_coil_energy coil (quadratic, one backward-Euler step at constant '
-                     'current) against its half with symmetry on the cut: the unfolded flux linkage and energy against '
+        description=('The magnetic_transient_3d_coil_energy coil (quadratic, '
+                     f'{COARSE_COIL_CELL * 1e6:g} um Kuhn cubes, one backward-Euler step at constant current) '
+                     'against its half with symmetry on the cut: the unfolded flux linkage and energy against '
                      f'the full coil ({_COIL_HALF_TOLERANCE:g}), W = I lambda / 2 inside the half model '
                      f'({_IDENTITY_TOLERANCE:g}), mirror_factor 2.'),
         specs=lambda: {'full': _transient_coil_spec('quadratic'), 'half': _transient_half_coil_spec()},
-        check=_check_transient_coil, heavy=True),
+        check=_check_transient_coil),
 )

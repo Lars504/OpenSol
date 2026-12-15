@@ -10,6 +10,7 @@ import numpy as np
 
 from ...solvers.host_direct import factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
 
 CONDUCTORS = ('stranded', 'solid')   # coil kinds of magnetic_fields_ac
 DRIVES = ('current', 'voltage')       # solid-conductor drives (stranded coils are always current-driven)
@@ -115,7 +116,8 @@ def triangle_size_issue(n_unknowns, order, back_end='scipy_splu'):
 class RecycledFactor:
     """The factorisation of a bordered host system through a 'linear' sparse_direct runtime and its reuse: direct
     solves while the operator revision matches, after a change GMRES preconditioned by the old factor (recyclable
-    SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan). real: a real symmetric system
+    SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan). An operator that stays (BDF2 at
+    fixed dt) is refactorised once its solves took RECYCLE_MAX_ITERATIONS in all. real: a real symmetric system
     (factorize_host(real=True)): every change refactorises (the recycled GMRES works in complex128), solutions are
     float64 for a real rhs. symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may
     switch it between builds; the next factorisation follows)."""
@@ -127,6 +129,8 @@ class RecycledFactor:
         self.factorization = None
         self.revision = None          # operator revision the factorisation belongs to
         self.last_solution = None     # GMRES start of the next recycled solve
+        self.recycled_revision = None   # operator revision of the latest recycled solves
+        self.recycled_iterations = 0    # GMRES iterations they took in all
         self.factor_bytes = None      # host L + U of the last factorisation (0: a device factor)
 
     def solve(self, matrix, rhs, revision) -> np.ndarray:
@@ -137,19 +141,34 @@ class RecycledFactor:
             solution = factorization.solve_host(rhs)
         elif (not self.real and factorization is not None and getattr(factorization, 'recyclable', False)
               and factorization.n_unknowns == rhs.size):
-            start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
-                     else None)
-            solution, _iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
+            if self.recycled_revision != revision:
+                self.recycled_revision, self.recycled_iterations = revision, 0
+            if self.recycled_iterations < RECYCLE_MAX_ITERATIONS:
+                start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
+                         else None)
+                solution, iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
+                self.recycled_iterations += iterations
         if solution is None:
-            # a cuDSS factor (has release) is refreshed on its plan (previous=); a symmetric system (complex symmetric
-            # or real): LDL^T, else LU
-            device_factor = factorization if getattr(factorization, 'release', None) is not None else None
-            self.factorization = self.host_solver.factorize_host(matrix, real=self.real, symmetric=self.symmetric,
-                                                                 previous=device_factor)
-            if device_factor is not None and self.factorization is not device_factor:
-                device_factor.release()   # replaced (new options or a SuperLU fallback); release is idempotent
-            self.revision = revision
-            self.factor_bytes = self.factorization.host_bytes or 0
+            self.factorize(matrix, revision)
             solution = self.factorization.solve_host(rhs)
         self.last_solution = solution
         return solution
+
+    def factorize(self, matrix, revision) -> None:
+        """Factorise the operator of `revision`: a cuDSS factor (has release) is refreshed on its plan (previous=); a
+        symmetric system (complex symmetric or real): LDL^T, else LU."""
+        factorization = self.factorization
+        device_factor = factorization if getattr(factorization, 'release', None) is not None else None
+        self.factorization = self.host_solver.factorize_host(matrix, real=self.real, symmetric=self.symmetric,
+                                                             previous=device_factor)
+        if device_factor is not None and self.factorization is not device_factor:
+            device_factor.release()   # replaced (new options or a SuperLU fallback); release is idempotent
+        self.revision = revision
+        self.factor_bytes = self.factorization.host_bytes or 0
+
+    def drop(self) -> None:
+        """Free the factorisation (another one takes over); the next solve factorises anew."""
+        release = getattr(self.factorization, 'release', None)
+        if release is not None:
+            release()
+        self.factorization = self.revision = self.last_solution = self.recycled_revision = None

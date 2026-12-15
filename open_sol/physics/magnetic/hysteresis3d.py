@@ -7,7 +7,7 @@ index in the hysteretic list). Every rule point is then integrated with its own 
 Newton tangent of the component-wise model is diagonal, dH_i / dB_i = the slope of the last explicit sub-increment (in
 the first pass of a step the reversible slope: the direction of B is not known yet), floored at MIN_TANGENT_FRACTION nu0
 as in 2D: symmetric, so the step operator stays one real LDL^T. The vector model's tangent is the full symmetric 3 x 3
-dH / dB (six pair entries), its eigenvalues floored at the same value. Pure numpy (host)."""
+dH / dB (six pair entries), its eigenvalues floored at the same value. Host only (the models' host twins)."""
 import numpy as np
 
 from ...core.constants import MU0

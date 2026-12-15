@@ -15,8 +15,8 @@ from ...model.spec import FeatureSpec, MaterialSpec
 from .selftests_3d import _box
 from .selftests_transient3d import _QUIET_GAUGE, _derived, _scalar_value, _spec
 
-_SPIN_SIZE = (6e-3, 6e-3, 2e-3)        # m window: 12 x 12 x 4 cubes
-_SPIN_CELL = 5e-4                       # m
+_SPIN_SIZE = (6e-3, 6e-3, 1.5e-3)      # m window: 8 x 8 x 2 cubes, 4 x 4 across the bar (no variation along z)
+_SPIN_CELL = 7.5e-4                     # m
 _SPIN_BAR = ((1.5e-3, 1.5e-3), (4.5e-3, 4.5e-3))   # m: the bar's (x, y) corners, w_x = w_y = 3 mm, full height
 _SPIN_SIGMA = 1e6                       # S/m
 _SPIN_FIELD = 1e5                       # A/m applied H_x (B0 = 0.126 T), stepped on at t = 0+
@@ -90,7 +90,8 @@ TRANSIENT_3D_MOTION_CASES = (
         name='magnetic_transient_3d_spinning_bar_drag',
         label='Magnetic fields transient 3D: drag torque on a bar spinning in a transverse field',
         description=(f'A {_SPIN_SIGMA:g} S/m square bar (3 x 3 mm, along z through the window, ends on the insulation '
-                     f'faces) spinning at {_SPIN_RPM:g} rpm about its axis (moving_conductor, Eulerian) in H_x = '
+                     f'faces, Kuhn cubes of {_SPIN_CELL * 1e3:g} mm) spinning at {_SPIN_RPM:g} rpm about its axis '
+                     '(moving_conductor, Eulerian) in H_x = '
                      f'{_SPIN_FIELD:g} A/m applied on y_lo / y_hi from t = 0+; {_SPIN_STEPS} steps of '
                      f'{_SPIN_STEP:g} s, gauge {_QUIET_GAUGE:g}; linear elements with backward Euler and quadratic '
                      'with BDF2. Axis torque against the low-Rm closed form -sigma omega B0^2 L w^4 / 12 '

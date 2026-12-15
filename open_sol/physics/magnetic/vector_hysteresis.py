@@ -18,11 +18,18 @@ accepted B to the new one, in full sub-increments of MAX_SUBSTEP_FRACTION mu0 Ms
 H(B) is continuous; more than MAX_SUBSTEPS raises. The tangent: along the path direction d, I / mu0 - dM / dB of the
 last sub-increment (the exact derivative of H(B) along d); across d central differences of the integrated H(B)
 (turning B turns the whole path, so the last sub-increment's slope there, the reversible part only, is ~1 / c too
-stiff and Newton crawls); symmetrised. Pure numpy (host)."""
+stiff and Newton crawls); symmetrised. Host only: the sub-increments run as a host twin (numba, each row its own count;
+numpy in short runs)."""
+import sys
+
 import numpy as np
 
 from ...core.constants import MU0
-from .hysteresis import _SMALL_ARGUMENT, MAX_SUBSTEP_FRACTION, MAX_SUBSTEPS, JAState, JilesAtherton, langevin
+from ...core.kernels import host_twin
+from .hysteresis import (_COLD_VALUES, _PASS_OVERHEAD_VALUES, _SINH_LIMIT, _SMALL_ARGUMENT, MAX_SUBSTEP_FRACTION,
+                         MAX_SUBSTEPS, JAState, JilesAtherton, langevin)
+
+_PASS_COST = 3   # a numpy pass of this law in passes of the component-wise one (the stacked solves; _COLD_VALUES)
 
 
 def _langevin_ratio(x):
@@ -56,6 +63,199 @@ def _symmetrised(matrices):
     return 0.5 * (matrices + np.swapaxes(matrices, -1, -2))
 
 
+def _anhysteretic(ms, a, alpha, H, M) -> tuple:
+    """(Man (n, c), dMan / dHe (n, c, c), transverse susceptibility Ms L(x) / (x a) (n,)) at a state (parameters as
+    (n, 1) columns)."""
+    effective = H + alpha * M
+    norm = np.sqrt(np.einsum('nc,nc->n', effective, effective))
+    x = norm / a[:, 0]
+    value, slope = langevin(x)
+    ratio = _langevin_ratio(x)
+    unit = effective / np.where(norm > 0.0, norm, 1.0)[:, None]   # 0 at He = 0 (the slope is isotropic there)
+    outer = unit[:, :, None] * unit[:, None, :]
+    jacobian = (ms / a)[:, :, None] * (slope[:, None, None] * outer
+                                       + ratio[:, None, None] * (np.eye(H.shape[1]) - outer))
+    return ms * value[:, None] * unit, jacobian, (ms / a)[:, 0] * ratio
+
+
+def _slopes(ms, a, k, c, alpha, H, M, Mirr, direction, increment) -> tuple:
+    """(dM / dB (n, c, c), dMirr / dBe (n, c, c)) at a state for the sub-increment `increment` (n, c) of B along
+    the unit `direction` (n, c). Explicit Euler closes s = chi . dBe / (mu0 k |chi|) of the gap chi per
+    sub-increment. The part of chi across the direction (B fixed across) closes kappa s: moving Mirr across by d
+    moves M, He and Man across, so that part changes by -kappa d, kappa = 1 + chi_t (1 - alpha) (1 - c) /
+    (1 + c chi_t (1 - alpha)) (chi_t the transverse anhysteretic susceptibility); past kappa s = 1 it is limited to
+    closing (else it flips sign, and grows past kappa s = 2: round-off turns into a transverse H in saturation).
+    The part along the direction is the scalar model's (unchanged: along one axis chi has no part across)."""
+    anhysteretic, jacobian, transverse = _anhysteretic(ms, a, alpha, H, M)
+    gap = anhysteretic - Mirr
+    size = np.sqrt(np.einsum('nc,nc->n', gap, gap))
+    projection = np.einsum('nc,nc->n', gap, direction)
+    active = (projection > 0.0) & (size > 0.0)
+    scale = np.where(active, 1.0 / (MU0 * k[:, 0] * np.where(size > 0.0, size, 1.0)), 0.0)
+    feedback = MU0 * (1.0 - alpha)
+    identity = np.eye(H.shape[1])
+
+    def solved(irreversible):
+        mixed = (1.0 - c)[:, :, None] * irreversible + (c / MU0)[:, :, None] * jacobian
+        return np.linalg.solve(identity + feedback[:, :, None] * mixed, mixed)
+
+    irreversible = scale[:, None, None] * gap[:, :, None] * gap[:, None, :]
+    slope = solved(irreversible)
+    effective = increment - feedback * np.einsum('nij,nj->ni', slope, increment)
+    coupled = transverse * (1.0 - alpha[:, 0])
+    stiffness = 1.0 + coupled * (1.0 - c[:, 0]) / (1.0 + c[:, 0] * coupled)
+    closed = stiffness * scale * np.einsum('nc,nc->n', gap, effective)   # kappa s of each row
+    along = projection[:, None] * direction
+    across = gap - along
+    limited = closed > 1.0
+    if not (limited & np.any(across != 0.0, axis=1)).any():
+        return slope, irreversible
+    weight = np.where(limited, 1.0 / np.where(limited, closed, 1.0), 1.0)
+    irreversible = scale[:, None, None] * (along + weight[:, None] * across)[:, :, None] * gap[:, None, :]
+    return solved(irreversible), irreversible
+
+
+def _integrate_host(ms, a, k, c, alpha, largest_increment, start_B, distance, direction, H, M, Mirr, last_slope):
+    """Explicit Euler over the path length `distance` (n,) along the unit `direction` (n, c) from start_B: H, M, Mirr
+    (n, c) advance in place, last_slope (n, c, c) gets dM / dB of each row's last sub-increment. Full sub-increments,
+    then the remainder (hysteresis._integrate_host): H(B) continuous. Every pass runs all rows (the largest count);
+    the numba form each row's own count."""
+    feedback = MU0 * (1.0 - alpha)
+    limit = largest_increment[:, 0]
+    travelled = np.zeros_like(distance)
+    for index in range(max(int(np.ceil(np.max(distance / limit, initial=0.0))), 1)):
+        reached = np.minimum(distance, (index + 1) * limit)
+        increment = direction * (reached - travelled)[:, None]
+        slope, irreversible = _slopes(ms, a, k, c, alpha, H, M, Mirr, direction, increment)
+        np.copyto(last_slope, slope, where=((travelled < distance) | (index == 0))[:, None, None])
+        travelled = reached
+        dM = np.einsum('nij,nj->ni', slope, increment)
+        Mirr += np.einsum('nij,nj->ni', irreversible, increment - feedback * dM)
+        M += dM
+        np.subtract((start_B + direction * travelled[:, None]) / MU0, M, out=H)
+
+
+def _integrate_numba(numba):
+    """_integrate_host per row (its arguments and arithmetic: _anhysteretic and _slopes written out, the c x c solve by
+    Gaussian elimination with row pivoting), rows in parallel."""
+    @numba.njit(parallel=True, cache=True)
+    def integrate(ms, a, k, c, alpha, largest_increment, start_B, distance, direction, H, M, Mirr, last_slope):
+        size = start_B.shape[1]
+        for prange_row in numba.prange(distance.shape[0]):
+            row = np.int64(prange_row)
+            row_ms, row_a, row_k, row_c, row_alpha = ms[row, 0], a[row, 0], k[row, 0], c[row, 0], alpha[row, 0]
+            limit, total = largest_increment[row, 0], distance[row]
+            feedback = MU0 * (1.0 - row_alpha)
+            unit, gap, closing, increment, change = (np.empty(size), np.empty(size), np.empty(size), np.empty(size),
+                                                     np.empty(size))
+            jacobian, irreversible = np.empty((size, size)), np.empty((size, size))
+            matrix, slope = np.empty((size, size)), np.empty((size, size))
+            travelled = 0.0
+            index = 0
+            while index == 0 or travelled < total:
+                # _anhysteretic
+                norm = 0.0
+                for i in range(size):
+                    unit[i] = H[row, i] + row_alpha * M[row, i]
+                    norm += unit[i] * unit[i]
+                norm = np.sqrt(norm)
+                x = norm / row_a
+                if x < _SMALL_ARGUMENT:
+                    value, derivative = x / 3.0 - x ** 3 / 45.0, 1.0 / 3.0 - x * x / 15.0
+                    ratio = 1.0 / 3.0 - x * x / 45.0
+                else:
+                    hyperbolic = np.sinh(min(x, _SINH_LIMIT))
+                    value = 1.0 / np.tanh(x) - 1.0 / x
+                    derivative = 1.0 / (x * x) - 1.0 / (hyperbolic * hyperbolic)
+                    ratio = value / x
+                susceptibility = row_ms / row_a
+                if norm > 0.0:
+                    for i in range(size):
+                        unit[i] /= norm
+                gap_size = projection = 0.0
+                for i in range(size):
+                    for j in range(size):
+                        jacobian[i, j] = susceptibility * (derivative - ratio) * unit[i] * unit[j]
+                    jacobian[i, i] += susceptibility * ratio
+                    gap[i] = row_ms * value * unit[i] - Mirr[row, i]
+                    closing[i] = gap[i]
+                    gap_size += gap[i] * gap[i]
+                    projection += gap[i] * direction[row, i]
+                gap_size = np.sqrt(gap_size)
+                scale = 1.0 / (MU0 * row_k * gap_size) if projection > 0.0 and gap_size > 0.0 else 0.0
+                index += 1
+                reached = min(total, index * limit)
+                for i in range(size):
+                    increment[i] = direction[row, i] * (reached - travelled)
+                # _slopes: a second attempt only where the part of the gap across the direction is limited
+                for attempt in range(2):
+                    for i in range(size):   # slope holds X, then (I + feedback X)^-1 X
+                        for j in range(size):
+                            irreversible[i, j] = scale * closing[i] * gap[j]
+                            slope[i, j] = (1.0 - row_c) * irreversible[i, j] + row_c / MU0 * jacobian[i, j]
+                            matrix[i, j] = feedback * slope[i, j]
+                        matrix[i, i] += 1.0
+                    for column in range(size):
+                        pivot = column
+                        for i in range(column + 1, size):
+                            if abs(matrix[i, column]) > abs(matrix[pivot, column]):
+                                pivot = i
+                        if pivot != column:
+                            for j in range(size):
+                                swapped = matrix[column, j]
+                                matrix[column, j] = matrix[pivot, j]
+                                matrix[pivot, j] = swapped
+                                swapped = slope[column, j]
+                                slope[column, j] = slope[pivot, j]
+                                slope[pivot, j] = swapped
+                        for i in range(column + 1, size):
+                            factor = matrix[i, column] / matrix[column, column]
+                            for j in range(size):
+                                matrix[i, j] -= factor * matrix[column, j]
+                                slope[i, j] -= factor * slope[column, j]
+                    for i in range(size - 1, -1, -1):
+                        for j in range(size):
+                            remaining = slope[i, j]
+                            for below in range(i + 1, size):
+                                remaining -= matrix[i, below] * slope[below, j]
+                            slope[i, j] = remaining / matrix[i, i]
+                    if attempt == 1:
+                        break
+                    closed = 0.0   # kappa s
+                    for i in range(size):
+                        moved = 0.0
+                        for j in range(size):
+                            moved += slope[i, j] * increment[j]
+                        closed += gap[i] * (increment[i] - feedback * moved)
+                    coupled = susceptibility * ratio * (1.0 - row_alpha)
+                    closed *= scale * (1.0 + coupled * (1.0 - row_c) / (1.0 + row_c * coupled))
+                    if not closed > 1.0:
+                        break
+                    turned = False
+                    for i in range(size):
+                        along = projection * direction[row, i]
+                        across = gap[i] - along
+                        if across != 0.0:
+                            turned = True
+                        closing[i] = along + across / closed
+                    if not turned:
+                        break
+                travelled = reached
+                for i in range(size):
+                    change[i] = 0.0
+                    for j in range(size):
+                        change[i] += slope[i, j] * increment[j]
+                for i in range(size):
+                    for j in range(size):
+                        Mirr[row, i] += irreversible[i, j] * (increment[j] - feedback * change[j])
+                    M[row, i] += change[i]
+                    H[row, i] = (start_B[row, i] + direction[row, i] * travelled) / MU0 - M[row, i]
+            for i in range(size):
+                for j in range(size):
+                    last_slope[row, i, j] = slope[i, j]
+    return integrate
+
+
 class VectorJilesAtherton:
     """Vector inverse Jiles-Atherton model of n rows (parameters (n,) arrays, checked by the rules of
     hysteresis.JilesAtherton) from the demagnetised state; the interface of hysteresis.JilesAtherton with matrix slopes:
@@ -68,6 +268,7 @@ class VectorJilesAtherton:
         self.components = checked.components
         self.ms, self.a, self.k, self.c, self.alpha = checked.ms, checked.a, checked.k, checked.c, checked.alpha
         self._identity = np.eye(self.components)
+        self._numpy_values = 0   # values x passes the numpy integration ran (_integrator)
         self.reset()
 
     def reset(self) -> None:
@@ -82,55 +283,6 @@ class VectorJilesAtherton:
     def _parameters(self, rows) -> tuple:
         columns = (self.ms, self.a, self.k, self.c, self.alpha)
         return columns if rows is None else tuple(column[rows] for column in columns)
-
-    def _anhysteretic(self, parameters, H, M) -> tuple:
-        """(Man (n, c), dMan / dHe (n, c, c), transverse susceptibility Ms L(x) / (x a) (n,)) at the state."""
-        ms, a, _k, _c, alpha = parameters
-        effective = H + alpha * M
-        norm = np.sqrt(np.einsum('nc,nc->n', effective, effective))
-        x = norm / a[:, 0]
-        value, slope = langevin(x)
-        ratio = _langevin_ratio(x)
-        unit = effective / np.where(norm > 0.0, norm, 1.0)[:, None]   # 0 at He = 0 (the slope is isotropic there)
-        outer = unit[:, :, None] * unit[:, None, :]
-        jacobian = (ms / a)[:, :, None] * (slope[:, None, None] * outer
-                                           + ratio[:, None, None] * (self._identity - outer))
-        return ms * value[:, None] * unit, jacobian, (ms / a)[:, 0] * ratio
-
-    def _slopes(self, parameters, H, M, Mirr, direction, increment) -> tuple:
-        """(dM / dB (n, c, c), dMirr / dBe (n, c, c)) at a state for the sub-increment `increment` (n, c) of B along
-        the unit `direction` (n, c). Explicit Euler closes s = chi . dBe / (mu0 k |chi|) of the gap chi per
-        sub-increment. The part of chi across the direction (B fixed across) closes kappa s: moving Mirr across by d
-        moves M, He and Man across, so that part changes by -kappa d, kappa = 1 + chi_t (1 - alpha) (1 - c) /
-        (1 + c chi_t (1 - alpha)) (chi_t the transverse anhysteretic susceptibility); past kappa s = 1 it is limited to
-        closing (else it flips sign, and grows past kappa s = 2: round-off turns into a transverse H in saturation).
-        The part along the direction is the scalar model's (unchanged: along one axis chi has no part across)."""
-        ms, a, k, c, alpha = parameters
-        anhysteretic, jacobian, transverse = self._anhysteretic(parameters, H, M)
-        gap = anhysteretic - Mirr
-        size = np.sqrt(np.einsum('nc,nc->n', gap, gap))
-        active = (np.einsum('nc,nc->n', gap, direction) > 0.0) & (size > 0.0)
-        scale = np.where(active, 1.0 / (MU0 * k[:, 0] * np.where(size > 0.0, size, 1.0)), 0.0)
-        feedback = MU0 * (1.0 - alpha)
-
-        def solved(irreversible):
-            mixed = (1.0 - c)[:, :, None] * irreversible + (c / MU0)[:, :, None] * jacobian
-            return np.linalg.solve(self._identity + feedback[:, :, None] * mixed, mixed)
-
-        irreversible = scale[:, None, None] * gap[:, :, None] * gap[:, None, :]
-        slope = solved(irreversible)
-        effective = increment - feedback * np.einsum('nij,nj->ni', slope, increment)
-        coupled = transverse * (1.0 - alpha[:, 0])
-        stiffness = 1.0 + coupled * (1.0 - c[:, 0]) / (1.0 + c[:, 0] * coupled)
-        closed = stiffness * scale * np.einsum('nc,nc->n', gap, effective)   # kappa s of each row
-        along = np.einsum('nc,nc->n', gap, direction)[:, None] * direction
-        across = gap - along
-        limited = closed > 1.0
-        if not (limited & np.any(across != 0.0, axis=1)).any():
-            return slope, irreversible
-        weight = np.where(limited, 1.0 / np.where(limited, closed, 1.0), 1.0)
-        irreversible = scale[:, None, None] * (along + weight[:, None] * across)[:, :, None] * gap[:, None, :]
-        return solved(irreversible), irreversible
 
     def _start(self, rows) -> JAState:
         if rows is None:
@@ -163,13 +315,20 @@ class VectorJilesAtherton:
     def _integrate(self, parameters, start, B) -> tuple:
         """(H, M, Mirr, direction (n, c), path length (n,), dM / dB of the last sub-increment (n, c, c)) of the
         straight path from the start state to B."""
-        ms, alpha = parameters[0], parameters[4]
+        arguments, passes = self._path_arguments(parameters, start, B)
+        self._integrator(passes)(*arguments)
+        distance, direction, H, M, Mirr, last_slope = arguments[-6:]
+        return H, M, Mirr, direction, distance, last_slope
+
+    def _path_arguments(self, parameters, start, B) -> tuple:
+        """(contiguous _integrate_host arguments of the straight path from the start state to B, its numpy passes);
+        RuntimeError for a non-finite B or more than MAX_SUBSTEPS passes."""
         change = B - start.B
         distance = np.sqrt(np.einsum('nc,nc->n', change, change))
         moved = distance > 0.0
         direction = np.where(moved[:, None], change / np.where(moved, distance, 1.0)[:, None], start.direction)
-        largest_increment = MAX_SUBSTEP_FRACTION * MU0 * ms[:, 0]
-        needed = np.max(distance / largest_increment, initial=0.0)
+        largest_increment = MAX_SUBSTEP_FRACTION * MU0 * parameters[0]
+        needed = np.max(distance / largest_increment[:, 0], initial=0.0)
         if not np.isfinite(needed):
             raise RuntimeError(f'{self.label}: non-finite flux density in a hysteretic element')
         if needed > MAX_SUBSTEPS:
@@ -177,23 +336,18 @@ class VectorJilesAtherton:
                 f'{self.label}: one evaluation moves B by up to {float(distance.max()):.4g} T, which needs '
                 f'{int(np.ceil(needed))} sub-increments of {MAX_SUBSTEP_FRACTION:g} mu0 Ms (cap {MAX_SUBSTEPS}); '
                 'use a smaller time_step (or check that the Newton iteration is not diverging)')
-        feedback = MU0 * (1.0 - alpha)
-        travelled = np.zeros_like(distance)
-        H, M, Mirr = start.H.copy(), start.M.copy(), start.Mirr.copy()
-        last_slope = None
-        for index in range(max(int(np.ceil(needed)), 1)):
-            # full sub-increments, then the remainder (hysteresis.JilesAtherton.evaluate): H(B) continuous
-            reached = np.minimum(distance, (index + 1) * largest_increment)
-            increment = direction * (reached - travelled)[:, None]
-            slope, irreversible = self._slopes(parameters, H, M, Mirr, direction, increment)
-            last_slope = slope if last_slope is None else np.where((travelled < distance)[:, None, None], slope,
-                                                                   last_slope)
-            travelled = reached
-            dM = np.einsum('nij,nj->ni', slope, increment)
-            Mirr = Mirr + np.einsum('nij,nj->ni', irreversible, increment - feedback * dM)
-            M = M + dM
-            H = (start.B + direction * travelled[:, None]) / MU0 - M
-        return H, M, Mirr, direction, distance, last_slope
+        inputs = (*parameters, largest_increment, start.B, distance, direction)
+        outputs = (start.H.copy(), start.M.copy(), start.Mirr.copy(), np.empty(change.shape + change.shape[1:]))
+        return (*(np.ascontiguousarray(values) for values in inputs), *outputs), max(int(np.ceil(needed)), 1)
+
+    def _integrator(self, passes):
+        """The host twin for a path of `passes` numpy passes (hysteresis.JilesAtherton._integrate: numba once it is
+        loaded or this model's numpy passes have cost about its import and compile), else the numpy form."""
+        integrate = host_twin('magnetic.vector_jiles_atherton', _integrate_host, _integrate_numba)
+        if 'numba' in sys.modules or self._numpy_values >= _COLD_VALUES:
+            return integrate
+        self._numpy_values += _PASS_COST * passes * (self.size * self.components + _PASS_OVERHEAD_VALUES)
+        return integrate.cpu
 
     def _turned_tangent(self, parameters, start, B, H, direction, distance, moved, last_slope) -> np.ndarray:
         """The symmetrised Jacobian of the integrated H(B): its column along the path direction d is (I / mu0 - dM /
@@ -213,10 +367,9 @@ class VectorJilesAtherton:
     def reversible_slope(self, rows=None) -> np.ndarray:
         """dH / dB (n, c, c) at the accepted state without the irreversible part (stiffer than any irreversible slope:
         the first Newton pass of a step, where the direction of B is not known yet)."""
-        parameters = self._parameters(rows)
+        ms, a, _k, c, alpha = self._parameters(rows)
         start = self._start(rows)
-        _, jacobian, _ = self._anhysteretic(parameters, start.H, start.M)
-        _ms, _a, _k, c, alpha = parameters
+        _, jacobian, _ = _anhysteretic(ms, a, alpha, start.H, start.M)
         mixed = (c / MU0)[:, :, None] * jacobian
         feedback = (MU0 * (1.0 - alpha))[:, :, None]
         slope = np.linalg.solve(self._identity + feedback * mixed, mixed)

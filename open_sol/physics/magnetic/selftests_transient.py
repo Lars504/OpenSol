@@ -14,7 +14,7 @@ import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value, last_value
+from ...model.selftest_helpers import SubChecks, float32_value, last_value, solver_role
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
@@ -235,9 +235,10 @@ _ROT_OFFSET, _ROT_HALF = 8e-3, 2e-3    # m, coil-side centroid distance from the
 _ROT_TURNS, _ROT_CURRENT = 10, 1.0     # turns, A (constant)
 _ROT_FIELD = 2e4                       # A/m: B0 = 25 mT
 _ROT_SPEED, _ROT_ANGLE = 3000.0, 10.0  # rpm, deg
-_ROT_STEP, _ROT_DURATION = 1e-4, 2e-3  # s: 1.8 deg per step, 36 deg in all
+_ROT_STEP, _ROT_DURATION = 2e-4, 2e-3  # s: 3.6 deg per step (each step static), 36 deg in all
 _ROT_THICKNESS = 0.05                  # m
-_ROT_TOLERANCE = 1e-2                  # P1 traces of the band circles (~1 mm nodes) against the continuum torque
+_ROT_ELEMENT = 1.5e-3                  # m
+_ROT_TOLERANCE = 1e-2                  # P1 traces of the band circles against the continuum torque
 
 
 def _rotor_spec(sign):
@@ -258,7 +259,7 @@ def _rotor_spec(sign):
                  FeatureSpec('band', 'moving_band', [],
                              {'centre_x': cx, 'centre_y': cy, 'inner_radius': _ROT_RADII[0],
                               'outer_radius': _ROT_RADII[1], 'speed': _ROT_SPEED, 'initial_angle': _ROT_ANGLE})]
-    return _spec('Transient magnetics: rotor coil turning in a uniform field', _ROT_SIZE, features, 1e-3, [],
+    return _spec('Transient magnetics: rotor coil turning in a uniform field', _ROT_SIZE, features, _ROT_ELEMENT, [],
                  geometry, {'time_step': _ROT_STEP, 'thickness': _ROT_THICKNESS}, _ROT_DURATION)
 
 
@@ -319,7 +320,7 @@ def _pm_rotor_spec(sign):
                             {'centre_x': cx, 'centre_y': cy, 'inner_radius': _ROT_RADII[0],
                              'outer_radius': _ROT_RADII[1], 'speed': _ROT_SPEED, 'initial_angle': _ROT_ANGLE})]
     material = MaterialSpec('magnet', properties={'remanence_x': _PM_ROTOR_REMANENCE}, selection=['magnet'])
-    return _spec('Transient magnetics: permanent-magnet rotor in a uniform field', _ROT_SIZE, features, 1e-3,
+    return _spec('Transient magnetics: permanent-magnet rotor in a uniform field', _ROT_SIZE, features, _ROT_ELEMENT,
                  [material], geometry, {'time_step': _ROT_STEP, 'thickness': _ROT_THICKNESS}, _ROT_DURATION)
 
 
@@ -395,14 +396,17 @@ _SLAB_HALF = 2e-3                      # m: copper x < a (x_lo the slab's mid-pl
 _SLAB_SIGMA, _SLAB_FREQUENCY = 5.8e7, 1e3   # S/m, Hz: skin depth 2.09 mm, |k a| = 1.35
 _SLAB_FIELD = 1e-3                     # T, amplitude of the applied B_y (sine)
 _SLAB_ELEMENT = 0.05e-3                # m: (h |k|)^2 = 1.1e-3
-_SLAB_STEPS_PER_PERIOD, _SLAB_PERIODS = 400, 4   # the slowest decay ~7e-5 s: the start-up has died out after 1 period
+# the slowest decay ~7e-5 s: the start-up has died out after 1 period, so windows 2 and 3 agree (the steady state); the
+# extra 0.05 period closes window 3 whatever the round-off of the summed times
+_SLAB_STEPS_PER_PERIOD, _SLAB_PERIODS = 200, 3.05
 _SLAB_PROBE = (1.0e-3, 0.07e-3)        # m, in the copper
-# Backward Euler replaces j w by (1 - exp(-j w dt)) / dt, shifting k by w dt / 4 = 3.9e-3 (relative), BDF2 by (w dt)^2
-# / 6 = 4e-5; d ln A / d ln k is about 1 here, P1 adds ~(h |k|)^2 / 12 ~ 1e-4 and the linear interpolation of A at the
+# Backward Euler replaces j w by (1 - exp(-j w dt)) / dt, shifting k by w dt / 4 = 7.9e-3 (relative), BDF2 by (w dt)^2
+# / 6 = 1.6e-4; d ln A / d ln k is about 1 here, P1 adds ~(h |k|)^2 / 12 ~ 1e-4 and the linear interpolation of A at the
 # probe (h^2 / 8) |k|^2 = 1.4e-4: tolerances 1.5e-2 (backward Euler) and 2e-3 (BDF2) of the complex amplitude
 _SLAB_TOLERANCE = {'backward_euler': 1.5e-2, 'bdf2': 2e-3}
 _SLAB_HARMONIC_TOLERANCE = 1e-3        # orders 2, 3 / the fundamental: a linear model driven by one sine
 _SLAB_BALANCE_TOLERANCE = 1e-8         # energy_balance_error / eddy_energy: a linear solve per step (round-off)
+_SLAB_FACTORIZATIONS = {'backward_euler': 1, 'bdf2': 2}   # bdf2: its backward-Euler first step, then its own operator
 _BALANCE_VALUE, _INPUT_VALUE, _EDDY_ENERGY_VALUE = 'E_balance', 'E_input', 'E_eddy'
 
 
@@ -441,8 +445,8 @@ def _slab_potential(x) -> complex:
 
 def _check_slab(results_by_name):
     """Per scheme: the fundamental of the A_z probe series (harmonic_analysis, last closed window) against the 1D
-    skin-effect phasor, higher orders against 0, the periodic steady state reached, the energy balance; BDF2 closer
-    than backward Euler."""
+    skin-effect phasor, higher orders against 0, the periodic steady state reached, the energy balance, the number of
+    factorisations; BDF2 closer than backward Euler."""
     checks = SubChecks()
     expected = _slab_potential(_SLAB_PROBE[0])
     errors = {}
@@ -461,6 +465,9 @@ def _check_slab(results_by_name):
         checks.add_error(f'{scheme}_energy_balance',
                          abs(float(derived[_BALANCE_VALUE])) / abs(float(derived[_EDDY_ENERGY_VALUE])),
                          _SLAB_BALANCE_TOLERANCE, input_energy=float(derived[_INPUT_VALUE]))
+        counters = solver_role(results, _PHYSICS)['counters']
+        checks.add(f'{scheme}_factorizations', counters['factorizations'] == _SLAB_FACTORIZATIONS[scheme],
+                   counters['factorizations'])
     if len(errors) == 2:
         checks.add('bdf2_closer', errors['bdf2'] < errors['backward_euler'], errors)
     return checks.result(expected_amplitude=abs(expected))
@@ -691,8 +698,9 @@ TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_permanent_magnet',
         label='Magnetic fields transient: permanent magnets (layer field, rotor torque)',
-        description=(f'magnetic_fields_transient with remanence on uniform 1 mm triangles, no conductor (each step '
-                     f'is static). Layer: a {_PM_SIZE[0] * 1e3:g} mm square, the lower half a magnet (mu_dc '
+        description=(f'magnetic_fields_transient with remanence on uniform triangles (layer 1 mm, rotor '
+                     f'{_ROT_ELEMENT * 1e3:g} mm), no conductor (each step is static). Layer: a '
+                     f'{_PM_SIZE[0] * 1e3:g} mm square, the lower half a magnet (mu_dc '
                      f'{_PM_MU:g}, remanence_x {_PM_REMANENCE:g} T) under air, H_x = {_PM_FIELD:g} A/m applied on '
                      'y_lo / y_hi (perfect magnetic conductor x faces): B_x = mu0 mu_dc H0 + B_r and H_x = H0 in the '
                      'magnet, '
@@ -706,10 +714,12 @@ TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_rotor_torque',
         label='Magnetic fields transient: torque on a turning rotor coil (moving band)',
-        description=(f'magnetic_fields_transient on uniform 1 mm triangles: a {_ROT_TURNS}-turn rotor coil (two '
+        description=(f'magnetic_fields_transient on uniform {_ROT_ELEMENT * 1e3:g} mm triangles: a {_ROT_TURNS}-turn '
+                     'rotor coil (two '
                      f'{2 * _ROT_HALF * 1e3:g} mm square sides {2 * _ROT_OFFSET * 1e3:g} mm apart, {_ROT_CURRENT:g} A) '
                      f'inside a moving band r = {_ROT_RADII[0] * 1e3:g} to {_ROT_RADII[1] * 1e3:g} mm turning at '
-                     f'{_ROT_SPEED:g} rpm from {_ROT_ANGLE:g} deg, in a uniform field +-{_ROT_FIELD:g} A/m (applied '
+                     f'{_ROT_SPEED:g} rpm from {_ROT_ANGLE:g} deg (time_step {_ROT_STEP:g} s for '
+                     f'{_ROT_DURATION:g} s), in a uniform field +-{_ROT_FIELD:g} A/m (applied '
                      'H_x on y_lo / y_hi, perfect magnetic conductor x faces), thickness '
                      f'{_ROT_THICKNESS:g} m: half the torque difference of the two field signs per step against the '
                      f'continuum 2 d N I L mu0 H0 cos(theta), tolerance {_ROT_TOLERANCE:g} of its amplitude, and the '
@@ -760,7 +770,7 @@ TRANSIENT_SELFTEST_CASES = (
                      f'shift of k plus P1); orders 2 and 3 below {_SLAB_HARMONIC_TOLERANCE:g} of it; the periodic '
                      f'steady state reached; energy_balance_error below {_SLAB_BALANCE_TOLERANCE:g} of eddy_energy '
                      '(the held potential\'s work closes the bookkeeping); BDF2 closer to the phasor than backward '
-                     'Euler.'),
+                     f'Euler; factorisations {_SLAB_FACTORIZATIONS} (a constant operator keeps its own factor).'),
         specs=lambda: {scheme: _slab_spec(scheme) for scheme in ('backward_euler', 'bdf2')}, check=_check_slab),
     SelfTestCase(
         name='magnetic_transient_mirror_planes',

@@ -3,7 +3,7 @@ out-of-plane potential (planar A_z, axisymmetric A_phi with ring weights r per r
 Lagrange elements on the window, backward Euler or variable-step BDF2 in time (time_scheme; BDF2 starts with one
 backward-Euler step), a Newton loop per step on the tangent dH/dB (one host factor per iteration through the 'linear'
 sparse_direct role, a residual-norm line search on the nonlinear models; a linear model solves once per step and keeps
-its factor while the scheme's c0 / dt holds).
+its factor while the scheme's c0 / dt holds, a turning rotor's included: moving_band.CondensedBand).
 
 Materials per element: linear H = diag(nu) (B - B_r) (permanent magnets: remanence), the single-valued saturating
 curves (saturation_polarization or a bh_curve table; isotropic, H = nu(|B|) B with the full symmetric 2x2 tangent nu I +
@@ -56,7 +56,7 @@ from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .materials import MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS
 from .mirror_totals import MirrorTotals, element_touched_faces
-from .moving_band import MovingBand
+from .moving_band import CondensedBand, MovingBand
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
@@ -73,6 +73,9 @@ RESIDUAL_DECREASE = 1e-4        # sufficient decrease of the residual-norm line 
 MIN_STEP = DampingSettings.min_relaxation   # smallest line-search step before the step fails
 FIELD_ROUNDING = 1e-12          # round-off level of the residual norm relative to its terms (line-search slack)
 AXISYMMETRIC_DEGREE = 4         # Dunavant rule of the axisymmetric curl (B ~ A / r; 6 positive weights)
+# back-substitutions one more rotor angle of a linear model costs on the turned operator (recycled GMRES or a new
+# factor); the condensed band costs amplitude_count of them once, so it takes over when the angles have cost as much
+TURNED_ANGLE_SOLVES = 20
 LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element (k >= 0: bh_curve table k)
 _FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
@@ -290,6 +293,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver)
+        self._fixed_factor = RecycledFactor(self.host_solver, real=True)   # K0 of the condensed band
         self.circuit = None
         self.finalize_warnings = []
         self.prepare(domain)
@@ -334,11 +338,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._fem_operator = None    # (c0 / dt, K + c0 / dt M of the FEM elements) of the last assembly
         self._turning_operator = None   # (factor matrix without its rotor-stator values, their slots, sources in the
         # band's cross block) of a linear model with a moving band
+        self._condensed = None       # CondensedBand of such a model once its angles have paid for it, else None
+        self._turned_angles = 0      # rotor angles solved on the turned operator since the last assembly
+        self._condensed_angles = 0   # rotor angles solved on the condensed band (work counter)
+        self._condense_bands = True  # False: every angle on the turned operator (the self-test's reference run)
+        self._remanent_load = 0.0    # int nu B_r . curl phi dV of a linear model's magnets (n_dofs)
         self._operator_revision = 0
         self._matrix_free = None
         self._ja = None
         self._nonlinear = False
         self._hysteretic = np.zeros(0, dtype=np.int64)   # positions (among the FEM elements) of the hysteretic ones
+        self._hysteretic_curl_norm = 0.0   # 2-norm over the free dofs of int |curl phi_i| dV over the hysteretic ones
         self._step_context = None    # (dt, A at the step start, held values at the step end) during a step
         self._energies = _rest_energies()
         self._band_energy = 0.0      # E_band(A, theta) [J] of the last accepted step (0 at rest)
@@ -524,7 +534,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     @property
     def host_factor_bytes(self):
-        return self._factor.factor_bytes
+        return (self._factor if self._condensed is None else self._fixed_factor).factor_bytes
 
     def steady_state_stop(self):
         """SteadyStateStopSolver: None without a harmonic_analysis that may stop the study, else whether its periodic
@@ -573,18 +583,21 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                     'line_search_steps': self._line_search_steps}
         if self.band is not None and self.band.dynamic:
             counters['motion_iterations'] = self.band.motion_iterations
+        if self.band is not None:
+            counters['condensed_angles'] = self._condensed_angles
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
 
     def solve_summary(self):
-        if self._matrix_free is None:
+        if self._matrix_free is None and self._condensed is None:
             return None
         solver = self.host_solver
         geometry = 'axisymmetric' if self.axisymmetric else 'planar'
         return (f'{solver.back_end} P1 triangles ({geometry}, {self.time_scheme}), {self._free.size:,} unknowns, '
                 f'{self.n_steps} steps, {self._newton_iterations} Newton iterations, {solver.n_factorizations} '
-                f'factorisations, {solver.n_recycled_solves} recycled')
+                f'factorisations, {solver.n_recycled_solves} recycled'
+                + (f', {self._condensed_angles} rotor angles on the condensed band' if self._condensed_angles else ''))
 
     # --- magnetics API (the definition callbacks) --------------------------------
     def set_mirror_faces(self, faces) -> None:
@@ -881,6 +894,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the current operator (the condensed band at its set angle, else the factor matrix)."""
+        if self._condensed is not None:
+            return self._condensed.solve(rhs)
         return self._factor.solve(self._matrix_free, rhs, self._operator_revision)
 
     # --- internals ----------------------------------------------------------------
@@ -1019,6 +1035,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._mass = blocks_csr(self.dofs, self.elements, self._mass_blocks)
         self._bind_conductors(winding)
         self._bind_held()
+        self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
         for coil in self.coils:
             positions = coil.winding[self.elements]
             area = float(self._section[positions].sum())
@@ -1030,8 +1047,29 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._bind_harmonics()
         self._operator_key = None
         self._fem_operator = None
-        self._turning_operator = None
+        self._forget_turning()
+        self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
+                               else -self._constitutive(np.zeros(self.dofs.n_dofs)).force)
         self._linear_dirty = False
+
+    def _forget_turning(self) -> None:
+        """Drop what a linear model keeps per assembled operator to turn its rotor."""
+        self._turning_operator = None
+        self._turned_angles = 0
+        if self._condensed is not None:
+            self._condensed = None
+            self._fixed_factor.drop()
+
+    def _curl_mass_norm(self, positions) -> float:
+        """2-norm over the free dofs of sum int |curl phi_i| dV per depth over the FEM elements at `positions`: x |B| /
+        mu0 the size of the terms int (B / mu0) . curl phi_i and int M . curl phi_i whose difference is a JA force."""
+        if not positions.size:
+            return 0.0
+        operator = self._operator[positions]
+        magnitude = np.sqrt(np.einsum('wqcn,wqcn->wqn', operator, operator))
+        mass = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                             np.einsum('wqn,wq->wn', magnitude, self._weights[positions]))
+        return float(np.linalg.norm(mass[self._free]))
 
     def _bind_held(self) -> None:
         """Held dofs: those no FEM element touches, the insulation edges (outer edges not natural), the axis
@@ -1320,8 +1358,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _tangent_matrix(self, evaluation, scale):
         """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
         the kept pattern): the linear blocks, the saturating points' tangents, the hysteretic elements' G^T S G / V
-        (G = int Q dV: H is constant there)."""
+        (G = int Q dV: H is constant there). evaluation: None for a linear model."""
         blocks = self._linear_blocks + scale * self._mass_blocks
+        if not self._nonlinear:
+            return blocks_csr(self.dofs, self.elements, blocks)
         if evaluation.curve_tangent is not None:
             blocks[self._curve_positions] += curl_tangent_blocks([self._curve_block], [evaluation.curve_tangent])[0]
         if evaluation.hysteresis_tangent is not None:
@@ -1331,22 +1371,45 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 'hci,hcd,hdj->hij', mean, evaluation.hysteresis_tangent, mean)
         return blocks_csr(self.dofs, self.elements, blocks)
 
-    def _system_operator(self, evaluation, scale, theta):
-        """K_t + scale M_sigma of the FEM elements (kept by a linear model while scale holds) and the factor's matrix:
-        its free block with the band block at rotor angle theta (and the conductor border); new revision."""
+    def _assembled_operator(self, evaluation, scale):
+        """CSR K_t + scale M_sigma of the FEM elements (full numbering), kept by a linear model while scale holds."""
         if self._nonlinear or self._fem_operator is None or self._fem_operator[0] != scale:
             self._fem_operator = (scale, self._tangent_matrix(evaluation, scale))
-            self._turning_operator = None
-        operator = self._fem_operator[1]
+            self._forget_turning()
+        return self._fem_operator[1]
+
+    def _system_operator(self, evaluation, scale, theta):
+        """The operator of the next solves: the free block of _assembled_operator with the band block at rotor angle
+        theta (and the conductor border) as the factor's matrix, or the condensed band turned there; new revision."""
+        operator = self._assembled_operator(evaluation, scale)
+        self._operator_revision += 1
         if self.band is None:
             self._matrix_free = self._free_block(operator, scale)
         elif self._nonlinear:
             self._matrix_free = self._free_block(operator + self.band.matrix(theta), scale)
         else:
-            self._matrix_free = self._turned_operator(operator, scale, theta)
-        self._operator_revision += 1
+            self._turn_linear(operator, scale, theta)
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _turn_linear(self, operator, scale, theta) -> None:
+        """Turn a linear model's rotor to theta: on the turned factor matrix for the first angles, on the condensed
+        band once they have cost as much as its set-up (TURNED_ANGLE_SOLVES; a short run never pays that)."""
+        band = self.band
+        if (self._condensed is None and self._condense_bands
+                and self._turned_angles * TURNED_ANGLE_SOLVES >= band.amplitude_count):
+            uncoupled = np.zeros((band.inner_dofs.size, band.outer_dofs.size))
+            fixed = self._free_block(operator + band.block_matrix(uncoupled), scale)
+            self._factor.drop()
+            self._fixed_factor.factorize(fixed, self._operator_revision)
+            self._condensed = CondensedBand(band, self._fixed_factor, self._free, fixed.shape[0])
+            self._turning_operator = self._matrix_free = None
+        if self._condensed is None:
+            self._matrix_free = self._turned_operator(operator, scale, theta)
+            self._turned_angles += 1
+        else:
+            self._condensed.turn(theta)
+            self._condensed_angles += 1
 
     def _free_block(self, operator, scale):
         """CSR of the free dofs of a full-numbering operator, bordered by the current-driven conductors."""
@@ -1461,8 +1524,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     def _residual_norm(self, evaluation, values, border, scale, mass_history, load, border_rhs, band_matrix):
         """(norm, rounding floor) of the step residual over the free rows and the conductor rows: R0 minus the
-        bordered conductors' scale w coupling and the circuit coils' frozen current x load, plus the band block."""
-        residual = self._base_residual(evaluation, values, scale, mass_history, load)
+        bordered conductors' scale w coupling and the circuit coils' frozen current x load, plus the band block. The
+        floor is FIELD_ROUNDING x the sizes of the terms that cancel: force, eddy mass terms, loads, conductor rows, and
+        on Jiles-Atherton elements B / mu0 and M (largest |B| now or accepted, x int |curl phi|): where the drive passes
+        0, B and M stay large while loads and forces vanish."""
+        mass_term = scale * (self._mass @ values)
+        residual = evaluation.force + mass_term - mass_history - load   # R0 (_base_residual)
         for k, conductor in enumerate(self._bordered):
             residual -= scale * border[k] * conductor.coupling
         for coil in self.coils:
@@ -1470,34 +1537,81 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 residual -= float(np.real(coil.circuit_current)) * coil.load
         if band_matrix is not None:
             residual += band_matrix @ values
-        rows = residual[self._free]
+        free = self._free
+        rows = residual[free]
         conductor_rows = np.array([scale * (conductor.conductance * border[k] - float(conductor.coupling @ values))
                                    - border_rhs[k] for k, conductor in enumerate(self._bordered)])
         norm = math.sqrt(float(rows @ rows) + float(conductor_rows @ conductor_rows))
-        floor = FIELD_ROUNDING * (float(np.linalg.norm(evaluation.force[self._free]))
-                                  + float(np.linalg.norm(load[self._free])) + float(np.linalg.norm(border_rhs)))
+        ja_field = 0.0
+        if self._hysteretic.size:
+            positions = self._hysteretic
+            ja_field = math.sqrt(max(float(np.einsum('hc,hc->h', flux, flux).max())
+                                     for flux in (evaluation.mean_flux[positions], self._last_mean_B[positions]))) / MU0
+        floor = FIELD_ROUNDING * (float(np.linalg.norm(evaluation.force[free])) + float(np.linalg.norm(mass_term[free]))
+                                  + float(np.linalg.norm(mass_history[free])) + float(np.linalg.norm(load[free]))
+                                  + float(np.linalg.norm(border_rhs)) + ja_field * self._hysteretic_curl_norm)
         return norm, floor
+
+    def _border_load(self, time, dt, history) -> np.ndarray:
+        """Right-hand side I - coupling . history / dt of the current-driven conductors' rows."""
+        return np.array([conductor.prescribed(time) - float(conductor.coupling @ history) / dt
+                         for conductor in self._bordered])
+
+    def _operator_solution(self, rhs, time, dt) -> np.ndarray:
+        """Solution of the current operator, the external circuit's coil currents included."""
+        if self.circuit is None:
+            return self.circuit_solve(rhs)
+        return self.circuit.solve_transient(self, None, rhs, time, dt)
+
+    def _linear_load(self, time, dt, scale, history, load, guess) -> np.ndarray:
+        """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
+        moved to it; it does not depend on the rotor angle (no band circle dof is held but at A = 0: _bind_held)."""
+        rows = self._mass @ history / dt + load + self._remanent_load
+        held_values = guess.copy()
+        held_values[self._free] = 0.0
+        if held_values.any():
+            rows -= self._assembled_operator(None, scale) @ held_values
+        return np.concatenate((rows[self._free], self._border_load(time, dt, history)))
+
+    def _set_linear_operator(self, scale, theta) -> None:
+        """A linear model's operator at c0 / dt = scale and rotor angle theta, rebuilt only when either changed."""
+        self._newton_iterations += 1
+        if self._operator_key != (scale, theta):
+            self._system_operator(None, scale, theta)
+            self._operator_key = (scale, theta)
+
+    def _nodal_values(self, solution, guess) -> np.ndarray:
+        """Nodal A of a solution vector, the held values from `guess`."""
+        values = guess.copy()
+        values[self._free] = np.real(solution[:self._free.size])
+        return values
+
+    def _linear_state(self, solution, guess) -> tuple:
+        """(nodal A, border w, _Evaluation at A) of a linear model's solution vector."""
+        values = self._nodal_values(solution, guess)
+        return values, np.real(solution[self._free.size:]), self._constitutive(values)
 
     def _solve_field(self, time, dt, scale, history, load, theta, guess) -> tuple:
         """(nodal A, border w of the current-driven conductors, _Evaluation at A) of the step to `time` with the band
         at rotor angle theta: Newton from `guess` (held values set) on the tangent of the nonlinear elements, a full
         step when it lowers the residual norm enough, else halved (RESIDUAL_DECREASE, down to MIN_STEP: then
-        RuntimeError); converged when a full step changes A by <= the tolerance relative to |A|. A linear model: one
-        solve, exact from any guess."""
+        RuntimeError); converged when a full step changes A by <= the tolerance relative to |A|, or when the iterate's
+        residual is at its rounding floor (_residual_norm). A linear model: one solve."""
+        if not self._nonlinear:
+            rhs = self._linear_load(time, dt, scale, history, load, guess)
+            self._set_linear_operator(scale, theta)
+            return self._linear_state(self._operator_solution(rhs, time, dt), guess)
         values = guess.copy()
         border = np.zeros(len(self._bordered))
         free = self._free
         mass_history = self._mass @ history / dt
-        border_rhs = np.array([conductor.prescribed(time) - float(conductor.coupling @ history) / dt
-                               for conductor in self._bordered])
+        border_rhs = self._border_load(time, dt, history)
         evaluation = self._constitutive(values)
         band_matrix = None
         change = math.inf
         for _ in range(self.max_iterations):
             self._newton_iterations += 1
-            if self._nonlinear or self._operator_key != (scale, theta):
-                self._system_operator(evaluation, scale, theta)
-                self._operator_key = (scale, theta)
+            self._system_operator(evaluation, scale, theta)
             free_values = np.zeros_like(values)
             free_values[free] = values[free]
             # J A_free - R0 on the free rows: the held values' coupling moves to the right-hand side; the conductor,
@@ -1506,16 +1620,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                    - self._base_residual(evaluation, values, scale, mass_history, load))[free]
             if self._bordered:
                 rhs = np.concatenate((rhs, border_rhs))
-            if self.circuit is None:
-                solution = self._factor.solve(self._matrix_free, rhs, self._operator_revision)
-            else:
-                solution = self.circuit.solve_transient(self, None, rhs, time, dt)
-            proposal = values.copy()
-            proposal[free] = np.real(solution[:free.size])
-            proposal_border = np.real(solution[free.size:free.size + len(self._bordered)])
+            solution = self._operator_solution(rhs, time, dt)
+            proposal = self._nodal_values(solution, values)
+            proposal_border = np.real(solution[free.size:])
             candidate = self._constitutive(proposal)
-            if not self._nonlinear:
-                return proposal, proposal_border, candidate
             change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
                                                                     float(np.linalg.norm(values)), 1e-300)
             if change <= self.tolerance:
@@ -1523,8 +1631,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             if band_matrix is None and self.band is not None:
                 band_matrix = self.band.matrix(theta)
             # at the circuit currents of this solve: they stay frozen through the search
-            current_norm, _ = self._residual_norm(evaluation, values, border, scale, mass_history, load, border_rhs,
-                                                  band_matrix)
+            current_norm, current_floor = self._residual_norm(evaluation, values, border, scale, mass_history, load,
+                                                              border_rhs, band_matrix)
+            if current_norm <= current_floor:   # solved to round-off: the full step is round-off too (|A| ~ 0 at a
+                return proposal, proposal_border, candidate   # drive zero keeps the relative A change near 1)
             step = 1.0
             trial_values, trial_border = proposal, proposal_border
             while True:
@@ -1554,19 +1664,34 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         Each iterate solves the field at its angle, so the accepted state is consistent (field at theta_n+1, speed =
         (theta_n+1 - theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while
         dt^2 |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the
-        secant converges superlinearly on the smooth scalar r without the field Jacobian's extra solves.
-        Non-convergence raises."""
+        secant converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. A linear
+        model takes its torque from the condensed band when it has one (no circuit: the right-hand side holds for every
+        angle) and forms the field of the accepted angle only. Non-convergence raises."""
         band = self.band
         theta_n = band.theta
         theta = theta_n + dt * band.speed
         values = guess
         previous = None
+        linear_load = None if self._nonlinear else self._linear_load(time, dt, scale, history, load, guess)
         for _ in range(band.max_iterations):
             band.motion_iterations += 1
-            values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, values)
-            torque = band.torque_of(values, theta, self.thickness)
+            solution = None
+            if linear_load is None:
+                values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, values)
+                torque = band.torque_of(values, theta, self.thickness)
+            else:
+                self._set_linear_operator(scale, theta)
+                if self._condensed is not None and self.circuit is None:
+                    torque = self._condensed.torque(linear_load, self.thickness)
+                else:
+                    solution = self._operator_solution(linear_load, time, dt)
+                    torque = band.torque_of(self._nodal_values(solution, guess), theta, self.thickness)
             residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
             if abs(residual) <= band.angle_tolerance:
+                if linear_load is not None:
+                    if solution is None:
+                        solution = self._operator_solution(linear_load, time, dt)
+                    values, border, evaluation = self._linear_state(solution, guess)
                 return values, border, evaluation, theta
             slope = 0.0
             if previous is not None and theta != previous[0]:
@@ -1623,12 +1748,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         stored_change = float(evaluation.energy.sum() - self._last_energy.sum())
         dissipation = right_work - stored_change - hysteresis_work + remainder
         if self.band is not None:
-            band_matrix = self.band.matrix(theta)
-            band_energy = 0.5 * depth * float(values @ (band_matrix @ values))
-            frozen = 0.5 * depth * float(start @ (band_matrix @ start))
+            band_energy = depth * self.band.energy_of(values, theta)
+            frozen = depth * self.band.energy_of(start, theta)
             self.band.mechanical_work += self._band_energy - frozen
             stored_change += (band_energy - self._band_energy) / depth
-            dissipation += 0.5 * float(change @ (band_matrix @ change))
+            dissipation += self.band.energy_of(change, theta)
             self._band_energy = band_energy
         self._energies['hysteresis_energy'] += depth * hysteresis_work
         self._energies['magnetic_energy'] += depth * stored_change

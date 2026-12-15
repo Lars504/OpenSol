@@ -13,7 +13,8 @@ integral, r-independent in the band; Arkkio's band average gives the same value)
 at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega, theta) - b omega, d theta/dt = omega by
 backward Euler inside each field step (MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle).
 Only that rotor-stator part is recomputed per angle: pattern, blocks and the field basis at the fixed points are bound
-once. Numpy only (scipy inside block_matrix)."""
+once. It acts through the 2 N + 1 Fourier amplitudes of each circle, so a linear model solves every angle on one factor
+and a small dense system (CondensedBand). Numpy only (scipy inside block_matrix and CondensedBand.turn)."""
 import math
 
 import numpy as np
@@ -24,6 +25,7 @@ _SERIES_LIMIT = 1e-2    # k L below which the ramp integral uses its series (can
 MOTIONS = ('prescribed', 'dynamic')
 _SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one for a load torque affine in omega)
 _SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
+_COMPLIANCE_COLUMNS = 64   # right-hand sides per block solve of CondensedBand (bounds its dense block's memory)
 
 
 def _ramp(k, length):
@@ -184,8 +186,9 @@ class MovingBand:
         self.harmonics = harmonics
         self.inner_dofs = np.asarray(inner_dofs, dtype=np.int64)
         self.outer_dofs = np.asarray(outer_dofs, dtype=np.int64)
-        self._inner_projection, self._inner_mean = trace_projection(self.polar(inner_points)[1], harmonics)
-        self._outer_projection, self._outer_mean = trace_projection(self.polar(outer_points)[1], harmonics)
+        Zr, mr = trace_projection(self.polar(inner_points)[1], harmonics)
+        Zs, ms = trace_projection(self.polar(outer_points)[1], harmonics)
+        self._inner_projection = Zr
         nu0 = 1.0 / MU0
         n = np.arange(1, harmonics + 1, dtype=np.float64)
         self._ratio = self.r_outer / self.r_inner
@@ -195,14 +198,17 @@ class MovingBand:
         self._diagonal = math.pi * nu0 * n * (1.0 + q * q) / (1.0 - q * q)
         self._coupling = -2.0 * math.pi * nu0 * n * q / (1.0 - q * q)
         self._mean_weight = 2.0 * math.pi * nu0 / math.log(self._ratio)
-        Zr, Zs = self._inner_projection, self._outer_projection
-        mr, ms = self._inner_mean, self._outer_mean
         inner_block = (np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
                        + self._mean_weight * np.outer(mr, mr))
         outer_block = (np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
                        + self._mean_weight * np.outer(ms, ms))
+        self._energy_weight = 0.5 * math.pi * nu0 * n / (1.0 - q * q)
+        # real amplitude rows of each circle (2 N + 1, nodes): Re z_n, Im z_n, mean
+        self.inner_rows = np.concatenate((Zr.real, Zr.imag, mr[None, :]))
+        self.outer_rows = np.concatenate((Zs.real, Zs.imag, ms[None, :]))
+        self.amplitude_count = 2 * (2 * harmonics + 1)
         # Re(X^T conj(Zs)) of the rotor-stator block as one real product over the stacked parts
-        self._outer_parts = np.concatenate((Zs.real, Zs.imag))
+        self._outer_parts = self.outer_rows[:-1]
         self._cross_mean = self._mean_weight * np.outer(mr, ms)
         self._bind_pattern(int(n_dofs), inner_block, outer_block)
         self._bind_field_points(np.asarray(field_points, dtype=np.float64))
@@ -228,7 +234,7 @@ class MovingBand:
         row_entries[dofs + 1] = size
         self._indptr = np.cumsum(row_entries, dtype=index_type)
         self._indices = np.tile(dofs[order].astype(index_type), size)
-        self._n_dofs = n_dofs
+        self.n_dofs = n_dofs
 
     def _bind_field_points(self, points) -> None:
         """Field basis at the fixed points: n x^n and n x^-n waves over r, (k, N) complex each."""
@@ -256,7 +262,7 @@ class MovingBand:
         values = self._fixed_values.copy()
         values[self._cross_slots] = cross
         values[self._transposed_slots] = cross
-        matrix = csr_matrix((values, self._indices, self._indptr), shape=(self._n_dofs, self._n_dofs), copy=False)
+        matrix = csr_matrix((values, self._indices, self._indptr), shape=(self.n_dofs, self.n_dofs), copy=False)
         matrix.has_canonical_format = True
         return matrix
 
@@ -268,7 +274,7 @@ class MovingBand:
 
     def cross_entries(self, rows, columns) -> np.ndarray:
         """Flat index into cross_block of the operator entries (rows, columns) (dofs, one on each circle)."""
-        inner_position = np.full(self._n_dofs, -1, dtype=np.int64)
+        inner_position = np.full(self.n_dofs, -1, dtype=np.int64)
         outer_position = inner_position.copy()
         inner_position[self.inner_dofs] = np.arange(self.inner_dofs.size)
         outer_position[self.outer_dofs] = np.arange(self.outer_dofs.size)
@@ -279,21 +285,57 @@ class MovingBand:
             raise RuntimeError(f"moving band '{self.name}': an operator entry does not join its two circles")
         return inner * self.outer_dofs.size + outer
 
-    def _coefficients(self, values, theta) -> tuple:
-        """(z1 turned into the stator frame, z2, u1, u2) of nodal A."""
-        inner, outer = values[self.inner_dofs], values[self.outer_dofs]
-        z1 = (self._inner_projection @ inner) * np.exp(-1j * self._n * theta)
-        z2 = self._outer_projection @ outer
-        return z1, z2, float(self._inner_mean @ inner), float(self._outer_mean @ outer)
+    def amplitudes(self, values) -> np.ndarray:
+        """(amplitude_count,) Fourier amplitudes of nodal A, each circle in its own frame: rotor Re z1, Im z1, mean,
+        then the stator's."""
+        return np.concatenate((self.inner_rows @ values[self.inner_dofs], self.outer_rows @ values[self.outer_dofs]))
+
+    def apply_turning(self, amplitudes, theta) -> np.ndarray:
+        """X(theta) amplitudes ((amplitude_count,) or (amplitude_count, k)): the rotor-stator part of the band energy
+        Hessian on the amplitudes, so that cross_block = inner_rows^T X_12 outer_rows."""
+        count = self.harmonics
+        weights_shape = (count,) + (1,) * (amplitudes.ndim - 1)
+        cosine = (self._coupling * np.cos(self._n * theta)).reshape(weights_shape)
+        sine = (self._coupling * np.sin(self._n * theta)).reshape(weights_shape)
+        half = 2 * count + 1
+        rotor_re, rotor_im = amplitudes[:count], amplitudes[count:2 * count]
+        stator_re, stator_im = amplitudes[half:half + count], amplitudes[half + count:half + 2 * count]
+        out = np.empty(amplitudes.shape)
+        out[:count] = cosine * stator_re - sine * stator_im
+        out[count:2 * count] = sine * stator_re + cosine * stator_im
+        out[2 * count] = -self._mean_weight * amplitudes[-1]
+        out[half:half + count] = cosine * rotor_re + sine * rotor_im
+        out[half + count:half + 2 * count] = cosine * rotor_im - sine * rotor_re
+        out[-1] = -self._mean_weight * amplitudes[2 * count]
+        return out
+
+    def _coefficients(self, amplitudes, theta) -> tuple:
+        """(z1 turned into the stator frame, z2, u1, u2) of the amplitudes."""
+        count = self.harmonics
+        rotor, stator = amplitudes[:2 * count + 1], amplitudes[2 * count + 1:]
+        z1 = (rotor[:count] + 1j * rotor[count:2 * count]) * np.exp(-1j * self._n * theta)
+        z2 = stator[:count] + 1j * stator[count:2 * count]
+        return z1, z2, float(rotor[-1]), float(stator[-1])
+
+    def torque_of_amplitudes(self, amplitudes, theta, thickness) -> float:
+        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`."""
+        z1, z2, _, _ = self._coefficients(amplitudes, theta)
+        return -float(thickness) * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
 
     def torque_of(self, values, theta, thickness) -> float:
-        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`."""
-        z1, z2, _, _ = self._coefficients(values, theta)
-        return -float(thickness) * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
+        """torque_of_amplitudes of nodal A."""
+        return self.torque_of_amplitudes(self.amplitudes(values), theta, thickness)
+
+    def energy_of(self, values, theta) -> float:
+        """Band energy [J/m] of nodal A at rotor angle theta, = A . matrix(theta) A / 2 (sums of squares: no
+        cancellation in a thin band)."""
+        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
+        waves = np.abs(z1 - self._q * z2) ** 2 + np.abs(z2 - self._q * z1) ** 2
+        return float(self._energy_weight @ waves) + 0.5 * self._mean_weight * (u2 - u1) ** 2
 
     def flux(self, values, theta) -> tuple:
         """(B_x, B_y) [T] of the band solution at the bound field points (stator frame)."""
-        z1, z2, u1, u2 = self._coefficients(values, theta)
+        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
         rising = self._rising_basis @ (z2 - z1 * self._q)      # sum n alpha x^n exp(i n phi) / r
         falling = self._falling_basis @ (z1 - z2 * self._q)    # sum n beta x^-n exp(i n phi) / r
         b_r = -np.imag(rising + falling)                       # (1 / r) dA/dphi
@@ -319,3 +361,70 @@ class MovingBand:
         self.torques.clear()
         self.angles.clear()
         self.speeds.clear()
+
+
+class CondensedBand:
+    """A linear operator K(theta) = K0 + Q^T X(theta) Q condensed on the band's amplitudes a = Q A (K0: the operator
+    without its rotor-stator part, X: MovingBand.apply_turning). Every angle reuses the factor of K0: with G = Q K0^-1
+    Q^T and a0 = Q K0^-1 b the coupling forces solve (I + X G) f = X a0, then a = a0 - G f and K0 A = b - Q^T f.
+    factor: the RecycledFactor holding K0 (size unknowns, the first free.size of them the dofs `free`)."""
+
+    def __init__(self, band, factor, free, size):
+        self.band = band
+        self._factor = factor
+        position = np.full(band.n_dofs, -1, dtype=np.int64)
+        position[free] = np.arange(free.size)
+        inner, outer = position[band.inner_dofs], position[band.outer_dofs]
+        inner_free, outer_free = inner >= 0, outer >= 0   # a circle dof pinned at A = 0 adds nothing to the amplitudes
+        n_inner = int(inner_free.sum())
+        self._positions = np.concatenate((inner[inner_free], outer[outer_free]))
+        count = band.amplitude_count
+        self._rows = np.zeros((count, self._positions.size))   # Q on those unknowns
+        self._rows[:count // 2, :n_inner] = band.inner_rows[:, inner_free]
+        self._rows[count // 2:, n_inner:] = band.outer_rows[:, outer_free]
+        self._compliance = np.empty((count, count))            # G
+        for start in range(0, count, _COMPLIANCE_COLUMNS):
+            columns = self._rows[start:start + _COMPLIANCE_COLUMNS]
+            loads = np.zeros((size, len(columns)))
+            loads[self._positions] = columns.T
+            responses = factor.factorization.solve_host_block(loads)
+            self._compliance[:, start:start + len(columns)] = self._rows @ responses[self._positions]
+        self.theta = None
+        self._small_factor = None
+        self._base_load = self._base_amplitudes = None   # the last right-hand side (by identity) and its a0
+
+    def turn(self, theta) -> None:
+        """Factorise the dense system at rotor angle theta."""
+        from scipy.linalg import lu_factor   # lazy: scipy only inside functions
+        system = self.band.apply_turning(self._compliance, theta)
+        system.flat[::system.shape[0] + 1] += 1.0
+        self._small_factor = lu_factor(system, overwrite_a=True, check_finite=False)
+        self.theta = theta
+
+    def _solved(self, rhs) -> tuple:
+        """(a0, f) of a right-hand side at the set angle; a0 is kept for the next angles of the same array (callers
+        never write into a right-hand side they solved)."""
+        from scipy.linalg import lu_solve
+        if self._small_factor is None:
+            raise RuntimeError(f"moving band '{self.band.name}': the condensed operator has no rotor angle yet (turn)")
+        if self._base_load is not rhs:
+            self._base_amplitudes = self._rows @ self._factor.factorization.solve_host(rhs)[self._positions]
+            self._base_load = rhs
+        forces = lu_solve(self._small_factor, self.band.apply_turning(self._base_amplitudes, self.theta),
+                          check_finite=False)
+        if not np.isfinite(forces).all():
+            raise RuntimeError(f"moving band '{self.band.name}': the condensed system at rotor angle {self.theta:.6g} "
+                               'rad gave non-finite coupling forces')
+        return self._base_amplitudes, forces
+
+    def torque(self, rhs, thickness) -> float:
+        """Torque on the rotor [N m] of the solution at the set angle, without forming it."""
+        base, forces = self._solved(rhs)
+        return self.band.torque_of_amplitudes(base - self._compliance @ forces, self.theta, thickness)
+
+    def solve(self, rhs) -> np.ndarray:
+        """Solution of K(theta) x = rhs at the set angle."""
+        _, forces = self._solved(rhs)
+        loads = rhs.copy()
+        loads[self._positions] -= self._rows.T @ forces
+        return self._factor.factorization.solve_host(loads)

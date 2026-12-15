@@ -190,6 +190,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   psi|^2 is singular on axis elements. B-space form (`fem.magnetostatics`), H = diag(nu_xx, nu_yy) B: NO xx / yy swap.
 - One quadrature for W, R and K_t (cached per system in `blocks`): a rule change keeps all three on it, else Newton
   loses its quadratic rate and the line search its consistency (magnet_fem_tangent_check catches it).
+- bh_curve kinks (every Newton solver, 2D / 3D, static / transient): `tabulated_curve_terms` gives nu_d = the stiffer
+  adjacent slope within `saturation.KINK_BAND` of a node. A line-search step can land a uniform field exactly on a
+  node; round-off then splits the points across the kink and a tangent mixing both sides gives no descent at any step
+  (magnetic_transient_saturation_ramp at its last row, slope ratio 60). Still open: from just below a node whose slope
+  ratio exceeds ~2 / MIN_STEP (128) the residual search runs out of halvings.
 - Derived values read the nodal display fields, so a material outline smears normal H / tangential B into the
   boundary elements (a mean H over an iron slab read ~2x): self-tests read such fields at interior points ('at'),
   never region means. Held elements carry B / H / w_mag 0 (`active_elements`: an axisymmetric held psi / r
@@ -337,10 +342,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   sub-increments are never coarsened: more than `MAX_SUBSTEPS` raises (no step rejection).
 - Newton per step (`_solve_field`): tangent K_t + (c0 / dt) M_sigma, one new factor revision per iteration
   (RecycledFactor tries GMRES on the previous factor first). Converged when a full step changes A by <= the tolerance
-  relative to |A| (A change, not residual). Otherwise a residual-norm line search (RESIDUAL_DECREASE, halving down to
-  MIN_STEP, FIELD_ROUNDING slack) at frozen circuit currents; no decrease or non-convergence raises (never a silent
-  last iterate). A linear model solves once per step and keeps its operator while (c0 / dt, angle) holds (BDF2 at
-  fixed dt: two factorisations).
+  relative to |A|, or when the iterate's residual is already at its rounding floor (where the drive passes 0, A can
+  be ~0 and the relative change never falls). Otherwise a residual-norm line search (RESIDUAL_DECREASE, halving down
+  to MIN_STEP, FIELD_ROUNDING slack) at frozen circuit currents; no decrease or non-convergence raises (never a silent
+  last iterate). The floor (`_residual_norm`) sums the sizes of every cancelling term: force, eddy mass terms, loads
+  and, on JA elements, the largest |B| / mu0 (now or accepted) x int |curl phi| (`_hysteretic_curl_norm`, as the 3D
+  `_curl_mass`): H = B / mu0 - M keeps the round-off of the step's M where loads and forces vanish, so a loads-only
+  floor fails the search at a drive zero. A linear model solves once per step and keeps its operator while (c0 / dt, angle) holds (BDF2 at
+  fixed dt: two factorisations; RecycledFactor applies RECYCLE_MAX_ITERATIONS per operator, not per solve, so an
+  operator that stays gets its own factor after a few recycled solves).
 - Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, zero on the conductor border rows;
   voltage_scale m depth / dt, series m R_dc, offset m depth / dt load . (A_held - A_start) (m = coil.mirror_factor);
   the circuit's solve is pending until `circuit.commit()` after convergence. The factor is complex though the system
@@ -384,14 +394,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   rotor-stator part turns with exp(-i n theta); the rotor is never re-meshed, so rotor fields, probes, loops and B / H
   are in the rotor frame. Both circles must be mesh lines and no element may straddle them (build check); no held dof
   on the circles. Harmonics stay <= half the nodes of the coarser circle. Torque = exact -dE_band/dtheta of the
-  discrete system. `bind` fixes the pattern, the other blocks and the field basis at the band centroids. A linear
-  model keeps the whole factor matrix (`_turning_operator`, border included) and overwrites just the turning entries
-  per angle (`_turned_operator`; located by NaN placeholders, so nothing may drop or combine them); a nonlinear one
-  re-adds `band.matrix(theta)` to each new tangent. The matrices of all angles share index arrays: never sort or edit
-  them in place. The band block is linear in A and cancels from the Newton right-hand side.
+  discrete system. `bind` fixes the pattern, the other blocks and the field basis at the band centroids. A nonlinear
+  model re-adds `band.matrix(theta)` to each new tangent. The matrices of all angles share index arrays: never sort or
+  edit them in place. The band block is linear in A and cancels from the Newton right-hand side. Band energies come
+  from the Fourier amplitudes (`energy_of`), not from the matrix.
+- Turning a linear model (`_turn_linear`): the rotor-stator part acts only through the 2 (2 N + 1) Fourier amplitudes
+  a = Q A, so `CondensedBand` factorises the operator without it once (K0, real symmetric, `_fixed_factor`) and solves
+  a dense system of that size per angle. Its set-up costs one back-substitution per amplitude, so the first angles
+  (TURNED_ANGLE_SOLVES each) run on the kept factor matrix with only its turning entries overwritten
+  (`_turned_operator`; located by NaN placeholders, so nothing may drop or combine them). A new c0 / dt or new linear
+  data restart both (`_forget_turning`). While `_condensed` is set, `_matrix_free` is None: solve through
+  `circuit_solve` / `_operator_solution`. CondensedBand remembers the last right-hand side by identity: never write
+  into one it solved. The linear right-hand side (`_linear_load`) does not depend on the angle, so without a circuit
+  `_solve_motion` iterates on the dense system alone and forms the field once, at the accepted angle.
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
   theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
-  a full field solve, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
+  the torque of the field at that angle, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
   diverges once dt^2 k / J > 1 or dt c / J > 1. The accepted speed is (theta_n+1 - theta_n) / dt; non-convergence
   raises. `MovingBand.speed_after` solves the scalar speed equation. The band state is in solution_state.
 - Energy bookkeeping (`_finish_step`, scalars input_energy / magnetic_energy / hysteresis_energy / eddy_energy /
@@ -406,12 +424,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Estimates (`definition_transient`): memory counts the rule points (`_rule_points`), _POINT_VALUES /
   _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
   (_CURVE_POINT_VALUES), JA arrays (_JA_ARRAYS, _VECTOR_JA_ARRAYS), the harmonic windows (_HARMONIC_COMPLEX_COPIES x
-  (n_harmonics + 1) x elements) and band copies. Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*,
-  _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*, _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*,
-  _VECTOR_JA_FACTOR, _HARMONIC_*, _BAND_* count the passes and numpy calls of `_constitutive`, `_tangent_matrix`,
-  `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
-  `add` and `MovingBand.cross_block` / `matrix` / `flux`: change them with that code. JA sub-increments follow the
-  fastest drive frequency (sum_of_sines: f x highest order). newton_iterations counts field solves; line-search
+  (n_harmonics + 1) x elements), band copies and the condensed band (_CONDENSED_DENSE_COPIES, _CONDENSED_BLOCK_VALUES).
+  Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*, _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*,
+  _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*, _VECTOR_JA_FLOPS, _HARMONIC_*, _BAND_*, _CONDENSED_* count the
+  passes and numpy calls of `_constitutive`, `_tangent_matrix`, `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
+  `add`, `MovingBand.cross_block` / `matrix` / `flux` and `CondensedBand`: change them with that code
+  (_TURNED_ANGLE_SOLVES = the solver's TURNED_ANGLE_SOLVES). JA sub-increments follow the fastest drive frequency
+  (sum_of_sines: f x highest order). newton_iterations counts field solves; line-search
   steps add evaluations and residual norms. Circle nodes come from `_band_counts`.
 - Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
   <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
@@ -452,12 +471,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
   q_eddy plus the hysteretic work rate) like the planar type.
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
-  better (the default 1e-6 shifts the energy at that level). The backward-Euler slab loss tolerance is 5e-2
+  better (the default 1e-6 shifts the energy at that level). The transient coil cases (and the AC run they compare
+  with) use COARSE_COIL_CELL, twice the AC cases' cell: keep the coil's boxes on even cells. The backward-Euler slab loss tolerance is 5e-2
   (numerical damping, about 3.5 %).
 - Gauge vs round-off: alpha_e divides by mu_r, so the step operator's condition is ~mu_r,max (order L / h_min)^2 /
   gauge (`_gauge_condition`). Its product with eps is each solve's relative round-off (mostly in A's gradient part,
   which the residual's C A and B then carry): near 1 a tight Newton tolerance is unreachable (the JA slab at gauge 1e-9:
-  ~2 on quadratic elements stalled at 2e-8, so that case runs 2e-7). Finalize warns above GAUGE_ROUNDING_WARNING
+  ~2 on quadratic elements stalled at 2e-8, so that case runs 1e-7 on 1 mm cubes). Finalize warns above GAUGE_ROUNDING_WARNING
   (nonlinear models), a Newton failure names the gauge above GAUGE_ROUNDING_HINT. A smaller gauge for a cleaner
   identity is only safe while this stays well below 1.
 - Hysteresis (Jiles-Atherton where ja_ms > 0; `hysteresis.JilesAtherton` with components=3, explicit sub-increments):
@@ -468,7 +488,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   reference. Sub-increments are full size plus one remainder per row, so the integrated H(B) is continuous; never split
   a change evenly over a count (H(B) then jumps where the count changes and a step whose solution falls in the jump has
   no root). The sub-increment loop exists twice, numpy and the numba twin 'magnetic.jiles_atherton' (both types use it):
-  change both together. Tangent: the diagonal slope at the START of the last sub-increment, the exact derivative of that map (the
+  change both together; so does the vector model's ('magnetic.vector_jiles_atherton': `_slopes` is written out in
+  `_integrate_numba`, self-test magnetic_transient_3d_vector_ja_numba). Tangent: the diagonal slope at the START of the last sub-increment, the exact derivative of that map (the
   slope after it is not), floored at MIN_TANGENT_FRACTION / mu0 (solver_transient_fem). H(B) has a kink at the accepted B (rising and falling slopes
   differ ~6x near saturation), so the first pass of a step takes `reversible_slope`, the stiffer side: the old
   direction's soft slope overshoots a reversal and the points of a degree 2 element end up on both sides. Newton
@@ -487,7 +508,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   step). `HysteresisPoints3D.begin(tangents=False)` (line searches) skips the extra paths; it floors the eigenvalues
   (eigh) at MIN_TANGENT_FRACTION / mu0. Along one fixed direction both models give the scalar
   JA loop (self-test); a model change rebinds the state. The explicit sub-increments run past the Euler stability
-  limit in saturation (dB / (mu0 k) >> 2): harmless along the direction (the gap overshoots and switches off), but
+  limit in saturation (dB / (mu0 k) >> 2): bounded along the direction (the gap overshoots and switches off; round-off grows
+  ~7 x per active sub-increment there, so compare two implementations over a few saturated sub-increments only), but
   across it the gap grows from round-off, so `_slopes` limits the across part to closing; keep any change of the
   irreversible law stable across the direction (the oblique uniaxial self-test catches it).
 - Waveforms: every drive (coil, solid_conductor, magnetic_field face, external_field) carries a `waveforms.Waveform`
@@ -552,13 +574,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   transverse field against I x the flux-linkage change of an axial field, and the solid_mechanics_3d body force it
   receives; a transient-3D solid-conductor bar: F = I L x B and its moment),
   `selftests_transient3d_hysteresis.py` (a JA layer in a uniform sine field against the scalar JA model solved for
-  H(t); heavy), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag torque
-  -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance).
+  H(t), one two-period run per order; its flux error is the gauge current in the air layers, proportional to the gauge,
+  not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
+  torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance).
 - `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
   (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
   0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
-  where the P1 band traces (~1e-2) would dominate.
+  where the P1 band traces (~1e-2) would dominate. `magnetic_transient_condensed_band` steps one physics on a
+  hand-built polar mesh twice (`_condense_bands` True / False).
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
@@ -575,6 +599,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_transient3d_fields.py`: the harmonic analysis of a sine-driven slab against the 1D phasor mu0 H0 /
   cosh((1 + j) d / 2 delta) (magnetic_field faces, not an external field: the lift prescribes tangential E on a
   conductor touching insulation faces); a copper cube in an external field against the AC 3D run on the same mesh;
-  the vector JA against the scalar loop along a fixed direction (CPU, 1e-9); a rotating field on a JA cube
-  (balance and a non-vanishing second-period loss, vector and component).
+  the vector JA against the scalar loop along a fixed direction and its numba twin (CPU, 1e-9); a rotating field on a
+  JA cube (balance of the vector and component models, the vector model's second-period loss read from the per-period
+  derived_series; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
+  ~5 ms even on this small mesh; the JA law stays on the host).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

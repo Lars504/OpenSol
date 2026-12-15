@@ -12,7 +12,6 @@ from ...core.constants import MU0
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error, relative_error, scaled_worst_result
 from ...model.spec import FeatureSpec, MaterialSpec
-from .mirror_fields import external_field_mirror_problems, reference_point
 from .selftests import (_APPLIED_FIELD, _BAND, _LENGTH, _TOLERANCE, _WIDTH, _Y_MIRROR_FACTOR, _band_rectangle,
                         _derived_value, _energy_value, _in_range, _mirror_y, _model, _report, _window_field)
 from .selftests_fem import _EXACT, _FLOAT32, _PROBE_X, _fem_model, _probe_values, _probes
@@ -98,6 +97,7 @@ def _check_triangles(results_by_name):
 
 def _check_rules(_results_by_name):
     """external_field_mirror_problems and reference_point on a table of planes and fields (CPU, no run)."""
+    from .mirror_fields import external_field_mirror_problems, reference_point
     checks = SubChecks()
     field = 1e-3
     table = (   # (name, faces, field, potential, expected number of problems)

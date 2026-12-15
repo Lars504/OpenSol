@@ -32,7 +32,7 @@ from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FA
                               coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
                               mirror_feature_types, nedelec_mirror_issues, validate_external_field_3d,
                               validate_solid_conductor)
-from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops
+from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops, vector_jiles_atherton_ops
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
@@ -799,13 +799,16 @@ def _time_estimate(settings_values, mesh, context):
                          numpy_calls(_TANGENT_NUMPY_CALLS)), **newton)]
         if _hysteretic(context):
             rows = _JA_ROWS[order] * elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
-            items.append(te.TimeItem(_JA_ITEM, 'iteration', iterations, 'guess',
-                                     jiles_atherton_ops(passes, rows, 3, _ja_increments(context, time_step)),
-                                     **newton))
+            increments = _ja_increments(context, time_step)
+            # vector: one path per pass, 4 more in the tangent pass (not in a step's first, the reversible slope)
+            ja_ops = (vector_jiles_atherton_ops(passes + 4.0, rows, 3, increments)
+                      if settings_values.get('hysteresis_model') == 'vector' else
+                      jiles_atherton_ops(passes, rows, 3, increments))
+            items.append(te.TimeItem(_JA_ITEM, 'iteration', iterations, 'guess', ja_ops, **newton))
     not_estimated = ()
     if _hysteretic(context) and settings_values.get('hysteresis_model') == 'vector':
-        not_estimated += ('the vector Jiles-Atherton model beyond the component one it is priced as (numpy passes per '
-                          'sub-increment, about 3 x its work)',)
+        not_estimated += ('the eigenvalue floor of the vector Jiles-Atherton tangent (a 3 x 3 eigh per row and tangent '
+                          'pass)',)
     if _enabled(context.physics_spec, 'harmonic_analysis'):
         not_estimated += ('harmonic analysis sums (per step: a complex exponential per order and element)',)
     if _enabled(context.physics_spec, 'external_field'):

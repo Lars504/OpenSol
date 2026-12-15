@@ -46,7 +46,8 @@ _FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor',
 _NATURAL_FACE_FEATURES = frozenset({'perfect_magnetic_conductor', 'magnetic_field', 'symmetry'})
 _DRIVE_FEATURES = ('coil', 'solid_conductor', 'magnetic_field', 'external_field')   # features with a waveform
 # The 'linear' job: one symmetric factor per Newton operator (circuit.RecycledFactor: LDL^T, a changed operator first
-# recycled by GMRES on the old factor); Automatic on the gpu backend with nvmath-python a double cuDSS factor.
+# recycled by GMRES on the old factor; a linear model's turning rotor: one real factor, moving_band.CondensedBand);
+# Automatic on the gpu backend with nvmath-python a double cuDSS factor.
 MAGNETIC_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                             setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                             auto_back_ends={TRIANGLE_MESH: 'cudss'})
@@ -55,6 +56,7 @@ _TIME_SCHEMES = ('backward_euler', 'bdf2')
 _HYSTERESIS_MODELS = ('component', 'vector')
 _HARMONIC_FIELD_CHOICES = ('B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')
 _AXISYMMETRIC_DEGREE = 4
+_TURNED_ANGLE_SOLVES = 20   # rotor angles x this many back-substitutions pay for the condensed band's set-up
 NEWTON_ITERATIONS_GUESS = 4   # Newton iterations per step of a saturating or hysteretic model (uncalibrated)
 MOTION_ITERATIONS_GUESS = 3   # field solves per step of a dynamic rotor's angle loop (secant; uncalibrated)
 RECYCLED_GMRES_ITERATIONS_GUESS = 3   # GMRES iterations on the old host factor per changed operator (uncalibrated)
@@ -591,6 +593,10 @@ _BAND_COPIES = 4       # complex CSR copies of the band block: pattern, slots, k
 # complex (orders, elements) arrays of the harmonic field window: the running sums, the coefficients of the last two
 # windows, one segment's integrals and the new coefficients at a window close
 _HARMONIC_COMPLEX_COPIES = 5
+# condensed band: dense (amplitudes)^2 arrays (compliance, turned system, its LU copy) and float64 (dofs, columns) blocks
+# of the set-up's block solve (loads, responses) of moving_band._COMPLIANCE_COLUMNS columns
+_CONDENSED_DENSE_COPIES = 3
+_CONDENSED_BLOCK_VALUES = 2 * 64
 
 
 def _rule_points() -> dict:
@@ -672,6 +678,12 @@ def _memory_estimate(settings_values, mesh, context):
                          int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
                          int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
+        if not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
+            amplitudes = _band_amplitudes(harmonics)
+            built_items += (('condensed moving band of a linear model (host float64)',
+                             int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
+                                                  + amplitudes * (inner + outer)
+                                                  + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -682,15 +694,16 @@ def _memory_estimate(settings_values, mesh, context):
 _EVALUATION_BYTES_PER_POINT = 400   # _constitutive: B, the linear H, energies, mean H, int Q^T H w
 _EVALUATION_BYTES_PER_ELEMENT = 250  # _constitutive: the local gather, mean B, the force scatter
 _EVALUATION_NUMPY_CALLS = 30
-_CURVE_BYTES_PER_POINT = 500        # _constitutive on a saturating point: |B|, the curve terms, H, the 2 x 2 tangent
-_CURVE_NUMPY_CALLS = 40
+_CURVE_BYTES_PER_POINT = 550        # _constitutive on a saturating point: |B|, the curve terms (node band incl.), H,
+                                    # the 2 x 2 tangent
+_CURVE_NUMPY_CALLS = 46
 _TANGENT_BYTES_PER_ELEMENT = 520    # _tangent_matrix: linear + scale mass blocks, blocks_csr on the kept pattern
 _CURVE_BLOCK_BYTES_PER_POINT = 350  # curl_tangent_blocks of a saturating point and its add
 _JA_BLOCK_BYTES_PER_ELEMENT = 300   # G^T S G / V of a hysteretic element and its add
 _SOLVE_BYTES_PER_DOF = 200          # _solve_field: rhs, base residual, update and change norms
 _SOLVE_NUMPY_CALLS = 40
-_RESIDUAL_BYTES_PER_DOF = 120       # _residual_norm (nonlinear): base residual, the bordered / circuit terms, norms
-_RESIDUAL_NUMPY_CALLS = 25
+_RESIDUAL_BYTES_PER_DOF = 184       # _residual_norm (nonlinear): base residual, the bordered / circuit terms, norms
+_RESIDUAL_NUMPY_CALLS = 33          # (the floor's mass-term gathers and norms, the JA |B| maxima included)
 _OPERATOR_PASSES = 8                # _free_block: row and column restriction, the complex copy of the factor
 _OPERATOR_NUMPY_CALLS = 150         # the scipy sparse constructors and their index checks included
 _TURNED_BYTES_PER_ENTRY = 56        # _turned_operator: the kept values' copy, the complex copy of the factor
@@ -701,16 +714,15 @@ _STEP_NUMPY_CALLS = 250
 _JA_BYTES_PER_VALUE = 400           # per field component of JilesAtherton.evaluate around its sub-increments
 _JA_FLOPS_PER_INCREMENT = 200       # per component and sub-increment: sinh and tanh (~40 each), 6 divisions, ~25 others
 _JA_NUMPY_CALLS = 50
-# VectorJilesAtherton (numpy passes per sub-increment, no host twin): bytes and numpy calls per sub-increment of the
-# component model's numpy form, times _VECTOR_JA_FACTOR (its 2 x 2 slopes, inverse and products, ~3; x 3 paths: the
-# tangent's central differences across the path; uncalibrated)
-_JA_NUMPY_BYTES_PER_ELEMENT = 2600  # per sub-increment, both components
-_JA_NUMPY_PASS_CALLS = 64
-_VECTOR_JA_FACTOR = 9.0
+# VectorJilesAtherton's host twin per row and sub-increment, flops = first + second x components^2 (a division ~15, as
+# above): sinh, tanh, the norms and limiter / the Jacobian, the c x c elimination with c right sides, the products
+_VECTOR_JA_FLOPS = (240, 64)
 _HARMONIC_BYTES_PER_VALUE = 200     # RunningHarmonics.add per element and order: the segment integrals, the sum
 _HARMONIC_CALLS_PER_ORDER = 12      # numpy calls per order and signal of one add
 _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
 _BAND_FIELD_BYTES = 32              # MovingBand.flux per element and harmonic: the two complex basis matrices
+_CONDENSED_BYTES_PER_ENTRY = 120    # CondensedBand.turn per entry of the dense system: apply_turning, the LU's copy
+_CONDENSED_NUMPY_CALLS = 110        # turn and torque (apply_turning twice, lu_factor, lu_solve), the speed equation
 
 
 def _moving_bands(context) -> list:
@@ -738,6 +750,11 @@ def _band_counts(band, mesh, context) -> tuple:
     elements = max(annulus / (math.sqrt(3.0) / 4.0 * gap_edge ** 2), sum(nodes))   # at least one layer of triangles
     resolved = max(min(nodes) // 2, 1.0)
     return (*nodes, elements, min(number('harmonics', 0) or resolved, resolved))
+
+
+def _band_amplitudes(harmonics) -> float:
+    """MovingBand.amplitude_count: Re, Im per harmonic and the mean on both circles."""
+    return 2.0 * (2.0 * harmonics + 1.0)
 
 
 def _fastest_frequency(context) -> float:
@@ -784,12 +801,22 @@ def jiles_atherton_ops(evaluations, rows, components, increments) -> tuple:
             numpy_calls(_JA_NUMPY_CALLS * evaluations))
 
 
+def vector_jiles_atherton_ops(paths, rows, components, increments) -> tuple:
+    """Ops of `paths` path integrations of VectorJilesAtherton on `rows` rows (one per evaluate, 2 (components - 1) more
+    with its tangent): `increments` sub-increments of its host twin per row and the numpy passes around it."""
+    first, per_square = _VECTOR_JA_FLOPS
+    return ((paths, te.DenseFlops((first + per_square * components ** 2) * rows * increments, host=True)),
+            (paths, te.HostStream(_JA_BYTES_PER_VALUE * components * rows)),
+            numpy_calls(_JA_NUMPY_CALLS * paths))
+
+
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step) the field solves (1, nonlinear x NEWTON_ITERATIONS_GUESS, a dynamic rotor x
     MOTION_ITERATIONS_GUESS) with their constitutive evaluations (one more per field solve), tangent assembly and
     residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (a changed operator: GMRES
-    on the old host factor, else refactorised; a linear model factorises once, twice with bdf2), the energies, fields
-    and harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced."""
+    on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
+    first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
+    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -807,7 +834,9 @@ def _time_estimate(settings_values, mesh, context):
     angles = float(MOTION_ITERATIONS_GUESS) if dynamic else 1.0   # rotor angles per step
     iterations = angles * (NEWTON_ITERATIONS_GUESS if nonlinear else 1.0)   # field solves per step
     iterations_kind = 'guess' if nonlinear or dynamic else 'exact'
-    evaluations = iterations + angles   # a field solve evaluates its start once, then each Newton proposal
+    # a Newton loop evaluates its start once, then each proposal; a linear model the accepted field only
+    evaluations = iterations + angles if nonlinear else 1.0
+    evaluations_kind = 'guess' if nonlinear else 'exact'
     circuit_coils = sum(1 for feature in features
                         if feature.type == 'coil' and feature.params.get('drive') == 'circuit')
     counters = ('solvers', context.name, 'counters')
@@ -819,20 +848,34 @@ def _time_estimate(settings_values, mesh, context):
 
     entries = lagrange_entries_per_dof(mesh, 1) * unknowns
     fem_elements, band_entries = elements, 0.0
+    amplitudes, first_angles, condensed = 0.0, 0.0, False   # moving_band.CondensedBand, after first_angles turned ones
     items = []
     for band in bands:
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
         block = (inner + outer) ** 2
         band_entries += block
         fem_elements = max(fem_elements - annulus_elements, 1.0)
+        if turning and not nonlinear:
+            amplitudes = _band_amplitudes(harmonics)
+            first_angles = float(math.ceil(amplitudes / _TURNED_ANGLE_SOLVES))
+            duration = context.count('duration')
+            condensed = duration is None or angles * float(duration) / time_step > first_angles
         turned_bytes = 0.0 if nonlinear else _TURNED_BYTES_PER_ENTRY * (entries + block)
         block_ops = (te.DenseFlops(4.0 * inner * harmonics * outer, host=True),   # real product over 2 N rows
                      te.HostStream(_BAND_BLOCK_BYTES_PER_ENTRY * block + turned_bytes), numpy_calls(40))
-        items += [te.TimeItem('moving-band block', 'angle', angles if turning else 1.0, 'guess' if dynamic else 'exact',
-                              block_ops, per_step=turning, counter=(*counters, 'motion_iterations') if dynamic else ()),
-                  te.TimeItem('moving-band torque and field', 'step', 1.0, 'exact',
-                              (te.HostStream(_BAND_FIELD_BYTES * annulus_elements * harmonics
-                                             + _BAND_BLOCK_BYTES_PER_ENTRY * block),   # the accepted angle's matrix
+        if condensed:
+            items += [te.TimeItem('moving-band block', 'angle', first_angles, 'exact', block_ops),
+                      te.TimeItem('condensed band angles', 'angle', angles, 'guess' if dynamic else 'bounded',
+                                  (te.DenseFlops(2.0 / 3.0 * amplitudes ** 3, host=True),   # LU of the dense system
+                                   te.HostStream(_CONDENSED_BYTES_PER_ENTRY * amplitudes ** 2),
+                                   numpy_calls(_CONDENSED_NUMPY_CALLS)), per_step=True,
+                                  counter=(*counters, 'condensed_angles'))]
+        else:
+            items.append(te.TimeItem('moving-band block', 'angle', angles if turning else 1.0,
+                                     'guess' if dynamic else 'exact', block_ops, per_step=turning,
+                                     counter=(*counters, 'motion_iterations') if dynamic else ()))
+        items += [te.TimeItem('moving-band torque and field', 'step', 1.0, 'exact',
+                              (te.HostStream(_BAND_FIELD_BYTES * annulus_elements * harmonics),
                                te.DenseFlops(16.0 * annulus_elements * harmonics, host=True), numpy_calls(80)),
                               per_step=True)]
     operator_entries = entries + band_entries
@@ -849,18 +892,18 @@ def _time_estimate(settings_values, mesh, context):
               te.TimeItem('operator free block', 'operator', **per_operator,
                           ops=(te.HostStream(_OPERATOR_PASSES * csr_entry_bytes * operator_entries),
                                numpy_calls(_OPERATOR_NUMPY_CALLS))),
-              te.TimeItem('element B, H and internal force', 'evaluation', evaluations, iterations_kind,
+              te.TimeItem('element B, H and internal force', 'evaluation', evaluations, evaluations_kind,
                           (te.HostStream(_EVALUATION_BYTES_PER_POINT * fem_points
                                          + _EVALUATION_BYTES_PER_ELEMENT * fem_elements
                                          + _CURVE_BYTES_PER_POINT * curve_points),
                            numpy_calls(_EVALUATION_NUMPY_CALLS + (_CURVE_NUMPY_CALLS if saturating else 0))),
                           per_step=True),
-              te.TimeItem('right-hand side and update', 'solve', iterations, iterations_kind,
+              te.TimeItem('right-hand side and update', 'solve', iterations if nonlinear else 1.0, evaluations_kind,
                           (te.HostStream(_SOLVE_BYTES_PER_DOF * unknowns + 2.0 * csr_entry_bytes * entries),
-                           numpy_calls(_SOLVE_NUMPY_CALLS)), per_step=True, counter=field_solves),
+                           numpy_calls(_SOLVE_NUMPY_CALLS)), per_step=True, counter=field_solves if nonlinear else ()),
               te.TimeItem('energies and element fields', 'step', 1.0, 'exact',
                           (te.HostStream(_STEP_BYTES_PER_ELEMENT * elements + _STEP_BYTES_PER_POINT * fem_points
-                                         + csr_entry_bytes * entries + 3.0 * csr_entry_bytes * band_entries),
+                                         + csr_entry_bytes * entries),
                            numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
                           per_step=True)]
     if nonlinear:   # the residual norms of each Newton iteration (the current and the full step's)
@@ -870,10 +913,8 @@ def _time_estimate(settings_values, mesh, context):
                                   numpy_calls(_RESIDUAL_NUMPY_CALLS)), per_step=True))
     if hysteretic:
         increments = _ja_increments(context, time_step)
-        if settings_values.get('hysteresis_model') == 'vector':   # numpy passes per sub-increment
-            ja_bytes = _VECTOR_JA_FACTOR * _JA_NUMPY_BYTES_PER_ELEMENT * hysteretic_elements
-            ja_ops = ((increments, te.HostStream(ja_bytes)),
-                      numpy_calls(_VECTOR_JA_FACTOR * _JA_NUMPY_PASS_CALLS * increments))
+        if settings_values.get('hysteresis_model') == 'vector':   # the path and the tangent's two beside it
+            ja_ops = vector_jiles_atherton_ops(3.0, hysteretic_elements, 2, increments)
         else:
             ja_ops = jiles_atherton_ops(1.0, hysteretic_elements, 2, increments)
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
@@ -888,25 +929,38 @@ def _time_estimate(settings_values, mesh, context):
 
     on_cudss = linear_solver_cudss(context.solvers)
     recycled = changing and not on_cudss
+    changed_operators = first_angles if condensed else iterations   # condensed: in all, else per step
+    resolved = (context.solvers or {}).get('linear')
+    choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
+    library = ('pardiso' if not on_cudss and expected_back_end(choice, 'cpu', n_unknowns=unknowns) == 'pardiso'
+               else 'superlu')
+    if condensed:
+        block_solve = (te.DeviceSolve(unknowns, 2, rhs=amplitudes) if on_cudss else
+                       te.HostSolve(unknowns, 2, False, rhs=amplitudes, scale=FEM_FILL_FACTOR, library=library))
+        items.append(te.TimeItem('condensed band set-up', 'setup', 1.0, 'exact',
+                                 (block_solve, te.HostStream(4.0 * FLOAT64_BYTES * amplitudes * unknowns),
+                                  numpy_calls(_OPERATOR_NUMPY_CALLS))))
     if recycled:
-        resolved = (context.solvers or {}).get('linear')
-        choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
-        library = 'pardiso' if expected_back_end(choice, 'cpu', n_unknowns=unknowns) == 'pardiso' else 'superlu'
         items.append(te.TimeItem(
-            RECYCLED_ITEM, 'iteration', iterations * RECYCLED_GMRES_ITERATIONS_GUESS, 'guess',
+            RECYCLED_ITEM, 'iteration', changed_operators * RECYCLED_GMRES_ITERATIONS_GUESS, 'guess',
             (te.HostSolve(unknowns, 2, True, scale=FEM_FILL_FACTOR, library=library),
              te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * operator_entries + 4 * COMPLEX128_BYTES * unknowns),
              # complex Gram-Schmidt against half the Krylov basis on average
              te.DenseFlops(8.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True),
-             numpy_calls(_GMRES_NUMPY_CALLS)), limit=iterations * RECYCLE_MAX_ITERATIONS, per_step=True,
+             numpy_calls(_GMRES_NUMPY_CALLS)), limit=changed_operators * RECYCLE_MAX_ITERATIONS,
+            per_step=not condensed,
             counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations')))
+    # condensed: two back-substitutions per step, with an external circuit per angle, right-hand side and port (the few
+    # complex factors set the value size: an upper bound for its one real factor and solves)
+    solves = ((2.0 * angles * (1.0 + circuit_coils) if circuit_coils else 2.0) if condensed
+              else iterations * (1.0 + circuit_coils) if changing else 1.0)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries, value_bytes=16, dimensions=2,
-                                 solves=iterations * (1.0 + circuit_coils) if changing else 1.0,
-                                 solves_kind=iterations_kind, per_step=True,
-                                 factorizations=(iterations * (REFACTORED_SHARE_GUESS if recycled else 1.0)
+                                 solves=solves, solves_kind=iterations_kind, per_step=True,
+                                 factorizations=(changed_operators * (REFACTORED_SHARE_GUESS if recycled else 1.0)
+                                                 + (1.0 if condensed else 0.0)
                                                  if changing else 2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if recycled else iterations_kind,
-                                 factorizations_per_step=changing, factor_scale=FEM_FILL_FACTOR,
+                                 factorizations_per_step=changing and not condensed, factor_scale=FEM_FILL_FACTOR,
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
