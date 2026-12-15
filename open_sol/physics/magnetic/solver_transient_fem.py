@@ -1331,7 +1331,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 'hci,hcd,hdj->hij', mean, evaluation.hysteresis_tangent, mean)
         return blocks_csr(self.dofs, self.elements, blocks)
 
-    def _operator(self, evaluation, scale, theta):
+    def _system_operator(self, evaluation, scale, theta):
         """K_t + scale M_sigma of the FEM elements (kept by a linear model while scale holds) and the factor's matrix:
         its free block with the band block at rotor angle theta (and the conductor border); new revision."""
         if self._nonlinear or self._fem_operator is None or self._fem_operator[0] != scale:
@@ -1496,7 +1496,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         for _ in range(self.max_iterations):
             self._newton_iterations += 1
             if self._nonlinear or self._operator_key != (scale, theta):
-                self._operator(evaluation, scale, theta)
+                self._system_operator(evaluation, scale, theta)
                 self._operator_key = (scale, theta)
             free_values = np.zeros_like(values)
             free_values[free] = values[free]
