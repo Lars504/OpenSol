@@ -21,10 +21,12 @@ _THROUGH_SEGMENTS = 16
 # the area more: about 2e-4 of pi R^2 in all
 _CIRCLE_AREA_RTOL = 5e-4
 _CIRCLE_RADIAL_RTOL = 2e-4
-_CR_CURVATURE_RTOL = 0.1      # the cubic's curvature radius at a joint is 0.95 R (C1 only)
+# smallest curvature radius of the closed cubics on a regular n-gon (t = 2 pi / n, c = cos t), at the joints (sampled
+# exactly; mid-span is rounder): uniform Catmull-Rom (1 + c) R / (2 (2 - c)) = 0.951 R at n = 24 (tangent continuous
+# only), uniform B-spline (1 + c) R / 2 = 0.933 R at n = 12 (its joints sit at (4 + 2 c) R / 6)
+_CURVATURE_RTOL = 1e-6
 _B_SPLINE_POINTS = 12         # regular 12-gon control polygon of circumradius R
 _B_SPLINE_SEGMENTS = 8
-_B_SPLINE_CURVATURE_RTOL = 0.02   # radius 0.9553 R at the joints, 0.9551 R at mid-span: nearly a circle
 _EXACT_RTOL = 1e-12
 _RASTER_PIXELS = 400
 _H = 0.1 * _UM                # triangle mesh h_max [m]
@@ -80,8 +82,10 @@ def _curve_checks(add):
     exact = math.pi * _RADIUS ** 2
     add('through_area', abs(area / exact - 1.0) <= _CIRCLE_AREA_RTOL, area / exact - 1.0,
         tolerance=_CIRCLE_AREA_RTOL)
+    cosine = math.cos(2.0 * math.pi / _THROUGH_POINTS)
+    expected = (1.0 + cosine) / (2.0 * (2.0 - cosine))
     curvature = shape.values['curvature_radius'] / _RADIUS
-    add('through_curvature_radius', abs(curvature - 1.0) <= _CR_CURVATURE_RTOL, curvature)
+    add('through_curvature_radius', abs(curvature / expected - 1.0) <= _CURVATURE_RTOL, curvature, expected=expected)
 
     shape = _shapes([('blob', 'spline', _b_spline_params())])['blob']
     vertices = np.asarray(shape.values['points'], dtype=np.float64)
@@ -89,8 +93,9 @@ def _curve_checks(add):
     joints = np.asarray(_circle_points(_B_SPLINE_POINTS, joint_radius), dtype=np.float64)
     joint_error = float(np.max(np.abs(vertices[::_B_SPLINE_SEGMENTS] - joints))) / _RADIUS
     add('b_spline_joints', joint_error <= _EXACT_RTOL * 10.0, joint_error)
-    curvature = shape.values['curvature_radius'] / joint_radius
-    add('b_spline_curvature_radius', abs(curvature - 1.0) <= _B_SPLINE_CURVATURE_RTOL, curvature)
+    expected = 0.5 * (1.0 + math.cos(2.0 * math.pi / _B_SPLINE_POINTS))
+    curvature = shape.values['curvature_radius'] / _RADIUS
+    add('b_spline_curvature_radius', abs(curvature / expected - 1.0) <= _CURVATURE_RTOL, curvature, expected=expected)
     radii = np.hypot(vertices[:, 0] - _CENTRE[0], vertices[:, 1] - _CENTRE[1])
     add('b_spline_inside_control_polygon', float(np.max(radii)) < _RADIUS, float(np.max(radii)) / _RADIUS)
 
@@ -213,10 +218,10 @@ GEOMETRY_SPLINE_SELFTEST_CASES = (
             f'CPU checks of the spline kind (model.geometry): a through_points spline of {_THROUGH_POINTS} points on '
             f'a circle of radius R ({_THROUGH_SEGMENTS} chords per span) keeps the points as exact vertices, stays '
             f'within {_CIRCLE_RADIAL_RTOL:g} R of the circle with area pi R^2 to {_CIRCLE_AREA_RTOL:g} (uniform '
-            'Catmull-Rom mid-span: (18 cos(t / 2) - 2 cos(3 t / 2)) R / 16) and a smallest curvature radius within '
-            f'{_CR_CURVATURE_RTOL:g} of R; a b_spline of the regular {_B_SPLINE_POINTS}-gon passes its joints '
-            'at (P(i-1) + 4 P(i) + P(i+1)) / 6 exactly, curvature radius within '
-            f'{_B_SPLINE_CURVATURE_RTOL:g} of R (4 + 2 cos t) / 6, inside the control polygon. rasterize_window equals '
+            'Catmull-Rom mid-span: (18 cos(t / 2) - 2 cos(3 t / 2)) R / 16) and its smallest curvature radius is '
+            f'(1 + cos t) R / (2 (2 - cos t)) at the joints; a b_spline of the regular {_B_SPLINE_POINTS}-gon passes '
+            'its joints at (P(i-1) + 4 P(i) + P(i+1)) / 6 exactly, smallest curvature radius (1 + cos t) R / 2, inside '
+            f'the control polygon (curvature radii to {_CURVATURE_RTOL:g}). rasterize_window equals '
             'the point test, its area the polygon area within perimeter x pixel; outline and bounding box are those '
             'of the sampled polygon. Refused: 2 points, collinear points, a repeated point, segments 1, an unknown '
             'curve, too many vertices. Array copies move points and control points; a 3D prism holds its mid-height '
