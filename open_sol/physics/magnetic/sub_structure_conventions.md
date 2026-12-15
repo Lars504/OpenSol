@@ -465,7 +465,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   with the Bergqvist pinning term: dM/dB = (I + mu0 (1 - alpha) X)^-1 X per sub-increment, rotational loss). The
   vector tangent is I / mu0 - dM/dB of the last sub-increment with its start held, symmetrised; `HysteresisPoints3D`
   floors its eigenvalues (eigh) at MIN_TANGENT_FRACTION / mu0. Along one fixed direction both models give the scalar
-  JA loop (self-test); a model change rebinds the state.
+  JA loop (self-test); a model change rebinds the state. The explicit sub-increments run past the Euler stability
+  limit in saturation (dB / (mu0 k) >> 2): harmless along the direction (the gap overshoots and switches off), but
+  across it the gap grows from round-off, so `_slopes` limits the across part to closing; keep any change of the
+  irreversible law stable across the direction (the oblique uniaxial self-test catches it).
 - Waveforms: every drive (coil, solid_conductor, magnetic_field face, external_field) carries a `waveforms.Waveform`
   (`definition_waveforms.waveform_params` / `waveform_from_values`, sine / constant / sum_of_sines / expression),
   value = amplitude f(t). A new drive takes the same Params and `as_waveform`, never its own frequency / phase.
