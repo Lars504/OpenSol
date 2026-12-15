@@ -20,7 +20,7 @@ from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, PO
                               YOUNGS_MODULUS_PARAM)
 from .materials import (LOSS_ARRAYS, MECHANICAL_PROPERTY_ARRAYS, MODULUS_ARRAYS, PERMITTIVITY_TENSOR_ARRAYS_3D,
                         PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, STIFFNESS_ARRAYS, STIFFNESS_TENSOR_ARRAYS_3D)
-from .modal import DAMPED_TABLE_COLUMNS, MODAL_TABLE_COLUMNS, ModalTable, modal_table_result
+from .modal import DAMPED_TABLE_COLUMNS, GUIDED_TABLE_COLUMNS, MODAL_TABLE_COLUMNS, ModalTable, modal_table_result
 from .tangent_update import SLOW_RESIDUAL_RATIO, TANGENT_UPDATES
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED
 
@@ -965,7 +965,10 @@ def resonance_table_feature(order_text):
                      f"frequency order). Result 'table', one row per mode: {', '.join(MODAL_TABLE_COLUMNS)} (1-based "
                      'rank, Hz, rad/s); damped modes (elastic PML, loss factor, resistive_load electrode) append '
                      f"{', '.join(DAMPED_TABLE_COLUMNS)} (Hz, > 0 decays; Re omega / (2 Im omega); 1/s, 2 Im omega = "
-                     'kappa_e of a resistive load). Extras target_frequency (Hz; NaN for several targets or a band), '
+                     'kappa_e of a resistive load); guided modes (axial_wavenumber) append '
+                     f"{', '.join(GUIDED_TABLE_COLUMNS)} (m/s, Re d omega / d k_z by Hellmann-Feynman; dB/cm, 20 "
+                     'log10(e) Im omega / |v_g| / 100: the power loss along the guide, 0 undamped, NaN at v_g = 0 as '
+                     'at k_z = 0). Extras target_frequency (Hz; NaN for several targets or a band), '
                      'targets, band, expected_count, selected_resonance, axial_wavenumber (rad/m; None = plane strain). '
                      "Frequency versus a parameter: a derived value with source '<physics>.<this feature>', expression "
                      'frequency, operation at, at = 0 (the first mode).'),

@@ -170,15 +170,22 @@ _TARGET_FREQUENCY_PARAM = Param(
         'frequency response too: set it near the lowest frequency of the sweep.')
 _AXIAL_WAVENUMBER_PARAM = Param(
     'axial_wavenumber', 'float', None, label='Axial wavenumber', unit='rad/m', min=0.0, optional=True,
-    help='Eigenfrequency study, tensor mesh. Empty: in-plane plane-strain modes (u_x, u_y). k_z: guided (2.5D) modes '
-         'of a structure long along z, u ~ exp(i (k_z z - omega t)), all three components coupled (isotropic cells '
-         'only: solved in the real form u_z -> -i u_z). Physical displacement (u_x cos phi, u_y cos phi, u_z sin '
+    help='Eigenfrequency study, planar plane strain. Empty: in-plane plane-strain modes (u_x, u_y). k_z: guided (2.5D) '
+         'modes of a structure long along z, u ~ exp(i (k_z z - omega t)), all three components coupled (isotropic '
+         'cells only: solved in the real form u_z -> -i u_z). Physical displacement (u_x cos phi, u_y cos phi, u_z sin '
          'phi), phi = k_z z - omega t: field u_z is the quadrature amplitude, strains / stresses the phi = 0 values '
          '(elastic_strain_zz = k_z u_z enters stress_* and von_mises; shears xz / yz not output). k_z > 0: no rigid '
          'motion, supports optional. k_z = 0: plane-strain plus antiplane (pure u_z) modes, which need u_z held on '
-         'every solid region (Fixed and Fixed (domain) hold it, Roller and Displacement do not). Backward Brillouin: '
-         'k_z = 2 beta = 4 pi n_eff / lambda (~2.5e7 rad/m, silicon wire at 1550 nm). Sweep it for a dispersion '
-         'f(k_z). The optomechanics and quantum_noise studies refuse it (scattering backward sets k_z itself).',
+         'every solid region (Fixed and Fixed (domain) hold it, Roller and Displacement do not; triangles: a free '
+         'body about target_frequency > 0 drops them). Triangle mesh (P1 / P2) also takes stress_stiffening (K_sigma '
+         'of the plane-strain static state: in-plane stress on every component + k_z^2 sigma_zz, sigma_zz = '
+         'initial_stress_zz + c13 eps_xx + c23 eps_yy - beta_z dT), mechanical_loss_factor and an elastic PML '
+         '(pml_faces: leaky modes, the PML modes filtered; tuned for the bulk wave at target_frequency, so a mode near '
+         'cutoff, small transverse wavenumber, wants a thicker layer); not with geometric_nonlinearity or periodic '
+         'axes. resonance_table adds group_velocity [m/s] (Hellmann-Feynman d omega / d k_z) and loss_db_per_cm '
+         '(propagation loss 20 log10(e) Im omega / |v_g|, of a damped mode). Backward Brillouin: k_z = 2 beta = 4 pi '
+         'n_eff / lambda (~2.5e7 rad/m, silicon wire at 1550 nm). Sweep it for a dispersion f(k_z). The optomechanics '
+         'and quantum_noise studies refuse it (scattering backward sets k_z itself; tensor mesh only).',
     tip="Used only by an 'Eigenfrequency' study. Empty finds the vibrations within the cross-section. A value finds "
         'the vibrations travelling along the structure with this wavenumber (2 pi divided by their wavelength), '
         'including motion along the structure.\n\nWith a value, the structure may be left without supports.')
@@ -698,9 +705,8 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
     # the in-plane directions no support holds (a held z = U_phi of an azimuthal order stops no in-plane translation)
     unheld = [component for component in _COMPONENT_NAMES if component not in held_directions]
     issues = []
-    if axial_wavenumber == 0.0 and not held_elsewhere and not any(feature.enabled and feature.type in
-                                                                  ('fixed', 'fixed_domain')
-                                                                  for feature in physics_spec.features):
+    if axial_wavenumber == 0.0 and not held_elsewhere and not free_body and not any(
+            feature.enabled and feature.type in ('fixed', 'fixed_domain') for feature in physics_spec.features):
         issues.append(Issue('error', path,
                             'axial_wavenumber 0: the antiplane (u_z) modes need u_z held, else the solid translates '
                             'freely along z: add a Fixed face or a Fixed (domain) region (Roller and Displacement leave '
@@ -813,9 +819,9 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
-    """A solid on a triangle mesh (solver_fem): errors for piezoelectric, guided modes, a study outside _FEM_STUDIES, a
-    planar optomechanics study, a strain-optic coupling from it and a 'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of
-    its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
+    """A solid on a triangle mesh (solver_fem): errors for piezoelectric, guided modes with geometric nonlinearity or
+    periodic axes, a study outside _FEM_STUDIES, a planar optomechanics study, a strain-optic coupling from it and a
+    'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
     or a cuDSS 'linear' back_end in the other studies)."""
     from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
@@ -823,8 +829,15 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
     if settings_values.get('piezoelectric'):
         issues.append(Issue('error', path, f'piezoelectric {refused}'))
-    if vctx.study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None:
-        issues.append(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) {refused}'))
+    if _guided_triangles(settings_values, vctx.study_type):
+        issues.extend(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) on a triangle mesh do not take '
+                                           f'{text}: {remedy}')
+                      for text, remedy, on in (
+                          ('geometric_nonlinearity', 'use stress_stiffening (the linear static state)',
+                           settings_values.get('geometric_nonlinearity')),
+                          ('periodic axes', 'use a tensor mesh for a guided Bloch cell',
+                           bool(periodic_axes_2d(settings_values))))
+                      if on)
     if vctx.study_type not in _FEM_STUDIES:
         issues.append(Issue('error', path, f'the {vctx.study_type} study of solid_mechanics {refused}; a triangle mesh '
                                            f"runs {', '.join(_FEM_STUDIES)}"))
@@ -852,7 +865,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
         per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
-        unknowns = _fem_components(settings_values) * per_component
+        unknowns = _fem_components(settings_values, vctx.study_type) * per_component
         if unknowns > SPLU_LIMIT_UNKNOWNS:
             remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                       else "linear solver back_end 'cudss' on a GPU, ")
@@ -866,9 +879,16 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
-def _fem_components(settings_values) -> int:
-    """Displacement components per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1, else 2."""
-    return 3 if _azimuthal_order(settings_values) else 2
+def _fem_components(settings_values, study_type=None) -> int:
+    """Displacement components per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1 and for guided modes
+    (the pencil; their plane static state has 2), else 2."""
+    return 3 if _azimuthal_order(settings_values) or _guided_triangles(settings_values, study_type) else 2
+
+
+def _guided_triangles(settings_values, study_type) -> bool:
+    """Guided (2.5D) modes of a triangle solid: axial_wavenumber set in an eigenfrequency study (the only one that
+    reads it)."""
+    return study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None
 
 
 def _tensor_probe_issues(physics_spec):
@@ -1073,9 +1093,10 @@ def _validate_solid(vctx, physics_spec, settings_values):
     order = _azimuthal_order(settings_values) if triangles else 0
     pml = bool(_pml_faces(settings_values)) and triangles
     static_refused = ''
+    guided_free = triangles and _guided_triangles(settings_values, vctx.study_type)   # free rigid motions counted
     if order:
         static_refused = f'azimuthal order {order}'
-    elif free_body and not held and not pml:
+    elif (free_body or guided_free) and not held and not pml:
         static_refused = 'a free body'
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, triangles, refused_zz=refused_zz,
                                    static_refused=static_refused))
@@ -1150,7 +1171,9 @@ def _create_solid(ctx, physics_spec, values):
     optomechanics study with backward scattering: guided, k_z set by the study; optomechanics_study: its own study
     evaluates its optomechanical couplings, else no om_integrand). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
-    PML faces and the geometric nonlinearity settings."""
+    PML faces, the geometric nonlinearity settings and the guided axial_wavenumber (eigenfrequency study)."""
+    study = solid_study(ctx.spec, physics_spec.name)   # a background solid of solved_physics: 'stationary'
+    guided = values['axial_wavenumber'] if study == EIGENFREQUENCY_STUDY else None
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
         return SolidMechanicsFEMPhysics(ctx.domain, linear_solver=runtimes.get('linear'),
@@ -1169,9 +1192,7 @@ def _create_solid(ctx, physics_spec, values):
                                         nonlinear_tolerance=values['nonlinear_tolerance'],
                                         nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                         tangent_update=values['tangent_update'], formulation=values['formulation'],
-                                        **solver_periodic_arguments(values))
-    study = solid_study(ctx.spec, physics_spec.name)   # a background solid of solved_physics: 'stationary'
-    guided = values['axial_wavenumber'] if study == EIGENFREQUENCY_STUDY else None
+                                        axial_wavenumber=guided, **solver_periodic_arguments(values))
     return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                  target_frequency=values['target_frequency'],
                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
@@ -1242,7 +1263,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)
-    components = _fem_components(settings_values)
+    components = _fem_components(settings_values, context.spec.study.type)   # guided: the 3-component pencil
     vector_dofs = components * scalar_dofs
     coo_entries = elements * (components * local) ** 2
     entries = int(coo_entries / _FEM_COO_PER_CSR_ENTRY)
@@ -1334,6 +1355,10 @@ def _fem_memory_estimate(settings_values, mesh, context):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)',
                                2 * csr_entry_bytes * entries))
             parts['stiffened'].append(host_items[-1])
+        if _guided_triangles(settings_values, study):   # finish: the group velocities after the solve
+            host_items.append(('guided dK / dk_z of the group velocities (CSR, complex with a loss or PML)',
+                               (2 if complex_pencil else 1) * csr_entry_bytes * entries))
+            parts['outputs'].append(host_items[-1])
     elif study == FREQUENCY_RESPONSE_STUDY:   # K factor never built; the kept HarmonicSystem on the 'linear' runtime
         # mixed u-p: the pencil over [u; p] (counts.unknowns / entries: + n_p, + 2 nnz(B) + the pressure blocks)
         unknowns, pencil_entries = viscoelastic.unknowns, viscoelastic.entries
@@ -1458,7 +1483,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     order = settings_values.get('discretization', 'quadratic')
     element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
     ring = _azimuthal_order(settings_values) if is_axisymmetric(settings_values) else -1
-    formulation = formulation_of(ring=ring)
+    formulation = formulation_of(ring=ring, guided=_guided_triangles(settings_values, study))
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
@@ -2043,6 +2068,8 @@ def _estimated_rigid_motions(settings_values, context) -> int:
         return 0
     if any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features):
         return 0
+    if _guided_triangles(settings_values, context.spec.study.type):   # k_z > 0: none; 0: plane + z translation
+        return 0 if settings_values['axial_wavenumber'] else 4
     if periodic_axes_2d(settings_values):   # a wrapping cell cannot rotate; a Bloch phase != 1 admits no motion
         return 2 if trivial_bloch_phase_2d(settings_values) else 0
     if is_axisymmetric(settings_values):
@@ -2063,7 +2090,7 @@ def _fem_time_estimate(settings_values, mesh, context):
     discretization = settings_values.get('discretization', 'quadratic')
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
-    components = _fem_components(settings_values)
+    components = _fem_components(settings_values, context.study.type)   # guided: the 3-component pencil
     unknowns = float(components * (int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)))
     coo_entries = float(elements * (components * local) ** 2)
     entries = coo_entries / _FEM_COO_PER_CSR_ENTRY
@@ -2091,7 +2118,10 @@ def _fem_time_estimate(settings_values, mesh, context):
         if not complex_pencil:
             scales = dict(scales, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, resonances = eigen_search_counts(context)   # one shift-invert per shift of the search
-        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 2.0 if pml else 1.0, 'exact', assembly_ops),
+        # guided: + dK / dk_z of the group velocities (+ its loss part)
+        slopes = 1.0 + float(bool(loss)) if _guided_triangles(settings_values, study) else 0.0
+        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', (2.0 if pml else 1.0) + slopes, 'exact',
+                             assembly_ops),
                  te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                  *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
                  te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', resonances, 'bounded', io_ops))
