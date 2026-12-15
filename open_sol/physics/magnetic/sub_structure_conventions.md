@@ -315,7 +315,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
 - ac_nonlinearity (rules: magnetic_fields_ac): small_signal replaces the bias elements' curl blocks of
   `nedelec_blocks_3d` by `fem.assembly3d.nedelec_curl_tangent_blocks_3d` of the real pairs (POST_CHUNK chunks) times
-  the loss factor before `element_blocks_csr`; affine elements only (bind raises on curved ones). Iron makes the
+  the loss factor per streamed chunk of `assemble_nedelec_parts_3d`; affine elements only (bind raises on curved ones). Iron makes the
   gauge term relatively larger (~gauge_regularization x mu_r): the small-signal self-test uses 1e-9.
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)

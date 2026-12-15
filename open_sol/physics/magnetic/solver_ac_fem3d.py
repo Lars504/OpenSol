@@ -20,7 +20,7 @@ from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import pattern_sum
-from ...fem.assembly3d import (element_blocks_csr, nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d,
+from ...fem.assembly3d import (assemble_nedelec_parts_3d, nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d,
                                rule_values_3d)
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
@@ -675,25 +675,34 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return nu, factors
 
     def _curl_matrix(self, nu, factors, mass):
-        """(K, M) of assemble_nedelec_3d on the window elements; a bound small-signal bias replaces its elements' K
-        blocks by the full tensor ones (nedelec_curl_tangent_blocks_3d of the real pairs, times the loss factors).
+        """(K, M) of the window elements streamed into the dof map's kept pattern (assemble_nedelec_parts_3d: no block
+        stacks, the slot map kept across frequencies); a bound small-signal bias replaces its elements' K blocks per
+        chunk by the full tensor ones (nedelec_curl_tangent_blocks_3d of the real pairs, times the loss factors).
         Returns (K, M, nu_cross (n, 3) complex or None)."""
+        dofs = self.dofs
         if self._bias is None:
-            elements, curl_blocks, mass_blocks = nedelec_blocks_3d(self.dofs, nu, mass, self.elements)
-            curl, mass_matrix = element_blocks_csr(self.dofs.n_dofs, self.dofs.element_dofs[elements],
-                                                   (curl_blocks, mass_blocks))
+            def blocks(chunk):
+                return nedelec_blocks_3d(dofs, nu, mass, chunk)[1:]
+            curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, blocks)])
             return curl, mass_matrix, None
-        _, _, biased, pairs = self._bias
-        elements, curl_blocks, mass_blocks = nedelec_blocks_3d(self.dofs, nu, mass, self.elements)
-        positions = np.searchsorted(elements, biased)
+        _, _, biased, pairs = self._bias   # sorted window elements (bind_bias_source)
         n_points = tetrahedron_rule(2 * self.order).weights.size
-        for start in range(0, biased.size, POST_CHUNK):
-            stop = start + POST_CHUNK
-            tensor = np.broadcast_to(pairs[start:stop, None, :], (pairs[start:stop].shape[0], n_points, 6))
-            blocks = nedelec_curl_tangent_blocks_3d(self.dofs, tensor, biased[start:stop])
-            curl_blocks[positions[start:stop]] = blocks * factors[start:stop, None, None]
-        curl, mass_matrix = element_blocks_csr(self.dofs.n_dofs, self.dofs.element_dofs[elements],
-                                               (curl_blocks, mass_blocks))
+
+        def biased_blocks(chunk):
+            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu, mass, chunk)
+            if not len(chunk):
+                return curl_blocks, mass_blocks
+            low, high = (int(value) for value in np.searchsorted(biased, (chunk[0], chunk[-1] + 1)))
+            positions = np.searchsorted(chunk, biased[low:high])
+            if high > low and not np.array_equal(chunk[np.minimum(positions, len(chunk) - 1)], biased[low:high]):
+                raise ValueError(f'{self._label()}: a small-signal bias element is not a window element')
+            for start in range(low, high, POST_CHUNK):
+                stop = min(start + POST_CHUNK, high)
+                tensor = np.broadcast_to(pairs[start:stop, None, :], (stop - start, n_points, 6))
+                blocks = nedelec_curl_tangent_blocks_3d(dofs, tensor, biased[start:stop])
+                curl_blocks[positions[start - low:stop - low]] = blocks * factors[start:stop, None, None]
+            return curl_blocks, mass_blocks
+        curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, biased_blocks)])
         cross = np.zeros((self.window.size, 3), dtype=np.complex128)
         cross[biased] = pairs[:, 3:] * factors[:, None]
         return curl, mass_matrix, cross

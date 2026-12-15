@@ -7,6 +7,7 @@ import numpy as np
 
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
+from ...fem.assembly3d import STREAM_ELEMENTS
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
 from .boundaries3d import AXES
@@ -171,14 +172,15 @@ def _validate_beam_envelope(vctx, physics_spec, feature_spec, values):
 
 # ---- memory ----
 def _memory_estimate(values, n_selected_cells, mesh):
-    """Host: the envelope element blocks (complex128, degree 2: an upper figure for linear elements) and the complex
-    curl blocks they are summed into (the plain curl blocks of real 1 / mu are real)."""
+    """Host: the envelope element blocks of one streamed assembly chunk (complex128, degree 2: an upper figure for
+    linear elements) and the complex curl blocks they are summed into (the plain curl blocks of real 1 / mu are
+    real)."""
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return MemoryEstimate.from_items(())
-    n_elements = int(mesh.n_elements)
+    chunk = min(int(mesh.n_elements), STREAM_ELEMENTS)
     return MemoryEstimate.from_items((), host_items=(
-        ('beam envelope element blocks (20 x 20 complex128 per element, and the complex curl-block sum)',
-         2 * n_elements * _LOCAL_ENTRIES * COMPLEX128_BYTES),))
+        ('beam envelope element blocks of one streamed chunk (20 x 20 complex128 per element, and the complex '
+         'curl-block sum)', 2 * chunk * _LOCAL_ENTRIES * COMPLEX128_BYTES),))
 
 
 ENVELOPE_FEATURES = (

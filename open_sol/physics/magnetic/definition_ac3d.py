@@ -12,6 +12,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes)
 from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
+from ...fem.assembly3d import nedelec_stream_bytes
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          coupling_target, element_order, enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
@@ -487,7 +488,7 @@ _TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figu
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the complex CSR copies of one assembly, the element blocks of assemble_nedelec_3d (two complex stacks),
+    """Host: the complex CSR copies of one assembly, the streamed assembly (a chunk of blocks, the kept slot map),
     the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the
     unknowns include the conductor border rows), the element results and materials, dof maps, one post-processing
     chunk, with solid conductors their potentials and couplings, the bordered copy of the free block and the kept
@@ -502,8 +503,8 @@ def _memory_estimate(settings_values, mesh, context):
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
                                           'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
     built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
-                   ('element blocks of the assembly (complex128 curl and mass stacks)',
-                    2 * COMPLEX128_BYTES * local * local * elements),
+                   ('streamed assembly: one chunk of curl and mass blocks (complex128) and the kept slot map',
+                    nedelec_stream_bytes(elements, local, 2)),
                    ('Nedelec dof maps, A and loads (host)', INT64_BYTES * (local + 6) * elements
                     + 4 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64 / complex128)',

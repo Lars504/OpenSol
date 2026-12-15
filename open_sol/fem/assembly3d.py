@@ -188,6 +188,17 @@ def assemble_nedelec_parts_3d(dofs, parts, free=None, stream_elements=STREAM_ELE
     return tuple(matrices)
 
 
+def nedelec_stream_bytes(n_elements, n_local, matrices, slot_map=True) -> int:
+    """Host bytes assemble_nedelec_parts_3d holds besides its matrix-sized arrays (kept pattern, data, the restricted
+    copies: booked with the matrices) for n_elements elements of n_local dofs: one streamed chunk of complex128 blocks
+    per matrix (x 2: the chunk function's own temporaries, e.g. the curved / straight merge or the envelope sum) and,
+    with slot_map (a repeated assembly), the kept int32 slot map when it is kept (<= PATTERN_MAX_SLOT_BYTES)."""
+    n_elements, entries = int(n_elements), int(n_local) ** 2
+    total = 2 * min(n_elements, STREAM_ELEMENTS) * entries * 16 * int(matrices)
+    slots = 4 * n_elements * entries
+    return total + (slots if slot_map and slots <= PATTERN_MAX_SLOT_BYTES else 0)
+
+
 def _widened(data, blocks, nnz) -> np.ndarray:
     """The float64 / complex128 data (nnz,) a chunk's blocks are summed into: allocated at the first chunk, widened to
     complex when a later chunk is complex."""

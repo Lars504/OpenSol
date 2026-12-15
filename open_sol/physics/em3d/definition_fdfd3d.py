@@ -14,6 +14,7 @@ from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX1
                                      FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes,
                                      solver_item, solver_items)
 from ...core.solve_method import HeldObject
+from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
@@ -908,8 +909,8 @@ def _driven_memory_estimate(settings_values, mesh, context):
             'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
             mixed=mixed, general=not symmetric, role='linear')
     assembled_items = (
-        (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
-         n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
+        (f'streamed assembly: one chunk of K and M blocks ({n_local} x {n_local}) and the kept slot map (int32 per '
+         'block entry)', nedelec_stream_bytes(n_elements, n_local, 2)),
         (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes),
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
@@ -1071,8 +1072,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                                            symmetric_mass=symmetric, symmetric_operator=symmetric,
                                                            single_basis=fem_single_basis, real_values=fem_real)
     assembled_items = (
-        (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
-         n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
+        (f'streamed assembly: one chunk of K, M and W blocks ({n_local} x {n_local}; one assembly per target keeps '
+         'no slot map)', nedelec_stream_bytes(n_elements, n_local, 3, slot_map=False)),
         (f'operator A, K, M, energy W and their free-dof slices (~{row_entries} entries per row)', 6 * matrix_bytes),
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
