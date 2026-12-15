@@ -10,8 +10,8 @@ from ..fem.mesh import Curve, build_triangle_mesh
 from ..fem.mesher import (SizeField, add_layer_ring, build_pslg, clamp_into_window, mesh_pslg, reflect_mesh,
                           window_inset)
 from ..fem.quality import mesh_quality
-from .geometry import (GEOMETRY_KINDS, UNION_KINDS, bounding_box, domain_entities, domain_size, is_plain,
-                       material_selections, primitive_names, rasterize, resolve_geometry, rounded_corners)
+from .geometry import (GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, bounding_box, domain_entities, domain_size,
+                       is_plain, material_selections, primitive_names, rasterize, resolve_geometry, rounded_corners)
 from .schema import get_registry
 
 _OUTLINE_SPACING = 0.25   # sampled outline sources of a sized object: spacing / its size
@@ -374,8 +374,8 @@ def _shape_curves(shape) -> list:
 
 
 def _corners(shape) -> list:
-    """Corner (x, y) tuples of a rectangle / polygon (a rounded rectangle: its arc ends, two per corner) in order (the
-    last connects back to the first)."""
+    """Corner (x, y) tuples of a rectangle / polygon / spline (its sampled polygon; a rounded rectangle: its arc
+    ends, two per corner) in order (the last connects back to the first)."""
     values = shape.values
     if shape.kind == 'rectangle' or (shape.kind == 'rounded_rectangle' and not values['r'] > 0.0):
         x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
@@ -384,7 +384,7 @@ def _corners(shape) -> list:
         x0, y0, x1, y1, radius = values['x0'], values['y0'], values['x1'], values['y1'], values['r']
         return [(x1 - radius, y0), (x1, y0 + radius), (x1, y1 - radius), (x1 - radius, y1), (x0 + radius, y1),
                 (x0, y1 - radius), (x0, y0 + radius), (x0 + radius, y0)]
-    if shape.kind == 'polygon':
+    if shape.kind in POLYGON_KINDS:
         return [(float(px), float(py)) for px, py in values['points']]
     raise ValueError(f"triangle mesh: geometry kind {shape.kind!r} ('{shape.name}') has no 2D outline")
 

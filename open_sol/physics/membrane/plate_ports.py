@@ -1,18 +1,20 @@
 """Plate ports of the membrane: numeric strip modes of a straight tensioned Kirchhoff plate guide from the 1D
-Hermite strip (fem.line_fem), the exact Dirichlet-to-Neumann map of that semi-discrete strip (reciprocity-symmetric),
-the incident load and the modal port powers. Host numpy, scipy inside functions."""
+Hermite strip (fem.line_fem) with per-element coefficients, the exact Dirichlet-to-Neumann map of that semi-discrete
+strip (reciprocity-symmetric), the incident load and the modal port powers (guide_modes.StripPortTerms). Host numpy,
+scipy inside functions."""
 # exp(+j omega t); d = outward distance beyond the port face (the FE normal n), s = the coordinate along it, the guide
-# outside straight and uniform: T_nn, T_ss (1 + j eta), rho_s, D (1 + j eta), nu (port medium = mean of the port's
-# elements). Strip: Hermite cubic w(s) on the port's edge nodes, walls by kind ('clamped' w = 0 and w' = 0 by Nitsche
-# as the 2D clamped edges (K0 += D wall_nitsche), 'supported' w = 0, 'symmetry' w' = 0, 'free' nothing). Writing w(d, s) = sum_i W_i(d) N_i(s), the plate energy over the exterior is
-# int W''^T K2 V'' + W'^T K1 V' + W^T K0 V dd + boundary terms with
-#   K2 = D M,  K1 = T_nn M + 2 (1 - nu) D S - nu D (C + C^T),  K0 = D B + T_ss S - rho_s omega^2 M
-# (M = int N N, S = int N' N', B = int N'' N'', C_ij = int N_i N_j''; for held walls K1 = T_nn M + 2 D S). Modes W =
-# phi exp(-j beta d), lambda = beta^2: (K0 + lambda K1 + lambda^2 K2) phi = 0, 2 n roots (n free strip dofs), solved
-# densely through the companion pencil per frequency; outgoing branch Im beta <= 0 (a real beta takes the sign of
-# positive power flux); numbered by cut-off = Re lambda descending (propagating modes first). The exterior boundary form
-# at d = 0 is b(W, V) = sum_k a_k [r_k^w V + r_k^t V'] with
-#   r_k^w = j beta_k phi_k^T (lambda_k K2 + K1 + nu D C),  r_k^t = phi_k^T (lambda_k K2 - nu D C^T)
+# outside straight and invariant in d with the port cut's media per strip element (= port edge, its window element):
+# T_nn, T_ss (1 + j eta), rho_s, D (1 + j eta), nu. Strip: Hermite cubic w(s) on the port's edge nodes, walls by kind
+# ('clamped' w = 0 and w' = 0 by Nitsche as the 2D clamped edges (K0 += D_wall wall_nitsche), 'supported' w = 0,
+# 'symmetry' w' = 0, 'free' nothing; a section end inside the membrane edge is 'clamped'). Writing w(d, s) = sum_i W_i(d)
+# N_i(s), the plate energy over the exterior is int W''^T K2 V'' + W'^T K1 V' + W^T K0 V dd + boundary terms with
+#   K2 = int D N N,  K1 = int T_nn N N + 2 (1 - nu) D N' N' - (C + C^T),  K0 = int D N'' N'' + T_ss N' N' - rho_s omega^2 N N
+# (C_ij = int nu D N_i N_j'', per element; for held walls K1 = T_nn M + 2 D S). Modes W = phi exp(-j beta d), lambda =
+# beta^2: (K0 + lambda K1 + lambda^2 K2) phi = 0, 2 n roots (n free strip dofs; D > 0 in every element: K2
+# nonsingular), solved densely through the companion pencil per frequency; outgoing branch guide_modes.outgoing_beta (a
+# real beta at a real omega takes the sign of positive power flux); numbered by cut-off = Re lambda descending
+# (propagating modes first). The exterior boundary form at d = 0 is b(W, V) = sum_k a_k [r_k^w V + r_k^t V'] with
+#   r_k^w = j beta_k phi_k^T (lambda_k K2 + K1 + C),  r_k^t = phi_k^T (lambda_k K2 - C^T)
 # (V, V' = the traces v and dv/dn of the test function). The traces of mode k are t_k = (phi_k, -j beta_k phi_k), so
 # with all 2 n modes the amplitudes of a trace pair t are a = Phi^-1 t and the DtN term added to the operator is
 # t(v)^T Z t(w), Z = R^T Phi^-1 (R rows r_k = (r_k^w, r_k^t)). The QEP orthogonality phi_k^T (K1 + (lambda_k + lambda_l)
@@ -25,7 +27,8 @@ the incident load and the modal port powers. Host numpy, scipy inside functions.
 # Scaled unknowns: Hermite slope dofs x ell (the mean strip width; basis / ell, since the line_fem slope basis is O(h))
 # and the dn w traces x ell, lambda in units 1 / ell^2 (unscaled, the slope blocks sat ~h^4 below w's and eig returned
 # huge spurious roots as mode 1). The DtN keeps all 2 n modes (truncating breaks the exact power balance: R is complex
-# per mode); mode_count only limits the reported / incident modes.
+# per mode); mode_count only limits the reported / incident modes. Mode projections on a plate guide
+# (plate_projection_profiles, ports.py header) fit the displacement shapes phi_k of such a strip.
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,6 +37,7 @@ from ...fem.elements import lagrange_values
 from ...fem.indicators import edge_sides
 from ...fem.line_fem import assemble_line_matrix, end_dofs, evaluate_line, line_dofs
 from .bending_fem import PLATE_PENALTY, p2_derivatives
+from .guide_modes import StripPortTerms, backward_modes, guide_modes, mode_flux, normalized_shapes, outgoing_beta
 from .ports import PORT_UNIFORM_RTOL, PortBase
 
 WALL_KINDS = ('clamped', 'supported', 'symmetry', 'free')
@@ -41,36 +45,36 @@ WALL_KINDS = ('clamped', 'supported', 'symmetry', 'free')
 # sqrt(D / T) behaves alike on both sides of the port
 _HELD = {'clamped': (True, False), 'supported': (True, False), 'symmetry': (False, True), 'free': (False, False)}
 PLATE_PORT_DEGREE = 6        # Gauss degree along the port edges (Hermite cubic x P2 value: exact on straight edges)
-REAL_BETA_RTOL = 1e-9        # |Im beta| below this x |beta|: a propagating mode (direction from its power flux)
-STRIP_TWIN_RTOL = 1e-12      # two port strips whose matrices agree to this share their strip modes (round-off only)
 
 
 @dataclass(frozen=True, eq=False)
 class PlateStrip:
     """Hermite cubic strip across a plate port: line dofs on its nodes s [m], the free dofs (walls held by kind), their
-    basis scale (1 for w, 1 / ell for w': unknowns w, ell w') and the scaled dense free-block matrices mass int N N,
-    slope int N' N', curvature int N'' N'', coupling C_ij = int N_i N_j'', wall_nitsche (x D: clamped wall slopes)."""
+    basis scale (1 for w, 1 / ell for w': unknowns w, ell w'), the value rows, the scaled unit mass int N N of the free
+    block (trace projection) and the wall kinds."""
     dofs: object
     free: np.ndarray
     scale: np.ndarray
     length_scale: float
     value_rows: np.ndarray       # rows of the free numbering that are w dofs
     mass: np.ndarray
-    slope: np.ndarray
-    curvature: np.ndarray
-    coupling: np.ndarray
-    wall_nitsche: np.ndarray
+    wall_kinds: tuple
 
     @property
     def size(self) -> int:
         return int(self.free.size)
 
-    def basis_at(self, positions) -> np.ndarray:
-        """(len(positions), size) scaled free basis N_f(s) x scale_f at s [m] on the strip."""
-        basis = _free_basis(self.dofs, self.free, positions)
+    def basis_at(self, positions, derivative=0) -> np.ndarray:
+        """(len(positions), size) scaled free basis d^derivative N_f / ds^derivative x scale_f at s [m] on the strip."""
+        basis = _free_basis(self.dofs, self.free, positions, derivative)
         if np.isnan(basis).any():
             raise ValueError('plate port: a trace point lies off the strip')
         return basis * self.scale[None, :]
+
+    def matrix(self, coefficient, test, trial) -> np.ndarray:
+        """Scaled dense free block of int c d^test N d^trial N ds (c a number or per strip element)."""
+        dense = assemble_line_matrix(self.dofs, coefficient, test, trial).toarray()[np.ix_(self.free, self.free)]
+        return self.scale[:, None] * dense * self.scale[None, :]
 
 
 def _free_basis(dofs, free, positions, derivative=0) -> np.ndarray:
@@ -86,19 +90,21 @@ def _free_basis(dofs, free, positions, derivative=0) -> np.ndarray:
     return basis
 
 
-def _wall_nitsche(dofs, free, scale, wall_kinds) -> np.ndarray:
-    """(n, n) scaled K0 part / D of the clamped walls: bending_fem's one-sided Nitsche edge terms on the wall line,
-    -n (c g^T + g c^T) + (PLATE_PENALTY / width) g g^T with g = N', c = N'' at the wall node, n = -1 / +1 its outward
-    sign along s (M_nn = D w_ss there: w is held; no d derivatives, so the DtN weights are unchanged)."""
-    terms = np.zeros((free.size, free.size))
-    for kind, node, sign, width in zip(wall_kinds, (dofs.edges[0], dofs.edges[-1]), (-1.0, 1.0),
-                                       (dofs.widths[0], dofs.widths[-1])):
+def _wall_nitsche(strip, rigidity) -> np.ndarray:
+    """(n, n) scaled K0 part of the clamped walls: bending_fem's one-sided Nitsche edge terms on the wall line, D_wall
+    [-n (c g^T + g c^T) + (PLATE_PENALTY / width) g g^T] with g = N', c = N'' at the wall node, n = -1 / +1 its outward
+    sign along s, D_wall that of the wall element (M_nn = D w_ss there: w is held; no d derivatives, so the DtN
+    weights are unchanged)."""
+    dofs = strip.dofs
+    terms = np.zeros((strip.size, strip.size), dtype=np.result_type(rigidity, np.float64))
+    for kind, node, sign, width, wall in zip(strip.wall_kinds, (dofs.edges[0], dofs.edges[-1]), (-1.0, 1.0),
+                                             (dofs.widths[0], dofs.widths[-1]), (rigidity[0], rigidity[-1])):
         if kind != 'clamped':
             continue
-        slope = _free_basis(dofs, free, [node], 1)[0] * scale
-        curvature = _free_basis(dofs, free, [node], 2)[0] * scale
-        terms += (-sign * (np.outer(curvature, slope) + np.outer(slope, curvature))
-                  + (PLATE_PENALTY / float(width)) * np.outer(slope, slope))
+        slope = strip.basis_at([node], 1)[0]
+        curvature = strip.basis_at([node], 2)[0]
+        terms = terms + wall * (-sign * (np.outer(curvature, slope) + np.outer(slope, curvature))
+                                + (PLATE_PENALTY / float(width)) * np.outer(slope, slope))
     return terms
 
 
@@ -115,88 +121,67 @@ def plate_strip(nodes, wall_kinds) -> PlateStrip:
     length_scale = float(np.mean(dofs.widths))
     # unknowns w and ell w': the line_fem slope basis is h x O(1), so x ell would leave its blocks ~h^4 below w's
     scale = np.where(free % 2 == 1, 1.0 / length_scale, 1.0)
-
-    def matrix(test, trial):
-        dense = assemble_line_matrix(dofs, 1.0, test, trial).toarray()[np.ix_(free, free)]
-        return scale[:, None] * dense * scale[None, :]
-    return PlateStrip(dofs, free, scale, length_scale, np.flatnonzero(free % 2 == 0), matrix(0, 0), matrix(1, 1),
-                      matrix(2, 2), matrix(0, 2), _wall_nitsche(dofs, free, scale, wall_kinds))
+    unit = assemble_line_matrix(dofs, 1.0, 0, 0).toarray()[np.ix_(free, free)]
+    return PlateStrip(dofs, free, scale, length_scale, np.flatnonzero(free % 2 == 0),
+                      scale[:, None] * unit * scale[None, :], tuple(str(kind) for kind in wall_kinds))
 
 
 @dataclass(frozen=True, eq=False)
-class StripModes:
-    """The 2 n strip modes of one angular frequency [rad/s] in cut-off order: lambda = beta^2 [1/m^2], beta [rad/m],
-    traces Phi (2 n, 2 n) and weights R (2 n, 2 n) per column (scaled traces, header), flux (2 n,) = outward power per
-    |amplitude|^2 [W/m^2] (power_factor 1), the LU of Phi and the symmetric DtN matrix Z on scaled traces."""
-    omega: float
-    squared: np.ndarray
-    beta: np.ndarray
-    traces: np.ndarray
-    weights: np.ndarray
-    flux: np.ndarray
-    factor: tuple
-    impedance: np.ndarray
+class PlateGuide:
+    """A PlateStrip with its medium (per strip element): the scaled dense free blocks second = K2 = int D N N, first =
+    K1, static = int D N'' N'' + T_ss N' N' + the clamped walls' Nitsche terms, inertia = int rho_s N N and coupling C =
+    int nu D N N'' (header)."""
+    strip: PlateStrip
+    second: np.ndarray
+    first: np.ndarray
+    static: np.ndarray
+    inertia: np.ndarray
+    coupling: np.ndarray
 
-    @property
-    def count(self) -> int:
-        return int(self.beta.size)
-
-    def incoming(self, index) -> tuple:
-        """(traces, weights) of the incoming partner of mode `index` (0-based): beta -> -beta."""
-        size = self.traces.shape[0] // 2
-        traces, weights = self.traces[:, index].copy(), self.weights[:, index].copy()
-        traces[size:] *= -1.0
-        weights[:size] *= -1.0
-        return traces, weights
-
-    def inflow(self, index) -> float:
-        """Power [W] per |amplitude|^2 the incoming partner of mode `index` carries into the domain (power_factor 1)."""
-        traces, weights = self.incoming(index)
-        return float(-0.5 * self.omega * np.imag(np.sum(weights * np.conj(traces))))
+    def matrices(self) -> dict:
+        return {'second': self.second, 'first': self.first, 'static': self.static, 'inertia': self.inertia,
+                'coupling': self.coupling}
 
 
-def _normalized(shapes, value_rows) -> np.ndarray:
-    """Mode shapes scaled to peak |w| 1 with the first w dof reaching half the peak (in s order) real positive."""
-    values = shapes[value_rows]
-    magnitudes = np.abs(values)
-    peaks = magnitudes.max(axis=0)
-    if not (peaks > 0.0).all():
-        raise ValueError('plate port: a strip mode has no displacement (slopes only)')
-    first = np.argmax(magnitudes >= 0.5 * peaks[None, :], axis=0)
-    lead = values[first, np.arange(values.shape[1])]
-    return shapes / ((lead / np.abs(lead)) * peaks)[None, :]
+def plate_guide(strip, tension_normal, tension_transverse, density, rigidity, poisson) -> PlateGuide:
+    """PlateGuide of per-strip-element T_nn, T_ss (1 + j eta) [N/m], rho_s [kg/m^2], D (1 + j eta) [N m] and nu (arrays
+    in s order); ValueError unless D != 0 in every element (a port is all plate or all film)."""
+    count = strip.dofs.n_elements
+    arrays = [np.asarray(values).reshape(-1) for values in (tension_normal, tension_transverse, density, rigidity,
+                                                            poisson)]
+    if any(values.size != count for values in arrays):
+        raise ValueError(f'plate port: the strip needs one medium value per strip element ({count})')
+    tension_normal, tension_transverse, density, rigidity, poisson = arrays
+    if np.any(rigidity == 0.0):
+        raise ValueError('plate port: the bending stiffness is 0 in some port elements (a port cut is all plate or '
+                         'all film: split it into sections)')
+    coupling_weight = poisson.real * rigidity
+    coupling = strip.matrix(coupling_weight, 0, 2)
+    second = strip.matrix(rigidity, 0, 0)
+    first = (strip.matrix(tension_normal, 0, 0) + strip.matrix(2.0 * (1.0 - poisson.real) * rigidity, 1, 1)
+             - (coupling + coupling.T))
+    static = (strip.matrix(rigidity, 2, 2) + _wall_nitsche(strip, rigidity) + strip.matrix(tension_transverse, 1, 1))
+    return PlateGuide(strip, second, first, static, strip.matrix(density.real.astype(np.float64), 0, 0), coupling)
 
 
-def _mode_traces(strip, stiffness, coupling_weight, squared, beta, shapes, omega) -> tuple:
+def _mode_traces(guide, squared, beta, shapes, omega) -> tuple:
     """(weights R (2 n, m), traces Phi (2 n, m), flux (m,)) of mode shapes (n, m) (header formulas, scaled)."""
-    second, first = stiffness
-    ell = strip.length_scale
-    curvature_part = (second @ shapes) * squared[None, :]
-    shear = curvature_part + first @ shapes + coupling_weight * (strip.coupling.T @ shapes)
-    moment = curvature_part - coupling_weight * (strip.coupling @ shapes)
+    ell = guide.strip.length_scale
+    curvature_part = (guide.second @ shapes) * squared[None, :]
+    shear = curvature_part + guide.first @ shapes + guide.coupling.T @ shapes
+    moment = curvature_part - guide.coupling @ shapes
     weights = np.vstack([(1j * beta)[None, :] * shear, moment / ell])
     traces = np.vstack([shapes, ell * (-1j * beta)[None, :] * shapes])
-    flux = 0.5 * omega * np.imag(np.sum(weights * np.conj(traces), axis=0))
-    return weights, traces, flux
+    return weights, traces, mode_flux(weights, traces, omega)
 
 
-def strip_modes(strip, medium, omega) -> StripModes:
-    """StripModes of a PlateStrip for medium (T_nn, T_ss (1 + j eta) [N/m], rho_s [kg/m^2], D (1 + j eta) [N m], nu) at
-    omega [rad/s] (companion pencil, dense eig)."""
+def strip_modes(guide, omega):
+    """guide_modes.GuideModes of a PlateGuide at omega [rad/s] (real or complex; companion pencil, dense eig)."""
     import scipy.linalg
-    tension_normal, tension_transverse, density, rigidity, poisson = medium
-    if rigidity == 0.0:
-        raise ValueError('plate port: the bending stiffness at the port is 0 (a film port takes the analytic modes)')
-    omega = float(omega)
-    mass, slope = strip.mass, strip.slope
-    coupling_weight = poisson * rigidity
-    second = rigidity * mass
-    first = (tension_normal * mass + 2.0 * (1.0 - poisson) * rigidity * slope
-             - coupling_weight * (strip.coupling + strip.coupling.T))
-    zeroth = (rigidity * (strip.curvature + strip.wall_nitsche) + tension_transverse * slope
-              - density * omega ** 2 * mass)
+    strip = guide.strip
+    zeroth = guide.static - (omega * omega) * guide.inertia
     ell, size = strip.length_scale, strip.size
-    scaled_first, scaled_second = first / ell ** 2, second / ell ** 4     # lambda ell^2 = mu, dimensionless
+    scaled_first, scaled_second = guide.first / ell ** 2, guide.second / ell ** 4     # lambda ell^2 = mu, dimensionless
     norm = max(float(np.abs(zeroth).max()), float(np.abs(scaled_first).max()), float(np.abs(scaled_second).max()))
     identity, zero = np.eye(size), np.zeros((size, size))
     left = np.block([[zero, identity], [-zeroth / norm, -scaled_first / norm]])
@@ -211,46 +196,41 @@ def strip_modes(strip, medium, omega) -> StripModes:
     shapes = np.where(small[None, :], vectors[:size], vectors[size:] / np.where(small, 1.0, mu)[None, :])
     squared = mu / ell ** 2
     order = np.lexsort((squared.imag, -squared.real))
-    squared, shapes = squared[order], _normalized(shapes[:, order], strip.value_rows)
-    beta = np.sqrt(squared.astype(np.complex128))
-    beta = np.where(beta.imag > 0.0, -beta, beta)
-    stiffness = (second, first)
-    weights, traces, flux = _mode_traces(strip, stiffness, coupling_weight, squared, beta, shapes, omega)
-    backward = (np.abs(beta.imag) <= REAL_BETA_RTOL * np.abs(beta)) & (flux < 0.0)
+    squared, shapes = squared[order], normalized_shapes(shapes[:, order], strip.value_rows)
+    beta = outgoing_beta(squared, omega)
+    weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
+    backward = backward_modes(beta, flux, omega)
     if backward.any():   # a real beta whose flux points inward: the outgoing wave is the other sign
         beta = np.where(backward, -beta, beta)
-        weights, traces, flux = _mode_traces(strip, stiffness, coupling_weight, squared, beta, shapes, omega)
-    factor = scipy.linalg.lu_factor(traces)
-    impedance = scipy.linalg.lu_solve(factor, weights.T, trans=1).T    # Z = R^T Phi^-1 (R^T = weights)
-    impedance = 0.5 * (impedance + impedance.T)
-    return StripModes(omega, squared, beta, traces, weights, flux, factor, impedance)
+        weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
+    signs = np.concatenate([np.ones(size), -np.ones(size)])
+    return guide_modes(omega, squared, beta, traces, weights, flux, signs, -signs)
 
 
-def _same_strip(first, second) -> bool:
-    """True when two PlateStrips give the same strip_modes: equal free / value rows, matrices and ell within round-off
-    (translated nodes of the same spacing differ by round-off only)."""
-    if first.size != second.size or not np.array_equal(first.value_rows, second.value_rows):
-        return False
-    if not np.isclose(first.length_scale, second.length_scale, rtol=STRIP_TWIN_RTOL, atol=0.0):
-        return False
-    return all(np.allclose(getattr(first, name), getattr(second, name), rtol=STRIP_TWIN_RTOL,
-                           atol=STRIP_TWIN_RTOL * float(np.abs(getattr(first, name)).max(initial=0.0)))
-               for name in ('mass', 'slope', 'curvature', 'coupling', 'wall_nitsche'))
+def plate_projection_profiles(guide, omega, count, cross, cross_weights) -> np.ndarray:
+    """(count, len(cross)) least-squares weights of a mode projection on a plate guide (ports.py header): row n x the
+    weighted samples w(s_c) gives a_n of the first `count` strip modes by cut-off at a real omega [rad/s], their
+    displacement shapes at peak |w| = 1; ValueError beyond the 2 n modes or for linearly dependent shapes."""
+    modes = strip_modes(guide, float(omega))
+    if count > modes.count:
+        raise ValueError(f'plate mode projection: mode_count {count} exceeds the {modes.count} strip modes of the '
+                         'cross-section (two per free strip dof)')
+    strip = guide.strip
+    shapes = modes.traces[:strip.size, :count]                                # scaled basis coefficients
+    values = strip.basis_at(cross) @ shapes                                     # (cross, count)
+    weighted = np.conj(values) * np.asarray(cross_weights)[:, None]
+    gram = weighted.T @ values
+    if np.linalg.cond(gram) > 1e12:
+        raise ValueError(f'plate mode projection: the first {count} plate strip mode shapes are (nearly) linearly '
+                         'dependent across the guide at this frequency; lower mode_count')
+    return np.linalg.solve(gram, weighted.T)
 
 
-def link_twin_strips(ports) -> None:
-    """Point each assembled PlatePort of ports at the first earlier one with the same strip (its twin), whose StripModes
-    it reuses at an equal medium and omega (both ends of a straight guide: one dense eig per frequency, not two)."""
-    plate_ports = [port for port in ports if isinstance(port, PlatePort)]
-    for index, port in enumerate(plate_ports):
-        port.twin = next((other for other in plate_ports[:index]
-                          if other.twin is None and _same_strip(other.strip, port.strip)), None)
-
-
-class PlatePort(PortBase):
-    """Runtime of a port on a plate guide (bending_stiffness > 0 at its face): MembranePort's interface (positions,
-    terms, outputs, medium, result extras) on the numeric strip modes (header); the DtN holds every strip mode,
-    mode_count sets the reported modes and the incident range (numbered by cut-off on the drawn guide)."""
+class PlatePort(StripPortTerms, PortBase):
+    """Runtime of a port on a plate guide (bending_stiffness > 0 at its face): the film port's interface (positions,
+    terms, outputs, medium, result extras; guide_modes.StripPortTerms) on the numeric strip modes (header); the DtN
+    holds every strip mode, mode_count sets the reported modes and the incident range (numbered by cut-off on the drawn
+    guide)."""
 
     def __init__(self, name, face, edges, start, width, mode_count, wall_kinds, incidents=(),
                  tension_tolerance=PORT_UNIFORM_RTOL, mirror_walls=(None, None)):
@@ -259,15 +239,15 @@ class PlatePort(PortBase):
         self.wall_kinds = tuple(str(kind) for kind in wall_kinds)
         self.free_walls = tuple(kind == 'symmetry' for kind in self.wall_kinds)
         self.drive_scale = 1.0
-        self.strip = None
+        self.strip = None           # PlateStrip (built at the first assembly: the edges are fixed)
         self._trace_map = None      # real (2 n, len(positions)): scaled strip traces (w, ell dn w) of the FE dofs
-        self.medium = None          # (T_nn, T_ss (1 + j eta), rho_s, D (1 + j eta), nu)
-        self._cached = None         # StripModes of the last omega
-        self.twin = None            # an earlier PlatePort with the same strip matrices (link_twin_strips)
+        self._guide = None          # PlateGuide (the medium of the cut)
+        self._cached = None         # GuideModes of the last omega
 
     def assemble(self, dofs) -> None:
         """Positions (every system dof of the port's elements: dn v is one-sided) and the trace map Pi: L2 projection of
-        the w trace and of dn w (outward) onto the free strip space on the port's edge nodes."""
+        the w trace and of dn w (outward) onto the free strip space on the port's edge nodes; the guide of the medium
+        set (set_medium: T_nn, T_ss (1 + j eta) [N/m], rho_s [kg/m^2], D (1 + j eta) [N m], nu per edge)."""
         mesh = dofs.mesh
         inside = dofs.element_position >= 0
         sides = edge_sides(mesh, self.edges, inside, 2, PLATE_PORT_DEGREE)
@@ -279,8 +259,8 @@ class PlatePort(PortBase):
         values = lagrange_values(2, reference)                                       # (k, q, 6)
         gradients, _, _ = p2_derivatives(mesh, elements, reference)
         slopes = np.einsum('kqac,kqc->kqa', gradients, sides.normals)              # outward dn of the basis
-        nodes = np.unique(mesh.points[mesh.edges[self.edges]][..., self.tangent_axis])
-        self.strip = plate_strip(nodes, self.wall_kinds)
+        if self.strip is None:
+            self.strip = plate_strip(self._edge_nodes(mesh), self.wall_kinds)
         basis = self.strip.basis_at(sides.points[..., self.tangent_axis])             # (k q, n)
         positions, inverse = np.unique(local, return_inverse=True)
         inverse = inverse.reshape(local.shape)
@@ -297,59 +277,10 @@ class PlatePort(PortBase):
         projected_t = np.linalg.solve(mass, basis.T @ trace_t)
         self._trace_map = np.vstack([projected_w, self.strip.length_scale * projected_t])
         self.positions = positions.astype(np.int64)
-        self._cached = None
+        self._build_guide()
 
-    def set_medium(self, tension_normal, tension_transverse, density, rigidity=0.0, poisson=0.0) -> None:
-        medium = (complex(tension_normal), complex(tension_transverse), float(density), complex(rigidity),
-                  float(poisson))
-        if medium != self.medium:
-            self._cached = None
-        self.medium = medium
+    def _new_guide(self, tension_normal, tension_transverse, density, rigidity, poisson):
+        return plate_guide(self.strip, tension_normal, tension_transverse, density, rigidity, poisson)
 
-    def modes(self, omega) -> StripModes:
-        """StripModes at omega [rad/s] (the last one cached)."""
-        if self.medium is None or self.strip is None:
-            raise RuntimeError(f"port '{self.name}': medium or strip not set (coefficients not applied yet)")
-        omega = float(omega)
-        if self._cached is None or self._cached.omega != omega:
-            twin = self.twin
-            if (twin is not None and twin.medium == self.medium and twin._cached is not None
-                    and twin._cached.omega == omega):
-                modes = twin._cached   # the same strip matrices and medium: the same modes (one dense eig per guide)
-            else:
-                modes = strip_modes(self.strip, self.medium, omega)
-            if modes.count < self.mode_count:
-                raise ValueError(f"port '{self.name}': mode_count {self.mode_count} exceeds the {modes.count} strip "
-                                 'modes of the port (two per free strip dof)')
-            self._cached = modes
-        return self._cached
-
-    def terms(self, omega) -> tuple:
-        """(dense (k, k) DtN block Pi^T Z Pi on positions, (k,) incident load) at omega [rad/s]."""
-        modes = self.modes(omega)
-        trace_map = self._trace_map
-        block = trace_map.T @ modes.impedance @ trace_map
-        load = np.zeros(trace_map.shape[0], dtype=np.complex128)
-        for number, amplitude in self.incidents:
-            traces, weights = modes.incoming(number - 1)
-            load += amplitude * (modes.impedance @ traces - weights)
-        return block, trace_map.T @ load
-
-    def outputs(self, omega, solution) -> dict:
-        """{'beta', 'total', 'outgoing' (b_n), 'power' (P_n [W]), 'incident_power' [W]} of the first mode_count modes at
-        omega [rad/s] (powers of the unfolded guide: power_factor)."""
-        import scipy.linalg
-        modes = self.modes(omega)
-        traces = self._trace_map @ np.asarray(solution)[self.positions]
-        incident_power = 0.0
-        for number, amplitude in self.incidents:
-            incoming, _ = modes.incoming(number - 1)
-            traces = traces - amplitude * incoming
-            incident_power += self.power_factor * modes.inflow(number - 1) * abs(amplitude) ** 2
-        outgoing = scipy.linalg.lu_solve(modes.factor, traces)[:self.mode_count]
-        total = outgoing.copy()
-        for number, amplitude in self.incidents:
-            total[number - 1] += amplitude
-        power = self.power_factor * modes.flux[:self.mode_count] * np.abs(outgoing) ** 2
-        return {'beta': modes.beta[:self.mode_count], 'total': total, 'outgoing': outgoing, 'power': power,
-                'incident_power': float(incident_power)}
+    def _strip_modes(self, omega):
+        return strip_modes(self._guide, omega)

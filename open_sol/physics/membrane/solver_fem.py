@@ -1,8 +1,8 @@
 """membrane on a triangle mesh (MembraneFEMPhysics): complex Lagrange P1 / P2 w of D (1 + j eta) del^4 w - div(T (1 +
 j eta) grad w) - rho_s omega^2 w = p on MembraneTriangleSystem (fem.harmonic.ScalarHarmonicSystem + the C0 interior
 penalty plate terms + port Dirichlet-to-Neumann terms per frequency), clamped / simply supported / mirror faces and outlines,
-pressure, line and point forces, ports, an optional fem.pml ring, Bloch cells (eigenfrequency); state per element
-(D12), display by fem_field."""
+pressure, line and point forces, ports (also on sections of a face; resonances with ports: port_resonances.py), an
+optional fem.pml ring, Bloch cells (eigenfrequency); state per element (D12), display by fem_field."""
 # Bloch (periodic_x / _y, fem.dofs.bloch_masters on the ACTIVE DofMap): K and M of the free dofs (+ the bending seam
 # terms, added before the reduction: without them the hi-side slope is a hinge) are reduced by
 # the prolongation P to P^H K P, P^H M P (complex Hermitian with a complex phase: the 'general' resonance pencil; real
@@ -10,7 +10,10 @@ pressure, line and point forces, ports, an optional fem.pml ring, Bloch cells (e
 # at the port elements, its block on every P2 dof of those elements): the DtN block depends on omega, so it is kept
 # out of the HarmonicPencil; its pattern sits in K as explicit zeros, so every frequency's reduced operator keeps one
 # pattern (cuDSS plan reuse) and MembraneTriangleSystem.frequency_terms (the HarmonicSystemBase per-omega hook) adds the
-# values per frequency.
+# values per frequency. A port's strip and trace map are rebuilt at every assembly, its guide (the per-edge medium set
+# by _apply_coefficients, which always precedes an assembly: set_coefficients dirties the operator) with them; twin
+# guides are linked after all ports are assembled. An eigenfrequency study with ports solves the nonlinear eigenproblem
+# of port_resonances.py (one target_frequency > 0; no search targets / band, no Bloch cell).
 import math
 import warnings
 
@@ -28,11 +31,12 @@ from ...fem.mesh import FACE_BITS
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phase
-from .plate_ports import PlatePort, link_twin_strips
+from .guide_modes import link_twin_guides
+from .plate_ports import PlatePort
 from .ports import (PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord, folded_mode, guide_tolerance, mode_projector,
                     port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
-from .solver_common import MembraneBase, complex_amplitude, pencil_shift_solver
+from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
 
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
@@ -48,7 +52,7 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         self.bending_damping = None                  # viscous beta D (n_elements,) of the damping C, or None
         self.absorbing_faces = ()                    # time domain: faces whose layer ring is a damping layer
         self.slope_edges = np.zeros(0, dtype=np.int64)
-        self.ports = []                              # MembranePort
+        self.ports = []                              # MembranePort / PlatePort
         self._port_layout = None                     # (key, entry slots, indptr, indices) of the DtN pattern
 
     def set_bending(self, rigidity, poisson) -> None:
@@ -101,11 +105,14 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         if self.ports:   # explicit zeros: the DtN pattern, so the reduced operator's pattern is the same every omega
             rows, cols = [], []
             for port in self.ports:
-                port.assemble(self.dofs)
+                try:
+                    port.assemble(self.dofs)   # strip, positions, trace map and the guide of its medium
+                except ValueError as exc:
+                    raise ValueError(f'{self.label()}: {exc}') from None
                 count = len(port.positions)
                 rows.append(np.repeat(port.positions, count))
                 cols.append(np.tile(port.positions, count))
-            link_twin_strips(self.ports)   # plate ports of equal strips share their per-frequency strip modes
+            link_twin_guides(self.ports)   # ports of equal guides share their per-frequency strip modes
             size = self.dofs.n_dofs
             terms['stiffness'].append(_to_csr(rows, cols, [np.zeros(len(part)) for part in rows], (size, size)))
         return terms
@@ -206,11 +213,13 @@ class MembraneFEMPhysics(MembraneBase):
         self._symmetry_edge_sets = []   # symmetry outline edges (a squeeze film is sealed there)
         self.squeeze_films = []     # squeeze_film.MembraneSqueezeFilm, evaluated after every eigen solve
         self._point_forces = []     # ((x, y), complex force [N])
-        # port dicts: name, face, mode_count, incidents [(unfolded mode, complex amplitude [m])], tension_tolerance,
+        # port dicts: name, face, section ((start, end) [m] along the face or None = the whole face), mode_count,
+        # incidents [(unfolded mode, complex amplitude [m])], tension_tolerance (largest shear |T_xy| / |T_nn|),
         # sector_drive (a parity-sector copy: core.mirror.SECTOR_FEATURE_PARAMS)
         self._ports = []
         self._port_records = {}     # name -> (amplitude record, power record)
         self._projections = {}      # mode_projection name -> (ModeProjector, ProjectionRecord per driven frequency)
+        self._port_resonance_counts = [0, 0]   # residual inverse iterations, factorisations (port_resonances.py)
         self._pressure = np.zeros(mesh.n_elements, dtype=np.complex128)   # [Pa] per window element
         self._centroid_basis = lagrange_basis(self.order, _CENTROID)[0][0]
         self._phasor_maps = None   # (coefficients, full_dofs, xp element dofs, basis, solved) of _publish
@@ -275,18 +284,22 @@ class MembraneFEMPhysics(MembraneBase):
                 name, face = port['name'], port['face']
                 if bool(((self.domain.mesh.pml_faces & FACE_BITS[face]) != 0).any()):
                     raise ValueError(f"{self._label()}: port '{name}' on {face}, which has a PML ring")
-                edges, start, width = port_edges(self.domain.mesh, face, active)
+                try:
+                    edges, start, width, inner = port_edges(self.domain.mesh, face, active, port['section'])
+                except ValueError as exc:
+                    raise ValueError(f"{self._label()}: port '{name}': {exc}") from None
                 cross_axis = 1 if face[0] == 'x' else 0
                 mirror_walls = self._mirror_walls(cross_axis, start, start + width)
                 if self.bending and self._plate_port(edges, coefficients):   # numeric strip modes (plate_ports.py)
                     if port['sector_drive'] and any(wall is not None for wall in mirror_walls):
                         raise ValueError(f"{self._label()}: port '{name}': parity_sectors cannot combine plate ports "
                                          '(their modes are numbered on the drawn half guide); run the full model')
-                    walls = self._plate_wall_kinds(cross_axis, start, start + width, edges, f"port '{name}'")
+                    walls = self._plate_wall_kinds(cross_axis, start, start + width, edges, f"port '{name}'", inner)
                     system.add_port(PlatePort(name, face, edges, start, width, port['mode_count'], walls,
                                               incidents=port['incidents'], mirror_walls=mirror_walls,
                                               tension_tolerance=port['tension_tolerance']))
                     continue
+                # a section end inside the membrane edge (inner) is no window corner: _free_walls holds it (clamped)
                 free_walls = self._free_walls(cross_axis, start, start + width, f"port '{name}'")
                 incidents, scale = self._folded_incidents(port, cross_axis, mirror_walls)
                 system.add_port(MembranePort(name, face, edges, start, width, port['mode_count'],
@@ -294,8 +307,9 @@ class MembraneFEMPhysics(MembraneBase):
                                              incidents=incidents, mirror_walls=mirror_walls, drive_scale=scale))
         for name, (projector, _) in self._projections.items():
             end = projector.cross_start + projector.width
-            projector.set_free_walls(self._free_walls(projector.cross_axis, projector.cross_start, end,
-                                                      f"mode_projection '{name}'"))
+            if not self.bending:   # a plate projection: its strip walls and media per coefficient update
+                projector.set_free_walls(self._free_walls(projector.cross_axis, projector.cross_start, end,
+                                                          f"mode_projection '{name}'"))
             projector.mirror_walls = self._mirror_walls(projector.cross_axis, projector.cross_start, end)
         return system
 
@@ -337,9 +351,11 @@ class MembraneFEMPhysics(MembraneBase):
         """A port is a plate port (plate_ports.PlatePort) when any of its elements has bending_stiffness != 0."""
         return bool(np.any(coefficients.bending[self._port_elements(edges)] != 0.0))
 
-    def _plate_wall_kinds(self, cross_axis, start, end, edges, what) -> tuple:
-        """Strip wall kinds ('clamped' | 'supported' | 'symmetry' | 'free', at start, at end) of a plate port guide: the
-        hold of the window face a wall lies on, else of the outline edges at the guide's corner node (none: free)."""
+    def _plate_wall_kinds(self, cross_axis, start, end, edges, what, inner=(False, False)) -> tuple:
+        """Strip wall kinds ('clamped' | 'supported' | 'symmetry' | 'free', at start, at end) of a plate port guide:
+        'clamped' at a section end inside the membrane edge (inner: the outside guide of a section has clamped walls),
+        else the hold of the window face a wall lies on, else of the outline edges at the guide's corner node (none:
+        free)."""
         mesh = self.domain.mesh
         nodes = np.unique(mesh.edges[edges])
         along = mesh.points[nodes, cross_axis]
@@ -352,7 +368,10 @@ class MembraneFEMPhysics(MembraneBase):
         def touches(edge_set, corner):
             return bool(edge_set.size) and bool((mesh.edges[edge_set] == corner).any())
         kinds = []
-        for face, corner in zip(self._guide_wall_faces(cross_axis, start, end), corners):
+        for face, corner, inside in zip(self._guide_wall_faces(cross_axis, start, end), corners, inner):
+            if inside:
+                kinds.append('clamped')
+                continue
             if face is not None:
                 if face in self.pml_faces:
                     raise ValueError(f'{self._label()}: {what}: a guide wall on the PML face {face} (the guide must end '
@@ -415,6 +434,9 @@ class MembraneFEMPhysics(MembraneBase):
             system.set_bending_damping(coefficients.beta * coefficients.bending if coefficients.viscous else None)
         for port in system.ports:
             self._set_port_medium(port, coefficients)
+        if self.bending:
+            for name, (projector, _) in self._projections.items():
+                self._set_plate_projection(name, projector, coefficients)
 
     def _damping_coefficients(self, coefficients) -> tuple:
         """(mass-type damping coefficient: rho_s alpha per element, plus in the time domain the absorbing layer's
@@ -456,9 +478,10 @@ class MembraneFEMPhysics(MembraneBase):
         return absorbing_profile(self.domain.mesh.window, widths, speed, self.dynamics.absorbing_reflection)
 
     def _set_port_medium(self, port, coefficients) -> None:
-        """Mean T_nn, T_ss (1 + j eta), rho_s (a plate port also D (1 + j eta), nu) of the port's elements (the cut);
-        ValueError when the density, loss, D or nu varies along the port, or the tension spread / shear exceeds the
-        port's tension_tolerance (above PORT_UNIFORM_RTOL within it: a RuntimeWarning and port.medium_warning)."""
+        """Per port edge (its window element: the cut) T_nn, T_ss (1 + j eta), rho_s (a plate port also D (1 + j eta),
+        nu) into the port's guide (numeric strip modes: tension, density, loss and D may vary across the port);
+        ValueError when the shear |T_xy| / |T_nn| exceeds the port's tension_tolerance (above PORT_UNIFORM_RTOL within
+        it: a RuntimeWarning and port.medium_warning); port.tension_spread = the relative spread of T_nn (a record)."""
         elements = self._port_elements(port.edges)
         plate = isinstance(port, PlatePort)
         if plate != self._plate_port(port.edges, coefficients):
@@ -466,44 +489,67 @@ class MembraneFEMPhysics(MembraneBase):
                              '> 0 after the system was built (film and plate ports differ); rebuild the model')
         normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if port.face[0] == 'x'
                               else (coefficients.tension_yy, coefficients.tension_xx))
-        tensions = {'normal tension': normal[elements], 'transverse tension': transverse[elements]}
-        others = {'areal density': coefficients.density[elements], 'loss factor': coefficients.loss[elements]}
-        if plate:   # the strip modes take one D and nu
-            others.update({'bending stiffness': coefficients.bending[elements],
-                           'plate Poisson ratio': coefficients.poisson[elements]})
-        for what, values in others.items():
-            reference = (1.0 if what in ('loss factor', 'plate Poisson ratio')
-                         else max(float(np.abs(values).max()), 1e-300))
-            if float(np.ptp(values)) > PORT_UNIFORM_RTOL * reference:
-                raise ValueError(f"{self._label()}: port '{port.name}': the {what} varies along the port (a port "
-                                 'needs a uniform guide at its face)')
-        spreads = {what: float(np.ptp(values)) / max(float(np.abs(values).max()), 1e-300)
-                   for what, values in tensions.items()}
-        spreads['shear tension'] = (float(np.abs(coefficients.tension_xy[elements]).max())
-                                    / max(float(np.abs(tensions['normal tension']).max()), 1e-300))
-        worst = max(spreads, key=spreads.get)
-        spread, tolerance = spreads[worst], port.tension_tolerance
-        text = (f'shear tension tension_xy reaches {spread:.3g} of the normal tension at the port (the profiles assume '
-                'principal axes along the face)' if worst == 'shear tension'
-                else f'the {worst} varies by {spread:.3g} (relative spread) along the port')
-        if spread > tolerance:
+        normal, transverse = normal[elements], transverse[elements]
+        magnitude = np.abs(normal)
+        scale = max(float(magnitude.max()), 1e-300)
+        shear = float(np.max(np.abs(coefficients.tension_xy[elements]) / np.maximum(magnitude, 1e-300 * scale)))
+        tolerance = port.tension_tolerance
+        text = (f'shear tension tension_xy reaches {shear:.3g} of the normal tension at the port (the strip modes '
+                'assume principal axes along the face)')
+        if shear > tolerance:
             raise ValueError(f"{self._label()}: port '{port.name}': {text}, above its tension_tolerance {tolerance:.3g} "
-                             '(a port needs a uniform guide at its face; raise tension_tolerance to use the mean '
-                             'tension of the port cut, e.g. a tension coupled from a solid)')
-        port.tension_spread = spread
+                             '(raise tension_tolerance to drop the shear in the outside guide, e.g. a tension coupled '
+                             'from a solid)')
+        port.tension_spread = float(np.ptp(normal)) / scale
         port.medium_warning = ''
-        if spread > PORT_UNIFORM_RTOL:
-            port.medium_warning = (f"port '{port.name}': {text}; accepted (tension_tolerance {tolerance:.3g}) with the "
-                                   'mean over the port cut: expect reflections of the order of the spread')
+        if shear > PORT_UNIFORM_RTOL:
+            port.medium_warning = (f"port '{port.name}': {text}; accepted (tension_tolerance {tolerance:.3g}) without "
+                                   'the shear: expect reflections of the order of the shear ratio')
             warnings.warn(f'{self._label()}: {port.medium_warning}', RuntimeWarning, stacklevel=2)
-        factor = 1.0 + 1j * float(np.mean(others['loss factor']))
-        medium = (float(np.mean(tensions['normal tension'])) * factor,
-                  float(np.mean(tensions['transverse tension'])) * factor, float(np.mean(others['areal density'])))
-        if plate:
-            port.set_medium(*medium, rigidity=float(np.mean(others['bending stiffness'])) * factor,
-                            poisson=float(np.mean(others['plate Poisson ratio'])))
-        else:
-            port.set_medium(*medium)
+        factor = (1.0 + 1j * coefficients.loss[elements]) if coefficients.lossy else 1.0
+        medium = (normal * factor, transverse * factor, coefficients.density[elements])
+        try:
+            if plate:
+                port.set_medium(*medium, coefficients.complex_bending()[elements], coefficients.poisson[elements])
+            else:
+                port.set_medium(*medium)
+        except ValueError as exc:
+            raise ValueError(f'{self._label()}: {exc}') from None
+
+    def _set_plate_projection(self, name, projector, coefficients) -> None:
+        """Plate strip guides of a mode projection (ports.py header): a Hermite strip on its quadrature segments, walls
+        by the window face they lie on (else clamped), per position the medium of each segment's midpoint element
+        (T_xy ignored), one guide per distinct cut; ValueError off the mesh or where bending_stiffness is 0."""
+        from .plate_ports import plate_guide, plate_projection_profiles, plate_strip
+        what = f"mode_projection '{name}'"
+        elements = projector.segment_elements
+        if (elements < 0).any():
+            raise ValueError(f'{self._label()}: {what}: a segment midpoint of its cross-section lies outside the mesh')
+        kinds = []
+        for face in self._guide_wall_faces(projector.cross_axis, projector.cross_start,
+                                           projector.cross_start + projector.width):
+            if face is not None and face in self.pml_faces:
+                raise ValueError(f'{self._label()}: {what}: a guide wall on the PML face {face}')
+            kinds.append('clamped' if face is None or face in self._face_clamps
+                         else 'supported' if face in self._face_supports
+                         else 'symmetry' if face in self._face_symmetries else 'free')
+        strip = plate_strip(projector.segment_edges, tuple(kinds))
+        normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if projector.cross_axis == 1
+                              else (coefficients.tension_yy, coefficients.tension_xx))
+        factor = (1.0 + 1j * coefficients.loss) if coefficients.lossy else 1.0
+        dtype = np.complex128 if coefficients.lossy else np.float64
+        media = np.stack([np.asarray(values, dtype=dtype) for values in (
+            normal * factor, transverse * factor, coefficients.density, coefficients.complex_bending(),
+            coefficients.poisson)])[:, elements]                                   # (5, positions, segments)
+        rows = np.ascontiguousarray(np.moveaxis(media, 1, 0).reshape(elements.shape[0], -1))
+        _, first, inverse = np.unique(rows.view(np.float64) if coefficients.lossy else rows, axis=0,
+                                      return_index=True, return_inverse=True)
+        try:
+            guides = [plate_guide(strip, *media[:, index]) for index in first]
+        except ValueError as exc:
+            raise ValueError(f'{self._label()}: {what}: {exc}') from None
+        projector.set_plate(guides, np.asarray(inverse).reshape(-1), plate_projection_profiles)
+        projector.plate_walls = tuple(kinds)
 
     def _pml(self, omega_reference, coefficients):
         """fem.pml ring stretch of the pml faces for the fastest wave of the ring at omega_reference (sqrt(T / rho_s),
@@ -551,9 +597,12 @@ class MembraneFEMPhysics(MembraneBase):
 
     # --- eigenfrequency: Bloch cells ---------------------------------------------------
     def solve_eigenfrequencies(self, n_resonances):
-        """MembraneBase.solve_eigenfrequencies, on the Bloch-reduced pencil when an axis is periodic; refused with
-        ports (their DtN is not linear in omega^2); then the gas damping of every squeeze film per resonance."""
+        """MembraneBase.solve_eigenfrequencies, on the Bloch-reduced pencil when an axis is periodic; with ports the
+        nonlinear eigenproblem (port_resonances.py: complex omega, radiation Q); then the gas damping of every squeeze
+        film per resonance."""
         self._eigen_preflight()
+        if self._ports:
+            return self._port_resonances(n_resonances)
         if not self.bloch_wavenumbers:
             solve = super().solve_eigenfrequencies(n_resonances)
             self._evaluate_squeeze_films(solve)
@@ -567,18 +616,52 @@ class MembraneFEMPhysics(MembraneBase):
         return self.eigen_solve
 
     def _multi_shift_solve(self, reference, search):
-        """MembraneBase._multi_shift_solve (search targets / band) with solve_eigenfrequencies' port refusal and
-        squeeze films (not in a Bloch cell)."""
+        """MembraneBase._multi_shift_solve (search targets / band) with squeeze films (not in a Bloch cell); refused
+        with ports (their resonances are refined one target at a time: port_resonances.py)."""
         self._eigen_preflight()
+        if self._ports:
+            raise ValueError(f'{self._label()}: an eigenfrequency study with ports takes one target_frequency (no '
+                             'search_targets / band search: the port terms are frozen at the target for the seeds)')
         solve = super()._multi_shift_solve(reference, search)
         self._evaluate_squeeze_films(solve)
         return solve
 
-    def _eigen_preflight(self) -> None:
-        """Refuse ports (their DtN is not linear in omega^2) and squeeze films in a Bloch cell; reset the film rows."""
+    def _port_resonances(self, n_resonances):
+        """port_resonances.solve_port_resonances on the system built for the PML reference (pml_frequency, else the
+        target) -> HarmonicResonanceSolve kept as eigen_solve (complex omega; squeeze films evaluated after)."""
+        from .port_resonances import solve_port_resonances
+        self.eigen_solve = None
+        reference = self.pml_frequency if self.pml_frequency is not None else self.target_frequency
+        system = self._ready_system(2.0 * math.pi * reference)
+        if system.pencil.has_damping:
+            raise ValueError(f'{self._label()}: an eigenfrequency study with ports takes no rayleigh_alpha / '
+                             'rayleigh_beta (the port refinement solves K - omega^2 M + Z(omega), without j omega C); '
+                             'use loss_factor for the material loss there')
+        if self.resonance_region is not None:
+            raise ValueError(f'{self._label()}: an eigenfrequency study with ports takes no resonance_table region '
+                             '(min_region_fraction / region_energy_fraction are not evaluated by the port refinement)')
+        solve = solve_port_resonances(system, self.target_frequency, n_resonances, eigen_solver=self.eigen_solver,
+                                      label=RESONANCE_LABEL, physics=self.name)
+        self._port_resonance_counts[0] += int(solve.info['nonlinear_iterations'])
+        self._port_resonance_counts[1] += int(solve.info['nonlinear_factorizations'])
+        self.eigen_solve = solve
+        self.selected_resonance = None
+        self._evaluate_squeeze_films(solve)
+        return solve
+
+    def work_counters(self) -> dict:
+        """MembraneBase.work_counters + port_resonance_iterations / port_resonance_factorizations (host SuperLU
+        factors of T(omega)) of the eigen solves with ports (the estimate's port refinement items)."""
+        counters = super().work_counters()
         if self._ports:
-            raise ValueError(f'{self._label()}: ports work in a frequency_response study only (their boundary terms '
-                             'depend on the frequency)')
+            counters['port_resonance_iterations'], counters['port_resonance_factorizations'] = \
+                self._port_resonance_counts
+        return counters
+
+    def _eigen_preflight(self) -> None:
+        """Refuse ports and squeeze films in a Bloch cell; reset the film rows."""
+        if self._ports and self.bloch_wavenumbers:
+            raise ValueError(f'{self._label()}: ports are not available in a Bloch cell (periodic axes)')
         for film in self.squeeze_films:
             film.rows = None
         if self.bloch_wavenumbers and self.squeeze_films:
@@ -679,7 +762,9 @@ class MembraneFEMPhysics(MembraneBase):
     # --- ports ----------------------------------------------------------------------
     def _record_frequency(self, frequency) -> None:
         for name, (projector, record) in self._projections.items():   # A4: from L V after a fields-free reduced solve
-            record.record(frequency, self.system.linear_output(('mode_projection', name), projector.apply))
+            projector.set_frequency(2.0 * math.pi * float(frequency))  # plate profiles (the samples: any frequency)
+            samples = self.system.linear_output(('mode_projection', name), projector.samples)
+            record.record(frequency, projector.project(samples))
         system = self.system
         if system is None or not system.ports:
             return
@@ -811,7 +896,7 @@ class MembraneFEMPhysics(MembraneBase):
         port.tension_tolerance), then port.setup on the system dofs."""
         coefficients = self._read_coefficients()
         active = self._default_elements() & ~coefficients.hole
-        edges, start, width = port_edges(self.domain.mesh, port.face, active)
+        edges, start, width, _ = port_edges(self.domain.mesh, port.face, active)
         cross_axis = 1 if port.face[0] == 'x' else 0
         free_walls = self._free_walls(cross_axis, start, start + width, f"time-domain port '{port.name}'")
         mirror_walls = self._mirror_walls(cross_axis, start, start + width)
@@ -879,15 +964,29 @@ class MembraneFEMPhysics(MembraneBase):
         return self._new_probe(name, node)
 
     def add_port(self, name, face, mode_count, incident_mode=0, amplitude=0.0, phase=0.0,
-                 tension_tolerance=PORT_UNIFORM_RTOL, incidents=None, sector_drive=False) -> str:
-        """Port on an outer face (ports.py; with bending_stiffness > 0 at the face plate_ports.py, decided at the system
-        build): mode_count strip modes (a wall on a symmetry face free) absorbed exactly, incident mode (0 = none; a
-        film port numbers it on the unfolded guide when a wall is a mirror face) of amplitude [m] at phase [deg], or
-        incidents [(mode, amplitude [m], phase [deg])]; tension spread accepted up to tension_tolerance; sector_drive:
-        a parity-sector copy (_folded_incidents). Returns its name."""
+                 tension_tolerance=PORT_UNIFORM_RTOL, incidents=None, sector_drive=False, section=None) -> str:
+        """Port on an outer face or a section (start, end) [m] of it along the face (ports.py; with bending_stiffness
+        != 0 at the face plate_ports.py, decided at the system build): every strip mode absorbed exactly, mode_count
+        reported, incident mode (0 = none; a film port numbers it on the unfolded guide when a wall is a mirror face)
+        of amplitude [m] at phase [deg], or incidents [(mode, amplitude [m], phase [deg])]; shear accepted up to
+        tension_tolerance; sector_drive: a parity-sector copy (_folded_incidents). Ports on one face must not overlap
+        (touching ends are fine: separate guides with clamped walls there). Returns its name."""
         self._check_face(face)
-        if any(face == port['face'] for port in self._ports):
-            raise ValueError(f'{self._label()}: one port per face ({face} has one already)')
+        if section is not None:
+            section = tuple(float(value) for value in section)
+            if len(section) != 2 or not all(math.isfinite(value) for value in section) or not section[1] > section[0]:
+                raise ValueError(f"{self._label()}: port '{name}': section must be (start, end) [m] with end > start, "
+                                 f'got {section!r}')
+        tolerance = guide_tolerance(self.domain.mesh.window)
+        for other in self._ports:
+            if other['face'] != face:
+                continue
+            if section is None or other['section'] is None:
+                raise ValueError(f"{self._label()}: port '{name}' and port '{other['name']}' both cover {face}: a port "
+                                 'on a face shared with another port needs section_start / section_end')
+            if min(section[1], other['section'][1]) - max(section[0], other['section'][0]) > tolerance:
+                raise ValueError(f"{self._label()}: port '{name}' overlaps port '{other['name']}' on {face} (sections "
+                                 f"{section} and {other['section']} m)")
         if 'xy'.index(face[0]) in self.bloch_wavenumbers:
             raise ValueError(f'{self._label()}: port on the periodic face {face}')
         mode_count, tension_tolerance = int(mode_count), float(tension_tolerance)
@@ -902,7 +1001,8 @@ class MembraneFEMPhysics(MembraneBase):
                 raise ValueError(f"{self._label()}: port '{name}': incident modes are whole numbers >= 1, got "
                                  f'{number!r}')
             drives.append((int(number), complex(complex_amplitude(value, angle))))
-        self._ports.append({'name': str(name), 'face': face, 'mode_count': mode_count, 'incidents': drives,
+        self._ports.append({'name': str(name), 'face': face, 'section': section, 'mode_count': mode_count,
+                            'incidents': drives,
                             'tension_tolerance': tension_tolerance, 'sector_drive': bool(sector_drive)})
         modes = tuple(f'mode_{number}' for number in range(1, mode_count + 1))
         self._port_records[str(name)] = (
@@ -917,20 +1017,22 @@ class MembraneFEMPhysics(MembraneBase):
         return self._port_records[name]
 
     def port_medium(self, name) -> dict:
-        """{'tension_spread' (relative, NaN before a solve), 'tension_tolerance', 'medium_warning' ('' none),
-        'free_walls' ([at start, at end]), 'mirror_walls' (sign or None each), 'sector_modes' / 'sector_signs'
+        """{'tension_spread' (relative spread of the normal tension across the port, NaN before a solve),
+        'tension_tolerance', 'medium_warning' ('' none), 'section' ([start, end] [m] of the guide, None before a
+        solve), 'free_walls' ([at start, at end]), 'mirror_walls' (sign or None each), 'sector_modes' / 'sector_signs'
         (ports.unfolded_modes; None for a plate port: no sector combination), 'sector_drive_scale', 'plate_walls'
         (strip wall kinds of a plate port, None for a film port)} of port `name` (the result extras; None before a
         solve)."""
         tolerance = next(port['tension_tolerance'] for port in self._ports if port['name'] == name)
         port = next((port for port in (self.system.ports if self.system is not None else ()) if port.name == name), None)
         if port is None:
-            return {'tension_spread': math.nan, 'tension_tolerance': tolerance, 'medium_warning': '', 'free_walls': None,
-                    'mirror_walls': None, 'sector_modes': None, 'sector_signs': None, 'sector_drive_scale': None,
-                    'plate_walls': None}
+            return {'tension_spread': math.nan, 'tension_tolerance': tolerance, 'medium_warning': '', 'section': None,
+                    'free_walls': None, 'mirror_walls': None, 'sector_modes': None, 'sector_signs': None,
+                    'sector_drive_scale': None, 'plate_walls': None}
         plate = isinstance(port, PlatePort)
         numbers, signs = (None, None) if plate else unfolded_modes(port.mirror_walls, port.mode_count)
         return {'tension_spread': float(port.tension_spread), 'tension_tolerance': tolerance,
+                'section': [port.start, port.start + port.width],
                 'medium_warning': port.medium_warning, 'free_walls': list(port.free_walls),
                 'mirror_walls': list(port.mirror_walls), 'sector_modes': None if plate else numbers.tolist(),
                 'sector_signs': None if plate else signs.tolist(), 'sector_drive_scale': port.drive_scale,
@@ -938,16 +1040,26 @@ class MembraneFEMPhysics(MembraneBase):
 
     def add_mode_projection(self, name, guide_axis, cross_start, cross_end, positions, mode_count) -> tuple:
         """Mode projection along guide_axis (0 x / 1 y) at positions [m], located once (ports.mode_projector) and
-        recorded per driven frequency; returns (ModeProjector, ProjectionRecord): projector.apply(self.values) = the
-        shown solution's a_n. Refused with bending (the plate guide modes are numeric and frequency-dependent)."""
-        if self.bending:
-            raise ValueError(f"{self._label()}: mode_projection '{name}' projects onto the film strip profiles; with "
-                             'bending_stiffness the guide modes are the numeric plate strip modes (per frequency), '
-                             'which it does not use: take ports or field probes')
+        recorded per driven frequency; returns (ModeProjector, ProjectionRecord); shown_mode_projection(name) = the
+        shown solution's a_n. With bending the plate strip modes per frequency (ports.py header)."""
         projector = mode_projector(self.domain.mesh, self.full_dofs, guide_axis, cross_start, cross_end, positions,
                                    mode_count)
         self._projections[str(name)] = (projector, ProjectionRecord())
         return self._projections[str(name)]
+
+    def shown_mode_projection(self, name) -> np.ndarray:
+        """Complex (mode_count, points) a_n of the shown solution for mode projection `name` (a plate projection at the
+        shown frequency: the driven one, or Re omega / 2 pi of the shown resonance)."""
+        projector, _ = self._projections[name]
+        if projector.plate:
+            if self.selected_resonance is not None:
+                omega = float(self.eigen_solve.resonances[self.selected_resonance - 1].omega.real)
+            elif self.response_frequency is not None:
+                omega = 2.0 * math.pi * float(self.response_frequency)
+            else:
+                raise ValueError(f"{self._label()}: mode_projection '{name}': no solution shown yet")
+            projector.set_frequency(omega)
+        return projector.apply(self.values)
 
     # --- display ----------------------------------------------------------------------
     def renderer(self):

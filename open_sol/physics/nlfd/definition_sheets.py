@@ -23,7 +23,7 @@ _KERR_ONLY = (('THG', 0.0), ('TFG', 0.0))                # ... of the SPM / XPM 
 _SIGMA3_PARAMS = ('sigma3_real', 'sigma3_imag', 'thg_sigma3_real', 'thg_sigma3_imag')
 _MODEL_COEFFICIENTS = {'D3h': SHEET_CHI2_COEFFICIENTS['D3h'], 'chi2_general': SHEET_CHI2_COEFFICIENTS['general'],
                        'sigma3': _SIGMA3_PARAMS}
-_CURVED_KINDS = ('circle', 'ellipse')
+_CURVED_KINDS = ('circle', 'ellipse', 'spline')
 _SMOOTHED_SITE_BYTES = 32 * FLOAT64_BYTES   # host crossing search per site (brackets, circle points, test temporaries)
 _SITE_TAP_BYTES = 3 * 2 * (8 + 2 * FLOAT64_BYTES)   # per site: index, sample, deposit of two taps per component
 

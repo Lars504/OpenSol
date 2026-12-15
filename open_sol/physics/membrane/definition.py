@@ -277,8 +277,8 @@ _MATERIAL_PROPERTIES = (
                        'D = E h^3 / (12 (1 - nu^2)) (e.g. 250 GPa, 80 nm, nu 0.23: 1.13e-11 N m), adding D (1 + j '
                        'eta) del^4 w (a tensioned Kirchhoff plate). Set in any material (0 included), it switches the '
                        'whole physics to plate elements: Hermite cubic lines in 1D, on triangles the C0 interior '
-                       'penalty form (discretization quadratic; a PML stretches it too; ports take numeric plate strip '
-                       'modes; mode_projection is refused). Then clamped also holds dw/dn = 0, simply_supported and '
+                       'penalty form (discretization quadratic; a PML stretches it too; ports and mode projections take '
+                       'numeric plate strip modes). Then clamped also holds dw/dn = 0, simply_supported and '
                        'antisymmetry hold w only, symmetry the slope only. The clamped boundary layer sqrt(D / T) (0.38 '
                        'um for the example at 80 N/m) must be resolved near clamps; even unresolved it moves a clamped '
                        'wall inward by sqrt(D / T), so a tiny D is no film limit there (D = 1e-12 N m at 80 N/m '
@@ -366,7 +366,18 @@ def _apply_port(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"port '{feature_spec.name}': one outer face of a triangle mesh")
     return solver.add_port(feature_spec.name, faces[0], values['mode_count'], values['incident_mode'],
                            values['amplitude'], values['phase'], values['tension_tolerance'],
-                           incidents=_port_incidents(values), sector_drive=bool(values['sector_drive']))
+                           incidents=_port_incidents(values), sector_drive=bool(values['sector_drive']),
+                           section=_port_section(feature_spec.name, values))
+
+
+def _port_section(name, values):
+    """(section_start, section_end) [m] of a port, None for the whole face (both empty); ValueError for one end."""
+    start, end = values.get('section_start'), values.get('section_end')
+    if start is None and end is None:
+        return None
+    if start is None or end is None:
+        raise ValueError(f"port '{name}': give both section_start and section_end (or neither: the whole face)")
+    return float(start), float(end)
 
 
 def _port_incidents(values):
@@ -468,16 +479,21 @@ def _projection_power_result(monitor, feature_spec) -> dict:
     return {'kind': 'xy', 'x': frequencies, 'x_label': 'Frequency', 'x_unit': 'Hz',
             'y_label': 'window mean of |a_n|^2', 'series': series, 'series_units': units,
             'cross_section': [monitor.cross_start, monitor.cross_end], 'guide_axis': _AXES[monitor.guide_axis],
-            'free_walls': list(monitor.projector.free_walls),
             'average_window': [float(averaged[0]), float(averaged[-1])], 'average_points': int(averaged.size),
             'averaged_series': averaged_series, **_projection_sector_extras(monitor)}
 
 
 def _projection_sector_extras(monitor) -> dict:
-    """Mirror-sector extras of a mode projection: mirror_walls and its modes on the unfolded guide (sector_modes /
-    sector_signs, ports.unfolded_modes; core.mirror.combine_sector_modes)."""
-    numbers, signs = unfolded_modes(monitor.projector.mirror_walls, monitor.mode_count)
-    return {'mirror_walls': list(monitor.projector.mirror_walls), 'sector_modes': numbers.tolist(),
+    """Wall and mirror-sector extras of a mode projection: free_walls (None on a plate), plate_walls (strip wall kinds
+    of a plate projection, else None), mirror_walls and its modes on the unfolded guide (sector_modes / sector_signs,
+    ports.unfolded_modes; core.mirror.combine_sector_modes; None on a plate: numbered on the drawn guide)."""
+    projector = monitor.projector
+    if projector.plate:
+        return {'free_walls': None, 'plate_walls': list(projector.plate_walls or ()),
+                'mirror_walls': list(projector.mirror_walls), 'sector_modes': None, 'sector_signs': None}
+    numbers, signs = unfolded_modes(projector.mirror_walls, monitor.mode_count)
+    return {'free_walls': list(projector.free_walls), 'plate_walls': None,
+            'mirror_walls': list(projector.mirror_walls), 'sector_modes': numbers.tolist(),
             'sector_signs': signs.tolist()}
 
 
@@ -489,12 +505,12 @@ def _mode_projection_result(session, solver, monitor, feature_spec, options):
     if solver.selected_resonance is None and solver.response_frequency is None:
         raise ValueError(f"mode_projection '{feature_spec.name}': not solved yet (run an eigenfrequency or "
                          'frequency_response study)')
-    series, units = _projection_series(monitor.projector.apply(solver.values))
+    series, units = _projection_series(solver.shown_mode_projection(feature_spec.name))
     axis_name = _AXES[monitor.guide_axis]
     result = {'kind': 'xy', 'x': monitor.projector.positions.copy(), 'x_label': f'Position {axis_name}', 'x_unit': 'm',
               'y_label': f'mode amplitudes a_n ({shown_label(solver)})', 'series': series, 'series_units': units,
               'cross_section': [monitor.cross_start, monitor.cross_end], 'guide_axis': axis_name,
-              'free_walls': list(monitor.projector.free_walls), **_projection_sector_extras(monitor)}
+              **_projection_sector_extras(monitor)}
     if solver.selected_resonance is None and len(monitor.record):   # a driven run: every recorded frequency
         frequencies, projections = monitor.record.recorded()
         result['frequencies'] = frequencies
@@ -779,33 +795,64 @@ def _validate_line_hold(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_port(vctx, physics_spec, feature_spec, values):
-    """Triangle meshes, frequency_response only; one outer face, not a PML or periodic face, at most one port per face;
-    incident_mode <= mode_count."""
+    """Triangle meshes; frequency_response, or eigenfrequency with one target_frequency > 0 (no search targets /
+    band, no Bloch cell; incident modes ignored there); one outer face, not a PML or periodic face; ports sharing a
+    face on non-overlapping sections; incident_mode <= mode_count."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
+    name = feature_spec.name
     if vctx.spec.dimensions == 1 or not on_triangles(vctx, physics_spec):
-        issues.append(Issue('error', path, f"port '{feature_spec.name}': ports need a 2D model on a triangle mesh"))
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-        issues.append(Issue('error', path, f"port '{feature_spec.name}' works in a {FREQUENCY_RESPONSE_STUDY} study only "
-                                           f'(its boundary terms depend on the frequency; this model runs '
-                                           f'{vctx.study_type})'))
+        issues.append(Issue('error', path, f"port '{name}': ports need a 2D model on a triangle mesh"))
+    settings_values = _settings_of(vctx, physics_spec)
+    if vctx.study_type == EIGENFREQUENCY_STUDY:
+        if eigen_search(vctx.spec) != 'nearest':
+            issues.append(Issue('error', path, f"port '{name}': an eigenfrequency study with ports searches the "
+                                               f"resonances nearest one target_frequency (search "
+                                               f"'{eigen_search(vctx.spec)}' is not available with ports)"))
+        if not settings_values.get('target_frequency'):
+            issues.append(Issue('error', path, f"port '{name}': an eigenfrequency study with ports needs "
+                                               'target_frequency > 0 (the port terms depend on the frequency; the '
+                                               'resonances are refined from there)'))
+        if values.get('incident_mode') or values.get('incident_modes'):
+            issues.append(Issue('warning', path, f"port '{name}': incident modes are ignored in an "
+                                                 f'{EIGENFREQUENCY_STUDY} study (the port only absorbs)'))
+        issues.append(Issue('info', path, f"port '{name}' lets the resonances radiate (complex frequencies, Q); its "
+                                          f'result (mode amplitudes and powers) is recorded only in a '
+                                          f'{FREQUENCY_RESPONSE_STUDY} study'))
+    elif vctx.study_type != FREQUENCY_RESPONSE_STUDY:
+        issues.append(Issue('error', path, f"port '{name}' works in a {FREQUENCY_RESPONSE_STUDY} or "
+                                           f'{EIGENFREQUENCY_STUDY} study (this model runs {vctx.study_type})'))
+    if _periodic_axes(settings_values):
+        issues.append(Issue('error', path, f"port '{name}': ports are not available in a Bloch cell (periodic axes)"))
+    start, end = values.get('section_start'), values.get('section_end')
+    if (start is None) != (end is None):
+        issues.append(Issue('error', path, f"port '{name}': give both section_start and section_end (or neither: the "
+                                           'whole face)'))
+    elif start is not None and not end > start:
+        issues.append(Issue('error', path, f"port '{name}': section_end must exceed section_start"))
     faces = _outer_faces_of(vctx, feature_spec)
     if len(faces) != 1:
         issues.append(Issue('error', path, f"port '{feature_spec.name}' needs exactly one outer face, got "
                                            f"{', '.join(faces) or 'none'}"))
-    settings_values = _settings_of(vctx, physics_spec)
     for face in faces:
         if face in _pml_faces(settings_values):
             issues.append(Issue('error', path, f"port '{feature_spec.name}' on the PML face {face}: a port absorbs "
                                                'itself; turn pml_' + face + ' off'))
         if face[0] in _periodic_axes(settings_values):
             issues.append(Issue('error', path, f"port '{feature_spec.name}' on the periodic face {face}"))
-        others = [feature.name for feature in physics_spec.features
-                  if feature.enabled and feature.type == 'port' and feature.name != feature_spec.name
-                  and face in _outer_faces_of(vctx, feature)]
-        if others:
-            issues.append(Issue('error', path, f"port '{feature_spec.name}' shares {face} with port(s) "
-                                               f"{', '.join(others)}: one port per face (it holds every mode)"))
+        for other in physics_spec.features:
+            if (not other.enabled or other.type != 'port' or other.name == feature_spec.name
+                    or face not in _outer_faces_of(vctx, other)):
+                continue
+            other_values = vctx.values(_PORT_PARAMS, other.params) or {}   # None: its own checks report it
+            sections = [(start, end), (other_values.get('section_start'), other_values.get('section_end'))]
+            if any(low is None or high is None for low, high in sections):
+                issues.append(Issue('error', path, f"port '{name}' shares {face} with port '{other.name}': ports on "
+                                                   'one face need section_start / section_end (non-overlapping '
+                                                   'sections)'))
+            elif min(sections[0][1], sections[1][1]) > max(sections[0][0], sections[1][0]):
+                issues.append(Issue('error', path, f"port '{name}' overlaps port '{other.name}' on {face}: their "
+                                                   'sections must not overlap (touching ends are fine)'))
         walls = sorted({wall for feature in _enabled_features(physics_spec, 'symmetry')
                         for wall in _outer_faces_of(vctx, feature) if wall[0] != face[0]})
         if len(walls) == 2:
@@ -847,7 +894,7 @@ def _incident_issues(vctx, physics_spec, feature_spec, values, path) -> list:
 
 
 def _validate_mode_projection(vctx, physics_spec, feature_spec, values):
-    """Triangle meshes, no plate (bending_stiffness); cross_end > cross_start and end > start when given; result_axis
+    """Triangle meshes; cross_end > cross_start and end > start when given; result_axis
     'frequency': average_end >= average_start, the window overlapping start .. end, a warning outside
     frequency_response."""
     path = feature_path(physics_spec, feature_spec)
@@ -855,12 +902,6 @@ def _validate_mode_projection(vctx, physics_spec, feature_spec, values):
     if vctx.spec.dimensions == 1 or not on_triangles(vctx, physics_spec):
         issues.append(Issue('error', path, f"mode_projection '{feature_spec.name}' needs a 2D model on a triangle "
                                            'mesh'))
-    plates = _materials_setting(vctx, BENDING_ARRAY)
-    if plates:
-        issues.append(Issue('error', path, f"mode_projection '{feature_spec.name}' projects onto the film strip "
-                                           f"profiles; with bending_stiffness (material(s) {', '.join(plates)}) the "
-                                           'guide modes are the numeric plate strip modes, which it does not use: take '
-                                           'ports or field probes'))
     for low, high in (('cross_start', 'cross_end'), ('start', 'end')):
         if values.get(low) is not None and values.get(high) is not None and not values[high] > values[low]:
             issues.append(Issue('error', path, f"mode_projection '{feature_spec.name}': {high} must exceed {low}"))
@@ -1118,6 +1159,24 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path, pml, _periodic_axes(settings_values),
                                    one_d))
     issues.extend(_stretching_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_port_eigen_issues(vctx, physics_spec, path))
+    return issues
+
+
+def _port_eigen_issues(vctx, physics_spec, path) -> list:
+    """Eigenfrequency with ports (port_resonances.py: K - omega^2 M + Z(omega)): errors with rayleigh damping and with
+    a resonance_table region, which the port refinement does not carry."""
+    if vctx.study_type != EIGENFREQUENCY_STUDY or not _enabled_features(physics_spec, 'port'):
+        return []
+    issues = []
+    if any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
+           for _, properties, _ in selected_material_data(vctx.spec) for name in (ALPHA_ARRAY, BETA_ARRAY)):
+        issues.append(Issue('error', path, 'an eigenfrequency study with ports takes no rayleigh_alpha / '
+                                           'rayleigh_beta (the port refinement has no damping term j omega C); use '
+                                           'loss_factor there'))
+    if any(feature.selection for feature in _enabled_features(physics_spec, 'resonance_table')):
+        issues.append(Issue('error', path, 'an eigenfrequency study with ports takes no resonance_table region (the '
+                                           'port refinement does not evaluate region_energy_fraction)'))
     return issues
 
 
@@ -1280,7 +1339,27 @@ PLATE_PORT_ENTRY_FACTOR = 4.0
 # bound (QZ does not reach the gemm rate)
 PLATE_STRIP_EIG_FLOPS = 4.0 * 66.0
 PLATE_STRIP_DTN_FLOPS = 4.0 * 8.0 / 3.0 + 8.0 + 16.0
-_PLATE_PORT_ITEM = 'plate port strip modes (per port and frequency)'   # run-time item label (solve method steps)
+# film ports (guide_modes.film_modes): a Lagrange strip of n ~ order x sqrt(n_nodes) dofs per port, lossless through
+# the real symmetric-definite eigh with vectors (Cholesky + tridiagonal reduction + QR vectors + back transform ~14
+# n^3), lossy through the complex eig (as the plate's pencil, at n); uncalibrated
+FILM_STRIP_EIG_FLOPS = 14.0
+_PORT_STRIP_ITEM = 'port strip modes (per port and frequency)'   # run-time item labels (solve method steps)
+# eigenfrequency with ports (port_resonances.py): per kept resonance a host SuperLU of the complex T(omega) (more when
+# the residual stalls: at most 1 + MAX_REFACTORIZATIONS) and residual inverse iterations (one solve, K / M products
+# and the port blocks each); guesses until calibrated
+PORT_RESONANCE_FACTORIZATIONS = 1.5
+PORT_RESONANCE_ITERATIONS = 8.0
+_PORT_REFINE_FACTOR_ITEM = 'port resonance refinement: host LU of T(omega)'
+_PORT_REFINE_SOLVE_ITEM = 'port resonance refinement: residual inverse iterations'
+
+
+def _port_strip_flops(settings_values, mesh, context) -> float:
+    """Dense real flops of one port's strip modes and DtN block at one frequency (estimates; mesh.n_nodes)."""
+    if _plate(context):
+        return (PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * (4.0 * math.sqrt(float(mesh.n_nodes))) ** 3
+    eig = PLATE_STRIP_EIG_FLOPS if context.material_sets(LOSS_ARRAY) else FILM_STRIP_EIG_FLOPS
+    size = element_order(settings_values) * math.sqrt(float(mesh.n_nodes))
+    return (eig + PLATE_STRIP_DTN_FLOPS) * size ** 3
 
 
 def _plate(context) -> bool:
@@ -1328,10 +1407,12 @@ def _viscous(context) -> bool:
 
 
 def _complex_pencil(settings_values, context) -> bool:
-    """A PML, a loss factor, a Bloch phase or viscous damping (the factor K + j sigma C - sigma^2 M) makes the eigen
-    solve's factor complex."""
+    """A PML, a loss factor, a Bloch phase, viscous damping (the factor K + j sigma C - sigma^2 M) or ports in an
+    eigenfrequency study (the port terms frozen at the target: complex once a port mode propagates there) make the
+    eigen solve's factor complex."""
     bloch = any(_bloch_wavenumber(settings_values, axis) != 0.0 for axis in _periodic_axes(settings_values))
-    return (bool(_pml_faces(settings_values)) or bloch or bool(context.material_sets('loss_factor'))
+    ports = context.spec.study.type == EIGENFREQUENCY_STUDY and bool(_feature_count(context, 'port'))
+    return (bool(_pml_faces(settings_values)) or bloch or ports or bool(context.material_sets('loss_factor'))
             or _viscous(context))
 
 
@@ -1409,8 +1490,8 @@ def _memory_estimate(settings_values, mesh, context):
     role = 'eigen' if study == EIGENFREQUENCY_STUDY else 'linear'   # the job holding the factor and its copies
     run_items, eigen_items, factors = [], [], ()
     # labels by solve step: the factor and the job's copies, one solve's / operator application's vectors, the job's
-    # pencil copies (frequency_response), the eigen basis
-    names = {'factor': [], 'solve': [], 'pencil': [], 'basis': []}
+    # pencil copies (frequency_response), the eigen basis, the port resonance refinement (eigenfrequency with ports)
+    names = {'factor': [], 'solve': [], 'pencil': [], 'basis': [], 'ports': []}
     host_direct = _host_direct_factor(context) if triangles and cudss is None else None
     if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
         label = factor_label(host_direct)
@@ -1525,6 +1606,12 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append((solver_item(role, 'ARPACK basis (complex128)'), basis_bytes))
             names['basis'].append(host_items[-1][0])
         search = {'n_wanted': wanted, 'n_basis': basis, 'basis_on_device': on_device}
+        if triangles and _feature_count(context, 'port'):
+            # port_resonances._refine: the physics' own host SuperLU of the complex T(omega) (the seed factor is
+            # released before), T's CSR and the CSC copy SuperLU takes
+            host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR / CSC copies '
+                               '(complex128)', factor_bytes + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries))
+            names['ports'].append(host_items[-1][0])
     reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
     host_items.extend(reduced)
     if triangles and solver_backend(context.spec) == 'gpu':
@@ -1664,34 +1751,35 @@ def _combine_teaching(ports) -> dict:
 
 
 def _port_teaching(plate_ports) -> dict:
-    """Teaching fields of the 'ports' step: the exact Dirichlet-to-Neumann term of ports.py's header (a plate face:
-    plate_ports.PlatePort finds the profiles and propagation constants on a strip of the plate instead)."""
+    """Teaching fields of the 'ports' step: the exact strip Dirichlet-to-Neumann term of guide_modes.py's header (a
+    plate face: plate_ports.PlatePort's strip adds the slope traces and the bending terms, same form)."""
     symbols = ((r's, d', 'position along the port face from its first wall, and distance beyond the face'),
-               (r'\psi_{n}', 'profile of guide mode n across the face, between the clamped walls of width W (a '
-                             'mirror wall: cos / sin of (n - 1/2) pi s / W)'),
-               (r'\beta_{n}, k_{n}', 'propagation constant of mode n (outgoing or decaying) and its wavenumber across, '
-                                    'n pi / W'),
+               (r'\psi_{n}', 'profile of guide mode n across the face, from a thin strip of the film across the port '
+                             'with the tension and density of each edge (a uniform film between clamped walls: sin n '
+                             'pi s / W)'),
+               (r'\beta_{n}', 'propagation constant of mode n (outgoing or decaying)'),
                (r'T_{nn}, T_{ss}', 'tension (with the loss factor) across and along the face'),
+               (r'v', 'any test profile across the strip'),
+               (r'\mathbf{V}, \mathbf{R}', 'the values of every strip mode on the strip, and the edge forces they '
+                                          'carry (columns j beta_n times the T_nn-weighted profile)'),
+               (r'\mathbf{L}', 'the displacement unknowns on the face, carried over to the strip'),
                (r'\mathbf{P}\left( \omega \right)', 'the guide outside, folded exactly into the matrix: an outgoing '
                                                     'wave meets no reflection'),
-               (r'\mathbf{c}_{n}', 'overlap of mode n with the shape functions on the face'),
                (r'A, m, \hat{\mathbf{p}}_{\text{in}}', 'amplitude and number of an incident mode, and the load it '
                                                       'adds'),
                (r'a_{n}, b_{n}, P_{n}', 'amplitude of mode n on the face, its outgoing part and power (the port '
                                        'results)'))
     if plate_ports:
-        symbols += ((r'\psi_{n}, \beta_{n}', 'with bending: found on a thin strip of the plate at each frequency, '
-                                            'the terms keep this form'),)
+        symbols += ((r'\psi_{n}, \beta_{n}', 'with bending: a plate strip, with the slope across the face as a second '
+                                            'trace and twice as many modes; the terms keep this form'),)
     return dict(equation=(r'w &= \sum_{n} a_{n} \psi_{n}\left( s \right) \mathrm{e}^{-\mathrm{j} \beta_{n} d}, \quad '
-                          r'\psi_{n} = \mathrm{sin} \, k_{n} s, \quad \beta_{n}^{2} = \frac{\rho_{s} \omega^{2} - '
-                          r'T_{ss} k_{n}^{2}}{T_{nn}} \\ \mathbf{P}\left( \omega \right) &= \sum_{n} \mathrm{j} '
-                          r'\beta_{n} T_{nn} \frac{2}{W} \mathbf{c}_{n} \mathbf{c}_{n}^{T}, \quad \left( '
-                          r'\mathbf{c}_{n} \right)_{i} = \int \psi_{n} \varphi_{i} \, ds, \quad '
-                          r'\hat{\mathbf{p}}_{\text{in}} = 2 \mathrm{j} \beta_{m} T_{nn} A \mathbf{c}_{m} \\ P_{n} &= '
-                          r'\frac{W \omega}{4} '
-                          r'\mathrm{Re}\left( T_{nn} \beta_{n} \right) \left| b_{n} \right|^{2}, \quad b_{n} = a_{n} - '
-                          r'A \delta_{nm}'),
-                symbols=symbols)
+                          r"\int T_{ss} \psi_{n}' v' - \rho_{s} \omega^{2} \psi_{n} v \, ds + "
+                          r'\beta_{n}^{2} \int T_{nn} \psi_{n} v \, ds = 0 \\ \mathbf{P}\left( \omega \right) &= '
+                          r'\mathbf{L}^{T} \mathbf{R} \mathbf{V}^{-1} \mathbf{L}, \quad \hat{\mathbf{p}}_{\text{in}} = '
+                          r'2 \mathrm{j} \beta_{m} A \, \mathbf{L}^{T} \int T_{nn} \psi_{m} \varphi \, ds \\ P_{n} &= '
+                          r'\frac{\omega}{2} \mathrm{Re}\left( \beta_{n} \int T_{nn} \left| \psi_{n} \right|^{2} ds '
+                          r'\right) \left| b_{n} \right|^{2}, \quad b_{n} = a_{n} - A \delta_{nm}'),
+                symbols=symbols + ((r'\varphi', 'the strip shape functions'),))
 
 
 def _element_text(settings_values, mesh, context) -> str:
@@ -1740,10 +1828,10 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
         plate_ports = triangles and _plate(context)
         steps.append(MethodStep(
             'ports', 'Add the ports at each frequency',
-            f'Each of the {ports} port(s) adds the outgoing guide modes of its face at that frequency'
-            + (', found again on a thin strip of the plate' if plate_ports else '')
-            + ', so waves leave there without reflecting; an incident mode is the load.',
-            work=(_PLATE_PORT_ITEM,) if plate_ports else (), **_port_teaching(plate_ports)))
+            f'Each of the {ports} port(s) adds the outgoing guide modes of its face at that frequency, found again on a '
+            f"thin strip of the {'plate' if plate_ports else 'film'} across the port, so waves leave there without "
+            'reflecting; an incident mode is the load.',
+            work=(_PORT_STRIP_ITEM,), **_port_teaching(plate_ports)))
     steps.append(MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
@@ -1813,6 +1901,29 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
                                 f'Candidates with more than {PML_RESONANCE_FRACTION:.0%} of their energy in the '
                                 'absorbing layers are dropped.',
                                 role='eigen', terms=('pml',)))
+    ports = _feature_count(context, 'port') if mesh.kind == TRIANGLE_MESH else 0
+    if ports:
+        steps.insert(2, MethodStep(
+            'ports', 'Freeze the ports at the target',
+            f'Each of the {ports} port(s) adds the outgoing guide modes of its face at the target frequency (found on a '
+            'thin strip across the port), so the search sees a model that radiates as it does near the target.',
+            work=(_PORT_STRIP_ITEM,), **_port_teaching(_plate(context))))
+        steps.append(MethodStep(
+            'refine', 'Correct each resonance for the ports',
+            "The ports' terms depend on the frequency, so each candidate is corrected at its own complex frequency: "
+            'a matrix factorised near it, a few corrections of shape and frequency until the residual is tiny. The '
+            'imaginary part of the frequency is the decay by radiation through the ports (and loss).',
+            creates=tuple(names['ports']), work=(_PORT_REFINE_FACTOR_ITEM, _PORT_REFINE_SOLVE_ITEM),
+            equation=(r'\mathbf{T}\left( \omega \right) \mathbf{w} &= \left( \mathbf{K} + \mathbf{P}\left( \omega '
+                      r'\right) - \omega^{2} \mathbf{M} \right) \mathbf{w} = 0 \\ \mathbf{w}_{k}^{T} \mathbf{T}\left( '
+                      r'\omega_{k+1} \right) \mathbf{w}_{k} &= 0, \quad \mathbf{w}_{k+1} = \mathbf{w}_{k} - '
+                      r'\mathbf{T}\left( \sigma \right)^{-1} \mathbf{T}\left( \omega_{k+1} \right) \mathbf{w}_{k}'),
+            symbols=((r'\mathbf{K}, \mathbf{M}', 'stiffness and mass matrices'),
+                     (r'\mathbf{P}\left( \omega \right)', 'the ports at the complex frequency omega'),
+                     (r'\mathbf{T}\left( \omega \right)', 'the whole matrix at omega: zero times a resonance shape'),
+                     (r'\sigma', 'the frequency of the factorised matrix (the candidate, renewed when the correction '
+                                 'slows down)'),
+                     (r'\mathbf{w}_{k}, \omega_{k}', 'shape and complex frequency after k corrections'))))
     if _feature_count(context, _SQUEEZE_FILM) and mesh.kind == TRIANGLE_MESH:
         steps.append(MethodStep(
             'films', 'Damp each resonance with the gas film (squeeze film)',
@@ -1899,10 +2010,11 @@ def _time_estimate(settings_values, mesh, context):
         resonances = int(context.count('eigenpairs', 1) or 1)   # per shift
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         films = _squeeze_film_time(settings_values, mesh, context)   # squeeze_film_damping features, if any
+        ports = _port_resonance_time(settings_values, mesh, context, unknowns, nnz, host_factor, host_fill)
         return te.combine((build, context.solver_work(
             'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16 if complex_pencil else 8, dimensions=2,
             eigenpairs=(2 * resonances if complex_pencil else resonances) + 4, **shift_work, **scales(cudss)))
-            + (() if films is None else (films,)))
+            + (() if films is None else (films,)) + (() if ports is None else (ports,)))
     if study == FREQUENCY_RESPONSE_STUDY:   # the factorisations are the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -1917,12 +2029,11 @@ def _time_estimate(settings_values, mesh, context):
             term_value_bytes=(stiffness_bytes, 16 if pml else 8) + ((16 if pml else 8,) if _viscous(context) else ()),
             frequency_terms=bool(ports))
         port_items = ()
-        if triangles and _plate(context) and ports:   # dense strip pencil per port and frequency
-            strip = 4.0 * math.sqrt(float(mesh.n_nodes))
-            port_items = (te.TimeItem(_PLATE_PORT_ITEM, 'solve',
+        if triangles and ports:   # dense strip modes per port and frequency
+            port_items = (te.TimeItem(_PORT_STRIP_ITEM, 'solve',
                                       ports * sweep['factorizations'], sweep['factorizations_kind'],
-                                      (te.DenseFlops((PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * strip ** 3,
-                                                     host=True), te.PythonCalls(60))),)
+                                      (te.DenseFlops(_port_strip_flops(settings_values, mesh, context), host=True),
+                                       te.PythonCalls(60))),)
         # a DevicePencil / HostPencil of real terms without ports factors real, the complex rhs as two real solves
         # (_complex_response); host SuperLU factors the complex copy
         real_factor = ((cudss or _host_direct_factor(context) is not None)
@@ -1943,6 +2054,30 @@ def _time_estimate(settings_values, mesh, context):
     return build
 
 
+def _port_resonance_time(settings_values, mesh, context, unknowns, nnz, factor_scale, solve_scale):
+    """Eigenfrequency with ports (port_resonances.py; None without ports or off triangles): the port terms at the
+    target, then per kept resonance host SuperLU factors of the complex T(omega) and residual inverse iterations, each
+    with the port strip modes at the new omega (secant steps included: a few per iteration); counters
+    port_resonance_factorizations / _iterations (MembraneFEMPhysics.work_counters)."""
+    ports = _feature_count(context, 'port')
+    if not ports or mesh.kind != TRIANGLE_MESH:
+        return None
+    name = context.physics_spec.name
+    resonances = float(context.count('resonances') or context.count('eigenpairs', 1) or 1)
+    strip = te.DenseFlops(_port_strip_flops(settings_values, mesh, context), host=True)
+    return te.TimeEstimate((
+        te.TimeItem(_PORT_REFINE_FACTOR_ITEM, 'factorisation', PORT_RESONANCE_FACTORIZATIONS * resonances, 'guess',
+                    (te.HostLU(unknowns, dimensions=2, complex=True, scale=factor_scale), te.PythonCalls(20)),
+                    counter=('solvers', name, 'counters', 'port_resonance_factorizations')),
+        te.TimeItem(_PORT_REFINE_SOLVE_ITEM, 'iteration', PORT_RESONANCE_ITERATIONS * resonances, 'guess',
+                    (te.HostSolve(unknowns, dimensions=2, complex=True, scale=solve_scale),
+                     te.HostStream(4.0 * COMPLEX128_CSR_ENTRY_BYTES * nnz),   # K u, M u, T u (+ the T copy)
+                     te.DenseFlops(4.0 * strip.flops, host=True), te.PythonCalls(40 * ports)),
+                    counter=('solvers', name, 'counters', 'port_resonance_iterations')),
+        te.TimeItem(_PORT_STRIP_ITEM, 'solve', float(ports), 'exact', (strip, te.PythonCalls(60))),
+    ))
+
+
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind and, on rectangular cells of a 2D model, the refusal."""
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
@@ -1952,8 +2087,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'resonances are found nearest the eigenfrequency target. Curved outlines are followed exactly with '
                 'quadratic elements; an optional absorbing layer (perfectly matched layer, PML) rings the chosen '
                 'faces. With a bending stiffness the plate term penalises slope jumps between quadratic elements (the '
-                'absorbing layer and ports work for the plate too, ports with numerically computed guide modes; no '
-                'mode projection); periodic faces model one cell of a periodic film.',
+                'absorbing layer, ports and mode projections work for the plate too, with numerically computed guide '
+                'modes); ports also on sections of a face, and in eigenfrequency studies (radiating resonances); '
+                'periodic faces model one cell of a periodic film.',
                 [])
     if spec.dimensions == 1:
         return (f'Line elements ({order}; cubic with value and slope when a material sets a bending stiffness) on the '
@@ -2074,16 +2210,27 @@ _PORT_PARAMS = (
                'guide ending on a mirror face is driven at 2 A in the sector of its parity, not at all in the other '
                '(sector mean A).',
           tip="Set automatically by the study setting 'Parity sectors'; leave it off."),
-    Param('tension_tolerance', 'float', PORT_UNIFORM_RTOL, label='Tension tolerance', unit='1', min=0.0,
+    Param('tension_tolerance', 'float', PORT_UNIFORM_RTOL, label='Shear tolerance', unit='1', min=0.0,
           min_exclusive=True, max=1.0,
-          help='Largest accepted relative tension variation along the port cut (spread of T_nn and T_ss over the face '
-               'elements, |tension_xy| / T_nn); above it the first solve fails to build. Raise it (e.g. 1e-2) for a '
-               'tension from a solid (solid_membrane_tension): the port uses the mean tension of its cut, a spread '
-               f'above {PORT_UNIFORM_RTOL:g} gives a RuntimeWarning and the extras tension_spread / medium_warning, and '
-               'the port reflects at about the level of the spread. Areal density and loss factor must stay uniform '
-               f'to {PORT_UNIFORM_RTOL:g}.',
-          tip='How much the tension may vary along the port before it is refused.\n\nKeep the default for a uniform '
-              'film; raise it for a tension taken from a solid, at the cost of small reflections.'),
+          help='Largest accepted shear |tension_xy| / |T_nn| in a port element (the strip modes assume principal axes '
+               'along the face, so the outside guide drops the shear); above it the first solve fails to build. Raise '
+               'it (e.g. 1e-2) for a tension from a solid (solid_membrane_tension): a shear above '
+               f'{PORT_UNIFORM_RTOL:g} gives a RuntimeWarning and the extra medium_warning, and the port reflects at '
+               'about the level of the shear ratio. Tension, areal density, loss factor and bending stiffness may '
+               'vary along the port (numeric strip modes of the cut).',
+          tip='How much shear tension a port tolerates before it is refused.\n\nKeep the default for a film with '
+              'principal axes along the face; raise it for a tension taken from a solid, at the cost of small '
+              'reflections.'),
+    Param('section_start', 'float', None, label='Section start', unit='m', optional=True,
+          help='Start of the port along its face (x on a y face, y on an x face; empty: the whole face, then '
+               'section_end must be empty too). Both ends must lie on mesh nodes of the face (a point object or a '
+               'shape corner there, or the end of the membrane); an end inside the membrane edge is a clamped wall of '
+               'the outside guide. Several ports may share a face on sections that do not overlap.',
+          tip='Where the port begins along its face; empty uses the whole face.\n\nUse sections to put several '
+              'ports side by side on one face (each a separate outside guide).'),
+    Param('section_end', 'float', None, label='Section end', unit='m', optional=True,
+          help='End of the port along its face (> section_start; empty: the whole face).',
+          tip='Where the port ends along its face; empty uses the whole face.'),
 )
 _PROJECTION_PARAMS = (
     Param('guide_axis', 'choice', 'y', label='Guide direction', choices=_AXES,
@@ -2107,7 +2254,7 @@ _PROJECTION_PARAMS = (
           tip='How many positions along the guide are sampled.'),
     Param('mode_count', 'int', 3, label='Modes', unit='1', min=1, max=200,
           help='Profiles phi_n, n = 1 .. mode_count (a wall on a symmetry face: sin / cos((n - 1/2) pi (s - '
-               'cross_start) / W)).',
+               'cross_start) / W); a plate: the first mode_count numeric plate strip modes by cut-off).',
           tip='How many guide modes are extracted.'),
     Param('result_axis', 'choice', 'position', label='Result versus', choices=('position', 'frequency'),
           choice_labels=(('position', 'Position along the guide'),
@@ -2280,7 +2427,7 @@ _FEATURES = (
                         'and can drop the modes that live elsewhere.',
                 description='Resonances of the last eigenfrequency solve, nearest target_frequency first: columns '
                             'resonance_number, frequency [Hz], frequency_imag [Hz, > 0 decays], q_factor (inf when '
-                            'lossless), pml_fraction (energy share in the PML); extras target_frequency, '
+                            'lossless and without ports: ports radiate), pml_fraction (energy share in the PML); extras target_frequency, '
                             'selected_resonance. Frequency vs a parameter: a derived value with source '
                             "'<physics>.<this feature>', expression frequency, operation at, at = 0. With "
                             f"{_SQUEEZE_FILM} features it appends {', '.join(GAS_TABLE_COLUMNS)}: the totals over the "
@@ -2327,37 +2474,48 @@ _FEATURES = (
                 memory_estimate=_squeeze_film_memory, grids=(TRIANGLE_MESH,)),
     FeatureType('port', 'Port', 'boundary_condition', 'boundary', params=_PORT_PARAMS, max_entities=1,
                 allow_interior=False, result_kind='xy',
-                summary='Ends a straight clamped guide at an outer face as if it continued forever, and can send a '
-                        'guide mode in; reports the power leaving in each mode (frequency response).',
-                description="Exact semi-infinite termination of a straight clamped strip guide on one outer face "
-                            '(frequency_response only; not ringed by a PML). Film: the analytic profiles phi_n = sin(n '
-                            'pi s / W) (s from the first wall, W the span of membrane elements on the face) with '
-                            'beta_n^2 = (rho_s omega^2 - T_ss (n pi / W)^2) / T_nn, Im beta <= 0, give the '
-                            'Dirichlet-to-Neumann term sum_n j beta_n T_nn (2 / W) (int phi_n w)(int phi_n v); '
-                            'incident_mode m > 0 adds the load of A phi_m entering. The guide must be uniform at the '
-                            'face (density and loss to 1e-6, tension and tension_xy to tension_tolerance; the mean '
-                            'tension of the port elements is used). A guide wall on a window face with the symmetry '
-                            'feature (and no hold) is free: phi_n = sin(k_n s) (free at s = W) or cos(k_n s) (free at '
-                            's = 0), k_n = (n - 1/2) pi / W, the modes 2n - 1 of the unfolded guide of width 2 W; '
-                            'symmetry on both walls is refused. With a mirror (symmetry / antisymmetry) wall, incident '
-                            'modes are numbered on the unfolded guide and powers are those of the unfolded guide (x 2 '
-                            "per mirror wall; fractions unchanged). Result 'xy' vs frequency [Hz]: per mode the "
-                            'outgoing b_n = a_n - A delta_nm at the face (mode_<n>_re / _im / _abs [m], _phase [rad]), '
-                            'power_<n> = W omega Re(T_nn beta_n) |b_n|^2 / 4 [W], power_fraction_<n> = power_<n> / '
+                summary='Ends a straight guide at an outer face (or a section of it) as if it continued forever, and '
+                        'can send a guide mode in; reports the power leaving in each mode (frequency response) or '
+                        'lets resonances radiate (eigenfrequency: complex frequencies, Q).',
+                description="Exact semi-infinite termination of a straight strip guide on one outer face, or on the "
+                            'section section_start .. section_end of it (not ringed by a PML; several ports may share '
+                            'a face on non-overlapping sections, each a separate outside guide: a section end inside '
+                            'the membrane edge is a clamped wall of that guide, and must lie on a mesh node). The '
+                            'outside guide continues the port cut unchanged: per port edge its element\'s tension, '
+                            'density, loss (and bending stiffness), so the medium may vary across the port. Film: the '
+                            'strip modes phi_n(s) of a Lagrange strip of the FE order on the port\'s edge nodes (s '
+                            'from the first wall, W the span), int T_ss phi\' v\' - rho_s omega^2 phi v + beta^2 int '
+                            'T_nn phi v = 0, Im beta <= 0, numbered by cut-off (propagating first), int |phi_n|^2 = W '
+                            '/ 2 (a uniform guide: sin(n pi s / W)); every strip mode is absorbed by the exact '
+                            'Dirichlet-to-Neumann map of the strip (mode_count sets the reported and incident modes); '
+                            'incident_mode m > 0 adds the load of A phi_m entering. T_nn > 0 in every port element; '
+                            'the shear tension_xy is dropped (up to tension_tolerance). A guide wall on a window face '
+                            'with the symmetry feature (and no hold) is free (a uniform guide: sin / cos(k_n s), k_n = '
+                            '(n - 1/2) pi / W, the modes 2n - 1 of the unfolded guide of width 2 W); symmetry on both '
+                            'walls is refused. With a mirror (symmetry / antisymmetry) wall, incident modes are '
+                            'numbered on the unfolded guide and powers are those of the unfolded guide (x 2 per mirror '
+                            "wall; fractions unchanged). Result 'xy' vs frequency [Hz]: per mode the outgoing b_n = "
+                            'a_n - A delta_nm at the face (mode_<n>_re / _im / _abs [m], _phase [rad]), power_<n> = '
+                            '(omega / 2) Re(beta_n int T_nn |phi_n|^2) |b_n|^2 [W], power_fraction_<n> = power_<n> / '
                             'incident_power (the incident power of every port; NaN without one), incident_power [W] '
                             "and port_incident_power (this port's own) [W]; lossless, the outgoing powers of all ports "
-                            'sum to the incident power. Extras: tension_spread, tension_tolerance, medium_warning '
-                            "('' unless a spread above 1e-6 was accepted), free_walls ([at s = 0, at s = W]; None "
-                            'before a solve), mirror_walls (+1 symmetry, -1 antisymmetry, None per wall), sector_modes '
-                            '/ sector_signs (unfolded number and sign of each half mode: symmetry wall 2k - 1, '
+                            'sum to the incident power. Eigenfrequency study (one target_frequency > 0, search '
+                            'nearest): the resonances of K + Z(omega) - omega^2 M = 0 with the port terms Z at their '
+                            'own complex omega (seeded with Z frozen at the target, refined by residual inverse '
+                            'iteration: physics/membrane/port_resonances.py), so frequency, Q and decay include the '
+                            'radiation through the ports; incident modes are ignored. Extras: tension_spread (spread '
+                            'of T_nn across the port, relative), tension_tolerance, medium_warning (\'\' unless a '
+                            'shear above 1e-6 was accepted), section ([start, end] [m] of the guide), free_walls ([at s '
+                            '= 0, at s = W]; None before a solve), mirror_walls (+1 symmetry, -1 antisymmetry, None per '
+                            'wall), sector_modes / sector_signs (unfolded number and sign of each half mode: symmetry wall 2k - 1, '
                             'antisymmetry wall 2k, signed (-1)^(k-1) / (-1)^k with the wall at s = 0) and '
                             'sector_drive_scale, for the parity_sectors combination (Results.sector_result(..., '
                             'combined=True): unfolded modes, recomputed powers and fractions). Plate port '
-                            '(bending_stiffness > 0 at the port elements, D and plate_poisson_ratio uniform to 1e-6): '
+                            '(bending_stiffness > 0 in every port element; per element D and plate_poisson_ratio): '
                             "the guide modes per frequency from a Hermite cubic strip on the port's edge nodes (walls "
                             'from the holds: clamped face / outline w and dw/ds, simply_supported / antisymmetry w, '
-                            'symmetry dw/ds, an unheld face or hole outline free), the quadratic eigenproblem in '
-                            'beta^2 solved densely, Im beta <= 0, numbered by cut-off (Re beta^2 descending), peak |w| '
+                            'symmetry dw/ds, an unheld face or hole outline free, a section end inside the membrane '
+                            'edge clamped), the quadratic eigenproblem in beta^2 solved densely, Im beta <= 0, numbered by cut-off (Re beta^2 descending), peak |w| '
                             '1 with the first lobe positive; all are absorbed by the exact strip Dirichlet-to-Neumann '
                             'map (V_n against w, M_nn against dw/dn) on every quadratic dof of the port elements; '
                             'power_<n> = (omega / 2) Im(V_n conj(w) + M_n conj(dw/dn)) (lossless: exact balance). Extras '
@@ -2371,7 +2529,13 @@ _FEATURES = (
                 description='a_n(p) = (2 / W) int w(p, s) sin(n pi (s - cross_start) / W) ds at points positions p '
                             'from start to end along guide_axis, s across from cross_start to cross_end (W their '
                             "distance; a wall on a symmetry face is free: the port's half-guide profiles, extra "
-                            'free_walls); composite Gauss, sample points located once at build (a point outside the '
+                            'free_walls). With bending_stiffness (plate): a_n(p) is the least-squares fit of w(p, s) '
+                            'across the guide by the displacement shapes (peak |w| 1) of the first mode_count plate '
+                            'strip modes by cut-off at the frequency of the solution (Re omega of a resonance), from '
+                            'a Hermite strip on the projection segments with the medium of the elements on the cut '
+                            '(walls by the window face they lie on, else clamped; extra plate_walls, free_walls None, '
+                            'sector_modes None: numbered on the drawn guide); the fit depends on mode_count where '
+                            'other modes are present (near sources). Composite Gauss, sample points located once at build (a point outside the '
                             "mesh is a build error). Result 'xy' vs position [m] of the shown solution (resonance or "
                             'last frequency): mode_<n>_re / _im / _abs [m], _phase [rad]; a two_wave_fit or two_exp_fit '
                             'of mode_1_re gives beta or kappa. A frequency_response run also records a_n(p) at every '
@@ -2385,8 +2549,7 @@ _FEATURES = (
                             'average_points, averaged_series {mode_<n>_re / _im: (n_frequencies, averaged points)}; an '
                             'error before a frequency_response run. Output / input ratio: a derived curve dividing the '
                             'mode_<n>_power of two projections. Extras mirror_walls / sector_modes / sector_signs as '
-                            'the port. Refused with bending_stiffness (plate guide modes are numeric: use ports or '
-                            'field probes).',
+                            'the port.',
                 apply=_apply_mode_projection, result=_mode_projection_result, validate=_validate_mode_projection,
                 grids=(TRIANGLE_MESH,)),
     FeatureType('domain_energy', 'Domain energy', 'monitor', 'domain', result_kind='table',
@@ -2479,12 +2642,13 @@ def _selftest_cases():
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
+    from .selftests_port_numeric import MEMBRANE_PORT_NUMERIC_CASES
     from .selftests_reduced_sweep import MEMBRANE_REDUCED_SWEEP_CASES
     from .selftests_squeeze_film import MEMBRANE_SQUEEZE_FILM_CASES
     from .selftests_transient import MEMBRANE_TRANSIENT_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
             + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
-            + MEMBRANE_BEAM_SPOT_CASES + MEMBRANE_TRANSIENT_CASES)
+            + MEMBRANE_PORT_NUMERIC_CASES + MEMBRANE_BEAM_SPOT_CASES + MEMBRANE_TRANSIENT_CASES)
 
 
 def register(registry):
