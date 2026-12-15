@@ -30,7 +30,7 @@ from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_to
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
-                         saturation_permeability, tabulated_reluctivity)
+                         saturation_curve_terms, saturation_permeability, tabulated_curve_terms, tabulated_reluctivity)
 from .solver3d import REMEDY_TEXT_3D
 
 RULE_DEGREE = 2          # exact for every product here: affine elements, P0 mu, linear B (P2 grad u, Nedelec-1 T)
@@ -211,6 +211,35 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             values[f'{coil.name}_inductance'] = result['inductance']
             values.update(totals_scalars(coil.name, *self.lorentz_totals(coil)))
         return values
+
+    def bias_revision(self) -> int:
+        """MagneticBiasSource: changes with every solve."""
+        return self.system.n_solves
+
+    def bias_reluctivity(self) -> tuple:
+        """MagneticBiasSource: (elements (k,) int64, element mean B (k, 3) [T], differential reluctivity (k, 6) (xx, yy,
+        zz, xy, xz, yz) [m/H]) of the active saturating elements at the latest solve: nu I + (nu_d - nu) e e^T with e
+        along the mean B and the curve's B-indexed secant nu and slope nu_d at the element's B_rms (the magnitude the
+        saturation loop reads; at its fixed point the secant is the assembled mu)."""
+        from .ac_nonlinear import reluctivity_pairs   # numpy only
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.type_label} '{self.name}': the bias needs a solve first")
+        nonlinear = self._nonlinear
+        if nonlinear is None:
+            return np.zeros(0, dtype=np.int64), np.zeros((0, 3)), np.zeros((0, 6))
+        if self._permeability is None:
+            self._read_permeability()
+        keep = np.flatnonzero((self.system.active & ~self._held)[nonlinear])
+        elements = nonlinear[keep]
+        flux = np.stack([self._values[f'B_{axis}'][elements] for axis in 'xyz'], axis=1)
+        magnitude = self._values['B_rms'][elements]
+        secant, differential, _ = saturation_curve_terms(magnitude, self._permeability[elements, 0],
+                                                         self._saturation[keep], np)
+        for compact, curve in self._compact_curves:
+            rows = np.flatnonzero(compact[keep])
+            if rows.size:
+                secant[rows], differential[rows], _ = tabulated_curve_terms(magnitude[rows], curve, np)
+        return elements, flux, reluctivity_pairs(flux, secant, differential)
 
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) [N/m^3] (n_elements,) float32 on the backend: J x B element means of the last solve (J =

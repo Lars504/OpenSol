@@ -37,9 +37,9 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
-from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           ReducedWavelengthSolver, SolutionStateSolver, SteadyStateStopSolver, WarmStartSolver,
-                           hook_names)
+from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver,
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SteadyStateStopSolver,
+                           WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -1300,17 +1300,66 @@ def _fixed_point_stream(loop, tolerance, anderson, relaxation):
 
 
 def _run_stationary(session, values, emit, control, service):
-    """Steady solve of every physics at t = 0 (solve_stationary over all of them), then the final snapshot."""
+    """Steady solve of every physics at t = 0 (solve_stationary over all of them; with a BiasedSolver the bias group
+    first: _solve_biased_stationary), then the final snapshot."""
     runner = session.runner
     runner.prepare()
     recorder = _SnapshotRecorder(session, emit)
     live = _LiveFeed(session, control, emit, values['live_update_hz'])
-    stage_emit = _StageProgress(emit, ['Stationary solve']).stage_emit('Stationary solve')
-    outcome = solve_stationary(session, list(runner.physics), values, stage_emit, control, service, live=live)
+    biased = {name: solver.bias_physics for name, solver in runner.physics.items()
+              if isinstance(solver, BiasedSolver) and solver.bias_physics}
+    if biased:
+        outcome = _solve_biased_stationary(session, biased, values, emit, control, service, live)
+    else:
+        stage_emit = _StageProgress(emit, ['Stationary solve']).stage_emit('Stationary solve')
+        outcome = solve_stationary(session, list(runner.physics), values, stage_emit, control, service, live=live)
     recorder.record(final=True)
     live.update(final=True)
     return {'status': outcome['status'], 'ticks': outcome['iterations'], 'tick_unit': 'iteration',
             't_end': runner.t, 'fixed_point': outcome['fixed_point']}
+
+
+_BIAS_STAGES = ('Static bias solve', 'Small-signal solve')
+
+
+def _solve_biased_stationary(session, biased, values, emit, control, service, live):
+    """Stationary solve with BiasedSolvers ({name: bias physics name}): the bias physics and every physics feeding them
+    through couplings (closure of _feeds_members) to their fixed point, then bind_bias of each biased solver (its log
+    lines emitted), then the remaining physics with the bias group as inputs. ValueError when a biased physics feeds
+    its own bias (no static state to linearise about) or names an unknown physics. The solve_stationary outcome of the
+    second group, with the iterations of both."""
+    runner = session.runner
+    names = list(runner.physics)
+    unknown = sorted({bias for bias in biased.values() if bias not in runner.physics})
+    if unknown:
+        raise ValueError(f"bias_physics {', '.join(repr(name) for name in unknown)} is not a built physics; built: "
+                         f"{', '.join(names)}")
+    first = set(biased.values())
+    while True:
+        feeding = [name for name in names if name not in first
+                   and _feeds_members(name, runner.couplings, frozenset(first))]
+        if not feeding:
+            break
+        first.update(feeding)
+    looped = sorted(first.intersection(biased))
+    if looped:
+        raise ValueError(f"physics '{looped[0]}' linearises about bias_physics '{biased[looped[0]]}' but feeds it "
+                         'through couplings: the static bias must not depend on the small-signal solve (solve them in '
+                         'separate studies, or drop the coupling)')
+    first_names = [name for name in names if name in first]
+    rest = [name for name in names if name not in first]
+    stages = _StageProgress(emit, _BIAS_STAGES)
+    bias_outcome = solve_stationary(session, first_names, values, stages.stage_emit(_BIAS_STAGES[0]), control, service,
+                                    live=live, label='Static bias solve')
+    if bias_outcome['status'] != 'completed':
+        return bias_outcome
+    for name in biased:
+        for level, text in runner.physics[name].bind_bias(runner.physics):
+            emit(LogEvent(level, f"physics '{name}': {text}"))
+    outcome = solve_stationary(session, rest, values, stages.stage_emit(_BIAS_STAGES[1]), control, service, live=live,
+                               inputs=first_names)
+    return {**outcome, 'iterations': bias_outcome['iterations'] + outcome['iterations'],
+            'fixed_point': outcome['fixed_point'] or bias_outcome['fixed_point']}
 
 
 def _run_frequency_domain(session, values, emit, control, service):

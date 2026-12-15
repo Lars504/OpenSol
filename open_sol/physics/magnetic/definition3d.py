@@ -83,8 +83,9 @@ _SATURATION_HELP = (
     'mu0 (mu_dc - 1) / J_s (initial permeability mu_dc, B -> mu0 H + J_s), no hysteresis. Isotropic: mu_dc_xx, _yy, '
     '_zz must be equal (validation error). A fixed point on ln of the secant permeability mu = B(|H|) / (mu0 |H|) at '
     'the cell-centre |H| (settings nonlinear_*); energy and coil inductances are then secant values. Unset = linear; '
-    'mu_dc <= 1 stays linear. Not with a remanence or a bh_curve in the same material (validation error). Typical: '
-    'iron 2.15, electrical steel 2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - 0.5, NiFe (mu-metal) 0.8.')
+    'mu_dc <= 1 stays linear. Not with a remanence or a bh_curve in the same material (validation error); '
+    'magnetic_fields_ac_3d reads it only with its setting ac_nonlinearity. Typical: iron 2.15, electrical steel '
+    '2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - 0.5, NiFe (mu-metal) 0.8.')
 _MATERIAL_PROPERTIES = (
     _material_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, _MU_DC_TIP, positive=True),
     *(_material_property(f'mu_dc_{axis}{axis}', f'Static relative permeability along {axis}', '1',

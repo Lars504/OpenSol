@@ -284,6 +284,27 @@ class SteadyStateStopSolver(Protocol):
     def steady_state_stop(self): ...
 
 
+@runtime_checkable
+class BiasedSolver(Protocol):
+    """Optional on a stationary-study solver (magnetic_fields_ac / _ac_3d with ac_nonlinearity 'small_signal'):
+    bias_physics names the physics whose solved state it linearises about (None or '': none). With one, the stationary
+    study solves that physics and every physics feeding it first, then calls bind_bias(physics_by_name) -> [(log level,
+    text)], then solves the remaining physics with the first group held as inputs (model.study._run_stationary)."""
+    bias_physics: object
+    def bind_bias(self, physics_by_name): ...
+
+
+@runtime_checkable
+class MagneticBiasSource(Protocol):
+    """A static magnetic solver a BiasedSolver reads in bind_bias (magnetostatics on triangles, magnetostatics_3d on
+    tetrahedra): bias_reluctivity() -> (elements (k,) int64, flux (k, d) float64 element B [T], pairs float64 (k, 3)
+    in 2D (xx, yy, xy) / (k, 6) in 3D (xx, yy, zz, xy, xz, yz) differential reluctivity dH/dB [m/H]) of its window
+    elements on a saturating curve at the latest solve; bias_revision() -> int, changed by every solve; its domain."""
+    domain: object
+    def bias_reluctivity(self): ...
+    def bias_revision(self): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

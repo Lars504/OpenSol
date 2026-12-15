@@ -280,6 +280,25 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def state_revision(self) -> int:
         return self.system.n_solves
 
+    def bias_revision(self) -> int:
+        """MagneticBiasSource: changes with every solve."""
+        return self.system.n_solves
+
+    def bias_reluctivity(self) -> tuple:
+        """MagneticBiasSource: (elements (k,) int64, element mean B (k, 2) [T], differential reluctivity (k, 3) (xx,
+        yy, xy) [m/H]) of the active window elements on a saturating curve at the latest solve: the Newton tangent
+        nu I + (nu_d - nu) e e^T of system.constitutive at the element mean B (axisymmetric: (r, z) components)."""
+        system = self.system
+        if system.n_solves == 0:
+            raise RuntimeError(f'{self._label()}: the bias needs a solve first')
+        elements = np.flatnonzero((system.curve_index >= 0) & system.window_elements & ~system.held_elements())
+        flux = system.element_means()['B'][elements]
+        if not elements.size:
+            return elements, flux, np.zeros((0, 3))
+        _, tangent, _ = system.constitutive(elements, flux[:, None, :])
+        tangent = tangent[:, 0]
+        return elements, flux, np.stack([tangent[:, 0, 0], tangent[:, 1, 1], tangent[:, 0, 1]], axis=1)
+
     def scalars(self) -> dict:
         """energy [J/m planar, J axisymmetric], per coil <name>_flux_linkage / <name>_inductance; {} before a solve."""
         if self.system.n_solves == 0:

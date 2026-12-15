@@ -6,7 +6,10 @@ phi0, phi0 the DC terminal potential; driven by a voltage, a current or an exter
 current / circuit conductor); outer faces magnetic insulation (n x A = 0, or the applied field's n x A0), perfect
 magnetic conductor or an applied tangential H; model mirror planes (symmetry / antisymmetry features or another
 physics' planes: MirrorTotals factors on every total). One complex symmetric host factor per operator through the
-'linear' sparse_direct role (circuit.RecycledFactor). Fields per element (D12), display by lagrange_field."""
+'linear' sparse_direct role (circuit.RecycledFactor). Fields per element (D12), display by lagrange_field. Saturating
+materials (ac_nonlinear): 'effective_curve' (fixed point on ln nu_eff of the J_s / bh_curve elements) or
+'small_signal' (the full differential reluctivity tensor of a magnetostatics_3d bias on the same tetrahedra, assembled
+by fem.assembly3d.nedelec_curl_tangent_blocks_3d)."""
 import math
 from dataclasses import dataclass
 
@@ -17,18 +20,23 @@ from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import pattern_sum
-from ...fem.assembly3d import assemble_nedelec_3d, rule_values_3d
+from ...fem.assembly3d import (element_blocks_csr, nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d,
+                               rule_values_3d)
+from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.mesh3d import sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
+                           effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils3d import coil_edge_drive_per_ampere
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
-from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS
+from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY
+from .saturation import bh_curve
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, FACE_KINDS, ORDERS, PERMEABILITY_NAMES, POST_CHUNK,
                                NedelecMagnetics3D)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
@@ -37,6 +45,7 @@ DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the win
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
 # Extra keys of conductor_results beside COIL_RESULT_KEYS (scalars <conductor>_loss)
 CONDUCTOR_EXTRA_KEYS = ('loss',)
+_CROSS_PAIRS = ((0, 1), (0, 2), (1, 2))   # the off-diagonal (xy, xz, yz) entries of a small-signal tensor
 
 
 @dataclass(eq=False)
@@ -110,8 +119,9 @@ class _HostSystem3D:
     """Host arrays of one assembly: free / fixed dofs, fixed values, the eliminated complex matrix bordered by one
     row / column per current- or circuit-driven solid conductor (unknown q = V / (j omega): column j omega c[free],
     diagonal j omega G_c; complex symmetric), its lifting of the fixed values (bordered size), the applied-H face load
-    (n_dofs,), per-element complex reluctivities (n, 3), conductivities (n, 3; eddy: 0 in coil windings) and the
-    bordered conductors in row order."""
+    (n_dofs,), per-element complex reluctivities (n, 3; nu_cross: the (xy, xz, yz) entries (n, 3) of a small-signal
+    tensor, None without one), conductivities (n, 3; eddy: 0 in coil windings) and the bordered conductors in row
+    order."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -119,6 +129,7 @@ class _HostSystem3D:
     lift: np.ndarray
     face_load: np.ndarray
     nu: np.ndarray
+    nu_cross: object
     sigma: np.ndarray
     sigma_eddy: np.ndarray
     bordered: tuple
@@ -136,7 +147,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     probe_components = AC_3D_PROBE_COMPONENTS
 
     def __init__(self, domain, frequency: float, discretization: str = 'quadratic',
-                 gauge_regularization: float = DEFAULT_GAUGE, host_solver=None):
+                 gauge_regularization: float = DEFAULT_GAUGE, host_solver=None, nonlinearity: str = 'none',
+                 bias_physics=None, nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 50,
+                 nonlinear_relaxation: float = 0.5):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
         if discretization not in ORDERS:
@@ -153,6 +166,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._factor = RecycledFactor(self.host_solver)
         self.circuit = None          # external circuit coupling (circuit_coupling.FieldCircuit), None without one
         self.finalize_warnings = []
+        self.nonlinearity = check_settings(self.type_label, nonlinearity, bias_physics)
+        # BiasedSolver: the bias physics name while small_signal (the stationary study binds it), else None
+        self.bias_physics = bias_physics if self.nonlinearity == SMALL_SIGNAL else None
+        self.picard = (effective_iteration(lambda: f'{self._label()} effective permeability', lambda: self.name,
+                                           nonlinear_tolerance, nonlinear_max_iterations, nonlinear_relaxation)
+                       if self.nonlinearity == EFFECTIVE_CURVE else None)
+        self.runtime_warnings = []   # append-only (unconverged effective-curve loops); the studies log new ones
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -176,6 +196,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._core_losses = CoreLossSet(mesh.n_elements, self._label())
         self._element_values = {name: np.zeros(mesh.n_elements) for name in AC_3D_FIELD_NAMES}
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in AC_3D_FIELD_NAMES}
+        self._bh_curves = []         # (host bool element mask, saturation.BHCurve) of effective_curve, later wins
+        self._effective = None       # ac_nonlinear.EffectiveCurves of the saturating elements, None: none
+        self._effective_state = None   # ln nu_eff (k,) of those elements (the loop state, warm start)
+        self._nonlinear_stale = True
+        self._bias = None            # small_signal: (bias solver, its revision, elements, (k, 6) pairs) once bound
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -191,12 +216,47 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             from .mirror_fields import check_external_field
             check_external_field(self.mirror_faces, self._external, 'vector_3d', self._label())
         self._check_mirror_face_kinds()
-        self._build_host()
+        self._refresh_nonlinear()
+        self._build_host()   # small_signal: still without the bias (bound later by the stationary study)
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
-        if set(names) & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {'mu_dc_loss'}):
+        names = set(names)
+        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
             self._host_dirty = True
+        if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY}):
+            self._nonlinear_stale = True
+
+    def add_bh_curve(self, mask, rows) -> bool:
+        """Tabulated B-H curve [(H [A/m], B [T]), ...] (saturation.bh_curve rules) on the masked window elements of an
+        'effective_curve' solve (mu_dc ignored there but for the loss tangent); a later curve wins shared elements.
+        False (nothing added) when the mask covers no window element; ValueError for another nonlinearity."""
+        if self.nonlinearity != EFFECTIVE_CURVE:
+            raise ValueError(f"{self._label()}: a B-H curve needs ac_nonlinearity 'effective_curve' (got "
+                             f"'{self.nonlinearity}')")
+        curve = bh_curve(rows, np)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            return False
+        self._bh_curves.append((elements, curve))
+        self._nonlinear_stale = True
+        self._host_dirty = True
+        return True
+
+    def bind_bias(self, physics_by_name) -> list:
+        """BiasedSolver (small_signal): the differential reluctivity tensors of the bias physics' saturating elements
+        at its latest solve (ac_nonlinear.bind_bias_source: same tetrahedra); the next step rebuilds the operator."""
+        bias, elements, flux, pairs = bind_bias_source(self, physics_by_name, 3)
+        if not self.window[elements].all():
+            raise ValueError(f"{self._label()}: bias_physics '{self.bias_physics}' saturates elements outside this "
+                             "physics' window")
+        mesh = self.domain.mesh
+        if elements.size and mesh.edge_midpoints is not None and mesh.curved_elements()[elements].any():
+            raise ValueError(f"{self._label()}: small_signal needs straight (affine) tetrahedra where bias_physics "
+                             f"'{self.bias_physics}' saturates (the full-tensor curl blocks have no curved form)")
+        self._bias = (bias, bias.bias_revision(), elements, pairs)
+        self._host_dirty = True
+        return [('info', bias_text(f"'{self.bias_physics}'", elements.size, flux))]
 
     def set_frequency(self, frequency) -> None:
         """New frequency [Hz] (a reused sweep build): the operator is rebuilt (the conductor potentials are kept);
@@ -221,11 +281,68 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                           self._re_solve, self._record_probes)
 
     def _re_solve(self):
-        if self._host_dirty:
-            self._build_host()
-        self._solve()
+        """Host system when dirty, the harmonic solve (the effective_curve loop when elements saturate) and the
+        published fields; small_signal raises unless the current bias is bound."""
+        if self.nonlinearity == SMALL_SIGNAL:
+            self._check_bias()
+        self._refresh_nonlinear()
+        if self._effective is not None:
+            self._solve_effective()
+        else:
+            if self._host_dirty:
+                self._build_host()
+            self._solve()
         self._publish()
         self._source_dirty = False
+
+    def _check_bias(self) -> None:
+        """RuntimeError unless bind_bias ran after the bias physics' latest solve."""
+        if self._bias is None:
+            raise RuntimeError(f"{self._label()}: ac_nonlinearity 'small_signal' needs the stationary study, which "
+                               f"solves bias_physics '{self.bias_physics}' first and binds its field")
+        if self._bias[0].bias_revision() != self._bias[1]:
+            raise RuntimeError(f"{self._label()}: bias_physics '{self.bias_physics}' was solved again after the bind: "
+                               'the small-signal operator would use a stale bias')
+
+    def _refresh_nonlinear(self) -> None:
+        """effective_curve: the saturating window elements (ac_nonlinear.effective_curves: J_s > 0 with mu_dc > 1, or a
+        B-H table); the loop state restarts at B = 0 when that set changes."""
+        if self.nonlinearity != EFFECTIVE_CURVE or not self._nonlinear_stale:
+            return
+        self._nonlinear_stale = False
+        polarization = (self._host_material(SATURATION_ARRAY)
+                        if SATURATION_ARRAY in self.domain.materials.property_names() else None)
+        curves = effective_curves(self.window, self._permeabilities(), polarization,
+                                  [mask for mask, _ in self._bh_curves], [curve for _, curve in self._bh_curves],
+                                  self._label(), 'element')
+        if curves is None or not curves.same_items(self._effective):
+            self._effective_state = None if curves is None else curves.initial_log_reluctivity()
+        self._effective = curves
+        self._host_dirty = True
+
+    def _solve_effective(self) -> None:
+        """Fixed point on ln nu_eff (ac_nonlinear.run_effective_loop): each iteration builds the operator with the
+        state (read by _reluctivities), solves and proposes ln nu_eff at the elements' peak B. The fields are the last
+        iterate's solve."""
+        curves = self._effective
+
+        def propose(state):   # the state itself, read through self._effective_state
+            self._build_host()
+            self._solve()
+            return np.log(curves.reluctivity(self._peak_flux(curves.items)))
+
+        run_effective_loop(self, self._effective_state, propose)
+
+    def _peak_flux(self, elements) -> np.ndarray:
+        """(k,) sqrt(mean over the post-processing rule of max_t |B(t)|^2) [T] of elements (ascending) at the last
+        solve."""
+        peak = np.empty(elements.size)
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            _, flux, weights = rule_values_3d(self.dofs, self.values, chunk, 2 * self.order)
+            squares = peak_flux_density((flux[..., 0], flux[..., 1], flux[..., 2])) ** 2
+            peak[start:start + chunk.size] = np.sqrt(np.einsum('mq,mq->m', squares, weights) / weights.sum(axis=1))
+        return peak
 
     def dt_limit(self) -> float:
         return math.inf
@@ -276,6 +393,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Solves; factorisations / recycled GMRES are the 'linear' role's record, or added here for a private
         (script) solver."""
         counters = {'solves': self._n_harmonic_solves}
+        if self.picard is not None and self.picard.n_runs:
+            counters.update(self.picard.work_counters())
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
@@ -429,8 +548,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         xp = self.xp
         flux = [self._element_values[f'B_{axis}_re'] + 1j * self._element_values[f'B_{axis}_im'] for axis in AXES]
         nu = self._host.nu
+        field = [nu[:, index] * values for index, values in enumerate(flux)]
+        if self._host.nu_cross is not None:   # the symmetric small-signal tensor's off-diagonal entries
+            for column, (a, b) in enumerate(_CROSS_PAIRS):
+                field[a] = field[a] + self._host.nu_cross[:, column] * flux[b]
+                field[b] = field[b] + self._host.nu_cross[:, column] * flux[a]
         return (tuple(xp.asarray(values, dtype=np.complex64) for values in flux),
-                tuple(xp.asarray(nu[:, index] * values, dtype=np.complex64) for index, values in enumerate(flux)))
+                tuple(xp.asarray(values, dtype=np.complex64) for values in field))
 
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) host (n_elements,) [N/m^3]: element means of the time-averaged force density Re(J x B*) / 2
@@ -527,7 +651,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f"{self._label()}: duplicate coil / conductor name '{name}'")
 
     def _reluctivities(self):
-        """(n_elements, 3) complex nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis on the window (1 / mu0 off it)."""
+        """((n_elements, 3) complex diagonal nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis on the window (1 / mu0 off
+        it), (k,) complex loss factors 1 / (1 - j mu_dc_loss / mu_dc) of the bound small-signal elements, None without
+        a bias). effective_curve elements take exp(state) times their loss factor; the biased elements' tensor goes
+        in by _curl_matrix, their diagonal here (for the post-processing)."""
         window = self.window
         mu = self._permeabilities()
         loss = np.zeros(mu.shape[0])
@@ -536,7 +663,40 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if not (np.isfinite(loss[window]).all() and (loss[window] >= 0.0).all()):
                 raise ValueError(f'{self._label()}: mu_dc_loss must be finite and >= 0 in every window element')
         loss = np.where(window, loss, 0.0)
-        return 1.0 / (MU0 * (mu - 1j * loss[:, None]))
+        nu = 1.0 / (MU0 * (mu - 1j * loss[:, None]))
+        if self._effective is not None:
+            items = self._effective.items
+            nu[items] = (np.exp(self._effective_state) * loss_factor(mu[items, 0], loss[items]))[:, None]
+        factors = None
+        if self._bias is not None:
+            _, _, elements, pairs = self._bias
+            factors = loss_factor(mu[elements, 0], loss[elements])
+            nu[elements] = pairs[:, :3] * factors[:, None]
+        return nu, factors
+
+    def _curl_matrix(self, nu, factors, mass):
+        """(K, M) of assemble_nedelec_3d on the window elements; a bound small-signal bias replaces its elements' K
+        blocks by the full tensor ones (nedelec_curl_tangent_blocks_3d of the real pairs, times the loss factors).
+        Returns (K, M, nu_cross (n, 3) complex or None)."""
+        if self._bias is None:
+            elements, curl_blocks, mass_blocks = nedelec_blocks_3d(self.dofs, nu, mass, self.elements)
+            curl, mass_matrix = element_blocks_csr(self.dofs.n_dofs, self.dofs.element_dofs[elements],
+                                                   (curl_blocks, mass_blocks))
+            return curl, mass_matrix, None
+        _, _, biased, pairs = self._bias
+        elements, curl_blocks, mass_blocks = nedelec_blocks_3d(self.dofs, nu, mass, self.elements)
+        positions = np.searchsorted(elements, biased)
+        n_points = tetrahedron_rule(2 * self.order).weights.size
+        for start in range(0, biased.size, POST_CHUNK):
+            stop = start + POST_CHUNK
+            tensor = np.broadcast_to(pairs[start:stop, None, :], (pairs[start:stop].shape[0], n_points, 6))
+            blocks = nedelec_curl_tangent_blocks_3d(self.dofs, tensor, biased[start:stop])
+            curl_blocks[positions[start:stop]] = blocks * factors[start:stop, None, None]
+        curl, mass_matrix = element_blocks_csr(self.dofs.n_dofs, self.dofs.element_dofs[elements],
+                                               (curl_blocks, mass_blocks))
+        cross = np.zeros((self.window.size, 3), dtype=np.complex128)
+        cross[biased] = pairs[:, 3:] * factors[:, None]
+        return curl, mass_matrix, cross
 
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
@@ -592,7 +752,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
         the current / circuit conductor rows, the conductor potentials and the coil resistances."""
-        nu = self._reluctivities()
+        nu, factors = self._reluctivities()
         sigma = self._conductivities()
         winding = np.zeros(self.window.size, dtype=bool)
         for coil in self.coils:
@@ -613,7 +773,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._bind_conductors(sigma_eddy, winding)
         alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
         mass = alpha + 1j * self.omega * sigma_eddy
-        curl, mass_matrix = assemble_nedelec_3d(self.dofs, nu, mass, elements=self.elements)
+        curl, mass_matrix, nu_cross = self._curl_matrix(nu, factors, mass)
         operator = pattern_sum([curl, mass_matrix])
         rows = operator[free]
         matrix = rows[:, free].tocsr()
@@ -629,8 +789,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                           for conductor in bordered]))
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
-        self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, self._face_load(), nu, sigma, sigma_eddy,
-                                   bordered)
+        self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, self._face_load(), nu, nu_cross, sigma,
+                                   sigma_eddy, bordered)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
@@ -706,6 +866,12 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             squared = np.abs(flux) ** 2
             energy_density = 0.25 * np.einsum('mqc,mc,mq->m', squared, nu.real, weights)
             magnetic_density = 0.5 * self.omega * np.einsum('mqc,mc,mq->m', squared, nu.imag, weights)
+            if host.nu_cross is not None:   # B* . nu B of a small-signal tensor: + 2 nu_ab Re(B_a* B_b), a < b
+                cross = host.nu_cross[chunk]
+                products = np.stack([2.0 * np.real(np.conj(flux[..., a]) * flux[..., b]) for a, b in _CROSS_PAIRS],
+                                    axis=-1)
+                energy_density += 0.25 * np.einsum('mqc,mc,mq->m', products, cross.real, weights)
+                magnetic_density += 0.5 * self.omega * np.einsum('mqc,mc,mq->m', products, cross.imag, weights)
             eddy_loss = 0.5 * np.einsum('mqc,mc,mq->m', np.abs(field) ** 2, host.sigma_eddy[chunk], weights)
             owners = self._conductor_of[chunk]
             if self.conductors:

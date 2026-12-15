@@ -8,7 +8,7 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
+                                     INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
                                      window_cell_count)
 from ...core.solve_method import SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
@@ -17,21 +17,25 @@ from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, conducts, coupling_target, element_order,
                                          evaluates_to, host_direct_back_end, is_axisymmetric, linear_solver_cudss,
-                                         make_point_probe, material_follows_state, optional_material_param,
-                                         reports_model_checks, selected_material_data, validate_points_inside)
+                                         make_point_probe, material_follows_state, on_triangles,
+                                         optional_material_param, reports_model_checks, resolve_values,
+                                         selected_material_data, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
                                harmonic_direct_method, host_ldlt_factor_items)
+from .ac_nonlinear import AC_NONLINEARITIES, EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, TABLE_POINTS
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
-from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
-                                        _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, _apply_current_source,
+from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, _BH_CURVE, _BOTH_GRIDS, _FEATURES as _DC_FEATURES,
+                                        _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
+                                        _anisotropic_saturation, _apply_current_source, _curve_material_issues,
                                         validate_magnetic_common)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
-                        REMANENCE_ARRAYS, SATURATION_ARRAY)
+                        OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .saturation import ANDERSON_DEPTH
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .selftests_ac import (BUSBAR_DESCRIPTION, BUSBAR_LABEL, NEEDLE_AC_DESCRIPTION, NEEDLE_AC_LABEL,
                            busbar_proximity_spec, flux_concentrator_needle_ac_spec)
@@ -50,7 +54,57 @@ _FREQUENCY_PARAM = Param(
     tip='Frequency of the alternating currents and fields.\n\n'
         'Higher frequencies push the current to conductor surfaces (skin effect): copper about 9 mm deep at 50 Hz, '
         '0.7 mm at 10 kHz. Use cells smaller than that depth near conductors.')
-_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM)
+_EFFECTIVE_ONLY = (('ac_nonlinearity', (EFFECTIVE_CURVE,)),)
+# public: magnetic_fields_ac_3d shares these Param objects (its bias physics is magnetostatics_3d)
+AC_NONLINEAR_SETTINGS = (
+    Param('ac_nonlinearity', 'choice', NO_NONLINEARITY, label='Saturating materials', choices=AC_NONLINEARITIES,
+          choice_labels=((NO_NONLINEARITY, 'Linear (ignore saturation)'),
+                         (EFFECTIVE_CURVE, 'Effective permeability (large signal)'),
+                         (SMALL_SIGNAL, 'Small signal around a static field')),
+          help="How materials with saturation_polarization > 0 or a bh_curve enter the phasor solve. 'none': linear "
+               "at mu_dc (the curves are ignored, warning). 'effective_curve': each saturating element takes the "
+               'isotropic nu_eff = H0 / B1, B1 the fundamental of B(H0 sin wt) on its curve, at the H0 where B1 '
+               'equals the local peak |B(t)| (major semi-axis of an elliptical field); a fixed point on ln nu_eff '
+               '(settings nonlinear_*), one complex factorisation or recycled solve per iteration. Harmonics of B are '
+               "not modelled: energy and losses are the fundamental's. 'small_signal': a small alternating field "
+               'about the static field of bias_physics (solved first in the same stationary study, same mesh and '
+               'geometry): the saturating elements take the differential tensor mu_d = mu_par b b^T + mu_perp (I - '
+               'b b^T), mu_par = dB/dH, mu_perp = B/H at the static B (b its direction); triangle meshes only on 2D. '
+               'Both: mu_dc_loss adds the loss tangent mu_dc_loss / mu_dc. Remanent magnets stay linear (recoil '
+               'mu_dc).',
+          tip='How magnetic materials with a saturation curve behave in the alternating field.\n\n'
+              '- Linear: they keep their static permeability, saturation is ignored.\n'
+              '- Effective permeability: strong alternating fields saturate them; the permeability follows the local '
+              'field amplitude (repeated solves).\n'
+              '- Small signal around a static field: a weak alternating field on top of a static field from another '
+              'magnetostatic physics, for example a biased inductor; the permeability is the slope of the curve at '
+              'that static field.'),
+    Param('bias_physics', 'ref', None, label='Static field from physics', ref_kind='physics', optional=True,
+          visible_if=(('ac_nonlinearity', (SMALL_SIGNAL,)),),
+          help='The magnetostatics physics (2D, same triangle mesh and geometry; magnetic_fields_ac_3d: '
+               'magnetostatics_3d on the same tetrahedra) whose static field B0 the small-signal solve linearises '
+               'about. The stationary study solves it (and what feeds it through couplings) first, then this physics. '
+               'Its mirror planes are the same model planes; either parity of B0 gives the same mirrored tensor.',
+          tip='The static magnetic physics that sets the bias field, for example a magnet or a DC current. It must '
+              'use the same mesh and is solved first.'),
+    Param('nonlinear_tolerance', 'float', 1e-6, label='Effective permeability tolerance', unit='1', min=0.0,
+          min_exclusive=True, visible_if=_EFFECTIVE_ONLY,
+          help="Stop of the 'effective_curve' fixed point: the largest change of ln nu_eff over the saturating "
+               'elements between iterations.',
+          tip='How accurately the effective permeability is converged, as a relative change. Keep 1e-6.'),
+    Param('nonlinear_max_iterations', 'int', 50, label='Effective permeability iteration limit', min=1,
+          visible_if=_EFFECTIVE_ONLY,
+          help='Per solve; each iteration is one complex solve (operator changed: recycled-factor GMRES or a new '
+               'factorisation). An unconverged loop keeps its last iterate and logs a warning.',
+          tip='Largest number of repeated solves for the effective permeability.\n\nA loop that reaches it keeps its '
+              'unfinished result and logs a warning.'),
+    Param('nonlinear_relaxation', 'float', 0.5, label='Effective permeability damping', unit='1', min=1.0 / 64.0,
+          max=1.0, visible_if=_EFFECTIVE_ONLY,
+          help=f'Mixing factor of the Anderson-accelerated fixed point (last {ANDERSON_DEPTH} iterates) on ln nu_eff.',
+          tip='Fraction of each correction that is applied, between 0 and 1.\n\nKeep 0.5; lower it if the '
+              'iteration does not settle.'),
+)
+_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS)
 
 
 # ---- material vocabulary ----
@@ -71,8 +125,10 @@ _MU_LOSS_HELP = (
     'mu = mu_dc - j mu_dc_loss (exp(+j omega t)); unset = 0. Dissipates q_magnetic = omega Im(nu) |B|^2 / 2, nu = 1 / '
     "(mu0 mu). Dispersive (tabulated mu', mu''): an expression of the swept frequency parameter. Typical: soft ferrite "
     'mu_dc 2000, mu_dc_loss 10 - 200 (rising with f); Metglas ~1e4 / 1e3 at 100 kHz.')
+_DC_BY_NAME = {param.name: param for param in _DC_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
+    _DC_BY_NAME[SATURATION_ARRAY], _BH_CURVE,   # read with ac_nonlinearity 'effective_curve' (the curve Params)
     _material_property('mu_dc_loss', 'Magnetic loss (imaginary permeability)', '1', _MU_LOSS_HELP,
                        'How much magnetic energy the material turns into heat per cycle; empty means none.\n\n'
                        'Typical soft ferrites 10 to 200, rising with frequency.'),
@@ -126,10 +182,12 @@ _PHYSICS_DESCRIPTION = (
     'factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries GMRES preconditioned '
     'with the old factor. A time-dependent study re-solves only when a material, a source or a held value changed. '
     'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B, '
-    'field q_core). No nonlinear (saturating) time-harmonic path: mu_dc is linear. Fields are edge-extended into an EM '
-    'PML ring. Triangle mesh: complex elements (setting discretization) for planar '
-    'A_z or axisymmetric A_phi (not psi), same features, scalars and results; state fields per element (A at the '
-    'centroid, element means of B and the densities; plots show A, B on the nodes); a solid conductor touching the '
+    'field q_core). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
+    'each one the effective permeability of its curve at the local peak |B| (fixed point; no harmonics); small_signal '
+    '(triangles) linearises about the static field of a magnetostatics physics solved first in the same stationary '
+    'study (differential permeability tensor). Fields are edge-extended into an EM PML ring. Triangle mesh: complex '
+    'elements (setting discretization) for planar A_z or axisymmetric A_phi (not psi), same features, scalars and '
+    'results; state fields per element (A at the centroid, element means of B and the densities; plots show A, B on the nodes); a solid conductor touching the '
     'axis is a run error (v / r singular). There Automatic is a double cuDSS LDL^T on the gpu backend with '
     'nvmath-python (an operator change refactorises on the kept analysis; a cuDSS refusal falls back to host SuperLU '
     'with a warning), else host SuperLU.')
@@ -157,11 +215,13 @@ _apply_probe, _probe_result = make_point_probe('vector potential amplitude', 'T 
 
 
 # ---- validation (CPU only) ----
-def _material_issues(vctx, physics_spec, path):
-    """Once per model: remanence is ignored (warning per material); no conducting material (info)."""
+def _material_issues(vctx, physics_spec, path, nonlinearity=NO_NONLINEARITY):
+    """Once per model: remanence is ignored (warning per material); a saturation curve is ignored by a linear physics
+    (warning); no conducting material (info). Per physics with 'effective_curve': nonlinear_material_issues."""
+    issues = nonlinear_material_issues(vctx, physics_spec, nonlinearity, MAGNETIC_AC_TYPE_NAME,
+                                       ('mu_dc', 'mu_dc_xx', 'mu_dc_yy'))
     if not reports_model_checks(vctx, physics_spec, MAGNETIC_AC_TYPE_NAME):
-        return []
-    issues = []
+        return issues
     any_conductor = False
     for material, properties, _ in selected_material_data(vctx.spec):   # unresolved ones: reported at the material
         any_conductor = any_conductor or conducts(properties, vctx.parameters, 'sigma_dc')
@@ -175,11 +235,11 @@ def _material_issues(vctx, physics_spec, path):
         saturation_names = [name for name, sets in ((SATURATION_ARRAY, saturates),
                                                     (BH_CURVE_PROPERTY, properties.get(BH_CURVE_PROPERTY) is not None))
                             if sets]
-        if saturation_names:
+        if saturation_names and nonlinearity == NO_NONLINEARITY:
             issues.append(Issue('warning', ('material', material.name),
                                 f"material '{material.name}' sets {' and '.join(saturation_names)}, which "
-                                f"magnetic_fields_ac '{physics_spec.name}' ignores (linear phasors at mu_dc; "
-                                'saturation needs magnetostatics)'))
+                                f"magnetic_fields_ac '{physics_spec.name}' ignores (ac_nonlinearity 'none': linear "
+                                "phasors at mu_dc; set 'effective_curve' or 'small_signal' to use the curve)"))
     if not any_conductor:
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: without conductors the solve is '
                                           'magnetostatics at phase 0 (no eddy currents; solid coils need sigma_dc)'))
@@ -223,11 +283,107 @@ def _validate_coil(vctx, physics_spec, feature_spec, values):
     return validate_circuit_drive(vctx, physics_spec, feature_spec, values)
 
 
+def saturating_material_names(vctx):
+    """Names of the selected materials (library merged) with saturation_polarization > 0 or a bh_curve."""
+    return [material.name for material, properties, _ in selected_material_data(vctx.spec)
+            if properties.get(BH_CURVE_PROPERTY) is not None
+            or evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0)]
+
+
+def nonlinear_material_issues(vctx, physics_spec, nonlinearity, type_name, permeability_names):
+    """'effective_curve' (both AC types; once per model of type_name and only without a magnetostatics physics of the
+    same dimension, which reports them itself): the curve rules of magnetostatics (both curves in one material, a
+    bh_curve the rules reject: errors), a saturation_polarization with anisotropic mu_dc (error), a bh_curve beside
+    mu_dc_loss (warning: the loss tangent divides by mu_dc, unset 1)."""
+    if nonlinearity != EFFECTIVE_CURVE or not reports_model_checks(vctx, physics_spec, type_name):
+        return []
+    static_type = MAGNETOSTATICS_TYPE_NAME if type_name == MAGNETIC_AC_TYPE_NAME else 'magnetostatics_3d'
+    static_reports = any(physics.type == static_type for physics in vctx.spec.physics)
+    issues = []
+    saturating = []
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if not static_reports:
+            issues.extend(_curve_material_issues(material, properties, vctx.parameters, (), ()))
+        tabulated = properties.get(BH_CURVE_PROPERTY) is not None
+        if tabulated or evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0):
+            saturating.append((material, properties))
+        if tabulated and properties.get('mu_dc_loss') is not None:
+            issues.append(Issue('warning', ('material', material.name),
+                                f"material '{material.name}' sets {BH_CURVE_PROPERTY} and mu_dc_loss: the effective "
+                                'curve keeps the loss tangent mu_dc_loss / mu_dc, with mu_dc unset = 1; set mu_dc to '
+                                'the initial permeability the loss was measured against'))
+    if not static_reports and type_name == MAGNETIC_AC_TYPE_NAME:
+        for name in _anisotropic_saturation(saturating, vctx.parameters):
+            issues.append(Issue('error', ('material', name),
+                                f"material '{name}' sets {SATURATION_ARRAY} with mu_dc_xx != mu_dc_yy: the effective "
+                                'curve is isotropic; give one mu_dc'))
+    elif not static_reports:   # 3D: the three components
+        for material, properties in saturating:
+            components = {repr(properties.get(name, properties.get('mu_dc'))) for name in permeability_names[1:]}
+            if properties.get(SATURATION_ARRAY) is not None and len(components) > 1:
+                issues.append(Issue('error', ('material', material.name),
+                                    f"material '{material.name}' sets {SATURATION_ARRAY} with unequal mu_dc "
+                                    'components: the effective curve is isotropic; give one mu_dc'))
+    return issues
+
+
+def nonlinear_setting_issues(vctx, physics_spec, settings_values, bias_type):
+    """ac_nonlinearity rules of both AC types: 'small_signal' needs triangles (2D) and a bias_physics of bias_type on
+    the same mesh (2D: the same geometry setting) that the stationary study solves; infos when no material saturates."""
+    path = ('physics', physics_spec.name)
+    nonlinearity = settings_values.get('ac_nonlinearity', NO_NONLINEARITY)
+    if nonlinearity == NO_NONLINEARITY:
+        return []
+    issues = []
+    if not saturating_material_names(vctx):
+        issues.append(Issue('info', path, f"ac_nonlinearity '{nonlinearity}': no selected material sets "
+                                          f'{SATURATION_ARRAY} > 0 or a {BH_CURVE_PROPERTY}, so the solve is linear'))
+    if nonlinearity != SMALL_SIGNAL:
+        return issues
+    if bias_type == MAGNETOSTATICS_TYPE_NAME and not on_triangles(vctx, physics_spec):
+        issues.append(Issue('error', path, "ac_nonlinearity 'small_signal' needs a triangle mesh (the differential "
+                                           'permeability is a full 2 x 2 tensor; the tensor-mesh solver holds nu_xx '
+                                           "and nu_yy only): mesh with triangles or use 'effective_curve'"))
+        return issues
+    name = settings_values.get('bias_physics')
+    if not name:
+        issues.append(Issue('error', path, f"ac_nonlinearity 'small_signal' needs bias_physics: the name of a "
+                                           f'{bias_type} physics on the same mesh'))
+        return issues
+    bias_spec = next((physics for physics in vctx.spec.physics if physics.name == name), None)
+    if bias_spec is None:   # reported by the generic ref check
+        return issues
+    if bias_spec.type != bias_type:
+        issues.append(Issue('error', path, f"bias_physics '{name}' is a {bias_spec.type} physics; it must be "
+                                           f'{bias_type}'))
+        return issues
+    if vctx.study_type != STATIONARY_STUDY:
+        issues.append(Issue('error', path, f"ac_nonlinearity 'small_signal' runs in the stationary study (it solves "
+                                           f"bias_physics '{name}' first), not in a {vctx.study_type} study"))
+    elif not vctx.spec.study.solves(name):
+        issues.append(Issue('error', path, f"bias_physics '{name}' is not solved by the study (solved_physics leaves "
+                                           'it out): add it'))
+    try:
+        same_mesh = vctx.spec.mesh_of(bias_spec).name == vctx.spec.mesh_of(physics_spec).name
+    except KeyError:   # an unknown mesh: reported at the physics
+        same_mesh = True
+    if not same_mesh:
+        issues.append(Issue('error', path, f"bias_physics '{name}' runs on another mesh: the small-signal solve reads "
+                                           'its element fields, so both must use the same mesh'))
+    if bias_type == MAGNETOSTATICS_TYPE_NAME:
+        bias_values = vctx.values(vctx.registry.physics_type(bias_type).settings, bias_spec.settings)
+        if bias_values and bias_values.get('geometry') != settings_values.get('geometry'):
+            issues.append(Issue('error', path, f"bias_physics '{name}' uses geometry '{bias_values.get('geometry')}', "
+                                               f"this physics '{settings_values.get('geometry')}': set the same"))
+    return issues
+
+
 def _validate_ac(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = validate_magnetic_common(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME)
     issues.extend(_solver_issues(vctx, physics_spec, settings_values, path))
-    issues.extend(_material_issues(vctx, physics_spec, path))
+    issues.extend(_material_issues(vctx, physics_spec, path, settings_values.get('ac_nonlinearity', NO_NONLINEARITY)))
+    issues.extend(nonlinear_setting_issues(vctx, physics_spec, settings_values, MAGNETOSTATICS_TYPE_NAME))
     return issues
 
 
@@ -236,19 +392,96 @@ def _create(ctx, physics_spec, values):
     """MagneticACPhysics (tensor) or MagneticACFEMPhysics (triangles, the discretization order) with the model mirror
     faces (core.mirror.mirror_faces, this physics' signs)."""
     host_solver = ctx.solvers(physics_spec.name)['linear']
+    nonlinear = nonlinear_arguments(values)
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_ac_fem import MagneticACFEMPhysics   # lazy: no solver code at definition import time
         solver = MagneticACFEMPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
-                                      discretization=values[DISCRETIZATION_SETTING], host_solver=host_solver)
+                                      discretization=values[DISCRETIZATION_SETTING], host_solver=host_solver,
+                                      **nonlinear)
     else:
         from .solver_ac import MagneticACPhysics   # lazy: no solver code at definition import time
         solver = MagneticACPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
-                                   host_solver=host_solver)
+                                   host_solver=host_solver, **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
+    add_effective_curves(ctx, solver, values)
     # a reused sweep build re-sets the frequency (both grid kinds are RerunSolvers)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
+
+
+def nonlinear_arguments(values) -> dict:
+    """The solver keyword arguments of the AC_NONLINEAR_SETTINGS (both AC types)."""
+    return {'nonlinearity': values['ac_nonlinearity'], 'bias_physics': values['bias_physics'] or None,
+            'nonlinear_tolerance': values['nonlinear_tolerance'],
+            'nonlinear_max_iterations': values['nonlinear_max_iterations'],
+            'nonlinear_relaxation': values['nonlinear_relaxation']}
+
+
+def add_effective_curves(ctx, solver, values) -> None:
+    """'effective_curve': one add_bh_curve per material region with a bh_curve (both AC types; region.mask on the
+    element meshes, the full-grid mask on tensor meshes)."""
+    if values['ac_nonlinearity'] != EFFECTIVE_CURVE:
+        return
+    for region in ctx.material_regions:
+        raw_rows = region.properties.get(BH_CURVE_PROPERTY)
+        if raw_rows is not None:
+            rows = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
+            solver.add_bh_curve(region.mask, rows)
+
+
+# ---- nonlinear estimates (both AC types; uncalibrated) ----
+# effective_curve, per saturating element / cell (window bound): host float64 state, proposal, update, peak |B|,
+# mu_dc, J_s, curve index and the Anderson history (dX, dF per depth, weighted, previous x and f)
+_EFFECTIVE_ARRAYS = 7 + 3 * ANDERSON_DEPTH + 3
+EFFECTIVE_ITERATIONS_GUESS = 12   # iterations of one effective_curve fixed point (a guess below the limit)
+
+
+def bh_curve_material_count(spec) -> int:
+    """Selected materials (library merged) setting a bh_curve."""
+    return sum(1 for _, properties, _ in selected_material_data(spec) if properties.get(BH_CURVE_PROPERTY) is not None)
+
+
+def _saturates(context) -> bool:
+    return context.material_sets(SATURATION_ARRAY) or bh_curve_material_count(context.spec) > 0
+
+
+def nonlinear_memory_items(settings_values, context, items, components) -> tuple:
+    """Host items of ac_nonlinearity over `items` elements / cells (an upper bound: every one saturating), components
+    2 (2D) or 3: effective_curve: _EFFECTIVE_ARRAYS float64 and the TABLE_POINTS inverse-fundamental tables (2 float64
+    each) per bh_curve material; small_signal: the bound element indices, bias flux, tensor pairs and complex loss
+    factors, plus the complex off-diagonal reluctivities over every element (the triangles' nu_xy, the tetrahedra's
+    nu_cross)."""
+    nonlinearity = settings_values.get('ac_nonlinearity', NO_NONLINEARITY)
+    if nonlinearity == NO_NONLINEARITY or not _saturates(context):
+        return ()
+    if nonlinearity == EFFECTIVE_CURVE:
+        return (('effective permeability loop state and Anderson history (float64, saturating elements)',
+                 _EFFECTIVE_ARRAYS * FLOAT64_BYTES * items),
+                ('effective-curve tables of the B-H curves (float64)',
+                 2 * TABLE_POINTS * FLOAT64_BYTES * bh_curve_material_count(context.spec)))
+    pairs = 3 if components == 2 else 6
+    off_diagonal = 1 if components == 2 else 3
+    return (('small-signal bias: elements, flux, differential tensors and loss factors (saturating elements)',
+             (INT64_BYTES + (components + pairs) * FLOAT64_BYTES + COMPLEX128_BYTES) * items),
+            ('off-diagonal reluctivities (complex128)', off_diagonal * COMPLEX128_BYTES * items))
+
+
+def nonlinear_time_estimate(settings_values, context, unknowns, nnz, dimensions, static_solves, kind):
+    """effective_curve with a saturating material: the extra iterations of each static solve (EFFECTIVE_ITERATIONS_GUESS
+    - 1, at most nonlinear_max_iterations - 1), each a changed operator: counted as a factorisation and a solve of
+    the 'linear' role; small_signal and linear: nothing extra (the bias physics estimates its own solve)."""
+    if settings_values.get('ac_nonlinearity', NO_NONLINEARITY) != EFFECTIVE_CURVE or not _saturates(context):
+        return te.TimeEstimate()
+    extra = min(EFFECTIVE_ITERATIONS_GUESS, int(settings_values['nonlinear_max_iterations'])) - 1
+    if extra <= 0:
+        return te.TimeEstimate()
+    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    count = float(extra) * static_solves
+    return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=dimensions,
+                               solves=count, solves_kind='guess' if kind == 'exact' else kind, per_step=False,
+                               factorizations=count, factorizations_kind='guess' if kind == 'exact' else kind,
+                               factorizations_per_step=False, **host)
 
 
 _N_FIELDS = len(MAGNETIC_AC_FIELD_INFOS) - 3   # fields.AC_FIELD_NAMES (the infos add mu_dc_xx / _yy, sigma_dc_xx)
@@ -366,6 +599,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                    ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements))
     shown_item = ('quadrature point values of one post-processing (complex128)',
                   _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements)
+    built_items += nonlinear_memory_items(settings_values, context, elements, 2)
     cudss = _cudss_items(context, unknowns, entries)
     method = _harmonic_method(settings_values, context, (dofs, 'mesh nodes' + (' and edges' if order == 2 else '')),
                               _circuit_rows(context.physics_spec),
@@ -391,7 +625,8 @@ def _memory_estimate(settings_values, mesh, context):
                                       host_lu_bytes(window_cells + n_rows), window_cells + n_rows, 5 * window_cells)
     built_items = (('host matrices (kept stencil and eliminated; operator and rows while building, bordered per '
                     'solve; complex128)', 4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
-                   ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells))
+                   ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells),
+                   *nonlinear_memory_items(settings_values, context, window_cells, 2))
     transfer_item = ('field transfer buffer (window float32)', FLOAT32_BYTES * window_cells)
     cudss = _cudss_items(context, window_cells + n_rows, 5 * window_cells)
     method = _harmonic_method(settings_values, context, (window_cells, 'window cells'), n_rows,
@@ -476,12 +711,14 @@ def _time_estimate(settings_values, mesh, context):
         return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=2, **counts,
                                    **host)
 
+    static = (1.0, 'bounded') if per_step else (1.0 + later, kind)
     if mesh.kind == TRIANGLE_MESH:
         order = element_order(settings_values)
         dofs = float(int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
         skipped = 'triangle assembly and post-processing' + ('' if on_cudss else ' and recycled-factor GMRES')
-        return te.combine((te.TimeEstimate(not_estimated=(skipped,)),
-                           linear_work(dofs + rows, lagrange_entries_per_dof(mesh, order) * dofs)))
+        nnz = lagrange_entries_per_dof(mesh, order) * dofs
+        return te.combine((te.TimeEstimate(not_estimated=(skipped,)), linear_work(dofs + rows, nnz),
+                           nonlinear_time_estimate(settings_values, context, dofs + rows, nnz, 2, *static)))
     cells = float(context.window_cells())
     unknowns = cells + rows
     nnz = 5.0 * cells
@@ -507,7 +744,12 @@ def _time_estimate(settings_values, mesh, context):
                   te.TimeItem(RECYCLED_ITEM, 'iteration', later * RECYCLED_GMRES_ITERATIONS_GUESS,
                               'guess', gmres_ops, limit=later * RECYCLE_MAX_ITERATIONS, per_step=per_step,
                               counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations'))]
-    return te.combine((te.TimeEstimate(tuple(items)), linear))
+    nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, nnz, 2, *static)
+    if nonlinear.items:   # each extra iteration also rebuilds the host system
+        extra = static[0] * (min(EFFECTIVE_ITERATIONS_GUESS, int(settings_values['nonlinear_max_iterations'])) - 1)
+        items.append(te.TimeItem(REBUILD_ITEM + ' (effective permeability iterations)', 'build', extra, 'guess',
+                                 build_ops))
+    return te.combine((te.TimeEstimate(tuple(items)), linear, nonlinear))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -617,7 +859,8 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_AC_SCHEMA),
-    optional_material_schema=dict(OPTIONAL_MAGNETIC_AC_SCHEMA),
+    optional_material_schema={**OPTIONAL_MAGNETIC_AC_SCHEMA,
+                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_SCHEMA[SATURATION_ARRAY]},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots={'current_density': _SLOT_DOCS},
@@ -641,9 +884,10 @@ MAGNETIC_FIELDS_AC = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_ac SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_ac_fem import AC_FEM_SELFTEST_CASES
+    from .selftests_ac_nonlinear import AC_NONLINEAR_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
     from .selftests_core_loss import CORE_LOSS_AC_CASES
-    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES
+    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES + AC_NONLINEAR_CASES
 
 
 def register(registry):

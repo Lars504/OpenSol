@@ -126,16 +126,16 @@ _SATURATION_HELP = (
     'reluctivity nu = H(|B|) / |B| (settings nonlinear_*); energy and coil inductances are then secant values. '
     'Triangle mesh: isotropic (mu_dc_xx must equal mu_dc_yy: validation error), H = nu(|B|) B per quadrature point, '
     'Newton. Unset = linear; mu_dc <= 1 stays linear. Not with a remanence in the same material (validation error); '
-    'ignored by magnetic_fields_ac. Typical: iron 2.15, electrical steel 2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - '
-    '0.5, NiFe (mu-metal) 0.8.')
+    'magnetic_fields_ac / _ac_3d read it only with their setting ac_nonlinearity. Typical: iron 2.15, electrical '
+    'steel 2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - 0.5, NiFe (mu-metal) 0.8.')
 _BH_CURVE_HELP = (
-    'Tabulated anhysteretic B-H curve (magnetostatics types only): H, B > 0 except an optional first row [0, 0] (the '
-    'curve starts at the origin), e.g. [[100, 0.5], [300, 1.0], [1000, 1.4], [5000, 1.7]]. H(B) is linear between '
-    'rows; beyond the last row B = B_n + mu0 (H - H_n), so end the table well into saturation. Isotropic secant '
+    'Tabulated anhysteretic B-H curve (magnetostatics types; magnetic_fields_ac / _ac_3d with ac_nonlinearity): H, '
+    'B > 0 except an optional first row [0, 0] (the curve starts at the origin), e.g. [[100, 0.5], [300, 1.0], '
+    '[1000, 1.4], [5000, 1.7]]. H(B) is linear between rows; beyond the last row B = B_n + mu0 (H - H_n), so end the table well into saturation. Isotropic secant '
     'reluctivity nu = |H| / B(|H|) (the mu_dc entries are ignored there), solved like saturation_polarization '
     "(settings nonlinear_*; first iterate the first segment's slope); tensor mesh: energy and inductances are secant "
     'values; triangle mesh: Newton with the segment slope as tangent, exact energy. Not with saturation_polarization '
-    'or a remanence in the same material (validation error); ignored by magnetic_fields_ac. A constant table per '
+    'or a remanence in the same material (validation error). A constant table per '
     'material (entries may be parameter expressions; no x, y or field dependence).')
 _BH_CURVE = Param(BH_CURVE_PROPERTY, 'table', None, label='B-H curve', min=0.0, optional=True, increasing=True,
                   columns=(('H', 'A/m'), ('B', 'T')), help=_BH_CURVE_HELP,

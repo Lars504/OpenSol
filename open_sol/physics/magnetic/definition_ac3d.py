@@ -23,11 +23,16 @@ from ..circuit_feature import circuit_port_count, external_circuit_feature, vali
 from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldlt_factor_items
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
-from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
+from .ac_nonlinear import NO_NONLINEARITY, SMALL_SIGNAL
+from .definition_ac import (AC_NONLINEAR_SETTINGS, FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES,
+                            add_effective_curves, nonlinear_arguments, nonlinear_material_issues,
+                            nonlinear_memory_items, nonlinear_setting_issues, nonlinear_time_estimate,
+                            saturating_material_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
-from .materials import MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA
+from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
+                        OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'   # = selftests_ac_fem3d.MAGNETIC_AC_3D_TYPE_NAME (not imported)
@@ -59,7 +64,7 @@ _GAUGE_PARAM = Param(
          'The coil and face loads are orthogonal to gradients, so the solution is the discretely divergence-free A. '
          'Raise it (1e-4) only when the factorisation reports a singular matrix; lower values cost no accuracy.',
     tip='Small number that makes the vector potential unique in insulators. Keep the default.')
-_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM)
+_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS)
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -67,8 +72,11 @@ def _conductivity(name, label, help_text, tip):
     return optional_material_param(name, label, 'S/m', MAGNETIC_AC_3D_PROPERTY_ARRAYS[name], 0.0, help_text, tip)
 
 
+_STATIC_BY_NAME = {param.name: param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
+    # the curves, read with ac_nonlinearity 'effective_curve' (the magnetostatics_3d Params)
+    _STATIC_BY_NAME[SATURATION_ARRAY], _STATIC_BY_NAME[BH_CURVE_PROPERTY],
     next(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name == 'mu_dc_loss'),
     _conductivity('sigma_dc', 'Static conductivity',
                   'Sets sigma_dc_xx, _yy and _zz (component entries override it); unset = 0: no induced current. '
@@ -412,6 +420,16 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
             conducts(properties, vctx.parameters, 'sigma_dc') for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: the solve is magnetostatics at '
                                           'phase 0 (no eddy currents)'))
+    nonlinearity = settings_values.get('ac_nonlinearity', NO_NONLINEARITY)
+    if nonlinearity == NO_NONLINEARITY and reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME):
+        for name in saturating_material_names(vctx):
+            issues.append(Issue('warning', ('material', name),
+                                f"material '{name}' sets {SATURATION_ARRAY} or {BH_CURVE_PROPERTY}, which "
+                                f"{MAGNETIC_AC_3D_TYPE_NAME} '{physics_spec.name}' ignores (ac_nonlinearity 'none': "
+                                "linear phasors at mu_dc; set 'effective_curve' or 'small_signal' to use the curve)"))
+    issues.extend(nonlinear_material_issues(vctx, physics_spec, nonlinearity, MAGNETIC_AC_3D_TYPE_NAME,
+                                            ('mu_dc', 'mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')))
+    issues.extend(nonlinear_setting_issues(vctx, physics_spec, settings_values, 'magnetostatics_3d'))
     return issues
 
 
@@ -422,8 +440,9 @@ def _create(ctx, physics_spec, values):
     from .solver_ac_fem3d import MagneticACFEMPhysics3D   # lazy: the solver imports cupy
     solver = MagneticACFEMPhysics3D(ctx.domain, values['frequency'], discretization=values['discretization'],
                                     gauge_regularization=values['gauge_regularization'],
-                                    host_solver=ctx.solvers(physics_spec.name)['linear'])
+                                    host_solver=ctx.solvers(physics_spec.name)['linear'], **nonlinear_arguments(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    add_effective_curves(ctx, solver, values)   # one add_bh_curve per bh_curve region (effective_curve)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
@@ -432,6 +451,7 @@ def _create(ctx, physics_spec, values):
 _N_FIELDS = len(AC_3D_FIELD_NAMES)
 _POINT_VALUES = 14   # complex128 rule-point values of one post-processing chunk (A, B, E, J, densities; uncalibrated)
 _CSR_COPIES = 5      # complex host CSR copies: curl, mass, their pattern sum, its free rows, the free block
+_TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figure, degree 4): (q, 3, 3) D and P^T D P
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -466,6 +486,10 @@ def _memory_estimate(settings_values, mesh, context):
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
+    built_items += nonlinear_memory_items(settings_values, context, elements, 3)
+    if settings_values.get('ac_nonlinearity') == SMALL_SIGNAL:   # nedelec_curl_tangent_blocks_3d of one chunk
+        built_items += (('small-signal tensor curl blocks of one chunk (float64)',
+                         (local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)),)
     cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3)
     before = (conductor_potential_step(conductors, [label for label, _ in conductor_items]),) if conductors else ()
     method = harmonic_direct_method(settings_values, context,
@@ -503,7 +527,9 @@ def _time_estimate(settings_values, mesh, context):
     conductors = any(feature.enabled and feature.type == 'solid_conductor' for feature in context.physics_spec.features)
     not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
         ('solid-conductor terminal potentials (one Cholesky solve each in the build)',) if conductors else ())
-    return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear))
+    nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
+                                        kind)
+    return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear, nonlinear))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -592,7 +618,10 @@ _PHYSICS_DESCRIPTION = (
     "other physics' mirror planes, with the parity of this physics' face kind there. One complex symmetric LDL^T per "
     'operator, bordered by one row per current- or circuit-driven solid conductor, through the linear solver '
     '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change recycles '
-    'the old factor by GMRES.')
+    'the old factor by GMRES. Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; '
+    'effective_curve gives each one the effective permeability of its curve at the local peak |B| (fixed point; no '
+    'harmonics); small_signal linearises about the static field of a magnetostatics_3d physics on the same '
+    'tetrahedra, solved first in the same stationary study (full differential permeability tensor).')
 _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses, coil and '
                     'busbar impedances on tetrahedron meshes.')
 
@@ -704,7 +733,8 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
-    optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',))},
+    optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',)),
+                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY]},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(STATIONARY_STUDY,),
@@ -726,9 +756,10 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_ac_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac_fem3d import AC_FEM_3D_SELFTEST_CASES
+    from .selftests_ac_nonlinear import AC_NONLINEAR_3D_CASES
     from .selftests_core_loss import CORE_LOSS_AC_3D_CASES
     from .selftests_mirror3d import MIRROR_AC_3D_CASES
-    return AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES
+    return AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
 
 
 def register(registry):

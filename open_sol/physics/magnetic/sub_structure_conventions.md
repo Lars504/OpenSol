@@ -172,6 +172,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `lorentz_force_density()` is J x B per cell / element (tensor: persistent full-grid buffers, one component at a
   time). Scalars `<coil>_force_x .. _torque_z` (about the model origin) unfold over the mirror planes the coil reaches
   (`CoilRegion*.touched`).
+- Bias source of the AC small-signal solves (`bias_reluctivity`): the tensor from B-indexed curve terms at the
+  element's B_rms, while the loop itself is H-indexed: both are the same curve, so at the fixed point they agree.
 - cuDSS (unmeasured): saturation refactors per iteration (15-50), so plan reuse (`CudssFactorization.refactorize`) is
   the win; cudss_mixed and the mixed host back ends are risky at mu contrasts 1e3-1e5 (measure single_residual on an
   iron-core model first).
@@ -225,6 +227,27 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   triangles pass `mirror_faces` to `system_fem.set_external_field` (rule: see MagneticPhysics).
 - Couplings across meshes: induction heat / Lorentz force read per-element `fields` on the same mesh; the transforms'
   `magnetic.fields` reads across meshes are not covered (mesh_transfer 'value' passes the source field only).
+- Saturating materials (`ac_nonlinear.py`, numpy only; setting `ac_nonlinearity`, Params `AC_NONLINEAR_SETTINGS`
+  shared with AC 3D, curve Params the magnetostatics objects): 'none' warns and ignores J_s / bh_curve.
+  'effective_curve' (tensor, triangles, tetrahedra): per saturating item nu_eff = H0 / B1 (describing function: B1
+  the fundamental of B(H0 sin wt)) at B_p = sqrt(mean over the item's points of the elliptical peak^2)
+  (`core_loss.peak_flux_density`); J_s closed form + bisection, tables an `EffectiveTable` (TABLE_POINTS log-spaced
+  H0, exact per-segment fundamental). Fixed point on ln nu_eff (`DampedIteration`, Anderson, own Params); each
+  iteration rebuilds the host system and solves (operator change: RecycledFactor GMRES / refactor). No harmonic
+  balance (open): energy and losses are the fundamental's. The tensor solver overrides `add_bh_curve` (host masks in
+  `_ac_curves`) and replaces the inherited `picard`; MagneticPhysics' saturation loop never runs there.
+- 'small_signal' (triangles / tetrahedra; the tensor solver raises, validation refuses): model.solver_hooks
+  `BiasedSolver` (`bias_physics`, `bind_bias`) on the AC solver, `MagneticBiasSource` (`bias_reluctivity`,
+  `bias_revision`, `domain`) on MagneticFEMPhysics / MagneticFEMPhysics3D. The stationary study solves the bias group
+  first, then calls bind_bias, then the rest (`study._solve_biased_stationary`); bind is the ONLY reader of the bias
+  (never apply / create), checks `bias.domain is solver.domain`, and `_check_bias` raises when the bias re-solved
+  after the bind (revision = its n_solves). The bias tensor is per element at the element-mean B: nu I + (nu_d - nu)
+  e e^T (2D: `system_fem.constitutive`, the Newton tangent; 3D: B-indexed curve terms at B_rms with the mean-B
+  direction). Linear and remanent elements keep 1 / (mu0 mu_dc) (recoil). Mirror planes need no extra rule: b b^T
+  is even in B0. Losses in both modes: nu = nu_real / (1 - j mu_dc_loss / mu_dc) (loss tangent).
+- Off-diagonal nu (triangles `_FEMHostSystem.nu_xy`, 3D `_HostSystem3D.nu_cross` (xy, xz, yz), None without a
+  bias): every reader of host nu (energy / loss densities, H = nu B in `_edge_tangential_field` and
+  `magnetic_stress_fields`) must add the cross terms; the kept triangle curl matrix keys on nu_xy too.
 
 ## magnetic_fields_ac_3d (MagneticACFEMPhysics3D, tetrahedra only)
 - `definition_ac3d.py` (registered last by definition.py) reuses the magnetostatics_3d mu_dc Params and the 2D AC
@@ -273,6 +296,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   means of the latest solve, H = nu B with the solve's complex nu; raises before a solve.
 - Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic
   (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
+- ac_nonlinearity (rules: magnetic_fields_ac): small_signal replaces the bias elements' curl blocks of
+  `nedelec_blocks_3d` by `fem.assembly3d.nedelec_curl_tangent_blocks_3d` of the real pairs (POST_CHUNK chunks) times
+  the loss factor before `element_blocks_csr`; affine elements only (bind raises on curved ones). Iron makes the
+  gauge term relatively larger (~gauge_regularization x mu_r): the small-signal self-test uses 1e-9.
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
 - Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
@@ -513,6 +540,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   symmetry z_lo; tolerance 5e-3, a 3D eddy field). `selftests_mirror_fields.py` (definition_magnetostatics): the
   mirror_fields rules on a CPU table, and the 1D permeable band in an applied B_y normal to symmetry y faces, exact
   on the tensor cells and on triangles (holding the mirror faces would bend the field).
+- `selftests_ac_nonlinear.py` (definition_ac, definition_ac3d): the curve functions against midpoint quadrature (no
+  run); effective_curve in the current-driven 1D layout (H0 imposed by Ampere, so the iron's |B| must be B1(H0); the
+  band is air so the iron alone saturates); small_signal about an all-iron uniform bias in a uniform applied b
+  (2D: B0 held exactly by the A ring; 3D: H0 = B / mu0 held by u = mu0 phi_m) against (1/4) b . nu_d b x volume.
 - `selftests_transient3d_fields.py`: the harmonic analysis of a sine-driven slab against the 1D phasor mu0 H0 /
   cosh((1 + j) d / 2 delta) (magnetic_field faces, not an external field: the lift prescribes tangential E on a
   conductor touching insulation faces); a copper cube in an external field against the AC 3D run on the same mesh;
