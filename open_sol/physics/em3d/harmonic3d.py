@@ -1,6 +1,6 @@
 """Harmonic FDTD (A4a) of em_fdtd_3d: running DFT of E_x, E_y, E_z over the physical window at the frequency_domain
-study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum; samples
-batched through em.monitors._BoxDFTBatch (read the spectra only through the flushing `spectra` property)."""
+study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum. Samples
+are batched through em.monitors._BoxDFTBatch: read the spectra only through the flushing `spectra` property."""
 import numpy as np
 from ...core.backend import array_module_of, cp
 
