@@ -39,9 +39,6 @@ STATIC_UPLOAD_ITEM = 'static state: free-dof restriction and upload'
 STATIC_OUTPUTS_ITEM = 'static state: loads and outputs'
 TANGENT_ITEM = 'tangent and internal force assembly'
 DEVICE_TANGENT_ITEM = 'tangent and internal force assembly on the GPU'
-# internal-force passes of the residual line search per Newton iteration (the full step's trial; a halved step costs
-# one more, a reused factor's next iteration takes the trial's force): priced as tangent passes, an upper figure
-LINE_SEARCH_FORCE_PASSES = 1.0
 SQUEEZE_FILM_ITEM = 'squeeze film pressure solves (per film and resonance)'
 
 
@@ -478,9 +475,8 @@ def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tange
     modified = tangent_update == 'when_slow'
     text = (f'The load (with the initial stress and thermal strain, from rest) is applied in {int(load_steps)} '
             'step(s). At each, the stiffness of the deformed shape (the tangent) is assembled and the displacement '
-            f'corrected, about {int(iterations_per_step)} rounds per step, until the forces balance. Each correction '
-            'is shortened (halved, at most 6 times) until it lowers the force imbalance, and a step that does not '
-            'converge is retried as two half steps (at most 8 halvings).')
+            f'corrected, about {int(iterations_per_step)} rounds per step, until the forces balance. A step that does '
+            'not converge is retried as two half steps (at most 8 halvings).')
     symbols = ((r'\mathbf{u}_{m}', 'displacement after Newton round m'),
                (r'\mathbf{g}_{m}', 'force imbalance of round m: the applied load minus the internal force'),
                (r'\mathbf{r}\left( \mathbf{u}_{m} \right)', 'internal force of the deformed shape (the stress of the '
@@ -495,9 +491,8 @@ def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tange
         tangent_row = r'\mathbf{K}_{t}\left( \mathbf{u}_{n} \right)'
         symbols += (('n', 'the last round whose tangent was factorised: a new one only when the imbalance falls too '
                           'slowly'),)
-    symbols += ((r'a_{m}', 'line-search step: 1, 1/2, 1/4 ... until the imbalance falls'),)
     equation = (tangent_row + r' \delta \mathbf{u} &= \mathbf{g}_{m} = \lambda_{k} \mathbf{f} - \mathbf{r}\left( '
-                r'\mathbf{u}_{m} \right), \quad \mathbf{u}_{m+1} = \mathbf{u}_{m} + a_{m} \delta \mathbf{u} \\ '
+                r'\mathbf{u}_{m} \right), \quad \mathbf{u}_{m+1} = \mathbf{u}_{m} + \delta \mathbf{u} \\ '
                 r'\lambda_{k} &= '
                 r'\frac{k}{' + str(int(load_steps)) + r'}, \quad k = 1, \ldots, ' + str(int(load_steps)))
     if modified:

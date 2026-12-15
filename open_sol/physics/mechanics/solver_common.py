@@ -511,7 +511,7 @@ class FEMSolidCommon(HostInputCache):
         (nonlinear_start): a sweep seed or the last converged state of this assembly, ramped from its load and held
         values (the cold ramp from u = 0 when it fails; cold_fallback False: none, the record unconverged), else u = 0.
         load_steps None: the setting (duffing_coefficients passes 1 and max_cuts 0: its increments are already small,
-        its amplitude search retries smaller itself). Each Newton step is line-searched on the free residual norm; an
+        its amplitude search retries smaller itself). Each Newton step is taken in full (tangent_update header); an
         increment that does not converge is halved (max_cuts per ramp); a cold ramp brings sigma0 - beta dT in with the
         loads (nonlinear_start.ramp). self._nonlinear_residual: (|free residual|, |free f_ext|) of the returned state."""
         system = self.system

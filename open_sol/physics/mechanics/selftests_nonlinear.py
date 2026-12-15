@@ -488,7 +488,8 @@ def _check_tangent_kernel(_):
 
 
 # ---- solid_fem_nonlinear_curled_film (CPU, no model): a strongly tensioned thin film released from a substrate, the
-# case whose cold Newton stopped unconverged before the line search, the fixed-stress ramp and the increment halving.
+# case whose cold Newton stopped unconverged before the fixed-stress ramp and the increment halving (and with a
+# residual-norm line search: its good bending steps raise that norm 10^2 - 10^4 x, so Newton takes full steps).
 # 50 um x 200 nm Si3N4 (E 250 GPa, nu 0.23, plane strain), P2 on 250 x 2 structured triangles, Fixed x_lo, every other
 # edge free, load_steps 1 (the default): initial_stress_xx 0.5 GPa in the lower and 1.5 GPa in the upper half. Away
 # from the clamp the released film is an arc with S ~ 0: E_xx = -S0_eq(Y) / E' (E' = E / (1 - nu^2), S0_eq the linear
@@ -644,12 +645,12 @@ NONLINEAR_CASES = (
         specs=_released_specs, check=_check_released),
     SelfTestCase(
         name='solid_fem_nonlinear_curled_film',
-        label='Solid mechanics on triangles: strongly tensioned thin film curling off its clamp (Newton line search, '
+        label='Solid mechanics on triangles: strongly tensioned thin film curling off its clamp (full Newton steps, '
               'stress ramp, increment halving)',
         description=('A 50 um x 200 nm Si3N4 film (plane strain, P2 on 250 x 2 structured triangles, CPU, no model) '
                      'clamped on x_lo and free elsewhere, initial_stress_xx 0.5 GPa in the lower and 1.5 GPa in the '
-                     'upper half, geometric_nonlinearity with load_steps 1: the cold Newton brings the stress in over '
-                     'the ramp with a residual line search and halves increments that do not converge, and the '
+                     'upper half, geometric_nonlinearity with load_steps 1: the cold Newton (full steps) brings the stress '
+                     'in over the ramp and halves increments that do not converge, and the '
                      'released film curls by ~1.4 rad into an arc. The mid-plane tip against the arc of the released '
                      "Green-Lagrange strains E_xx = -S0_eq / E' (turn |dE_xx / dY| / (lambda mu) per reference length) "
                      f'within {_FILM_TOLERANCE:g} of L; solve_static_state converges, and with '

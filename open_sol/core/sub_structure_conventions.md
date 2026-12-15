@@ -378,10 +378,6 @@ A new accepted sync joins this list.
   nu), and a `scale` array must not change in place during one run (the weighted history rows are kept by identity).
 - A Picard on a coefficient (magnetostatics B-H nu) keeps the state in the physics, not in a material array (that holds
   the curve's parameters): the assembly reads the state array, `propose` assembles, solves and returns nu(|B|).
-- `run(merit=)` (the solid Newton): the applied step is an Armijo backtracking line search on `merit` instead of the
-  relaxation heuristics (no Anderson with it); convergence is still judged on the undamped proposal. The merit object
-  sets `current` inside `propose` (the residual of the state propose saw); a non-finite `current` means the proposal
-  also moved constrained values (held dofs lifted onto a new load step), so the full step is taken unevaluated.
 
 ## Iteration log (`iteration_log`; GUI Iterations tab, summary.json iteration_history)
 - Off unless a log is active on the thread (the GUI worker per job, `run_study` per api / CLI run): a loop fetches

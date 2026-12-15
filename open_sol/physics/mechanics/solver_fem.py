@@ -226,11 +226,13 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             if refused:
                 raise ValueError(f'geometric_nonlinearity is not available with {refused} (planar plane strain / '
                                  'plane stress or axisymmetric at azimuthal order 0 only)')
+        # full Newton steps (min_relaxation 1: no relaxation halving, tangent_update module header)
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
-                                                        max_iterations=int(nonlinear_max_iterations)),
+                                                        max_iterations=int(nonlinear_max_iterations),
+                                                        min_relaxation=1.0),
                                         lambda: f'{self._label()} geometrically nonlinear solve',
                                         physics=lambda: self.name,
-                                        method='Newton iteration with a residual line search',
+                                        method='Newton iteration (full steps, halved load increments)',
                                         task='finding the large-deflection equilibrium (stiffness follows the shape)',
                                         quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)

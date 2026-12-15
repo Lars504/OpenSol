@@ -159,11 +159,13 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         # total-Lagrangian Newton of every static solve: load steps and the damped loop
         self.geometric_nonlinearity = bool(geometric_nonlinearity)
         self.load_steps = int(load_steps)
+        # full Newton steps (min_relaxation 1: no relaxation halving, tangent_update module header)
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
-                                                        max_iterations=int(nonlinear_max_iterations)),
+                                                        max_iterations=int(nonlinear_max_iterations),
+                                                        min_relaxation=1.0),
                                         lambda: f'{self._label()} geometrically nonlinear solve',
                                         physics=lambda: self.name,
-                                        method='Newton iteration with a residual line search',
+                                        method='Newton iteration (full steps, halved load increments)',
                                         task='finding the large-deflection equilibrium (stiffness follows the shape)',
                                         quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)

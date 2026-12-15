@@ -56,7 +56,7 @@ class NonlinearStart:
 
 def ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, external, target, ramp_stress=False,
          max_cuts=MAX_STEP_CUTS, on_retry=None) -> tuple:
-    """Newton (core.damped_iteration, with the line search of propose.merit when the proposal has one) on state in
+    """Newton (core.damped_iteration, full steps) on state in
     place over load_steps increments from (start_load, start_held) to (external, target); propose_for(load, held values,
     stress fraction) -> propose (ramp_stress: the fraction of the fixed stress follows the load, a cold ramp; else 1).
     An increment that does not converge (or raises _WARM_FAILURES) restarts from the last converged state at half the
@@ -83,7 +83,7 @@ def ramp(newton, load_steps, propose_for, scale, state, start_load, start_held, 
         unconverged_before = newton.n_unconverged
         raised = False
         try:
-            converged = newton.run(state, propose, scale, merit=getattr(propose, 'merit', None))
+            converged = newton.run(state, propose, scale)
             failure = None if converged else newton.last_warning
         except _WARM_FAILURES as error:
             converged, failure, raised = False, f'{type(error).__name__}: {error}', True

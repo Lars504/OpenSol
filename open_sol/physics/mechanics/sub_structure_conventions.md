@@ -561,8 +561,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rows (`tangent_update.HeldRows`), dropped as soon as an iteration refactorises: the estimate books the full values
   in the 'Newton tangent assembly' phase. The reused factor's lift is rows^T correction, exact only for a symmetric
   tangent: a non-symmetric term (follower loads) must keep the held columns instead.
-- Robustness (`nonlinear_start.ramp`): every Newton step is line-searched on the free residual norm
-  (`tangent_update.ResidualMerit`), a cold ramp brings sigma0 - beta dT in with the loads (`scaled_stress`: a new
+- Robustness (`nonlinear_start.ramp`): every Newton step is taken in full (DampingSettings min_relaxation 1). No line
+  search on the free residual norm: on a thin body (solid_fem_nonlinear_curled_film) a correct bending step raises that
+  norm 10^2 - 10^4 x through the membrane strain of its rotation and the next correction removes it, so Armijo on it
+  (or the relaxation halving) stalls Newton at a few % of the load where full steps converge; globalise by the load
+  increment instead. A cold ramp brings sigma0 - beta dT in with the loads (`scaled_stress`: a new
   StressField object per increment, so the 3D device assembler re-uploads S0 once per increment), and an increment that
   does not converge is retried from the last converged state at half size (`MAX_STEP_CUTS` per ramp, growing back
   after each success). `latest` carries the stress fraction: a force kept from a partial-stress increment is never the

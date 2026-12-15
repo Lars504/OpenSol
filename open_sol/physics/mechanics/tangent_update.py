@@ -1,6 +1,8 @@
 """Tangent refresh rule and Newton proposal of the total-Lagrangian solids (2D triangles, 3D tetrahedra): full Newton
-or modified Newton that keeps the factorised tangent while the residual falls fast, and the line-search merit of each
-load step (the free residual norm). Tangent data of a device TangentAssembler3D go to the system's device solve. The
+or modified Newton that keeps the factorised tangent while the residual falls fast; full steps (no line search: on a thin
+body a good bending step raises the free residual norm 10^2 - 10^4 x through the membrane strain of its rotation, which
+the next correction removes, so a residual-norm line search stalls it; nonlinear_start halves load increments
+instead). Tangent data of a device TangentAssembler3D go to the system's device solve. The
 full tangent data are dropped before each factorisation: only its free-free values reach the factor, and modified
 Newton keeps the held-dof rows of the factor's tangent on the host (`HeldRows`: enough for the lift onto a load step's
 held values, the tangent being symmetric). numpy only."""
@@ -132,62 +134,27 @@ def scaled_stress(field, fraction):
     return replace(field, prescribed=prescribed, thermal=thermal)
 
 
-class ResidualMerit:
-    """Line-search merit of one Newton load step (core.damped_iteration run(merit=)): the 2-norm of the free residual
-    f_int(u) - f_ext of the step's load and fixed stress; `current` is set by the step's propose (its residual before
-    the held lift), `at(trial)` assembles the internal force alone and keeps it in `latest` (a reused factor's next
-    propose takes it instead of assembling again), `rejected()` drops a held factor (its direction did not descend)."""
-
-    def __init__(self, assembler, fixed_stress, fraction, load, free, policy, latest):
-        self.assembler, self.fixed_stress, self.fraction, self.load = assembler, fixed_stress, fraction, load
-        self.free, self.policy, self.latest = free, policy, latest
-        self.current = math.inf   # inf: the full step, no line search (core.damped_iteration)
-
-    def at(self, trial) -> float:
-        force = self.assembler.force(trial, initial_stress=self.fixed_stress)
-        # trial is never written after (the loop copies it into state)
-        self.latest.update(state=trial, force=force, fraction=self.fraction)
-        return float(np.linalg.norm((force - self.load)[self.free]))
-
-    def rejected(self) -> None:
-        self.policy.data = None
-
-
-def _kept_force(latest, current, fraction):
-    """The internal force `latest` holds for exactly this state and fixed-stress fraction (a line-search trial), else
-    None."""
-    state = latest.get('state')
-    if (state is None or latest.get('fraction') != fraction or state.shape != current.shape
-            or not np.array_equal(state, current)):
-        return None
-    return latest['force']
-
-
 def newton_proposer(policy, assembler, system, fixed_stress, held, free, scale, floor, latest):
     """propose_for(load, held_values, stress_fraction=1) -> propose(current) of the Newton loop on the fixed-pattern
-    tangent assembler: tangent + force (or the force alone on a reused factor; a line-search trial's kept force when it
-    is that state), the held dofs lifted onto the step's values, one solve; propose.merit is the step's ResidualMerit
-    (fixed stress x stress_fraction: a cold ramp brings sigma0 - beta dT in with the loads). The full tangent data are
-    dropped before the factorisation (its free-free copy and, modified Newton, the host HeldRows values live on)."""
+    tangent assembler: tangent + force (or the force alone on a reused factor), the held dofs lifted onto the step's
+    values, one solve (fixed stress x stress_fraction: a cold ramp brings sigma0 - beta dT in with the loads); latest
+    holds the state, internal force and stress fraction propose saw. The full tangent data are dropped before the
+    factorisation (its free-free copy and, modified Newton, the host HeldRows values live on)."""
     held_rows = HeldRows(assembler, held) if policy.tangent_update == 'when_slow' else None
 
     def propose_for(load, held_values, stress_fraction=1.0):
         policy.start_step()
         fraction = float(stress_fraction)
         step_stress = scaled_stress(fixed_stress, fraction)
-        merit = ResidualMerit(assembler, step_stress, fraction, load, free, policy, latest)
 
         def propose(current):
             data = None
             if policy.may_reuse():
-                force = _kept_force(latest, current, fraction)
-                if force is None:
-                    force = assembler.force(current, initial_stress=step_stress)
+                force = assembler.force(current, initial_stress=step_stress)
             else:
                 force, data = assembler.force_and_tangent(current, initial_stress=step_stress)
             latest.update(state=current.copy(), force=force, fraction=fraction)
             residual = force - load
-            merit.current = float(np.linalg.norm(residual[free]))
             reuse = policy.reuse(residual[free])
             if not reuse:   # the held rows of a dead factor: freed before a new tangent is assembled
                 policy.data = None
@@ -195,7 +162,6 @@ def newton_proposer(policy, assembler, system, fixed_stress, held, free, scale, 
                 _, data = assembler.force_and_tangent(current, initial_stress=step_stress)
             correction = np.where(held, held_values - current, 0.0)   # the held dofs onto this step's values
             if correction.any():   # first iteration of a load step (a reused factor lifts with its own held rows)
-                merit.current = math.inf   # the held dofs move too: the full step, no line search
                 residual += (held_rows.lift(policy.data, correction) if reuse
                              else _full_product(assembler, data, correction))
             proposal = current + correction
@@ -212,6 +178,5 @@ def newton_proposer(policy, assembler, system, fixed_stress, held, free, scale, 
                 policy.data = kept   # set after a successful solve: a failed factorisation leaves nothing reusable
             scale[...] = max(floor, float(np.abs(proposal).max()))
             return proposal
-        propose.merit = merit
         return propose
     return propose_for

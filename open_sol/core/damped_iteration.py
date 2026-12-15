@@ -11,9 +11,6 @@ from .iteration_log import IterationStream, active_log
 
 _LSTSQ_RCOND = 1e-10   # Anderson least squares (normal equations): eigenvalues below this x the largest are dropped
 _GRAM_ROUNDOFF_EPS = 100.0   # x the state dtype's eps: the normal-equation rcond floor above the Gram's own roundoff
-# line search (run(merit=)): sufficient decrease merit(state + a update) <= (1 - ARMIJO_FRACTION a) merit(state), the
-# step a halved from 1 down to the settings' min_relaxation
-ARMIJO_FRACTION = 1e-4
 
 
 @dataclass(frozen=True)
@@ -133,19 +130,11 @@ class DampedIteration:
         self.last_change = math.nan       # max |update| / scale of the last proposal (undamped)
         self.last_converged = True
         self.last_warning = None          # message of the latest unconverged run (never cleared)
-        self.line_search_cuts = 0         # cumulative step halvings of accepted line-search steps (run(merit=))
-        self.line_search_failures = 0     # cumulative iterations whose line search found no decrease
 
-    def run(self, state, propose, scale, merit=None) -> bool:
+    def run(self, state, propose, scale) -> bool:
         """Iterate on `state` in place (propose(state) -> a new array of its shape, never a view of state); scale > 0
-        a float or broadcastable array. Converged: state = the last proposal. Returns converged. merit (a Newton loop's
-        residual norm, LineSearchMerit protocol: `current` = the merit of the state the latest propose saw, `at(trial)`
-        -> float, `rejected()` called when no step decreased it): the applied step is a backtracking line search on it
-        (Armijo, halving from 1 to min_relaxation; none found: the smallest merit tried) instead of the relaxation
-        heuristics; convergence is still judged on the full proposal (the undamped update)."""
+        a float or broadcastable array. Converged: state = the last proposal. Returns converged."""
         settings = self.settings
-        if merit is not None and settings.anderson_depth:
-            raise ValueError(f'{self.label()}: a line search (merit) takes no Anderson mixing')
         relaxation = settings.relaxation
         previous_change = math.inf
         mixer = AndersonHistory(settings.anderson_depth) if settings.anderson_depth else None
@@ -169,10 +158,6 @@ class DampedIteration:
                 state[...] = proposal
                 self.last_converged = True
                 return True
-            if merit is not None:   # backtracking on the merit; the accepted trial array becomes the state
-                state[...] = self._line_search(state, update, merit)
-                previous_change = change
-                continue
             if mixer is not None:   # Anderson: fixed relaxation, the step cap on the mixed step
                 step = mixer.step(state, update, scale, relaxation)
                 if math.isfinite(settings.max_step):
@@ -195,33 +180,6 @@ class DampedIteration:
                              'the damped state is kept')
         return False
 
-    def _line_search(self, state, update, merit):
-        """The trial state + a update of the first a = 1, 1/2, ... (>= min_relaxation) with merit <= (1 -
-        ARMIJO_FRACTION a) x merit.current; none: the trial of the smallest merit (merit.rejected() is told). A
-        non-finite merit.current (the proposal also moved constrained values, so the merits are not comparable): the
-        full step, no evaluation."""
-        reference = float(merit.current)
-        if not math.isfinite(reference):
-            return state + update
-        best, best_value = None, math.inf
-        step = 1.0
-        while True:
-            trial = state + step * update
-            value = float(merit.at(trial))
-            if value <= (1.0 - ARMIJO_FRACTION * step) * reference:
-                self.line_search_cuts += int(round(math.log2(1.0 / step)))
-                return trial
-            if value < best_value:
-                best, best_value = trial, value
-            if step <= self.settings.min_relaxation:
-                break
-            step *= 0.5
-        self.line_search_failures += 1
-        merit.rejected()
-        if best is None:   # every trial merit non-finite: the full step, judged by the next iteration's change
-            return state + update
-        return best
-
     def _iteration_stream(self):
         physics, task, method, quantity = self._iteration_texts
         name = physics()
@@ -234,8 +192,5 @@ class DampedIteration:
 
     def work_counters(self) -> dict:
         """Cumulative, machine-independent loop work (study summary 'solvers' physics counters)."""
-        counters = {'nonlinear_runs': self.n_runs, 'nonlinear_iterations': self.total_iterations,
-                    'nonlinear_unconverged': self.n_unconverged}
-        if self.line_search_cuts or self.line_search_failures:
-            counters.update(line_search_cuts=self.line_search_cuts, line_search_failures=self.line_search_failures)
-        return counters
+        return {'nonlinear_runs': self.n_runs, 'nonlinear_iterations': self.total_iterations,
+                'nonlinear_unconverged': self.n_unconverged}

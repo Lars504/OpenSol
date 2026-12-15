@@ -177,6 +177,23 @@ def _mode_traces(guide, squared, beta, shapes, omega) -> tuple:
 
 def strip_modes(guide, omega):
     """guide_modes.GuideModes of a PlateGuide at omega [rad/s] (real or complex; companion pencil, dense eig)."""
+    squared, shapes = strip_shapes(guide, omega)
+    size = guide.strip.size
+    beta = outgoing_beta(squared, omega)
+    weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
+    backward = backward_modes(beta, flux, omega)
+    if backward.any():   # a real beta whose flux points inward: the outgoing wave is the other sign
+        beta = np.where(backward, -beta, beta)
+        weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
+    signs = np.concatenate([np.ones(size), -np.ones(size)])
+    return guide_modes(omega, squared, beta, traces, weights, flux, signs, -signs)
+
+
+def strip_shapes(guide, omega) -> tuple:
+    """(lambda = beta^2 (2 n,) [1/m^2] by cut-off, displacement shapes (n, 2 n) at peak |w| 1) of a PlateGuide at
+    omega [rad/s]: the companion pencil alone (no trace matrix, so no span check: a mode projection fits a few shapes
+    and checks their Gram matrix itself, while a coarse strip's unresolved evanescent modes may leave the full trace
+    matrix singular)."""
     import scipy.linalg
     strip = guide.strip
     zeroth = guide.static - (omega * omega) * guide.inertia
@@ -196,27 +213,19 @@ def strip_modes(guide, omega):
     shapes = np.where(small[None, :], vectors[:size], vectors[size:] / np.where(small, 1.0, mu)[None, :])
     squared = mu / ell ** 2
     order = np.lexsort((squared.imag, -squared.real))
-    squared, shapes = squared[order], normalized_shapes(shapes[:, order], strip.value_rows)
-    beta = outgoing_beta(squared, omega)
-    weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
-    backward = backward_modes(beta, flux, omega)
-    if backward.any():   # a real beta whose flux points inward: the outgoing wave is the other sign
-        beta = np.where(backward, -beta, beta)
-        weights, traces, flux = _mode_traces(guide, squared, beta, shapes, omega)
-    signs = np.concatenate([np.ones(size), -np.ones(size)])
-    return guide_modes(omega, squared, beta, traces, weights, flux, signs, -signs)
+    return squared[order], normalized_shapes(shapes[:, order], strip.value_rows)
 
 
 def plate_projection_profiles(guide, omega, count, cross, cross_weights) -> np.ndarray:
     """(count, len(cross)) least-squares weights of a mode projection on a plate guide (ports.py header): row n x the
     weighted samples w(s_c) gives a_n of the first `count` strip modes by cut-off at a real omega [rad/s], their
     displacement shapes at peak |w| = 1; ValueError beyond the 2 n modes or for linearly dependent shapes."""
-    modes = strip_modes(guide, float(omega))
-    if count > modes.count:
-        raise ValueError(f'plate mode projection: mode_count {count} exceeds the {modes.count} strip modes of the '
+    squared, shapes = strip_shapes(guide, float(omega))
+    if count > squared.size:
+        raise ValueError(f'plate mode projection: mode_count {count} exceeds the {squared.size} strip modes of the '
                          'cross-section (two per free strip dof)')
     strip = guide.strip
-    shapes = modes.traces[:strip.size, :count]                                # scaled basis coefficients
+    shapes = shapes[:, :count]                                                  # scaled basis coefficients
     values = strip.basis_at(cross) @ shapes                                     # (cross, count)
     weighted = np.conj(values) * np.asarray(cross_weights)[:, None]
     gram = weighted.T @ values

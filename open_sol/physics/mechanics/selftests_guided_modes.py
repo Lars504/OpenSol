@@ -396,8 +396,13 @@ _TRI_VELOCITY_TOLERANCE = 1e-6
 # E 100 / 400 GPa, 16-layer PML on x_hi) at axial_wavenumber 0: the guided spectrum is plane strain plus antiplane, so beside the
 # longitudinal leaky modes f_n = n c / (2 L) the shear ones f_n = n c_s / (2 L), c_s = c / sqrt(2) (nu 0: mu = E / 2),
 # both with Q_n = n pi / (2 atanh r) (the shear impedance ratio is the same 1 / 2); the 5 modes nearest 1.5 f_1 are S1,
-# L1, S2, L2, S3. group_velocity 0 (k_z = 0) and loss_db_per_cm NaN on every row.
+# L1, S2, L2, S3. The ring also holds a strongly damped PML mode of each polarisation (Q ~ 0.6, ~ 40 % of |u|^2 in the
+# ring: below the pencil's energy filter) at 3.05 GHz, between S1 and L1: the run asks for one more mode and the check
+# drops rows with Q below _TRI_BAR_MIN_Q (the leaky modes have Q >= pi / (2 atanh(1 / 2)) ~ 2.9), then needs exactly the
+# 5. group_velocity 0 (k_z = 0) and loss_db_per_cm NaN on every row.
 _TRI_BAR_MODES = 5
+_TRI_BAR_EXTRA_MODES = 1
+_TRI_BAR_MIN_Q = 1.5
 
 
 def _triangle_operator_mesh():
@@ -617,7 +622,8 @@ def _triangle_bar_spec():
     physics = spec.physics[0]
     return {'guided': replace(spec, title='Self-test: guided modes (k_z = 0) of a leaky bar into a 2D elastic PML',
                               physics=[replace(physics, settings=dict(physics.settings, axial_wavenumber=0.0))],
-                              study=replace(spec.study, settings={'n_resonances': _TRI_BAR_MODES}))}
+                              study=replace(spec.study,
+                                            settings={'n_resonances': _TRI_BAR_MODES + _TRI_BAR_EXTRA_MODES}))}
 
 
 def _check_triangle_bar(results_by_name):
@@ -625,7 +631,12 @@ def _check_triangle_bar(results_by_name):
     group_velocity 0 and loss_db_per_cm NaN."""
     from .selftests_pml3d import (_BAR_CAVITY, _BAR_DENSITY, _BAR_E_CAVITY, _BAR_E_OUTSIDE, _FREQUENCY_TOLERANCE,
                                   _Q_TOLERANCE)
-    rows = _table_rows(results_by_name['guided'], 'guided', _TRI_BAR_MODES)
+    table = _table_rows(results_by_name['guided'], 'guided', _TRI_BAR_MODES + _TRI_BAR_EXTRA_MODES)
+    leaky = [index for index, quality in enumerate(table['q_factor']) if quality >= _TRI_BAR_MIN_Q]
+    if len(leaky) != _TRI_BAR_MODES:
+        raise ValueError(f'guided: expected {_TRI_BAR_MODES} leaky modes with Q >= {_TRI_BAR_MIN_Q:g} among '
+                         f"{len(table['q_factor'])} rows, got {len(leaky)} (Q {table['q_factor']})")
+    rows = {name: [values[index] for index in leaky] for name, values in table.items()}
     order = np.argsort(rows['frequency'])
     speed = math.sqrt(_BAR_E_CAVITY / _BAR_DENSITY)
     damping = 2.0 * math.atanh(math.sqrt(_BAR_E_CAVITY / _BAR_E_OUTSIDE))   # Q_n = n pi / this, both polarisations
@@ -735,7 +746,8 @@ GUIDED_MODES_CASES = (
         label='Solid mechanics on triangles: guided modes into an elastic PML (leaky bar, k_z = 0)',
         description='eigenfrequency study of the leaky Fabry-Perot bar of solid_fem_pml_bar_radiation (P2, nu 0, '
                     'clamped x_lo, E 100 / 400 GPa, 16-layer PML on x_hi) with axial_wavenumber 0 and '
-                    f'{_TRI_BAR_MODES} modes about 1.5 f_1: the longitudinal leaky modes f_n = n c / (2 L) (n = 1, 2) '
+                    f'{_TRI_BAR_MODES + _TRI_BAR_EXTRA_MODES} modes about 1.5 f_1 (rows with Q below '
+                    f'{_TRI_BAR_MIN_Q:g}, the ring\'s PML mode, dropped; 5 kept): the longitudinal leaky modes f_n = n c / (2 L) (n = 1, 2) '
                     'and the antiplane shear ones f_n = n c / (2 sqrt(2) L) (n = 1, 2, 3; nu 0: c_s = c / sqrt 2), all '
                     'with Q_n = n pi / (2 atanh(1 / 2)): f within 2e-3, Q within 3e-2 (sorted by f); group_velocity 0 '
                     'and loss_db_per_cm NaN (a standing mode) on every row. Pins the stretched guided K and M, the PML '

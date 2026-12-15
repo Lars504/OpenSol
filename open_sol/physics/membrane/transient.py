@@ -43,6 +43,7 @@ MEMBRANE_SCALARS = ENERGY_QUANTITIES + ('effective_mass',)
 DEFAULT_ABSORBING_REFLECTION = 1e-3
 ABSORBING_GRADING_ORDER = 2
 SERIES_INITIAL_ROWS = 4096
+PORT_PROFILE_DEGREE = 10   # Gauss degree of int phi_n(s) v ds per drive edge (P2 v, analytic sine profile)
 _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
 STRETCH_TOLERANCE = 1e-10   # relative change of u1 that ends the stretching fixed point of a step
 STRETCH_ITERATIONS = 50
@@ -248,13 +249,13 @@ class TimeDomainPort:
         """Profile loads on the drive edges (system numbering = dofs) and the propagation constants at the carrier;
         ValueError when the driven mode does not propagate there."""
         from ...fem.assembly import assemble_edge_load
-        from .ports import PORT_RULE_DEGREE, strip_profiles, transverse_wavenumbers
+        from .ports import strip_profiles, transverse_wavenumbers
         axis = 1 if self.face[0] == 'x' else 0
         loads = []
         for number in range(1, self.mode_count + 1):
             def profile(points, _edges, number=number):
                 return strip_profiles(points[..., axis], start, width, [number], free_walls)[0]
-            loads.append(assemble_edge_load(dofs, edges, profile, degree=PORT_RULE_DEGREE).real)
+            loads.append(assemble_edge_load(dofs, edges, profile, degree=PORT_PROFILE_DEGREE).real)
         self.loads = np.array(loads)
         self.width = float(width)
         self.tension_normal = float(tension_normal)
@@ -374,6 +375,7 @@ class MembraneStepper:
             raise ValueError(f'{label}: the stretching operator must be real in the time domain')
         self._k1 = None
         self._g = None                 # g(u) of the current state (stretching)
+        self._factors = {}             # step size -> effective-matrix factor (at most _KEPT_FACTORS)
         self.n_factorizations = 0
         self.n_steps = 0
         self.load_functions = list(load_functions)

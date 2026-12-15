@@ -61,7 +61,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
-from .definition_methods import (DEVICE_TANGENT_ITEM, LINE_SEARCH_FORCE_PASSES, SQUEEZE_FILM_ITEM, TANGENT_ITEM,
+from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM,
                                  block_modes_method, cg_steps,
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
                                  lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
@@ -1509,9 +1509,9 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
 
 
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
-    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations of 1 +
-    LINE_SEARCH_FORCE_PASSES internal-force assemblies (a held factor's iteration and a line-search trial assemble the
-    force alone: priced as full tangent passes, an upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
+    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations of one
+    internal-force assembly (a held factor's iteration assembles the force alone: priced as a full tangent pass, an
+    upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
     'guess'); the gpu backend with a cuDSS 'linear' back end assembles on the device."""
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
@@ -1542,7 +1542,7 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
     else:
         ops = (te.HostStream(_TANGENT_BYTES_PER_COO[order] * coo_entries), te.PythonCalls(60))
         label = TANGENT_ITEM
-    assembly = te.TimeItem(label, 'force pass', iterations * (1.0 + LINE_SEARCH_FORCE_PASSES), count_kind, ops,
+    assembly = te.TimeItem(label, 'force pass', iterations, count_kind, ops,
                            per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=factorizations,
