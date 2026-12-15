@@ -149,6 +149,5 @@ COUPLING_TRANSIENT_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_transient_structure_coupling_3d',
         label='Pressure acoustics transient on tetrahedra: pulse reflected by a fluid-loaded elastic layer',
-        description=_TRANSIENT_DESCRIPTION, specs=lambda: {'tetrahedra': _transient_spec()}, check=_check_transient,
-        heavy=True),   # 1400 coupled Newmark steps with per-step solid publishing (estimated >= 3 s; not timed)
+        description=_TRANSIENT_DESCRIPTION, specs=lambda: {'tetrahedra': _transient_spec()}, check=_check_transient),
 )

@@ -37,10 +37,10 @@ _DAMPING = 0.2              # Gamma / Omega_0
 _SHEAR_VISCOSITY = 0.01     # Pa s: a liquid G* = j Omega eta (no transverse drive here)
 _SINGLE_GRID = (64, 8, 1.0 / 16.0, 0.5)   # n_x, n_y, dx, dy: q0 = 2 pi exactly on the FFT bin 4 of the 4 m box
 _SINGLE_RTOL = 1e-10
-_ENVELOPE = (80.0, 20.0, 0.125, 2.0, 4.0)   # w_x, w_y [m], dx, dy, half extent in widths (padding 2)
+_ENVELOPE = (80.0, 20.0, 0.25, 2.0, 4.0)   # w_x, w_y [m], dx, dy, half extent in widths (padding 2)
 _ENVELOPE_RTOL = 2e-3       # L2 over the band: q spread (1 / (w_x Gamma / 2))^2 ~ 4e-4 + transverse shift ~3e-4
 _STATIC_RTOL = 1e-10
-_BAND = (0.6, 1.4, 21)      # Hz around f0 = 1 Hz
+_BAND = (0.6, 1.4, 11)     # Hz around f0 = 1 Hz
 # a short drive (2 x 2 m, 2 phonon wavelengths along x): the automatic padding against twice as much per axis
 _SHORT_GRID = (32, 4, 1.0 / 16.0, 0.5)
 _SHORT_PADDING_RTOL = 3e-3

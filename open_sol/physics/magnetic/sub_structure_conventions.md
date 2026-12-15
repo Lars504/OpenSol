@@ -153,9 +153,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_total_face_flows`: keep them on the same face sets.
 - Saturation: one isotropic ln mu_r state; both curves propose H-based (2D runs J_s B-based); J_s cells need equal
   mu_dc_xx / _yy / _zz.
-- `selftests_3d.py`: the mu_r 1000 sphere uses first-order Richardson (a staircased high-mu body has excess
-  polarizability first order in h: +6 % / +3 % core field at a / 10 / a / 20). The Ampere checks telescope only on
-  uniform cells across the winding.
+- A staircased high-mu body has excess polarizability first order in h (a mu_r 1000 sphere: +6 % / +3 % core field at
+  a / 10 / a / 20): compare it only after first-order Richardson. The Ampere checks of `selftests_3d.py` telescope
+  only on uniform cells across the winding.
 - Device memory: post-processing runs axis by axis (`_flux_density_component`, `_flow_totals` on the per-axis
   fv_diffusion_3d helpers): one component's face flows at a time beside the accumulators; a new field or total keeps
   that (a 3-tuple of window components is the old 12-array field-update peak). Coil T per ampere lives on the HOST
@@ -171,8 +171,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Automatic 'linear' = sparse_direct (pcg does not declare tetrahedra): double cuDSS Cholesky on the gpu with
   nvmath-python, else host SuperLU. Constraints by `add_fixed_dofs` handles re-set per full assembly: no release
   ordering (unlike the tensor anchor).
-- Coil results carry 'energy' (also tensor): the identity self-test reads it there, since field derived values raise
-  on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display.
+- Coil results carry 'energy' (also tensor): the identity check (in magnet3d_fem_cpu_gpu) reads it there, since field
+  derived values raise on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display.
+- Self-tests that read volumes: the sample lattice has 96 points along the longest side whatever the element count
+  (`fem/domain3d.py`), so a slender box makes the reads cheap, a coarser mesh does not.
 - Lorentz force (both 3D layouts; `lorentz3d`): only the coils carry J (no eddy currents), so the totals per coil are
   int J x B dV of its own J (tensor: J from the centre gradient of T, moments about the cell centres, cached per
   n_solves; tetrahedra: current x curl(T per ampere) x B at the rule points in `_coil_linkages`) and
@@ -471,9 +473,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
   q_eddy plus the hysteretic work rate) like the planar type.
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
-  better (the default 1e-6 shifts the energy at that level). The transient coil cases (and the AC run they compare
-  with) use COARSE_COIL_CELL, twice the AC cases' cell: keep the coil's boxes on even cells. The backward-Euler slab loss tolerance is 5e-2
-  (numerical damping, about 3.5 %).
+  better (the default 1e-6 shifts the energy at that level). The AC and transient coil cases share
+  `selftests_ac_fem3d._coil_spec` on COARSE_COIL_CELL, twice the cell of the magnetostatic comparison: keep the coil's
+  boxes on even cells. The backward-Euler slab loss tolerance is 5e-2 (numerical damping, about 3.5 %).
 - Gauge vs round-off: alpha_e divides by mu_r, so the step operator's condition is ~mu_r,max (order L / h_min)^2 /
   gauge (`_gauge_condition`). Its product with eps is each solve's relative round-off (mostly in A's gradient part,
   which the residual's C A and B then carry): near 1 a tight Newton tolerance is unreachable (the JA slab at gauge 1e-9:
@@ -586,7 +588,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
-  `selftests_transient3d.py`. The busbar (`selftests_ac_fem3d.bus_spec`) fills the window between PMC y sides and
+  `selftests_transient3d.py`; the AC half coil runs in `magnetic_ac_3d_coil_inductance`. The busbar (`selftests_ac_fem3d.bus_spec`) fills the window between PMC y sides and
   insulation z faces: the 1D sheet Z = L k / (2 sigma W tanh(k d / 2)); its DC run at 1 Hz has a gauge error ~1e-7.
 - `selftests_mirror3d.py` also cuts an AC copper cube in an external B_z to its eighth (antisymmetry x_lo / y_lo,
   symmetry z_lo; tolerance 5e-3, a 3D eddy field). `selftests_mirror_fields.py` (definition_magnetostatics): the
@@ -600,7 +602,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   cosh((1 + j) d / 2 delta) (magnetic_field faces, not an external field: the lift prescribes tangential E on a
   conductor touching insulation faces); a copper cube in an external field against the AC 3D run on the same mesh;
   the vector JA against the scalar loop along a fixed direction and its numba twin (CPU, 1e-9); a rotating field on a
-  JA cube (balance of the vector and component models, the vector model's second-period loss read from the per-period
-  derived_series; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
+  JA cube (balance of the vector and component models, the vector model's loss over the second half turn read from the
+  derived_series of each half turn; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
   ~5 ms even on this small mesh; the JA law stays on the host).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

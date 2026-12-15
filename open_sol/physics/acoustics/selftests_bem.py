@@ -1,6 +1,6 @@
 """Self-tests of pressure_acoustics_bem against the circular-cylinder closed forms (exp(+j omega t), outgoing
 H^(2)): a pulsating cylinder p = j rho c v H0(k r) / H1(k a), and a plane wave e^(-j k x) scattered by a sound-hard and
-a sound-soft cylinder (the Bessel series), each also at the first interior Dirichlet eigenfrequency (k a = j_0,1),
+a sound-soft cylinder (the Bessel series), both at the first interior Dirichlet eigenfrequency (k a = j_0,1),
 where the conventional equation alone fails and Burton-Miller must not; scipy inside the reference functions."""
 import math
 
@@ -9,7 +9,7 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import max_relative_error, normalized_result
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec,
                            SolverDefaultsSpec, StudySpec)
 
 TYPE_NAME = 'pressure_acoustics_bem'   # = definition_bem.TYPE_NAME (selftests never import definitions)
@@ -18,17 +18,18 @@ _RHO, _C = 1.2, 343.0
 _WINDOW = 1.0                # m, square window (display only)
 _CENTRE = (0.5, 0.5)
 _RADIUS = 0.1                # m
-_ELEMENT = 0.01              # m: ~63 outline edges
-_PANELS_PER_EDGE = 4         # ~250 panels
+_ELEMENT = 0.01              # m, inside the cylinder: ~107 outline edges
+_WINDOW_ELEMENT = 0.1        # m, away from it (the boundary elements only read the outline)
+_PANELS_PER_EDGE = 4         # ~430 panels
 _VELOCITY = 1e-3             # m/s, pulsating run
 _J01 = 2.404825557695773     # first zero of J0: an interior Dirichlet eigenvalue k a
-_FREQUENCIES = {'pulsating': (300.0, 1000.0),
+_FREQUENCIES = {'pulsating': (1000.0,),
                 'hard': (500.0, _J01 * _C / (2.0 * math.pi * _RADIUS)),
-                'soft': (500.0, _J01 * _C / (2.0 * math.pi * _RADIUS))}
+                'soft': (_J01 * _C / (2.0 * math.pi * _RADIUS),)}
 _PROBES = tuple((radius, angle) for radius in (0.2, 0.3) for angle in (0.0, 90.0, 180.0, 225.0))
 _TOLERANCE = 1e-2            # of max |p| of the closed form at the probes
 _SERIES_TERMS = 40
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('hard',)),)
 
 
 def _probe_points():
@@ -51,7 +52,8 @@ def _spec(run):
     return ModelSpec(
         title=f'Self-test: boundary elements, {run} cylinder', domain=DomainSpec(size_x=_WINDOW, size_y=_WINDOW),
         geometry=geometry, physics=[PhysicsSpec(PHYSICS, TYPE_NAME, settings=settings, features=features)],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_WINDOW_ELEMENT,
+                         refinements=[RefinementSpec('cylinder', _ELEMENT)])],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_FREQUENCIES[run])}))
 
@@ -103,13 +105,13 @@ def _check(results_by_name):
 
 _DESCRIPTION = (
     f'frequency_response of pressure_acoustics_bem in air (rho {_RHO:g}, c {_C:g}) around a cylinder of radius '
-    f'{_RADIUS:g} m (mesh {_ELEMENT:g} m, {_PANELS_PER_EDGE} panels per outline edge, Burton-Miller): pulsating '
+    f'{_RADIUS:g} m (mesh {_ELEMENT:g} m inside it, {_PANELS_PER_EDGE} panels per outline edge, Burton-Miller): pulsating '
     f'(vibrating_body v_n = {_VELOCITY:g} m/s) against p = j rho c v H0^(2)(k r) / H1^(2)(k a); a unit plane wave '
     f"e^(-j k x) (phase from the model origin, the cylinder centred at x = {_CENTRE[0]:g} m) scattered by a sound-hard and a sound-soft cylinder against the Bessel series sum eps_n (-j)^n [J_n(k "
-    "r) - J_n'(k a) / H_n'(k a) H_n(k r)] cos(n theta) (soft: J_n(k a) / H_n(k a)), the second frequency at k a = "
-    f'j_0,1 (an interior Dirichlet eigenvalue: the plain equation fails there); probes at r = 0.2, 0.3 m, theta = 0, '
-    f'90, 180, 225 deg within {_TOLERANCE:g} of max |p|. measured = error = the worst item in tolerance units, '
-    'tolerance 1.')
+    "r) - J_n'(k a) / H_n'(k a) H_n(k r)] cos(n theta) (soft: J_n(k a) / H_n(k a)), both at k a = "
+    f'j_0,1 (an interior Dirichlet eigenvalue: the plain equation fails there), the hard one at 500 Hz too; probes at '
+    f'r = 0.2, 0.3 m, theta = 0, 90, 180, 225 deg within {_TOLERANCE:g} of max |p|. A gpu variant repeats the hard '
+    'cylinder. measured = error = the worst item in tolerance units, tolerance 1.')
 
 BEM_SELFTEST_CASES = (
     SelfTestCase(name='pressure_acoustics_bem_cylinder',

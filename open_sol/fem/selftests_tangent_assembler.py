@@ -315,8 +315,8 @@ def _check_kernel_numba(_):
 _ROW_SUM_NODES = 4000          # scalar nodes of the random block-3 pattern
 _ROW_SUM_LOCAL = 10            # nodes per element (P2-sized blocks 30 x 30)
 _ROW_SUM_ELEMENTS = 256        # compared elements (real and complex)
-_ROW_SUM_SPEED_ELEMENTS = 6144  # timed elements (the nonlinear profiler's 5.5e6 block entries per tangent)
-_ROW_SUM_SPEED_CALLS = (2, 10)
+_ROW_SUM_SPEED_ELEMENTS = 1536  # timed elements (1.4e6 block entries)
+_ROW_SUM_SPEED_CALLS = (1, 4)
 
 
 def _row_sum_case(rng, elements):
@@ -377,7 +377,7 @@ def _check_row_sum_numba(_):
 
 # ---- fem_elastic_assembly_numba: the numba pattern build and the numba element kernel of the elastic stiffness
 _PATTERN_NODES = 20_000        # scalar nodes of the random pattern of the timed build
-_PATTERN_ELEMENTS = 60_000     # random distinct-node P2-sized elements of it
+_PATTERN_ELEMENTS = 20_000     # random distinct-node P2-sized elements of it
 
 
 def _check_elastic_assembly_numba(_):
@@ -480,7 +480,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     'a slot search per dof pair, no kept slots) against numba=False (searchsorted + bincount) on the '
                     'same blocks; measured = error = the worst max |numba - bincount| '
                     f'relative to the peak, tolerance {_NUMBA_TOLERANCE:g}. Details: ms per call of both on '
-                    f'{_ROW_SUM_SPEED_ELEMENTS} elements (5.5e6 block entries). Without numba nothing is compared.',
+                    f'{_ROW_SUM_SPEED_ELEMENTS} elements (1.4e6 block entries). Without numba nothing is compared.',
         specs=lambda: {},
         check=_check_row_sum_numba,
         backends=('cpu',),

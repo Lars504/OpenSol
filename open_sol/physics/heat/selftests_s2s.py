@@ -22,13 +22,14 @@ PLATE_CONDUCTIVITY = 1e3       # W/(m K): the heated plate isothermal to ~1e-4 K
 EMISSIVITY = 0.6               # heated plate; the held plate is black (eps 1: no reflection back)
 AMBIENT_T = 293.15             # K, T_amb and T0 (the k = 0 gap keeps it)
 HELD_T = 300.0                 # K, the black plate
-MARGIN = 3                     # cells between the plates and the window edges
+MARGIN = 3                     # cells between the plates and the window edges (2D)
+MARGIN_3D = 1                  # the same in 3D: one layer of non-conducting cells around the plates
 # 2D: plates WIDTH_2D x THICKNESS cells, GAP_2D cells apart (y)
 WIDTH_2D, THICKNESS, GAP_2D = 20, 2, 10
 POWER_2D = 2e8                 # W/m^3 in the heated plate: T1 ~ 497 K
 # 3D: square plates SIDE_3D^2 x THICKNESS cells, GAP_3D cells apart (z)
-SIDE_3D, GAP_3D = 10, 6
-POWER_3D = 2e8                 # W/m^3: T1 ~ 470 K
+SIDE_3D, GAP_3D = 6, 6
+POWER_3D = 2e8                 # W/m^3: T1 ~ 455 K
 TOLERANCE_2D = 2e-4            # of the rise T1 - T_amb: crossed strings exact on the lattice segments
 TRIANGLE_TOLERANCE = 1e-3      # P2 edges linearised at their midpoint T (the plate T varies by ~1e-4 K)
 TOLERANCE_3D = 1e-3            # 2 x 2 Gauss points of the contour integral per pair (gap >= 6 patch widths)
@@ -110,11 +111,11 @@ def _spec_2d(kind):
 
 
 def _spec_3d(kind):
-    """Square plates in xy: the heated one at z = MARGIN cells, the held one GAP_3D cells above it."""
-    low, high = MARGIN * CELL, (MARGIN + SIDE_3D) * CELL
-    heated_z = (MARGIN * CELL, (MARGIN + THICKNESS) * CELL)
+    """Square plates in xy: the heated one at z = MARGIN_3D cells, the held one GAP_3D cells above it."""
+    low, high = MARGIN_3D * CELL, (MARGIN_3D + SIDE_3D) * CELL
+    heated_z = (MARGIN_3D * CELL, (MARGIN_3D + THICKNESS) * CELL)
     held_z = (heated_z[1] + GAP_3D * CELL, heated_z[1] + (GAP_3D + THICKNESS) * CELL)
-    size = (SIDE_3D + 2 * MARGIN) * CELL
+    size = (SIDE_3D + 2 * MARGIN_3D) * CELL
     centre = 0.5 * (low + high) - 0.5 * CELL
     geometry = [GeometrySpec('heated', 'box', {'x0': low, 'y0': low, 'z0': heated_z[0],
                                                'x1': high, 'y1': high, 'z1': heated_z[1]}),
@@ -123,7 +124,7 @@ def _spec_3d(kind):
                 GeometrySpec('probe_point', 'point', {'x': centre, 'y': centre, 'z': heated_z[0] + 0.5 * CELL})]
     spec = ModelSpec(
         title=f'Self-test: radiation between parallel squares ({kind})',
-        domain=DomainSpec(size_x=size, size_y=size, size_z=held_z[1] + MARGIN * CELL),
+        domain=DomainSpec(size_x=size, size_y=size, size_z=held_z[1] + MARGIN_3D * CELL),
         geometry=geometry, materials=_materials(),
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings={'T0': AMBIENT_T}, features=_features(POWER_3D))],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),

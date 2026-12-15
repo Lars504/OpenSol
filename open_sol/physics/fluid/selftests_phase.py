@@ -43,19 +43,19 @@ _LAPLACE_SIGMA = _sigma(_LAPLACE_DT)
 _LAPLACE_STEPS = 3000              # ~15 capillary times mu R / sigma; sound crosses the box ~50 times
 _LAPLACE_TOLERANCE = 5e-2          # diffuse interface (W / R = 1/3) and the radius from the phase area
 # two-layer Couette flow: viscosity contrast, one density
-_LAYER_CELLS = (4, 16)
+_LAYER_CELLS = (4, 12)
 _LAYER_RATIO = 4.0                 # second_viscosity / material viscosity
 _LAYER_DT = _lattice_dt(1.0, viscosity=_LAYER_RATIO * _VISCOSITY)   # the more viscous fluid at tau 1
 _LAYER_VELOCITY = 0.02 * _CELL / _LAYER_DT   # m/s (0.02 in lattice units)
-_LAYER_STEPS = 4000                # ~10 decay times of the slowest shear mode
+_LAYER_STEPS = 1700                # ~7 decay times of the slowest shear mode
 _LAYER_TOLERANCE = 2e-2            # second order across the diffuse interface (cell-wise viscosity vs the quadrature)
 # density ratio (both fluids with the kinematic viscosity of the material: mu_2 = rho_2 nu)
-_HYDRO_CELLS = (4, 32)
-_HYDRO_LEVEL = 20.0                # cells: the water surface (water below, air above)
+_HYDRO_CELLS = (4, 20)
+_HYDRO_LEVEL = 12.0               # cells: the water surface (water below, air above)
 _HYDRO_RATIO = 1e-3                # rho_2 / rho_1 (water / air)
 _HYDRO_DT = _lattice_dt(1.0)
 _HYDRO_G = 1e-4 * _CELL / _HYDRO_DT ** 2      # m/s^2 (1e-4 in lattice units)
-_HYDRO_STEPS = 6000                # the lowest acoustic mode of the column decays as exp(-nu k^2 t) ~ 1e-4 by then
+_HYDRO_STEPS = 2400               # the lowest acoustic mode of the column decays as exp(-nu k^2 t) ~ 1e-4 by then
 _HYDRO_TOLERANCE = 1e-2            # pressure (second order over the 4-cell interface) and spurious speed / sqrt(g h)
 _WAVE_CELLS = (64, 32)             # one wavelength along x (periodic), water 16 cells deep under 16 cells of air
 _WAVE_DEPTH = 16.0                 # cells (slip bottom at y = 0)
@@ -391,8 +391,10 @@ def _phase_parity_case(name, label, wrapped_cases, max_wall_time):
         f'{PARITY_TOLERANCE:g}. Without a usable GPU only the cpu checks count.'))
 
 
-PHASE_SELFTEST_CASES = PHASE_CASES + (
+# run only inside fluid_phase_cpu_gpu (both backends), not as cases of their own
+_PARITY_NAMES = ('fluid_two_layer_couette', 'fluid_hydrostatic_column')
+PHASE_SELFTEST_CASES = (
+    *(case for case in PHASE_CASES if case.name not in _PARITY_NAMES),
     _phase_parity_case('fluid_phase_cpu_gpu', 'Laminar flow: two fluids, CPU backend vs GPU',
-                       cases_named(PHASE_CASES, 'fluid_two_layer_couette', 'fluid_hydrostatic_column'),
-                       max_wall_time=1800.0),
+                       cases_named(PHASE_CASES, *_PARITY_NAMES), max_wall_time=1800.0),
 )

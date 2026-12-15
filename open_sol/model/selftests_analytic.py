@@ -699,9 +699,9 @@ ANALYTIC_SELFTEST_CASES = (
         description='CPU checks of circuit.envelope (no model run): the CW Kerr wavenumber shift delta k = gamma P = '
                     '-K_l P / v_g^2 of a frequency shift K_l per line energy and the dispersion phase beta2 Omega^2 / '
                     '2 (1e-12), loss exp(-alpha z) (1e-12); a fundamental sech soliton (beta2 = -5e-20 s^2/m, gamma = '
-                    '0.1 1/(W m), T0 = 2 ns, 1024 points over 40 T0) over 5 L_D in 2000 steps keeping shape and peak '
+                    '0.1 1/(W m), T0 = 2 ns, 1024 points over 40 T0) over 5 L_D in 1000 steps keeping shape and peak '
                     'power and taking the phase exp(j sign(beta2) z / (2 L_D)) (1e-4), split-step order 2 (1.6-2.4 '
-                    'between 1000 and 2000 steps); an N = 2 soliton back at z0 = pi L_D / 2 in 8000 steps (2e-3 of '
+                    'between 500 and 1000 steps); an N = 2 soliton back at z0 = pi L_D / 2 in 2000 steps (2e-3 of '
                     'its peak power); bright solitons refused for beta2 gamma > 0. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},

@@ -1,6 +1,6 @@
 """Self-tests of pressure_acoustics_transient on tetrahedra: the 1D duct of selftests_transient one element wide in y
-and z (d'Alembert halves of an initial Gaussian, Newmark P2 and explicit lumped P1; a piston pulse p = rho c v(t - x /
-c)) and a monopole pulse in an octant (three sound-hard symmetry planes through the source, rho c impedance on the far
+and z (Newmark P2: d'Alembert halves of an initial Gaussian; a piston pulse p = rho c v(t - x / c)) and a monopole pulse
+in an octant (explicit lumped P1; three sound-hard symmetry planes through the source, rho c impedance on the far
 faces) against the free field 8 rho Q'(t - r / c) / (4 pi r) before any wall echo; every run also judges its
 acoustic_energy_balance record. CPU backend."""
 import math
@@ -12,13 +12,13 @@ from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import normalized_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
-from .selftests_transient import (_BALANCE_TOLERANCE, _C, _DUCT_LENGTH, _DUCT_TOLERANCE, _EXPLICIT_ELEMENT,
-                                  _EXPLICIT_STEP_BOUND, _NEWMARK_ELEMENT, _NEWMARK_STEP, _PISTON_DELAY,
-                                  _PISTON_DURATION, _PISTON_PROBES, _PISTON_VELOCITY, _PISTON_WIDTH, _PULSE_CENTRE,
-                                  _PULSE_DURATION, _PULSE_PROBES, _PULSE_SIGMA, _RHO, PHYSICS, TYPE_NAME,
-                                  _balance_residual, _duct_expected, _gaussian, _probe_error, _series)
+from .selftests_transient import (_BALANCE_TOLERANCE, _C, _DUCT_LENGTH, _DUCT_TOLERANCE, _EXPLICIT_STEP_BOUND,
+                                  _NEWMARK_ELEMENT, _NEWMARK_STEP, _PISTON_DELAY, _PISTON_DURATION, _PISTON_PROBES,
+                                  _PISTON_VELOCITY, _PISTON_WIDTH, _PULSE_CENTRE, _PULSE_DURATION, _PULSE_PROBES,
+                                  _PULSE_SIGMA, _RHO, PHYSICS, TYPE_NAME, _balance_residual, _duct_expected, _gaussian,
+                                  _probe_error, _series)
 
-_DUCT_RUNS = ('pulse_newmark', 'pulse_explicit', 'piston_newmark')
+_DUCT_RUNS = ('pulse_newmark', 'piston_newmark')   # the explicit P1 scheme runs in the octant monopole
 
 # ---- 2. octant monopole: [0, _OCTANT]^3, sound hard on x_lo / y_lo / z_lo (the symmetry planes through the corner
 # source), rho c impedance on x_hi / y_hi / z_hi; the corner source's flow Q enters one eighth of space, so the field is
@@ -60,8 +60,7 @@ def _model(title, size, geometry, features, element, settings, duration):
 
 def _duct_spec(run):
     """The selftests_transient duct, one element wide in y and z (a 1D field: the Kuhn cells reduce it exactly)."""
-    explicit = run == 'pulse_explicit'
-    width = _EXPLICIT_ELEMENT if explicit else _NEWMARK_ELEMENT
+    width = _NEWMARK_ELEMENT
     middle = 0.5 * width
     absorbing = [FeatureSpec('absorbing', 'impedance', ['x_lo', 'x_hi'] if run != 'piston_newmark' else ['x_hi'])]
     if run == 'piston_newmark':
@@ -75,9 +74,7 @@ def _duct_spec(run):
         drive = [FeatureSpec('pulse', 'initial_pressure', ['all'], {
             'pressure': f'exp(-((x - {_PULSE_CENTRE!r}) / {_PULSE_SIGMA!r})**2)'})]
         duration = _PULSE_DURATION
-    settings = {'discretization': 'linear' if explicit else 'quadratic',
-                'scheme': 'explicit' if explicit else 'newmark',
-                'time_step': _EXPLICIT_STEP_BOUND if explicit else _NEWMARK_STEP}
+    settings = {'discretization': 'quadratic', 'scheme': 'newmark', 'time_step': _NEWMARK_STEP}
     return _model(f'Self-test: transient duct on tetrahedra ({run})', (_DUCT_LENGTH, width, width), geometry,
                   drive + absorbing + probes, width, settings, duration)
 
@@ -139,14 +136,13 @@ def _check_monopole(results_by_name):
 
 _DUCT_DESCRIPTION = (
     f'time_dependent pressure_acoustics_transient on builtin tetrahedra in a {_DUCT_LENGTH:g} m air duct (rho '
-    f'{_RHO:g}, c {_C:g}) one element wide in y and z (sound-hard sides, rho c impedance ends): the runs of '
-    f"pressure_acoustics_transient_duct. pulse_newmark (P2 at {_NEWMARK_ELEMENT:g} m, Newmark dt {_NEWMARK_STEP:g} s) "
-    f'and pulse_explicit (P1 at {_EXPLICIT_ELEMENT:g} m, lumped central difference at 0.9 x the Gershgorin CFL step): '
+    f'{_RHO:g}, c {_C:g}) one element wide in y and z (sound-hard sides, rho c impedance ends): the Newmark runs of '
+    f"pressure_acoustics_transient_duct (P2 at {_NEWMARK_ELEMENT:g} m, dt {_NEWMARK_STEP:g} s). pulse_newmark: "
     f"initial_pressure exp(-((x - {_PULSE_CENTRE:g}) / {_PULSE_SIGMA:g})^2) at rest against d'Alembert at x = "
     f"{', '.join(f'{x:g}' for x in _PULSE_PROBES)} m; piston_newmark: x_lo vibrating_boundary velocity "
     f'{_PISTON_VELOCITY:g} m/s x gaussian, p = rho c v(t - x / c) at x = '
     f"{', '.join(f'{x:g}' for x in _PISTON_PROBES)} m. Max |p - p_exact| within "
-    f"{_DUCT_TOLERANCE['pulse_newmark']:g} (Newmark) / {_DUCT_TOLERANCE['pulse_explicit']:g} (explicit) of the peak, "
+    f"{_DUCT_TOLERANCE['pulse_newmark']:g} of the peak, "
     f'and each run\'s acoustic_energy_balance residual within {_BALANCE_TOLERANCE:g}. measured = error = the worst item '
     'in tolerance units, tolerance 1.')
 _MONOPOLE_DESCRIPTION = (
@@ -169,6 +165,5 @@ TRANSIENT_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_transient_monopole_3d',
         label='Pressure acoustics transient on tetrahedra: octant monopole pulse vs the free field',
-        description=_MONOPOLE_DESCRIPTION, specs=lambda: {'monopole': _monopole_spec()}, check=_check_monopole,
-        heavy=True),
+        description=_MONOPOLE_DESCRIPTION, specs=lambda: {'monopole': _monopole_spec()}, check=_check_monopole),
 )

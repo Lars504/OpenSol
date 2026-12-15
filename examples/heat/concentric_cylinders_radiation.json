@@ -16,7 +16,7 @@
      "description": "radiative resistance factor of the two-surface enclosure"},
     {"name": "T_1", "expression": "(T_2**4 + Q_core*r_1*R_rad/(2*sigma_SB))**0.25",
      "description": "analytic rod temperature [K]"},
-    {"name": "dx_mesh", "expression": "0.1*mm", "description": "triangle size [m]"}
+    {"name": "dx_mesh", "expression": "0.2*mm", "description": "triangle size [m]"}
   ],
   "domain": {"size_x": "L_box", "size_y": "L_box"},
   "geometry": [

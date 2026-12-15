@@ -281,17 +281,17 @@ def _check_creep(results_by_name):
                                measured=creep.tolist(), expected=expected.tolist())
 
 
-# ---- nonlinear_solid_3d_wave_bar: a steel bar 10 x 1 x 1 mm, rollers on x_lo and the four sides (a 1D P-wave bar,
-# modulus M = lambda + 2 mu), a traction sigma_0 = 100 MPa on x_hi from t = 0 (Heaviside), P2 h 0.25 mm, dt 20 ns.
+# ---- nonlinear_solid_3d_wave_bar: a steel bar 10 x 0.5 x 0.5 mm, rollers on x_lo and the four sides (a 1D P-wave bar,
+# modulus M = lambda + 2 mu), a traction sigma_0 = 100 MPa on x_hi from t = 0 (Heaviside), P2 h 0.5 mm, dt 40 ns.
 # Before the reflection from x_lo returns (t < 2 L / c) the tip moves at the impedance velocity: u_tip = sigma_0 c t /
 # M; checked at the samples nearest 0.5, 1 and 1.5 L / c within 3 % of sigma_0 L / M (dispersion of the step front),
 # for newmark and generalized_alpha (rho_infinity 0.8). linear_elastic without contact: one tangent factorisation per
 # run (the factor reuse of nonlinear_solid3d).
-_WAVE_BAR = (10e-3, 1e-3, 1e-3)
-_WAVE_CELL = 0.25e-3
+_WAVE_BAR = (10e-3, 0.5e-3, 0.5e-3)
+_WAVE_CELL = 0.5e-3
 _WAVE_DENSITY = 7850.0
 _WAVE_STRESS = 100e6
-_WAVE_STEP = 2e-8
+_WAVE_STEP = 4e-8
 _WAVE_DURATION = 2.8e-6
 _WAVE_FRACTIONS = (0.5, 1.0, 1.5)
 _WAVE_TOLERANCE = 3e-2
@@ -490,10 +490,10 @@ NONLINEAR_SOLID_3D_CASES = (
     SelfTestCase(
         name='nonlinear_solid_3d_wave_bar',
         label='Nonlinear solid 3D: step-loaded bar, Newmark and generalized-alpha dynamics',
-        description=('A 10 x 1 x 1 mm P2 bar on rollers, a 100 MPa step traction on x_hi (dt 20 ns): the tip '
+        description=('A 10 x 0.5 x 0.5 mm P2 bar on rollers, a 100 MPa step traction on x_hi (dt 40 ns): the tip '
                      'displacement against the 1D wave solution sigma c t / M before the reflection returns, within '
                      f'{_WAVE_TOLERANCE:g} of sigma L / M. measured = error in tolerance units, tolerance 1.'),
-        specs=_wave_specs, check=_check_wave, heavy=True),
+        specs=_wave_specs, check=_check_wave),
     SelfTestCase(
         name='nonlinear_solid_3d_contact_patch',
         label='Nonlinear solid 3D: block pressed on a rigid plane (P1 penalty, P2 augmented Lagrangian)',

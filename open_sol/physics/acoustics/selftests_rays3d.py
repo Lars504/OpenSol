@@ -35,7 +35,7 @@ _IMAGE_RUNS = {
 }
 _MIN_CLUSTERS = 6                       # per run: fewer is a design error of the case
 _IMAGE_TOLERANCE = 3e-2                 # relative, per cluster (Fibonacci quadrature of the ball integral)
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('mixed',)),)
 
 # ---- diffuse decay ----
 _DECAY_ROOM = (6.0, 5.0, 4.0)
@@ -206,7 +206,7 @@ def _check_decay(results_by_name):
 # ---- numba vs numpy traversal twins on a random triangle soup ----
 _SOUP_WALLS = 300
 _SOUP_EDGE = 0.3                        # of the unit cube: several cells per ray, hits and misses
-_SOUP_RAYS, _SOUP_SPEED_RAYS = 4_000, 100_000
+_SOUP_RAYS, _SOUP_SPEED_RAYS = 4_000, 20_000
 _SOUP_TOLERANCE = 1e-9                  # hit distance and wall index, relative to the largest
 
 
@@ -282,8 +282,7 @@ RAY3D_SELFTEST_CASES = (
     SelfTestCase(name='ray_acoustics_3d_image_sources',
                  label='Ray acoustics 3D: shoebox room impulse response vs image sources',
                  description=_IMAGE_DESCRIPTION, specs=lambda: {run: _image_spec(run) for run in _IMAGE_RUNS},
-                 check=_check_images, variants=_GPU_VARIANTS,
-                 heavy=True),
+                 check=_check_images, variants=_GPU_VARIANTS),
     SelfTestCase(name='ray_acoustics_3d_diffuse_decay',
                  label='Ray acoustics 3D: diffuse room energy decay vs Eyring',
                  description=_DECAY_DESCRIPTION, specs=lambda: {run: _decay_spec(run) for run in _DECAY_RUNS},

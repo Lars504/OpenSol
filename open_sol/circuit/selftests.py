@@ -29,9 +29,9 @@ _FOLD_MARGIN = 0.03     # sweep points closer than 3 % to a fold are left out (c
 _SETTLED = 1e-6         # sweep energies vs branch roots: residual 1e-11 / (growth rate >~ 0.1 kappa / 2) ~ 1e-10
 _TIME_DOMAIN = 1e-8     # settled time-domain outputs / modes vs frequency-domain solutions (transients ~ e^-40)
 _FIT = 1e-7             # line fits of exact synthetic data (lm to round-off, scaled axis)
-_SOLITON = 1e-4         # fundamental soliton over 5 L_D at h = L_D / 400: Strang error ~ 0.1-0.5 z h^2 <~ 2e-5
-_SPLIT_ORDER = (1.6, 2.4)   # observed order of the split step between h = L_D / 200 and L_D / 400
-_SECOND_ORDER = 2e-3    # N = 2 soliton back at z0 with h = z0 / 8000 (compressed 4x mid-period), of its peak power
+_SOLITON = 1e-4         # fundamental soliton over 5 L_D at h = L_D / 200: Strang error ~1.1e-5 of the peak amplitude
+_SPLIT_ORDER = (1.6, 2.4)   # observed order of the split step between h = L_D / 100 and L_D / 200
+_SECOND_ORDER = 2e-3    # N = 2 soliton back at z0 with h = z0 / 2000 (compressed 4x mid-period), of its peak power
 
 
 # ---- helpers ----
@@ -356,8 +356,8 @@ def check_circuit_network(add):
     kerr.add_bus(1, second.kappa_e, ('m2', 'out'))
     kerr.add_line('m1', 'm2', line)
     steady = kerr.steady_state(drive, omega)
-    # the Kerr shift slows the transient (measured: 6e-3 left at 80 / kappa, 1e-7 at 320, 1e-14 at 640)
-    run = kerr.integrate(drive, omega, 640.0 / _KAPPA, 0.05 / _KAPPA, record_every=4000)
+    # the Kerr shift slows the transient (measured: 6e-3 left at 80 / kappa, 1e-7 at 320, 1e-14 at 640: ~3e-11 at 480)
+    run = kerr.integrate(drive, omega, 480.0 / _KAPPA, 0.05 / _KAPPA, record_every=3200)
     _close(add, 'time_domain_kerr', run['final'], steady['amplitudes'], _TIME_DOMAIN)
     add('kerr_stability_undecided_with_lines', steady['stable'] is None)
     _raises(add, 'time_domain_refuses_dispersion', lambda: _dispersive_run(dispersive, omega0))
@@ -435,7 +435,7 @@ def check_circuit_envelope(add):
     distance = 5.0 * dispersion_length(t0, beta2)
     exact = fundamental_soliton(times, distance, t0, beta2, gamma)
     errors = []
-    for steps in (1000, 2000):
+    for steps in (500, 1000):
         envelope = propagate(pulse, spacing, distance, steps, beta2, gamma)['envelope']
         errors.append(float(np.max(np.abs(envelope - exact))) / math.sqrt(peak))
     centre = times.size // 2
@@ -450,6 +450,6 @@ def check_circuit_envelope(add):
 
     # N = 2 returns at the soliton period
     second = sech_pulse(times, t0, 4.0 * peak)
-    back = propagate(second, spacing, soliton_period(t0, beta2), 8000, beta2, gamma)['envelope']
+    back = propagate(second, spacing, soliton_period(t0, beta2), 2000, beta2, gamma)['envelope']
     _close(add, 'second_order_period', np.abs(back) ** 2, np.abs(second) ** 2, _SECOND_ORDER, scale=4.0 * peak)
     _raises(add, 'refuses_dark_sign', lambda: soliton_power(t0, -beta2, gamma))

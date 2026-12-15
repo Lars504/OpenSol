@@ -119,7 +119,7 @@ _LAYER_X = 1e-3
 _LAYERS = {'left': (1e-2, 4.0), 'right': (1e-4, 40.0)}   # (sigma_dc S/m, eps_dc)
 _LAYER_FREQUENCY = 1e5               # Hz: the right layer is displacement-dominated
 _LAYER_THICKNESS = 5e-3              # m out of plane
-_LAYER_ELEMENT = 1e-4                # m
+_LAYER_ELEMENT = 2e-4                # m (linear V per layer: exact on any size)
 
 
 def _layered_spec(order):

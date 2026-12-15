@@ -22,7 +22,7 @@ _RECEIVERS = ((5.3, 3.1), (6.6, 1.2), (1.2, 4.1))
 _RADIUS = 0.2                           # m
 _DURATION = 0.05                        # s: paths up to ~17 m
 _TIME_BIN = 1e-4                        # s
-_RAYS = 400_000                         # >= ~1500 rays cross a receiver at 17 m
+_RAYS = 50_000                          # >= ~190 rays cross a receiver at 17 m (chord quadrature error ~1e-3)
 _MAX_ORDER = 3                          # image orders compared
 _IMAGE_RANGE = 4                        # lattice images +-4 periods per axis (covers 17 m)
 _RUNS = {
@@ -31,7 +31,7 @@ _RUNS = {
 }
 _MIN_ARRIVALS = 8                       # per run: fewer isolated arrivals is a design error of the case
 _TOLERANCE = 1.5e-2                     # relative, per arrival (deterministic fan: quadrature error ~1e-3)
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('mixed',)),)
 
 
 def _spec(run):
@@ -143,6 +143,5 @@ _DESCRIPTION = (
 RAY_SELFTEST_CASES = (
     SelfTestCase(name='ray_acoustics_image_sources',
                  label='Ray acoustics: rectangular room impulse response vs image sources',
-                 description=_DESCRIPTION, specs=_specs, check=_check, variants=_GPU_VARIANTS,
-                 heavy=True),   # 2 x 400k rays over ~17 m paths (estimated >= 5 s on a CPU; not timed)
+                 description=_DESCRIPTION, specs=_specs, check=_check, variants=_GPU_VARIANTS),
 )

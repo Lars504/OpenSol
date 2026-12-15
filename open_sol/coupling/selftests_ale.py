@@ -67,6 +67,7 @@ PLATE_WIDTH = 10e-6
 GAP = 2e-6
 PLATE_HEIGHT = 10e-6
 YOUNGS_MODULUS = 1e5     # soft plate: V_pi ~ 52 V
+PULL_IN_ELEMENT = 1e-6   # 2D: two elements across the gap (uniform fields are exact on any mesh)
 PULL_IN_FRACTIONS = (0.5, 0.8, 0.95)
 PULL_IN_TOLERANCE = 1e-3   # relative on the displacement; uniform fields: exact up to the fixed point and float32
 
@@ -114,7 +115,7 @@ def pull_in_spec(fraction, title=None) -> ModelSpec:
         couplings=[CouplingSpec('force', 'pde_solid_electrostatic_force', 'pde', 'solid'),
                    CouplingSpec('drive_mesh', 'solid_moving_mesh', 'solid', 'mesh'),
                    CouplingSpec('deform', 'moving_mesh_deformation', 'mesh', 'pde')],
-        meshes=[MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=0.5e-6)],
+        meshes=[MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=PULL_IN_ELEMENT)],
         solver_defaults=cpu_defaults(),
         study=StudySpec(type=STATIONARY_STUDY, settings={'max_iterations': 200, 'tolerance': 1e-6}))
 
@@ -169,7 +170,7 @@ def electrostatic_pull_in_spec(fraction, three_d=False, title=None) -> ModelSpec
         geometry = [GeometrySpec('plate', 'rectangle', {'x0': 0.0, 'y0': GAP, 'x1': PLATE_WIDTH,
                                                         'y1': GAP + PLATE_HEIGHT}),
                     GeometrySpec('tip', 'point', {'x': 0.5 * PLATE_WIDTH, 'y': GAP})]
-        meshes = [MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=0.5e-6)]
+        meshes = [MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=PULL_IN_ELEMENT)]
     return ModelSpec(
         title=title or (f"Self-test: {'3D ' if three_d else ''}parallel-plate pull-in (electrostatics), "
                         f'V = {fraction:g} V_pi'),

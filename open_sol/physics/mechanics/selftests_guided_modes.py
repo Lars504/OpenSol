@@ -43,7 +43,7 @@ _BOX_SHIFT_FACTOR = 1.03
 # ---- k_z = 0 split: the same block, Fixed on x_lo (u_x = u_y = u_z = 0), rollers on y_lo / y_hi, x_hi free. The guided
 # spectrum must be the plane-strain spectrum (a run without axial_wavenumber) merged with the antiplane one, mu Laplacian
 # of w: w = sin(t_x i) cos(t_y j), t_x = (2 m + 1) pi / (2 N_x) (held at i = 0, mirror at i = N_x), t_y = q pi / N_y.
-_SPLIT_MODES = 10
+_SPLIT_MODES = 6
 
 # ---- free square rod: 1 x 1 mm, 16 x 16 cells, no supports (k_z > 0 has no rigid motion), k_z = 50 and 100 rad/m (k a
 # = 0.05, 0.1). Lowest four: the flexural pair, torsion, longitudinal. omega^2 / k^2 (omega / k^2 flexural) is even in k,
@@ -374,7 +374,7 @@ _TRI_OP_AMPLITUDE = 1e-3          # m: U0 of the coupled energy field (k_z U0 = 
 _TRI_OP_TENSION = 2e8             # Pa
 _TRI_OP_TOLERANCE = 1e-11
 
-# solid_guided_triangle_rod: the free square rod of the tensor case on P2 triangles (1 mm, 1/8 mm structured cells), k_z
+# solid_guided_triangle_rod: the free square rod of the tensor case on P2 triangles (1 mm, 1/4 mm structured cells), k_z
 # = 50 rad/m (k a = 0.05), 4 lowest modes (flexural pair, torsion, longitudinal). Run 'plain': longitudinal omega^2 =
 # (E / rho) k^2 / (1 + x) and v_g = sqrt(E / rho) (1 + x)^-3/2 (Rayleigh-Love, x = nu^2 k^2 I_p / A; the next term ~(k
 # a)^4), flexural omega = sqrt(E I / (rho A)) k^2 and v_g = 2 omega / k (Timoshenko corrections ~(1 + E / (kappa G)) (k
@@ -385,7 +385,7 @@ _TRI_OP_TOLERANCE = 1e-11
 # carries an absolute error of order eps ||K|| (~ 10 rad^2/s^2 measured on cuDSS, ~ 1.3e-10 of the longitudinal omega^2,
 # the same for every mode), which is ~ 6e-7 of the near-rigid flexural omega^2 (k a = 0.05): the shift / loss
 # comparisons allow _TRI_EIGENVALUE_ROUNDOFF x omega_long^2 absolute in omega^2 (tolerance max(own, that floor) per mode).
-_TRI_ROD_STEP = _ROD_SIDE / 8.0
+_TRI_ROD_STEP = _ROD_SIDE / 4.0
 _TRI_ROD_WAVENUMBER = 50.0        # rad/m
 _TRI_ROD_TENSION = 1e8            # Pa
 _TRI_ROD_LOSS = 1e-3

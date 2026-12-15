@@ -756,7 +756,7 @@ type's vocabulary and refusals are in its help texts and validation.
 - Focused beams (`bor_focused_beam`, feature focused_beam; derivation, signs and quadrature: its header): the
   x-polarised beam on the axis IS the m = 1 standing wave, so the solve's unknowns are its amplitudes (E_r, u = -j E_phi, E_z);
   azimuthal_order 1 only, no order sum, no pec / pmc z face. Ring weight of `power` / incident_power: module header
-  "Power" (pinned by em_bor_focused_beam_power); code normalising by it weights solid rings by
+  "Power" (pinned by em_bor_cpu_gpu); code normalising by it weights solid rings by
   `core.metric.ring_angle(m)`. Launch: Yee-exact in z (semi-discrete kappa),
   continuum Bessel in r, so the leakage is the radial O((k NA h)^2) (open: a bor_ports discrete-mode expansion of the
   incident field would make it exact). Drive contract as the 2D FDFD's (`drive_sources`, `solve_moved_beam(source,
@@ -948,6 +948,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Analytic FDFD / BOR model cases run on the cpu (`selftests_fdfd.cpu_specs` docstring); the `*_cpu_gpu` parity
   cases (`selftests_fdfd_backend._groups`, physics named 'em') are the FDFD types' gpu runs, so a new feature needs no
   gpu model of its own. Not covered on the gpu: conformal PEC in a driven run.
+- `selftests_backend.backend_parity_case` (em, em3d, acoustics, fluid) grades each wrapped case by its own check on both
+  backends, so a wrapped case is not also registered under its own name, unless it has variants: the wrapper runs none.
 - Memory estimators (`memory_estimates.py`; em3d and eme reuse its helpers and phase constants): per-entry items
   (copies, index maps, refresh, fill) scale with entries per row counted from the operator's stencil
   (`_bor_entries_per_row`), never measured. Phases: a kept driven cuDSS factor's pool copies are run items

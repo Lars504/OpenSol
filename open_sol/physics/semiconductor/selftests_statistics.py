@@ -291,7 +291,6 @@ def _jacobian_cases():
     return (
         ('fermi_dirac_ionization_band_edges', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {}),
         ('boltzmann_intrinsic_density', CarrierModels(BOLTZMANN, False, INTRINSIC_DENSITY), {}),
-        ('fermi_dirac_field_mobility', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'mobility': True}),
         ('boltzmann_field_mobility', CarrierModels(), {'mobility': True}),
         ('fermi_dirac_impact_tunneling', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'mobility': True, 'field_generation': True}),
@@ -303,20 +302,16 @@ def _jacobian_cases():
         ('boltzmann_band_edges_schottky', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'schottky': True}),
         ('fermi_dirac_trap_tunneling_2d', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'trap_tunneling': True, 'rows': 2, 'field_generation': True}),
-        ('fermi_dirac_triangle_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-         {'triangles': True, 'mobility': True}),
         ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
-        ('fermi_dirac_tetrahedra_field_generation', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-         {'triangles': True, 'tetrahedra': True, 'mobility': True}),
         ('boltzmann_tetrahedra_field_generation', CarrierModels(),
          {'triangles': True, 'tetrahedra': True, 'mobility': True}),
         # transient step term c dS / dx (S with ionised dopants): c ~ the SG / SRH diagonal of the 2 nm cells
         ('fermi_dirac_ionization_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'time_term': 1e12}),
         ('boltzmann_transient', CarrierModels(), {'time_term': 1e12}),
         ('fermi_dirac_triangle_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-         {'triangles': True, 'time_term': 1e12}),
+         {'triangles': True, 'mobility': True, 'time_term': 1e12}),
         ('fermi_dirac_tetrahedra_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
-         {'triangles': True, 'tetrahedra': True, 'time_term': 1e12}),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True, 'time_term': 1e12}),
     )
 
 
@@ -396,20 +391,20 @@ STATISTICS_SELFTEST_CASES = (
                      '(relative steps 1e-6), on an 8-cell 1D heterojunction (chi 4.05 | 3.90 eV, E_g 1.124 | 1.30 eV, '
                      'N_c 2.86e25 | 1.5e25, n+ 3e25 | p 2e24, an ohmic contact, Auger, generation) in a state far from '
                      'equilibrium (degenerate electrons): Fermi-Dirac statistics with incomplete ionisation and band '
-                     'edges, and Boltzmann homojunction statistics, each also with Arora doping and Caughey-Thomas '
+                     'edges, and Boltzmann homojunction statistics, Boltzmann also with Arora doping and Caughey-Thomas '
                      'field-dependent mobility on every face, and both with impact ionisation (Chynoweth) and Hurkx '
-                     'band-to-band tunnelling on every free face, thermionic emission across the heterojunction face '
+                     'band-to-band tunnelling on every free face (Fermi-Dirac with that mobility too), thermionic emission across the heterojunction face '
                      '(Fermi-Dirac and Boltzmann band edges), a Schottky contact (Phi_B 0.6 eV: the Richardson flux on '
                      'its face, Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, '
                      'and '
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
                      'FEMDriftDiffusionSystem) with element-based impact ionisation and band-to-band tunnelling '
-                     '(Fermi-Dirac with field-dependent mobility, and Boltzmann), and the same on a 3 x 2 x 1 Kuhn '
-                     'cube plate with every node jittered by up to 0.05 h (24 nodes, TetDriftDiffusionSystem, '
-                     'Fermi-Dirac and Boltzmann, both with field-dependent mobility), and the transient step term '
-                     'c S(x) + h (c 1e12 1/s, h = -1.01 c S(x) as a step passes it; Fermi-Dirac with incomplete ionisation on cells, triangles and '
-                     'tetrahedra, Boltzmann on cells). Error: max over free rows of the row '
+                     '(Boltzmann), and the same on a 3 x 2 x 1 Kuhn cube plate with every node jittered by up to 0.05 '
+                     'h (24 nodes, TetDriftDiffusionSystem, Boltzmann with field-dependent mobility), and the transient '
+                     'step term c S(x) + h (c 1e12 1/s, h = -1.01 c S(x) as a step passes it; Fermi-Dirac with '
+                     'incomplete ionisation on cells, and on triangles and tetrahedra together with field generation '
+                     'and field-dependent mobility, Boltzmann on cells). Error: max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
                      'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),

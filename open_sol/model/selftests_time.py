@@ -24,6 +24,9 @@ _EXPECTED_CURVES = ('fused', 'bessel', 'dot', 'spmv', 'gemm', 'host_gemm', 'gemm
                     'block_inverse_32', 'block_inverse_128', 'block_inverse_single_32', 'block_inverse_single_128',
                     'matrix_inverse', 'matrix_inverse_single', 'resonance_fit')
 _BANDWIDTH_RANGE = (0.1e9, 1e12)          # B/s: a fused-kernel bandwidth outside it is a broken benchmark
+# the checked profile run: largest array sizes x scale (quick: 0.1), sizes kept per direct-solver / fit curve (quick then
+# drops the last), timing batch length [s]
+_PROFILE_SCALE, _PROFILE_GRID_SIZES, _PROFILE_BATCH_SECONDS = 0.01, 3, 2e-3
 _SIZE = (4e-6, 4e-6)                      # m
 _DX = 50e-9                               # m
 _DURATION = 1e-13                         # s: ~1000 Yee steps at dx 50 nm
@@ -179,17 +182,37 @@ def _priced_well(estimate):
             and math.isfinite(estimate.seconds_high))
 
 
+def _short_quick_profile():
+    """run_profile('cpu', quick=True, save=False) with the benchmark sizes and timing batches cut (_PROFILE_*; the module
+    values put back): every curve and code path, two or more points each, timings too short to price with."""
+    from unittest import mock
+
+    from ..core import resonance, time_profile
+    best_seconds = time_profile._best_seconds
+
+    def short_best_seconds(run, synchronize, repeats=5, minimum_seconds=0.02):
+        return best_seconds(run, synchronize, min(repeats, 2), min(minimum_seconds, _PROFILE_BATCH_SECONDS))
+
+    def smallest(grids):   # quick drops the last size
+        return tuple((dimensions, axes[:_PROFILE_GRID_SIZES], dtype, suffix) for dimensions, axes, dtype, suffix in grids)
+    with mock.patch.multiple(time_profile, _best_seconds=short_best_seconds, QUICK_SCALE=_PROFILE_SCALE,
+                             SUPERLU_GRIDS=smallest(time_profile.SUPERLU_GRIDS),
+                             PARDISO_GRIDS=smallest(time_profile.PARDISO_GRIDS)), \
+            mock.patch.object(resonance, 'FIT_BENCHMARK_SAMPLES', resonance.FIT_BENCHMARK_SAMPLES[:_PROFILE_GRID_SIZES]):
+        return time_profile.run_profile('cpu', quick=True, save=False)
+
+
 def _check_quick_profile(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     import json
 
-    from ..core.time_profile import profile_from_dict, profile_text, run_profile
+    from ..core.time_profile import profile_from_dict, profile_text
     from .schema import get_registry
     from .time_estimate import estimate_time
 
     checks = SubChecks()
     add = checks.add
-    profile = run_profile('cpu', quick=True, save=False)
+    profile = _short_quick_profile()
     missing = [name for name in _EXPECTED_CURVES if name not in profile.curves]
     add('curves_present', not missing, {'missing': missing, 'curves': sorted(profile.curves)})
     bad_curves = {}
@@ -557,7 +580,8 @@ TIME_SELFTEST_CASES = (
         name='time_profile_quick_cpu',
         label='Run-time estimate: quick cpu machine profile',
         description='CPU (no model run): core.time_profile.run_profile("cpu", quick=True, save=False), so the stored '
-                    'profile is kept. Checks: the fused / bessel / dot / spmv / gemm / host stream / resonance fit / host '
+                    f'profile is kept, with array sizes x {_PROFILE_SCALE:g}, the two smallest sizes of the direct-solver '
+                    f'and resonance-fit curves and {1e3 * _PROFILE_BATCH_SECONDS:g} ms timing batches. Checks: the fused / bessel / dot / spmv / gemm / host stream / resonance fit / host '
                     'SuperLU 2D, 2D complex and 3D curves exist with increasing sizes and non-decreasing positive seconds; launch '
                     'and python_call > 0, sync 0 on the cpu; seconds() returns the stored points, lies between '
                     'neighbours at a geometric midpoint, grows at least linearly past the last point and is the '

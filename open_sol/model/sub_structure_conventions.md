@@ -813,4 +813,5 @@ templates, describe. Current state, no changelog.
 
 ## Import contracts
 - `import_contracts.CONTRACTS`: pattern and scope rules in its comments. A stale exception or importer pattern fails
-  the check: delete it with the code it excused. Imports by `importlib.import_module` are invisible to it.
+  the check: delete it with the code it excused. Imports by `importlib.import_module` are invisible to it. The parsed
+  import records are kept in `open_sol/__pycache__/import_records.pickle` (per file mtime and size).

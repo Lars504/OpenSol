@@ -400,7 +400,11 @@ def _check_tangent_update(_):
 # selftests_prestress_string with geometric_nonlinearity on and stress_stiffening off. Total-Lagrangian: away from the
 # clamps H_xx = 0 and S_yy = 0 give S_xx = sigma0 (1 - nu) exactly as the linear theory, and the tension of the
 # reference section is S_xx h (F_xx = 1), so the modes of the tangent K_T match the same clamped tensioned-beam roots
-# (the thinning H_yy ~ -3e-3 changes only the bending share, ~1 % of f, by ~1e-4); tolerances of the linear case.
+# (the thinning H_yy ~ -3e-3 changes only the bending share, ~1 % of f, by ~1e-4); one 100 nm P2 triangle across the
+# string, tolerances of the linear case.
+_RELEASED_ELEMENT = 100e-9
+
+
 def _released_specs():
     specs = {}
     for run, study, features, geometry in (
@@ -413,6 +417,7 @@ def _released_specs():
         spec = _string_spec(f'Self-test: nonlinear released nanostring ({run}, hirsch E1 B)', True, study, features,
                             geometry)
         spec.physics[0].settings.update(geometric_nonlinearity=True, stress_stiffening=False)
+        spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_RELEASED_ELEMENT)]
         specs[run] = spec
     return specs
 
@@ -636,7 +641,7 @@ NONLINEAR_CASES = (
         name='solid_fem_nonlinear_released_string',
         label='Solid mechanics on triangles: released nanostring modes about its nonlinear state (Hirsch E1 B)',
         description=('The released Si3N4 nanostring of solid_fem_prestressed_string (equibiaxial 1 GPa film, plane '
-                     'stress, 50 nm P2 triangles, Fixed ends) with geometric_nonlinearity on and stress_stiffening off: '
+                     'stress, 100 nm P2 triangles, Fixed ends) with geometric_nonlinearity on and stress_stiffening off: '
                      'the eigenfrequency pencil is the tangent K_T of the nonlinear static state; f1 .. '
                      f'f{_MODES_B} against the clamped tensioned-beam roots at sigma0 (1 - nu) within '
                      f'{_FREQUENCY_TOLERANCE:g}, the second Piola-Kirchhoff mid-span stress_xx = sigma0 (1 - nu) and '

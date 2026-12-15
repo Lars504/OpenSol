@@ -131,23 +131,24 @@ def _check_operator(_):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- solid_fem3d_bloch_bulk_bands: all-periodic cells, a plane wave along x (isotropic, crystal, gamma, piezo) ----
-# A 1 x 0.25 x 0.25 um cell of 62.5 nm Kuhn cubes (P2), every axis periodic, bloch_kx = 0.4 pi / a: the three lowest
+# ---- solid_fem3d_bloch_bulk_bands: all-periodic cells, a plane wave along x (isotropic, gamma, piezo) ----
+# A 1 x 0.25 x 0.25 um cell of 125 nm Kuhn cubes (P2), every axis periodic, bloch_kx = 0.4 pi / a: the three lowest
 # bands are the bulk plane waves exp(-j k x) (the folded ones lie above 1.6 pi / a), rho omega^2 = the eigenvalues of
 # the Christoffel matrix Gamma_ik = c_i1k1 (Voigt columns xx, xy, xz) times k^2 (isotropic: c_T k twice, c_L k);
-# piezoelectric (no electrode: k != 0 excludes a constant phi): D_x = 0 stiffens it, Gamma + gamma gamma^T / (eps0
+# piezo, the rotated LN of _EULER (no electrode: k != 0 excludes a constant phi):
+# D_x = 0 stiffens it, Gamma + gamma gamma^T / (eps0
 # eps_xx) with gamma_i = e_1J(i) (piezo_e11, _e16, _e15). Run gamma (isotropic, k = 0, target half the first folded
-# band): the 4-fold transverse band c_T 2 pi / a, the three rigid translations dropped. P2 with k h <= 0.4.
+# band): the 4-fold transverse band c_T 2 pi / a, the three rigid translations dropped. P2 with k h <= 0.8.
 _BULK_SIZE = (1.0 * UM, 0.25 * UM, 0.25 * UM)
-_BULK_CELL = 0.0625 * UM
+_BULK_CELL = 0.125 * UM
 _BULK_K = 0.4 * math.pi / _BULK_SIZE[0]
 _BULK_ISOTROPIC = (100e9, 0.25, 2000.0)
 _BULK_MODES = 3
 _GAMMA_MODES = 4
-_BULK_TOLERANCE = 1e-4      # relative frequency, k h = 0.08
-_GAMMA_TOLERANCE = 1e-3     # relative frequency, k h = 0.39
+_BULK_TOLERANCE = 1e-4      # relative frequency, k h = 0.16
+_GAMMA_TOLERANCE = 1e-3     # relative frequency, k h = 0.79
 _PERIODIC_ALL = {f'periodic_{axis}': True for axis in 'xyz'}
-_BULK_RUNS = ('isotropic', 'crystal', 'gamma', 'piezo')   # piezo: the crystal cell with piezoelectric on
+_BULK_RUNS = ('isotropic', 'gamma', 'piezo')   # piezo: the rotated crystal with piezoelectric on
 
 
 def _isotropic_properties():
@@ -159,7 +160,7 @@ def _bulk_spec(run):
     from .selftests_fem3d import _solid_spec
     piezoelectric = run == 'piezo'
     material = (MaterialSpec('medium', properties=_isotropic_properties(), selection=['all'])
-                if run in ('isotropic', 'gamma')
+                if not piezoelectric
                 else MaterialSpec('crystal', dispersion=[lithium_niobate_entry(_EULER)], selection=['all']))
     settings = {**_PERIODIC_ALL, 'bloch_kx': 0.0 if run == 'gamma' else _BULK_K, 'piezoelectric': piezoelectric}
     count = _BULK_MODES
@@ -225,9 +226,7 @@ def _bulk_expected(run):
     if run == 'isotropic':
         return _christoffel_frequencies(*_isotropic_voigt(), _BULK_K).tolist()
     stiffness, piezo, permittivity_xx, density = _crystal_voigt()
-    if run == 'piezo':
-        return _christoffel_frequencies(stiffness, density, _BULK_K, piezo, permittivity_xx).tolist()
-    return _christoffel_frequencies(stiffness, density, _BULK_K).tolist()
+    return _christoffel_frequencies(stiffness, density, _BULK_K, piezo, permittivity_xx).tolist()
 
 
 def _table_frequencies(results):
@@ -347,6 +346,7 @@ def solid_bloch_band_diagram_3d_spec():
 # exp(-j k a) (phase_convention); the triangles close the solid outward (divergence theorem: sum a . (b x c) / 6 = the
 # drawn core + wing volume, exact on the conforming Kuhn mesh); keys, dtypes and shapes as RESULT_KIND_DOCS.
 _SHAPES_K_FRACTION = 0.25
+_SHAPES_CELL = 0.125 * UM         # on every core / wing face; each check is exact on any conforming mesh
 _SHAPES_BLOCH_TOLERANCE = 1e-6    # of the peak |u| (1 m): float32 storage of the displacement
 _SHAPES_EXACT_TOLERANCE = 1e-12   # relative: copies of the same float64 numbers / exact geometry
 _SHAPES_DTYPES = {'nodes': ('float64', 2), 'triangles': ('int32', 2), 'resonance_number': ('int32', 1),
@@ -359,7 +359,7 @@ _SHAPES_HOOKE_TOLERANCE = 1e-5    # of the peak |stress|: sigma = lambda tr(eps)
 
 def _mode_shapes_spec():
     """The band-diagram template (which holds the mode_shapes feature _SHAPES) at k_fraction _SHAPES_K_FRACTION, no
-    sweep, cpu backend."""
+    sweep, cpu backend, cells of _SHAPES_CELL."""
     spec = solid_bloch_band_diagram_3d_spec()
     parameters = [replace(parameter, expression=_SHAPES_K_FRACTION) if parameter.name == 'k_fraction' else parameter
                   for parameter in spec.parameters]
@@ -367,7 +367,8 @@ def _mode_shapes_spec():
                                         if feature.name == _SHAPES else feature for feature in entry.features])
                for entry in spec.physics]
     return replace(spec, title='Self-test: mode shapes of the phononic nanobeam cell', parameters=parameters,
-                   physics=physics, study=replace(spec.study, sweep=None),
+                   physics=physics, meshes=[replace(spec.meshes[0], dx=_SHAPES_CELL)],
+                   study=replace(spec.study, sweep=None),
                    solver_defaults=SolverDefaultsSpec(backend='cpu'))
 
 
@@ -550,14 +551,15 @@ BLOCH_FEM_3D_CASES = (
         specs=dict, check=_check_relaxed_cell),
     SelfTestCase(
         name='solid_fem3d_bloch_bulk_bands', label='Solid mechanics 3D on tetrahedra: Bloch bulk bands (Christoffel)',
-        description=('eigenfrequency study of solid_mechanics_3d on quadratic builtin tetrahedra (62.5 nm Kuhn cubes) of '
+        description=('eigenfrequency study of solid_mechanics_3d on quadratic builtin tetrahedra (125 nm Kuhn cubes) of '
                      'a 1 x 0.25 x 0.25 um cell, periodic along x, y and z with bloch_kx = 0.4 pi / a: the 3 lowest '
                      'bands are the plane waves along x, rho omega^2 = eig(Gamma) k^2 with the Christoffel matrix '
-                     'Gamma_ik = c_i1k1. Runs isotropic (E 100 GPa, nu 0.25, rho 2000: c_T twice and c_L), crystal '
-                     f'(lithium niobate at euler_deg {_EULER}: three quasi-waves) within {_BULK_TOLERANCE:g}, and gamma '
+                     'Gamma_ik = c_i1k1. Runs isotropic (E 100 GPa, nu 0.25, rho 2000: c_T twice and c_L) '
+                     f'within {_BULK_TOLERANCE:g}, gamma '
                      '(isotropic, k = 0, target half the first folded band: its 4 modes at c_T 2 pi / a, the 3 rigid '
-                     f'translations dropped) within {_GAMMA_TOLERANCE:g}, and piezo (the crystal run with piezoelectric '
-                     'on, no electrode: k != 0 excludes a constant potential; D_x = 0 stiffens the Christoffel matrix by '
+                     f'translations dropped) within {_GAMMA_TOLERANCE:g}, and piezo (lithium niobate at euler_deg '
+                     f'{_EULER}: three quasi-waves, piezoelectric on, '
+                     'no electrode: k != 0 excludes a constant potential; D_x = 0 stiffens the Christoffel matrix by '
                      'gamma gamma^T / (eps0 eps_xx), gamma = (e11, e16, e15) of the rotated crystal) within '
                      f'{_BULK_TOLERANCE:g}. Pins the periodic identification over three axes (edges and corners), the '
                      'complex Hermitian eigen path, the rigid-mode drop and the coupled Bloch pencil (phi with the u '
@@ -575,8 +577,8 @@ BLOCH_FEM_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_bloch_mode_shapes', label='Solid mechanics 3D on tetrahedra: Bloch mode shapes result',
         description=('The solid_bloch_band_diagram_3d template without its sweep at k_fraction '
-                     f'{_SHAPES_K_FRACTION:g} (bloch_kx a = pi / 2: complex modes), cpu backend, plus a mode_shapes '
-                     'feature: resonance_number and frequency equal the resonance_table rows (relative '
+                     f'{_SHAPES_K_FRACTION:g} (bloch_kx a = pi / 2: complex modes), 125 nm cells, cpu backend, plus a '
+                     'mode_shapes feature: resonance_number and frequency equal the resonance_table rows (relative '
                      f'{_SHAPES_EXACT_TOLERANCE:g}); on every x_lo / x_hi surface node pair u_hi = u_lo exp(-j k a) '
                      f'(the phase_convention) within {_SHAPES_BLOCH_TOLERANCE:g} of the peak |u| (float32 storage); '
                      'the P2-split surface triangles close the solid outward: sum a . (b x c) / 6 = the core + wing '

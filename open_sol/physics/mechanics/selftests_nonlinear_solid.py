@@ -10,20 +10,21 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
-from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           RefinementSpec, StudySpec)
 
 _PHYSICS = 'structure'
 _TYPE = 'nonlinear_solid'   # = definition_nonlinear_solid.NONLINEAR_SOLID_TYPE_NAME (selftests import no definition)
 _POINT = 'p'
 
 
-def _spec(title, size, settings, features, properties, cell, study, geometry=(), selection=('all',)):
-    """One nonlinear_solid model on a uniform triangle mesh, cpu backend."""
+def _spec(title, size, settings, features, properties, cell, study, geometry=(), selection=('all',), mesh=None):
+    """One nonlinear_solid model on a uniform triangle mesh of `cell` (or on `mesh`), cpu backend."""
     return ModelSpec(
         title=f'Self-test: {title}', domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=[MaterialSpec('solid', properties=dict(properties), selection=list(selection))],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=dict(settings), features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=cell)],
+        meshes=[mesh or MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=cell)],
         solver_defaults=cpu_defaults(), study=study)
 
 
@@ -264,15 +265,15 @@ def _check_creep(results_by_name):
 
 
 # ---- nonlinear_solid_wave_bar: a plane-strain steel bar 10 x 1 mm, u_x = 0 on x_lo, rollers on y_lo / y_hi (a 1D
-# P-wave bar, modulus M = lambda + 2 mu), a traction sigma_0 = 100 MPa on x_hi from t = 0 (Heaviside), P2 h 0.25 mm,
-# dt 20 ns (~85 steps per L / c). Before the reflection from x_lo returns (t < 2 L / c) the tip moves at the impedance
+# P-wave bar, modulus M = lambda + 2 mu), a traction sigma_0 = 100 MPa on x_hi from t = 0 (Heaviside), P2 h 0.5 mm,
+# dt 40 ns (~43 steps per L / c). Before the reflection from x_lo returns (t < 2 L / c) the tip moves at the impedance
 # velocity: u_tip = sigma_0 c t / M. Checked at the samples nearest 0.5, 1 and 1.5 L / c within 3 % of sigma_0 L / M
 # (dispersion of the step front), for newmark and generalized_alpha (rho_infinity 0.8).
 _WAVE_BAR = (10e-3, 1e-3)
-_WAVE_CELL = 0.25e-3
+_WAVE_CELL = 0.5e-3
 _WAVE_DENSITY = 7850.0
 _WAVE_STRESS = 100e6
-_WAVE_STEP = 2e-8
+_WAVE_STEP = 4e-8
 _WAVE_DURATION = 2.8e-6
 _WAVE_FRACTIONS = (0.5, 1.0, 1.5)
 _WAVE_TOLERANCE = 3e-2
@@ -317,14 +318,16 @@ def _check_wave(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- nonlinear_solid_hertz_contact (heavy): a plane-strain steel cylinder R = 10 mm (quarter disk: symmetry roller on
-# x_lo, the centre plane y = R pushed down by 0.15 mm) on a rigid plane y = 0, linear elastic, P2 h 0.125 mm, 4 load
-# steps. Hertz with the measured load P = 2 F_n (whole cylinder per m): half-width a = sqrt(4 P R / (pi E*)), peak
+# ---- nonlinear_solid_hertz_contact: a plane-strain steel cylinder R = 10 mm (quarter disk: symmetry roller on
+# x_lo, the centre plane y = R pushed down by 0.15 mm) on a rigid plane y = 0, linear elastic, P2 h 80 um at the contact
+# (x <= 1.3 mm, 0.4 mm deep; a = 0.96 mm) and 1 mm elsewhere, 4 load steps. Hertz with the measured load P = 2 F_n
+# (whole cylinder per m): half-width a = sqrt(4 P R / (pi E*)), peak
 # pressure p0 = 2 P / (pi a), E* = E / (1 - nu^2); the contact table's contact_length (a of the half model) within 5 %,
 # pressure_max within 3 %, and the centre-plane reaction balancing F_n (1e-6). Runs: penalty and augmented_lagrangian,
 # both at the feature's default factor 100.
 _HERTZ_RADIUS = 10e-3
-_HERTZ_CELL = 0.125e-3
+_HERTZ_CELLS = (1e-3, 0.08e-3)     # m, triangle size away from / in the contact zone
+_HERTZ_ZONE = (1.3e-3, 0.4e-3)     # m, width and height of the zone on the plane
 _HERTZ_PUSH = 0.15e-3
 _HERTZ_RUNS = {'penalty': {'method': 'penalty', 'penalty_factor': 100.0},
                'augmented': {'method': 'augmented_lagrangian', 'penalty_factor': 100.0}}
@@ -334,6 +337,8 @@ _HERTZ_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 def _hertz_specs():
     youngs, poisson = _STEEL
     radius = _HERTZ_RADIUS
+    coarse, fine = _HERTZ_CELLS
+    zone_width, zone_height = _HERTZ_ZONE
     specs = {}
     for run, contact in _HERTZ_RUNS.items():
         features = [FeatureSpec('symmetry', 'roller', ['x_lo']),
@@ -343,8 +348,12 @@ def _hertz_specs():
         specs[run] = _spec(
             f'Hertz contact of a cylinder on a rigid plane ({run})', (radius, radius),
             {'discretization': 'quadratic', 'load_steps': 4, 'tolerance': 1e-9}, features,
-            {'youngs_modulus': youngs, 'poisson_ratio': poisson}, _HERTZ_CELL, StudySpec(type=STATIONARY_STUDY),
-            geometry=[GeometrySpec('disk', 'circle', {'cx': 0.0, 'cy': radius, 'r': radius})], selection=('disk',))
+            {'youngs_modulus': youngs, 'poisson_ratio': poisson}, None, StudySpec(type=STATIONARY_STUDY),
+            geometry=[GeometrySpec('disk', 'circle', {'cx': 0.0, 'cy': radius, 'r': radius}),
+                      GeometrySpec('zone', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': zone_width, 'y1': zone_height})],
+            selection=('disk',),
+            mesh=MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=coarse,
+                          refinements=[RefinementSpec('zone', fine)]))
     return specs
 
 
@@ -397,16 +406,16 @@ NONLINEAR_SOLID_CASES = (
         name='nonlinear_solid_wave_bar',
         label='Nonlinear solid: step-loaded bar, Newmark and generalized-alpha dynamics',
         description=('A 10 x 1 mm plane-strain bar held at x_lo, rollers on its sides, a 100 MPa step traction on '
-                     'x_hi (P2, dt 20 ns): the tip displacement against the 1D wave solution sigma c t / M before the '
+                     'x_hi (P2, dt 40 ns): the tip displacement against the 1D wave solution sigma c t / M before the '
                      f'reflection returns, within {_WAVE_TOLERANCE:g} of sigma L / M. measured = error in tolerance '
                      'units, tolerance 1.'),
-        specs=_wave_specs, check=_check_wave, heavy=True),
+        specs=_wave_specs, check=_check_wave),
     SelfTestCase(
         name='nonlinear_solid_hertz_contact',
         label='Nonlinear solid: Hertz contact of a cylinder on a rigid plane (penalty, augmented Lagrangian)',
-        description=('A plane-strain steel quarter disk R = 10 mm pushed 0.15 mm onto a rigid plane (P2, h 0.125 mm): '
-                     'contact half-width and peak pressure against Hertz for the measured load (5 %, 3 %) and the '
+        description=('A plane-strain steel quarter disk R = 10 mm pushed 0.15 mm onto a rigid plane (P2, h 80 um at the '
+                     'contact): contact half-width and peak pressure against Hertz for the measured load (5 %, 3 %) and the '
                      'support reaction balancing the contact force. measured = error in tolerance units, tolerance '
                      '1.'),
-        specs=_hertz_specs, check=_check_hertz, heavy=True),
+        specs=_hertz_specs, check=_check_hertz),
 )

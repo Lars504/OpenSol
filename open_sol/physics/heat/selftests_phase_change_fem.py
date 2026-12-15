@@ -1,8 +1,9 @@
 """Self-tests of phase_change on element meshes (linear triangles, planar and axisymmetric, and builtin tetrahedra): the
 per-node lumped enthalpy of FEMHeatPhysics / FEMHeatPhysics3D. heat_phase_change_fem_box: an insulated box heated
 uniformly, H(T_end) = H(T0) + Q t / rho exactly at every node (the lumped capacity and the consistent load share the
-row sums of the P1 mass); heat_phase_change_fem_stefan: one-phase Neumann melting from a held wall against the
-similarity solution. Registered by definition.register."""
+row sums of the P1 mass); heat_phase_change_fem_stefan: one-phase Neumann melting of a bar of tetrahedra from a held
+wall against the similarity solution (on triangles: examples/heat/stefan_melting_front_triangles). Registered by
+definition.register."""
 import math
 
 import numpy as np
@@ -27,14 +28,13 @@ WALL_T = MELT_T + STEFAN_NUMBER * LATENT / CAPACITY   # ~359.2 K
 STEFAN_START_T = MELT_T - 0.5 * STEFAN_INTERVAL
 DIFFUSIVITY = CONDUCTIVITY / (DENSITY * CAPACITY)     # 2e-6 m^2/s
 STEFAN_DURATION = 0.5              # s: the front at 2 lambda sqrt(a t) = 1 mm
-STEFAN_STEP = 0.005                # s (100 steps)
+STEFAN_STEP = 0.01                 # s (50 steps)
 STEFAN_LENGTH = 2e-3               # m: twice the final front
-TRIANGLE_ELEMENT = 25e-6           # m: 40 elements across the melt
 TETRAHEDRON_CELL = 50e-6           # m: builtin Kuhn cubes, one across the bar (20 across the melt)
 STEFAN_PROBES = (0.2e-3, 0.4e-3, 0.6e-3)   # m: liquid probes at t_end
-# implicit Euler (first order in dt), P1 at h = s / 40 (s / 20 on tetrahedra), the smoothed interval (dT / dT_wall
-# ~ 1 %) and the staircase of the per-node front: ~1 % expected
-STEFAN_TOLERANCE = 0.03            # probes over T_w - T_m; front relative
+# implicit Euler (first order in dt), P1 at h = s / 20, the smoothed interval (dT / dT_wall ~ 1 %) and the staircase of
+# the per-node front: ~1 % expected
+STEFAN_TOLERANCE = 0.03            # over T_w - T_m
 
 
 def _box_settings(geometry=None):
@@ -125,20 +125,6 @@ def _stefan_material():
     return MaterialSpec('wax', properties={'k': CONDUCTIVITY, 'rho': DENSITY, 'cp': CAPACITY}, selection=['all'])
 
 
-def _stefan_triangles():
-    height = 2.0 * TRIANGLE_ELEMENT
-    return ModelSpec(
-        title='Self-test: one-phase Stefan melting on linear triangles',
-        domain=DomainSpec(size_x=STEFAN_LENGTH, size_y=height), materials=[_stefan_material()],
-        geometry=[GeometrySpec(f'probe_{index}_point', 'point', {'x': x, 'y': 0.5 * height})
-                  for index, x in enumerate(STEFAN_PROBES)],
-        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings=_stefan_settings(), features=_stefan_features())],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=TRIANGLE_ELEMENT)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': STEFAN_DURATION}),
-        derived_values=[DerivedValueSpec('fraction_mean', 'phase_indicator', [], 'mean')])
-
-
 def _stefan_tetrahedra():
     side = TETRAHEDRON_CELL
     return ModelSpec(
@@ -152,10 +138,6 @@ def _stefan_tetrahedra():
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': STEFAN_DURATION}))
 
 
-def _stefan_runs():
-    return {'triangles': _stefan_triangles(), 'tetrahedra': _stefan_tetrahedra()}
-
-
 def _stefan_theta(x) -> float:
     """(T - T_m) / (T_w - T_m) of Neumann's liquid at x, t_end (0 beyond the front)."""
     scale = 2.0 * math.sqrt(DIFFUSIVITY * STEFAN_DURATION)
@@ -163,23 +145,16 @@ def _stefan_theta(x) -> float:
 
 
 def _check_stefan(results_by_name):
-    """The liquid probes of both runs as (T - T_m) / (T_w - T_m) against the erf profile, and on triangles the melt
-    depth = mean phase_indicator x the bar length against s = 2 lambda sqrt(a t_end); error = the largest probe
-    deviation or relative front deviation."""
-    errors, measured = {}, {}
-    rise = WALL_T - MELT_T
-    for run, results in results_by_name.items():
-        for index, x in enumerate(STEFAN_PROBES):
-            theta = (_last(results, f'probe_{index}') - MELT_T) / rise
-            measured[f'{run}_probe_{index}'] = {'theta': theta, 'expected': _stefan_theta(x)}
-            errors[f'{run}_probe_{index}'] = abs(theta - _stefan_theta(x))
-    front = 2.0 * STEFAN_LAMBDA * math.sqrt(DIFFUSIVITY * STEFAN_DURATION)
-    depth = float(results_by_name['triangles'].summary()['derived']['fraction_mean']) * STEFAN_LENGTH
-    measured['triangles_front_m'] = {'depth': depth, 'expected': front}
-    errors['triangles_front'] = abs(depth - front) / front
-    error = max(errors.values()) if all(math.isfinite(value) for value in errors.values()) else math.inf
-    return {'measured': depth, 'expected': front, 'error': error, 'tolerance': STEFAN_TOLERANCE,
-            'details': {'errors': errors, 'measured': measured, 'stefan_number': STEFAN_NUMBER, 'wall_T': WALL_T}}
+    """The liquid probes as (T - T_m) / (T_w - T_m) against the erf profile; error = the largest deviation (measured:
+    the probe nearest the front)."""
+    results = results_by_name['tetrahedra']
+    expected = [_stefan_theta(x) for x in STEFAN_PROBES]
+    measured = [(_last(results, f'probe_{index}') - MELT_T) / (WALL_T - MELT_T) for index in range(len(STEFAN_PROBES))]
+    errors = [abs(theta - reference) for theta, reference in zip(measured, expected)]
+    error = max(errors) if all(math.isfinite(value) for value in errors) else math.inf
+    return {'measured': measured[-1], 'expected': expected[-1], 'error': error, 'tolerance': STEFAN_TOLERANCE,
+            'details': {'probes_m': list(STEFAN_PROBES), 'errors': errors, 'theta': measured,
+                        'expected_theta': expected, 'stefan_number': STEFAN_NUMBER, 'wall_T': WALL_T}}
 
 
 PHASE_CHANGE_FEM_SELFTEST_CASES = (
@@ -196,17 +171,16 @@ PHASE_CHANGE_FEM_SELFTEST_CASES = (
                      f'tolerance {BOX_TOLERANCE:g}.'),
         specs=_box_runs, check=_check_box),
     SelfTestCase(
-        name='heat_phase_change_fem_stefan', label='Heat FEM: one-phase Stefan melting on triangles and tetrahedra',
-        description=('Transient heat with phase_change on linear elements (cpu): a solid bar '
+        name='heat_phase_change_fem_stefan', label='Heat FEM: one-phase Stefan melting on tetrahedra',
+        description=('Transient heat with phase_change on linear tetrahedra (cpu): a solid bar '
                      f'{STEFAN_LENGTH * 1e3:g} mm long (k = {CONDUCTIVITY:g}, rho = {DENSITY:g}, cp = {CAPACITY:g}, '
                      f'L = {LATENT:g} J/kg, T_pc = {MELT_T:g} K, dT = {STEFAN_INTERVAL:g} K) starting at T_pc - dT / 2,'
                      f' x_lo held at T_w = T_pc + St L / cp (St = {STEFAN_NUMBER:.7g}: lambda = {STEFAN_LAMBDA:g}), '
-                     f'{round(STEFAN_DURATION / STEFAN_STEP)} steps of {STEFAN_STEP:g} s; triangles of '
-                     f'{TRIANGLE_ELEMENT * 1e6:g} um (2 across), builtin tetrahedra of {TETRAHEDRON_CELL * 1e6:g} um '
-                     '(one cube across). Neumann: s = 2 lambda sqrt(a t), liquid (T - T_m) / (T_w - T_m) = 1 - '
-                     'erf(x / (2 sqrt(a t))) / erf(lambda). error = the largest of the probe deviations at x = '
-                     f'{", ".join(f"{x * 1e3:g}" for x in STEFAN_PROBES)} mm (over T_w - T_m) and the relative error '
-                     'of the triangle melt depth (mean phase_indicator x length); tolerance '
-                     f'{STEFAN_TOLERANCE:g} (implicit Euler, P1, the smoothed interval and the per-node front).'),
-        specs=_stefan_runs, check=_check_stefan),
+                     f'{round(STEFAN_DURATION / STEFAN_STEP)} steps of {STEFAN_STEP:g} s; builtin '
+                     f'tetrahedra of {TETRAHEDRON_CELL * 1e6:g} um (one cube across). Neumann: s = 2 lambda sqrt(a t), '
+                     'liquid (T - T_m) / (T_w - T_m) = 1 - erf(x / (2 sqrt(a t))) / erf(lambda). error = the largest '
+                     f'probe deviation at x = {", ".join(f"{x * 1e3:g}" for x in STEFAN_PROBES)} mm (over T_w - T_m); '
+                     f'tolerance {STEFAN_TOLERANCE:g} (implicit Euler, P1, the smoothed interval and the per-node '
+                     'front).'),
+        specs=lambda: {'tetrahedra': _stefan_tetrahedra()}, check=_check_stefan),
 )

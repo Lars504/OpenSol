@@ -1,7 +1,7 @@
 """Self-tests of the linear structural dynamics of the FEM solids (time_integration newmark / generalized_alpha;
 structural_dynamics.py; definition / definition3d register them), each against a closed form or the eigenfrequency
 study of the same mesh: a step-loaded bar (d'Alembert: front arrival and impedance velocity), a released cantilever's
-free-vibration period (the first eigenfrequency with the average-acceleration period elongation; 2D and, heavy, 3D) and
+free-vibration period (the first eigenfrequency with the average-acceleration period elongation; 2D and 3D) and
 Rayleigh decay (zeta = alpha / (2 w) + beta w / 2), and the energy balance of a kicked cantilever (newmark conserves
 it, with damping E + D, generalized_alpha only loses)."""
 import math
@@ -202,18 +202,18 @@ def _check_bar(results_by_name):
 
 
 # ---- cantilevers: steel, fixed on x_lo, a tip traction on x_hi released at t = 0+ (initial_state
-# static_equilibrium, value P max(0, 1 - t / 1 ps): P at the start, 0 from the first step), P2 h 0.25 mm, dt ~ T1 / 40
+# static_equilibrium, value P max(0, 1 - t / 1 ps): P at the start, 0 from the first step), P2 h 0.5 mm, dt ~ T1 / 40
 # of the Euler-Bernoulli estimate. The reference is the first eigenfrequency of the same mesh (target 0); the tip
 # probe's mean upward zero-crossing period must match T1 x (w dt / 2) / atan(w dt / 2) (average acceleration) within
-# 0.5 %. The second mode
-# holds ~ 3 % of the static tip deflection (its crossings shift the mean by < 0.1 %).
+# 0.5 %. The second mode holds ~ 3 % of the static tip deflection (its crossings shift the mean over 3 periods by
+# ~ 0.1 %).
 _RELEASE = 'max(0, 1 - t/1e-12)'
 _CANTILEVER_2D = (10e-3, 1e-3)
 _CANTILEVER_3D = (10e-3, 1e-3, 0.5e-3)   # bending about y (thickness 0.5 mm along z) is the first mode
-_CANTILEVER_CELL = 0.25e-3
+_CANTILEVER_CELL = 0.5e-3
 _CANTILEVER_TRACTION = 1e6
 _STEPS_PER_PERIOD = 40
-_PERIODS = 6.2
+_PERIODS = 4.2               # 4 upward crossings, 3 complete positive lobes after the first
 _PERIOD_TOLERANCE = 5e-3
 # Rayleigh run: alpha = 2 zeta w_est, beta = 2 zeta / w_est (zeta_est = 0.01 + 0.01 at w_est). The measured damping
 # ratio from the log decrement of the positive tip peaks after the first (the second mode, zeta_2 ~ 0.06, has died out)
@@ -331,14 +331,14 @@ def _check_cantilever_3d(results_by_name):
 
 
 # ---- dynamics_energy: the 2D cantilever kicked from rest with v_y = V (x / L)^2 (initial_values; P2 holds it exactly
-# and the consistent mass integrates it exactly: E0 = 1/2 rho V^2 L H / 5 per m of depth, the clamp at rest), 3 periods.
+# and the consistent mass integrates it exactly: E0 = 1/2 rho V^2 L H / 5 per m of depth, the clamp at rest), 2 periods.
 # newmark undamped: mechanical_energy = E0 within 1e-6 and dissipated_energy 0; newmark with the Rayleigh damping above:
 # mechanical + dissipated = E0 within 1e-6 (the midpoint dissipation is the scheme's exact balance) and the mechanical
 # energy below 0.95 E0; generalized_alpha (rho_infinity 0.5): below E0 (numerical damping only removes energy) and above
 # 0.5 E0 (the low modes that carry it are barely damped).
 _KICK = 1.0
 _ENERGY_TOLERANCE = 1e-6
-_ENERGY_PERIODS = 3.0
+_ENERGY_PERIODS = 2.0
 
 
 def _energy_specs():
@@ -410,5 +410,5 @@ DYNAMICS_CASES_3D = (
                      'steps per period): the free-vibration period against the first eigenfrequency of the same mesh '
                      'with the average-acceleration period elongation (0.5 %). measured = error in tolerance units, '
                      'tolerance 1.'),
-        specs=_cantilever_3d_specs, check=_check_cantilever_3d, heavy=True),
+        specs=_cantilever_3d_specs, check=_check_cantilever_3d),
 )

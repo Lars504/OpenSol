@@ -46,7 +46,7 @@ def _stiffness() -> float:
 _NOMINAL_STIFFNESS = _MAG_REMANENCE * math.pi * _PM_ROTOR_RADIUS ** 2 * _MAG_FIELD * _ROT_THICKNESS
 
 
-def _rotor_model(title, field_features, band, time_step, duration, element=1e-3):
+def _rotor_model(title, field_features, band, time_step, duration):
     cx, cy = _ROT_CENTRE
     geometry = [GeometrySpec('bore', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[1]}),
                 GeometrySpec('rotor', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[0]}),
@@ -55,7 +55,7 @@ def _rotor_model(title, field_features, band, time_step, duration, element=1e-3)
                    'motion': 'dynamic', **band}
     features = [*field_features, FeatureSpec('band', 'moving_band', [], band_values)]
     material = MaterialSpec('magnet', properties={'remanence_x': _MAG_REMANENCE}, selection=['magnet'])
-    return _spec(title, _ROT_SIZE, features, element, [material], geometry,
+    return _spec(title, _ROT_SIZE, features, _ROT_ELEMENT, [material], geometry,
                  {'time_step': time_step, 'thickness': _ROT_THICKNESS}, duration, derived_values=_energy_values())
 
 
@@ -75,7 +75,7 @@ def _pendulum_spec():
              FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi'])]
     band = {'inertia': _PEN_INERTIA, 'damping': 0.0, 'load_torque': '0', 'speed': 0.0, 'initial_angle': _PEN_ANGLE}
     return _rotor_model('Transient magnetics: magnet rotor swinging in a uniform field (dynamic band)', field, band,
-                        _PEN_STEP, _PEN_DURATION, element=_ROT_ELEMENT)
+                        _PEN_STEP, _PEN_DURATION)
 
 
 def _zero_crossings(times, angles) -> list:
@@ -121,7 +121,7 @@ _SYNC_DAMPING = 0.25 * _NOMINAL_STIFFNESS / _SYNC_OMEGA       # N m s: b omega_s
 _SYNC_LOAD = 0.25 * _NOMINAL_STIFFNESS                        # N m: with the friction sin(delta) = 1/2
 _SYNC_ANGLE = -30.0                                           # deg: started at the expected load angle
 _SYNC_PERIODS = 2     # field periods run: the start-up swing decays as exp(-2 omega_s t); the checks use the last one
-_SYNC_STEPS = 100                                             # per field period
+_SYNC_STEPS = 60                                              # per field period
 _SYNC_SPEED_TOLERANCE = 1e-3     # mean speed over the last period (locked: delta returns to its value)
 _SYNC_ANGLE_TOLERANCE = 2e-2     # sin(mean delta): P1 band traces (torque amplitude ~1e-2) + images
 _SYNC_MOTION_TOLERANCE = 1e-6    # the summed backward-Euler equation of motion (angle_tolerance 1e-10 rad)
@@ -374,8 +374,8 @@ TRANSIENT_MOTION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_transient_synchronous_rotor',
         label='Magnetic fields transient: magnet rotor locked to a rotating field under load (dynamic moving band)',
-        description=(f'magnetic_fields_transient, the magnet rotor of magnetic_transient_rotor_pendulum (1 mm '
-                     f'triangles) in a field of {_MAG_FIELD:g} A/m rotating at {_SYNC_FREQUENCY:g} Hz '
+        description=(f'magnetic_fields_transient, the magnet rotor of magnetic_transient_rotor_pendulum '
+                     f'({_ROT_ELEMENT * 1e3:g} mm triangles) in a field of {_MAG_FIELD:g} A/m rotating at {_SYNC_FREQUENCY:g} Hz '
                      '(H_x on the y faces at phase 90 deg, '
                      'H_y on the x faces at phase 0), J = k / (4 omega_s)^2, damping b = k / (4 omega_s), load '
                      'torque k / 4, started at the synchronous speed and the expected load angle, '

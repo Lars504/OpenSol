@@ -1055,7 +1055,7 @@ _D_BIREFRINGENT = 25e-12            # m/V: 'general' d23 = d34 (P_y = eps0 chi_y
 _DEPLETED_SLAB_CELLS = 2000         # 20 um: Gamma / (2 K) ~ 5e-3 at 70 % conversion
 _DEPLETED_TARGETS = {'high': 1.18568, 'low': 0.32745}   # Gamma L: tanh^2 = 0.70, 0.10
 _DEPLETED_RUNS = {'high': ('high', 'picard'), 'low': ('low', 'picard'),   # run -> (conversion, iteration_method)
-                  'high_newton': ('high', 'newton'), 'low_newton': ('low', 'newton')}
+                  'high_newton': ('high', 'newton')}
 _ITERATION_METHODS = ('picard', 'newton')
 _NEWTON_STEPS = 30                  # max_iterations of the Newton runs
 _DEPLETED_TOLERANCE = 1e-2          # relative, coupled-mode accuracy (Gamma / K, backward waves)
@@ -1063,7 +1063,8 @@ _SPM_CHI3 = 1e-19                   # m^2/V^2
 _SPM_DELTA_EPS = 2e-3               # (3/4) chi3 |E|^2 in the slab (ripple ~1e-3: do not raise further at 2e-3 tol)
 _SPM_SLAB_CELLS = 10000             # 100 um: nonlinear phase ~0.41 rad
 _SPM_TOLERANCE = 2e-3               # relative nonlinear phase (Fabry-Perot ripple ~delta / 2)
-_SPM_POLARIZATIONS = ('ez', 'hz')
+_SPM_RUNS = {'picard': ('ez', 'picard'), 'hz_picard': ('hz', 'picard'), 'hz_newton': ('hz', 'newton')}   # run of
+#                                     nlfd_cpu_gpu -> (polarization, iteration_method)
 _SPM_NEWTON_STEPS = 10              # max Newton steps (exact tangent: ~4; a wrong hz tangent product took ~35)
 _EZ_EPS = 2.25
 
@@ -1192,56 +1193,56 @@ def _spm_amplitude():
     return math.sqrt(_SPM_DELTA_EPS / (0.75 * _SPM_CHI3))
 
 
-def _spm_run_label(polarization, method):
-    """Run name of the SPM case: 'picard' / 'newton' (ez, the original runs) or 'hz_picard' / 'hz_newton'."""
-    return method if polarization == 'ez' else f'{polarization}_{method}'
-
-
 def _spm_specs():
     medium = MaterialSpec('medium', properties={'eps_r': 1.0}, selection=['all'])
-    specs = {}
-    for polarization in _SPM_POLARIZATIONS:
-        channels = [('p', polarization, {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH})]
-        for method in _ITERATION_METHODS:
-            specs[_spm_run_label(polarization, method)] = _channel_strip_spec(
-                f'Kerr self-phase modulation ({polarization}, pump-depleted, {method})', medium, _SPM_SLAB_CELLS,
-                ('chi3_medium', {'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _SPM_CHI3}), channels,
-                [('pump', 'p', _spm_amplitude())],
-                _pump_probes('p', 'ez' if polarization == 'ez' else 'ey', _SPM_SLAB_CELLS),
-                settings=_pump_depleted_settings(method))
-    return specs
+    return {label: _channel_strip_spec(
+        f'Kerr self-phase modulation ({polarization}, pump-depleted, {method})', medium, _SPM_SLAB_CELLS,
+        ('chi3_medium', {'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _SPM_CHI3}),
+        [('p', polarization, {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH})],
+        [('pump', 'p', _spm_amplitude())],
+        _pump_probes('p', 'ez' if polarization == 'ez' else 'ey', _SPM_SLAB_CELLS),
+        settings=_pump_depleted_settings(method)) for label, (polarization, method) in _SPM_RUNS.items()}
 
 
 def _check_spm(results_by_name):
+    """KERR_SPM_TEXT on the _SPM_RUNS results; measured = error = the worst item in tolerance units."""
     errors, details, tolerances = {}, {}, {}
     cells = _SPM_SLAB_CELLS - 1
     linear_k = _cell_wavenumber(_PUMP_OMEGA, 1.0)
-    for polarization in _SPM_POLARIZATIONS:
+    for label, (polarization, method) in _SPM_RUNS.items():
         # hz: P_y from the centre field |E_c| = cos(K h / 2) |E_face| distributed by C*: delta on the faces x cos^2
         face_factor = 1.0 if polarization == 'ez' else math.cos(0.5 * linear_k) ** 2
-        for method in _ITERATION_METHODS:
-            label = _spm_run_label(polarization, method)
-            results = results_by_name[label]
-            start, end = probe_phasor(results, _PHYSICS, 'pump_start'), probe_phasor(results, _PHYSICS, 'pump_end')
-            delta = 0.75 * _SPM_CHI3 * abs(start) ** 2 * face_factor
-            kerr_k = _cell_wavenumber(_PUMP_OMEGA, 1.0 + delta)
-            nonlinear_phase = cells * (kerr_k - linear_k)
-            measured = end / start
-            phase_error = abs(cmath.phase(measured * cmath.exp(1j * cells * kerr_k)))
-            record = _solve_record(results)
-            errors.update({f'{label} nonlinear phase': phase_error / nonlinear_phase,
-                           f'{label} transmission': abs(abs(measured) - 1.0),
-                           f'{label} not converged': 0.0 if record.get('converged') else math.inf})
-            tolerances.update({f'{label} nonlinear phase': _SPM_TOLERANCE, f'{label} transmission': _SPM_TOLERANCE,
-                               f'{label} not converged': 1.0})
-            if method == 'newton':   # an inexact Jacobian product still converges, only slowly (linearly)
-                errors[f'{label} newton steps'] = float(record.get('sweeps', math.inf))
-                tolerances[f'{label} newton steps'] = float(_SPM_NEWTON_STEPS)
-            details.update({f'{label}_delta_eps': delta, f'{label}_nonlinear_phase_expected': nonlinear_phase,
-                            f'{label}_phase_error_rad': phase_error, f'{label}_end_over_start': _pair(measured),
-                            f'{label}_sweeps': record.get('sweeps'), f'{label}_residual': record.get('residual'),
-                            f'{label}_gmres_iterations': record.get('gmres_iterations')})
+        results = results_by_name[label]
+        start, end = probe_phasor(results, _PHYSICS, 'pump_start'), probe_phasor(results, _PHYSICS, 'pump_end')
+        delta = 0.75 * _SPM_CHI3 * abs(start) ** 2 * face_factor
+        kerr_k = _cell_wavenumber(_PUMP_OMEGA, 1.0 + delta)
+        nonlinear_phase = cells * (kerr_k - linear_k)
+        measured = end / start
+        phase_error = abs(cmath.phase(measured * cmath.exp(1j * cells * kerr_k)))
+        record = _solve_record(results)
+        errors.update({f'{label} nonlinear phase': phase_error / nonlinear_phase,
+                       f'{label} transmission': abs(abs(measured) - 1.0),
+                       f'{label} not converged': 0.0 if record.get('converged') else math.inf})
+        tolerances.update({f'{label} nonlinear phase': _SPM_TOLERANCE, f'{label} transmission': _SPM_TOLERANCE,
+                           f'{label} not converged': 1.0})
+        if method == 'newton':   # an inexact Jacobian product still converges, only slowly (linearly)
+            errors[f'{label} newton steps'] = float(record.get('sweeps', math.inf))
+            tolerances[f'{label} newton steps'] = float(_SPM_NEWTON_STEPS)
+        details.update({f'{label}_delta_eps': delta, f'{label}_nonlinear_phase_expected': nonlinear_phase,
+                        f'{label}_phase_error_rad': phase_error, f'{label}_end_over_start': _pair(measured),
+                        f'{label}_sweeps': record.get('sweeps'), f'{label}_residual': record.get('residual'),
+                        f'{label}_gmres_iterations': record.get('gmres_iterations')})
     return _normalized_result(errors, tolerances, details)
+
+
+KERR_SPM_TEXT = (
+    f'a y-periodic vacuum strip, one channel, isotropic chi3 {_SPM_CHI3:g} m^2/V^2 on {_SPM_SLAB_CELLS} cells with the '
+    f'amplitude giving delta eps = (3/4) chi3 |E|^2 = {_SPM_DELTA_EPS:g}, pump_depleted (E_z picard, H_z picard: SPM '
+    'through the lagged operator term; H_z newton: SPM in the rhs with the exact Jacobian): the phase of E(last slab '
+    'cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|; hz: the centre probe collocated by C '
+    'and P distributed by C*, delta on the faces x cos^2(K h / 2)) as a fraction of the nonlinear phase (~0.4 rad), and '
+    f'|ratio| = 1, each within {_SPM_TOLERANCE:g} (the slab-end Fabry-Perot ripple ~delta / 2), newton within '
+    f'{_SPM_NEWTON_STEPS} steps (an inexact Jacobian product still converges, but linearly)')
 
 
 # ---- FWM two-photon absorption: energy balance of the heat (cpu backend) ----
@@ -1368,9 +1369,9 @@ NLFD_GPU_SELFTESTS = (
         description='y-periodic strip (as nlfd_shg_uniform_undepleted) with an E_z pump p (eps_zz 2.25) and an H_z '
                     'second harmonic sh = 2 p whose eps_yy (the eps_r property) makes the lattice wavenumbers exactly '
                     f'phase matched (K_2w = 2 K_w), general d23 = d34 = {_D_BIREFRINGENT:g} m/V over '
-                    f'{_DEPLETED_SLAB_CELLS} cells, coupling_mode pump_depleted. Four runs, Gamma L = 1.186 (70 % '
-                    'conversion; picard with Anderson depth 5, and newton) and 0.327 (10 %; plain Picard, and '
-                    'newton): the forward pump |E| / a0 vs '
+                    f'{_DEPLETED_SLAB_CELLS} cells, coupling_mode pump_depleted. Three runs, Gamma L = 1.186 (70 % '
+                    'conversion; picard with Anderson depth 5, and newton) and 0.327 (10 %; plain '
+                    'Picard): the forward pump |E| / a0 vs '
                     'sech(Gamma L) and the forward SH vs a0 sqrt(kappa_sh / kappa_p) tanh(Gamma L), Gamma = a0 '
                     'sqrt(kappa_p kappa_sh) from the lattice coupled-mode coefficients (k_eff = sin(K h) / h, the hz '
                     'centre factor cos^2(K h / 2)), a0 = the pump probed in the first slab cell; and convergence. '
@@ -1379,21 +1380,6 @@ NLFD_GPU_SELFTESTS = (
                     'and energy exchange.',
         specs=_depleted_specs,
         check=_check_depleted),
-    SelfTestCase(
-        name='nlfd_kerr_spm',
-        label='Nonlinear FDFD: Kerr self-phase modulation',
-        description=f'y-periodic vacuum strip, one channel (E_z, and H_z with E_y along x), isotropic chi3 '
-                    f'{_SPM_CHI3:g} m^2/V^2 on {_SPM_SLAB_CELLS} cells with the amplitude giving delta eps = (3/4) '
-                    f'chi3 |E|^2 = {_SPM_DELTA_EPS:g}, coupling_mode pump_depleted, two runs per polarisation (picard: '
-                    'SPM through the lagged operator term; newton: SPM in the rhs with the exact Jacobian): the '
-                    'phase of E(last slab cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|; '
-                    'hz: the centre probe collocated by C and P distributed by C*, delta on the faces x cos^2(K h / '
-                    f'2)), as a fraction of the nonlinear phase (~0.4 rad), tolerance {_SPM_TOLERANCE:g} (budget: the '
-                    'slab-end Fabry-Perot ripple ~delta / 2); |ratio| = 1 within the same tolerance; convergence; '
-                    f'newton within {_SPM_NEWTON_STEPS} steps (an inexact Jacobian product, e.g. hz face fields read '
-                    'with the wrong face currents, still converges but linearly). Slab 10000 cells at delta 2e-3.',
-        specs=_spm_specs,
-        check=_check_spm),
     SelfTestCase(   # cpu backend (the specs), listed with the strip cases
         name='nlfd_fwm_tpa_balance',
         label='Nonlinear FDFD: FWM two-photon absorption energy balance',

@@ -16,7 +16,7 @@ from .selftests import (_BAND, _LENGTH, _MAGNETIC, _RUN, _WIDTH, _Y_MIRROR_FACTO
 from .selftests_ac import (_COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, _STRIP_CURRENT, _STRIP_FREQUENCY,
                            _STRIP_PHASE, MAGNETIC_AC_TYPE_NAME, _skin_depth, _strip_solution)
 
-_ELEMENT = 5e-6                    # m, uniform triangle size (skin depth 100 um / 50 um: 20 / 10 elements per depth)
+_ELEMENT = 1e-5                    # m, uniform triangle size (skin depth 100 um / 50 um: 10 / 5 P2 elements per depth)
 _DRIVE_STRIP = 1e-5                # m, width of the held strip of the planar slab
 _ANNULUS = (0.2e-3, 0.21e-3)       # m, held annulus of the axisymmetric case (copper from its outer radius to x_hi)
 _PSI = 2e-10                       # T m^2, held psi = r A_phi of the annulus (A_phi = 1e-6 T m at r = 0.2 mm)

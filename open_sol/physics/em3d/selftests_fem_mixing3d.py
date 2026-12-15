@@ -16,11 +16,12 @@ _D33 = 2.5e-11                   # [m/V] chi_zzz = 2 d33
 _CHI3 = 2.0e-19                  # [m^2/V^2] isotropic chi_xxxx (Kerr / TPA)
 _TOLERANCE = 1e-10               # iteration tolerance of the checks (channel-solve residual floor 1e-10)
 _SHG_LENGTH = 0.4                # [m] depleted SHG guide
-_SHG_CELLS = (40, 8, 2)          # 8 y cells: TE20 at 2 omega resolved (phase matching 2 beta_1 = beta_20 exact)
+# one z cell everywhere: TE_m0 fields are z-invariant
+_SHG_CELLS = (20, 8, 1)          # 8 y cells: TE20 at 2 omega resolved (phase matching 2 beta_1 = beta_20 exact)
 _SHG_STRENGTH = 1.2              # kappa sqrt(P0) L: P_SH = P0 tanh^2(1.2) = 0.69 P0
 _KERR_LENGTH = 1.0               # [m] Kerr / TPA guide: the closed forms are first order in the nonlinear dbeta / beta
-_KERR_CELLS = (32, 4, 2)         # (= phase / (beta L) = 0.85 % at 1 rad): measured 1.2 % low (0.25 m: 4.5 %)
-_MIX_CELLS = (12, 4, 2)          # SFG / DFG over three coherence lengths (as the undepleted SHG test)
+_KERR_CELLS = (16, 4, 1)         # (= phase / (beta L) = 0.85 % at 1 rad): measured 1.2 % low (0.25 m: 4.5 %)
+_MIX_CELLS = (12, 4, 1)         # SFG / DFG over three coherence lengths (as the undepleted SHG test)
 _ANALYTIC_TOLERANCE = 3e-2       # tanh law, Kerr / XPM phase, TPA transmission and phase
 _LOW_POWER_TOLERANCE = 5e-2      # SFG at low power vs the coupled-mode closed form (mesh)
 _BALANCE_TOLERANCE = 1e-8        # per channel: outgoing - incident = exchanged power (discrete identity)
@@ -348,7 +349,7 @@ FEM_MIXING_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_shg_depleted',
         label='em3d FEM: depleted second-harmonic generation (tanh law)',
-        description='CPU: PEC guide 20 x 5 mm, 0.4 m along x (40 x 8 x 2 cells, beam envelope), chi_zzz = 2 d33 '
+        description='CPU: PEC guide 20 x 5 mm, 0.4 m along x (20 x 8 x 1 cells, beam envelope), chi_zzz = 2 d33 '
                     'poled sign(a/2 - y), TE10 at k0 = 1.25 pi / a exactly phase matched to TE20 at 2 omega: at '
                     'kappa sqrt(P0) L = 1.2 the forward SH (TE20) power P0 tanh^2(1.2) and pump P0 sech^2(1.2) '
                     '(3e-2), no TE10 at 2 omega (1e-6), per channel outgoing - incident = exchanged power (1e-8), sum '
@@ -371,7 +372,7 @@ FEM_MIXING_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_kerr_phase',
         label='em3d FEM: Kerr self- and cross-phase modulation in a waveguide',
-        description='CPU: isotropic real chi3 in the guide (1 m, 32 x 4 x 2 cells, beam envelope), TE10 pump with '
+        description='CPU: isotropic real chi3 in the guide (1 m, 16 x 4 x 1 cells, beam envelope), TE10 pump with '
                     'gamma P L = 1 rad, gamma = (9/8) omega eps0 chi3 Z^2 / (a b): the nonlinear transmission phase '
                     '(3e-2); a weak probe at k2 = 1.5 pi / a: XPM phase (9/4) omega_s eps0 chi3 Z_s Z_p P L / (a b) '
                     '(3e-2); lossless port balance (1e-8). Both phases are first-order perturbation results: the '
@@ -380,7 +381,6 @@ FEM_MIXING_3D_CASES = (
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_kerr,
-        heavy=True,
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_two_photon_absorption',
@@ -391,7 +391,6 @@ FEM_MIXING_3D_CASES = (
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tpa,
-        heavy=True,
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_mixing_tangent',

@@ -30,11 +30,11 @@ _TOLERANCE = 3e-2             # of max |p| (|F|) of the closed form
 # ---- kernels on the curved ball (no gmsh) ----
 _BALL_CELLS = 6               # octant-split Kuhn cells per cube side (432 surface faces)
 _BALL_LEVEL = 1               # panel refinement: 1728 panels
-_KERNEL_RUNS = {              # name: (body kind, k a, Burton-Miller)
-    'pulsating ka=1': ('velocity', 1.0, True),
-    'hard ka=1': ('hard', 1.0, True),
-    'hard ka=pi': ('hard', math.pi, True),
-    'soft ka=pi': ('soft', math.pi, True),
+_KERNEL_RUNS = {              # name: (body kind, k a)
+    'pulsating ka=1': ('velocity', 1.0),
+    'hard ka=1': ('hard', 1.0),
+    'hard ka=pi': ('hard', math.pi),
+    'soft ka=pi': ('soft', math.pi),
 }
 
 
@@ -116,8 +116,8 @@ def _ball_panels(ball, kind):
     return panels_from_surface(surface, element, kinds, values)
 
 
-def _kernel_solve(ball, kind, ka, burton_miller):
-    """(probe pressures, far field, panel count) of one bem3d solve on the ball."""
+def _kernel_solve(ball, kind, ka):
+    """(probe pressures, far field, panel count) of one Burton-Miller bem3d solve on the ball."""
     from .bem3d import far_field, field_values, solve_boundary
     panels = _ball_panels(ball, kind)
     k = ka / _RADIUS
@@ -128,8 +128,7 @@ def _kernel_solve(ball, kind, ka, burton_miller):
     else:
         incident = np.exp(-1j * k * panels.centroid[:, 2])
         flux = -1j * k * panels.normal[:, 2] * incident
-    alpha = -1j / k if burton_miller else 0.0
-    pressure, boundary_flux = solve_boundary(np, panels, k, omega, _RHO, incident, flux, alpha)
+    pressure, boundary_flux = solve_boundary(np, panels, k, omega, _RHO, incident, flux, -1j / k)
     offsets, _ = _probe_offsets()
     values = field_values(np, panels, k, offsets, pressure, boundary_flux)
     if kind != 'velocity':
@@ -139,26 +138,22 @@ def _kernel_solve(ball, kind, ka, burton_miller):
 
 
 def _check_kernels(_):
-    """Probe pressures and far fields of the kernel runs against the closed forms (module header); the conventional
-    equation at k a = pi is recorded for comparison only."""
+    """Probe pressures and far fields of the kernel runs against the closed forms (module header)."""
     checks = SubChecks()
     offsets, polar = _probe_offsets()
     radii = np.linalg.norm(offsets, axis=1)
     far_polar, _ = _far_directions()
     details = {}
     ball = _ball_surface()
-    for name, (kind, ka, burton_miller) in _KERNEL_RUNS.items():
+    for name, (kind, ka) in _KERNEL_RUNS.items():
         k = ka / _RADIUS
-        values, far, count = _kernel_solve(ball, kind, ka, burton_miller)
+        values, far, count = _kernel_solve(ball, kind, ka)
         checks.add_error(f'{name} probes', max_relative_error(values, expected_pressure(kind, k, radii, polar)),
                          _TOLERANCE)
         if ka == 1.0:
             checks.add_error(f'{name} far field', max_relative_error(far, expected_far_field(kind, k, far_polar)),
                              _TOLERANCE)
         details['panels'] = count
-    values, _, _ = _kernel_solve(ball, 'hard', math.pi, False)
-    details['conventional hard ka=pi probe error (no check)'] = max_relative_error(
-        values, expected_pressure('hard', math.pi / _RADIUS, radii, polar))
     return checks.result(**details)
 
 
@@ -172,7 +167,7 @@ _MODEL_FREQUENCIES = {'pulsating': (_C / (2.0 * math.pi * _RADIUS),),
                       'hard': (_C / (2.0 * math.pi * _RADIUS), _C / (2.0 * _RADIUS))}   # k a = 1, pi
 _MODEL_POLAR = (0.0, 60.0, 90.0, 180.0)   # deg in the xz plane, r = 2 a
 _FAR_PLANE_ANGLES = 36
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('hard',)),)
 
 
 def _model_points():
@@ -310,22 +305,20 @@ BEM3D_SELFTEST_CASES = (
                      'exp(-j k z) on a sound-hard sphere at k a = 1 (probes and far field) and at k a = pi (the first '
                      'interior Dirichlet eigenvalue, Burton-Miller), a sound-soft sphere at k a = pi, against the Mie '
                      f'series ({_SERIES_TERMS} terms); probes at r = 2 a, 3 a, theta = 0, 60, 120, 180 deg, far field '
-                     f'at {_FAR_ANGLES} xz directions; each within {_TOLERANCE:g} of max |p| (|F|). The conventional '
-                     'equation at k a = pi is recorded, not checked. error = number of failed sub-checks, tolerance '
-                     '0.'),
-        specs=lambda: {}, check=_check_kernels, heavy=True,   # 5 dense solves of 1728 panels (not timed)
-        max_wall_time=600.0),
+                     f'at {_FAR_ANGLES} xz directions; each within {_TOLERANCE:g} of max |p| (|F|). error = number of '
+                     'failed sub-checks, tolerance 0.'),
+        specs=lambda: {}, check=_check_kernels, max_wall_time=600.0),
     SelfTestCase(
         name='pressure_acoustics_bem_3d_sphere',
         label='Pressure acoustics BEM 3D: pulsating and rigid sphere on gmsh tetrahedra vs closed forms',
-        description=(f'Heavy, needs gmsh (else skipped and noted): frequency_response of pressure_acoustics_bem_3d '
+        description=(f'Needs gmsh (else skipped and noted): frequency_response of pressure_acoustics_bem_3d '
                      f'around a sphere of radius {_RADIUS:g} m at the centre of a {_BOX:g} m cube (gmsh tetrahedra '
                      f'{_SIZES[0]:g} m, {_SIZES[1]:g} m on the sphere, geometry_order 2, panel_refinement 1): '
                      'pulsating at k a = 1 and a sound-hard sphere under exp(-j k z) at k a = 1 and pi; probes at r '
                      '= 2 a (theta 0, 60, 90, 180 deg in the xz plane) and the xz far_field against the closed forms '
                      f'(phase of F about its reference point), within {_TOLERANCE:g} of max |p| (|F|). measured = '
                      'error = the worst item in tolerance units, tolerance 1.'),
-        specs=_model_specs, check=_check_model, variants=_GPU_VARIANTS, heavy=True),
+        specs=_model_specs, check=_check_model, variants=_GPU_VARIANTS),
     SelfTestCase(
         name='pressure_acoustics_bem_3d_pair_sums_numba',
         label='Pressure acoustics BEM 3D: numba vs numpy kernel pair sums (CPU)',

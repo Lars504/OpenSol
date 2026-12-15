@@ -8,15 +8,16 @@ import numpy as np
 
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import require_roles_on, worst_item
-from .selftests_adjoint import (_GRADIENT_VALUE, _OBJECTIVES, _PHYSICS_NAME, _XY_GRADIENT_VALUE, _adjoint_specs,
-                                _gradient_run, _objective_value, _xy_adjoint_specs)
+from .selftests_adjoint import (_GRADIENT_VALUE, _OBJECTIVES, _PHYSICS_NAME, _SILICON_EPS_R, _XY_GRADIENT_VALUE,
+                                _adjoint_spec, _objective_value, _xy_adjoint_spec)
 from .selftests_fdfd_backend import _difference, _run_name
 from .selftests_optimization import _DESIGN_FEATURE, _gap_spec
 
 _BACKENDS = ('cpu', 'gpu')
-_GRADIENT_KEYS = tuple(_gradient_run(polarization, objective) for polarization in ('ez', 'hz')
-                       for objective in _OBJECTIVES)
-_XY_KEYS = tuple(f'{objective}_gradient' for objective in _OBJECTIVES)
+_GRADIENT_KEYS = ('ez', 'hz')    # em_fdfd_adjoint_gradient layout per polarisation
+_XY_KEYS = ('hz',)               # em_fdfd_hz_eps_xy_adjoint_gradient layout
+_OBJECTIVE_WEIGHTS = (1.0, -1.0)   # reflection, transmission in one adjoint solve: their block gradients have opposite
+                                   # signs, so they add up
 _OPTIMIZATION_RUN = 'gap'
 _OPTIMIZATION_ITERATIONS = 3
 _OPTIMIZATION_MIN_GAIN = 1.1     # J_final / J_initial of the cpu run at least (em_fdfd_topology_gap's 8 reach >= 1.5)
@@ -33,13 +34,12 @@ def _optimization_spec():
 
 
 def _backend_runs():
-    """Per backend the em_fdfd_adjoint_gradient gradient runs, the eps_xy gradient runs and the short optimisation (the
-    finite differences run in em_fdfd_adjoint_gradient itself, on the cpu)."""
+    """Per backend one gradient run per polarisation, the eps_xy gradient run (both objectives weighted) and the short
+    optimisation (the finite differences run in em_fdfd_adjoint_gradient itself, on the cpu)."""
     runs = {}
     for backend in _BACKENDS:
-        gradient_specs = {key: spec for key, spec in _adjoint_specs().items() if key in _GRADIENT_KEYS}
-        groups = {'adjoint': gradient_specs,
-                  'xy':{key: spec for key, spec in _xy_adjoint_specs().items() if key in _XY_KEYS},
+        groups = {'adjoint': {key: _adjoint_spec(key, _SILICON_EPS_R, *_OBJECTIVE_WEIGHTS) for key in _GRADIENT_KEYS},
+                  'xy': {key: _xy_adjoint_spec(0.0, 0.0, *_OBJECTIVE_WEIGHTS) for key in _XY_KEYS},
                   'optimization': {_OPTIMIZATION_RUN: _optimization_spec()}}
         for group, specs in groups.items():
             for key, spec in specs.items():
@@ -110,8 +110,9 @@ ADJOINT_BACKEND_SELFTEST_CASES = (
         name='em_fdfd_adjoint_cpu_gpu',
         label='EM FDFD adjoint and optimisation: CPU backend vs GPU',
         description=('The FDFD adjoint (adjoint.py, design_density.py) on solver_defaults.backend cpu against gpu. '
-                     'Runs per backend: the em_fdfd_adjoint_gradient gradient runs (ez and hz, one objective weighted '
-                     'per run, its 40 nm layout), the two em_fdfd_hz_eps_xy_adjoint_gradient gradient runs and '
+                     'Runs per backend: the em_fdfd_adjoint_gradient layout (ez and hz, its 40 nm mesh) and the '
+                     'em_fdfd_hz_eps_xy_adjoint_gradient one, each a single gradient run with reflection weighted '
+                     f'{_OBJECTIVE_WEIGHTS[0]:g} and transmission {_OBJECTIVE_WEIGHTS[1]:g}, and '
                      f'em_fdfd_topology_gap cut to {_OPTIMIZATION_ITERATIONS} L-BFGS-B iterations (the finite '
                      'differences run on the cpu in em_fdfd_adjoint_gradient itself, so they are not repeated here). '
                      'Items, each in tolerance units: the cpu optimisation raising J by at least '

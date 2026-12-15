@@ -1,8 +1,8 @@
 """Self-tests of the band_dispersion and kerr_coefficients features of solid_mechanics_3d (band_dispersion.py, kerr.py):
 the group velocity and dispersion of a periodic rod cell against beam / rod theory and against finite differences of
-its own bands, the Kerr coefficient of a clamped beam against the implicit-condensation Duffing backbone, the
-travelling and standing flexural waves of a rod (cross = 2 x self, standing = 3/2 travelling per stored energy) and
-the validation refusals. definition3d registers them."""
+its own bands, the travelling and standing flexural waves of a rod (cross = 2 x self, standing = 3/2 travelling per
+stored energy, the implicit-condensation Duffing backbone) and the validation refusals. definition3d registers them; the
+kerr_coefficients model run is solid_fem3d_duffing_beam (selftests_duffing)."""
 import math
 
 import numpy as np
@@ -38,22 +38,23 @@ _SHAPE_VELOCITY_TOLERANCE = 5e-4
 _SHAPE_CURVATURE_TOLERANCE = 1e-3
 _LONGITUDINAL_TOLERANCE = 5e-4
 _IDENTITY_TOLERANCE = 1e-12
-# solid_fem3d_band_dispersion_exact: the same cell at k0 a = 0.2 pi and k0 +- dk, dk = 1e-2 k0: the centred differences
-# (omega+ - omega-) / (2 dk) and (omega+ - 2 omega0 + omega-) / dk^2 of the bending band across h against its v_g and
-# curvature at k0, and of the longitudinal band against its v_g (its curvature ~ 3 c0 nu^2 r^2 k is below the
-# difference's round-off). Truncation (dk / k)^2 tau k^2 ~ 1e-7, round-off ~ 1e-13 / (dk / k)^2 ~ 1e-9: tolerance 1e-6.
+# solid_fem3d_band_dispersion_exact: the same cell on 100 nm Kuhn cubes at k0 a = 0.2 pi and k0 +- dk, dk = 1e-2 k0: the
+# centred differences (omega+ - omega-) / (2 dk) and (omega+ - 2 omega0 + omega-) / dk^2 of the bending band across h
+# against its v_g and curvature at k0, and of the longitudinal band against its v_g (its curvature ~ 3 c0 nu^2 r^2 k is
+# below the difference's round-off). Truncation (dk / k)^2 tau k^2 ~ 1e-7, round-off ~ 1e-13 / (dk / k)^2 ~ 1e-9: tolerance 1e-6.
 _EXACT_K = 0.2 * math.pi / _BAND_ROD[0]
+_EXACT_CELL = 0.1 * UM
 _EXACT_STEP = 1e-2
 _EXACT_RUNS = ('minus', 'centre', 'plus')
 _EXACT_TOLERANCE = 1e-6
 
 
-def _band_spec(wavenumber, title):
+def _band_spec(wavenumber, title, cell=_BAND_STEP):
     from .selftests_fem3d import _solid_spec
     youngs_modulus, poisson_ratio, density = _BAND_MATERIAL
     material = MaterialSpec('rod', properties=_elastic(youngs_modulus, poisson_ratio, rho=density), selection=['all'])
     return _solid_spec(title, _BAND_ROD, [material], [FeatureSpec(_BAND, 'band_dispersion', [], {'axis': 'x'})],
-                       cell=_BAND_STEP,
+                       cell=cell,
                        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAND_MODES}),
                        settings={'periodic_x': True, 'bloch_kx': wavenumber})
 
@@ -124,7 +125,7 @@ def _check_band_rod(results_by_name):
 
 def _exact_specs():
     step = _EXACT_STEP * _EXACT_K
-    return {run: _band_spec(_EXACT_K + offset * step, f'Self-test: band derivatives of a rod cell ({run})')
+    return {run: _band_spec(_EXACT_K + offset * step, f'Self-test: band derivatives of a rod cell ({run})', _EXACT_CELL)
             for run, offset in zip(_EXACT_RUNS, (-1.0, 0.0, 1.0))}
 
 
@@ -154,46 +155,6 @@ def _check_band_exact(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- solid_fem3d_kerr_beam: the clamped-clamped beam of solid_fem3d_duffing_beam (L 2 um, 200 x 100 nm, E 250 GPa,
-# nu 0.23, rho 3100, builtin P2 tetrahedra of 50 nm, geometric_nonlinearity, no load) with kerr_coefficients of mode 1
-# beside its duffing_coefficients: the perturbative kappa (own mode dynamic, the complement statically condensed) is
-# the implicit condensation's backbone 3 alpha / (8 k) - 5 beta^2 / (12 k^2) of the same mode and normalisation; the fit
-# (q^4, q^5 nuisance terms over samples at nonlinear share 0.1) leaves ~1e-3: tolerance 5e-3. modal_mass equals the
-# Duffing table's (the same mode, M and normalisation) and shift_per_energy = 2 kappa / (omega m) to round-off.
-_KERR_BEAM_TOLERANCE = 5e-3
-_SAME_TOLERANCE = 1e-9
-
-
-def _kerr_beam_specs():
-    from .selftests_duffing import _beam_3d_specs
-    specs = _beam_3d_specs()
-    spec = specs['beam']
-    spec.title = 'Self-test: Kerr coefficient of a clamped-clamped beam on tetrahedra'
-    spec.physics[0].features.append(FeatureSpec(_KERR, 'kerr_coefficients', [], {'mode_numbers': [1.0],
-                                                                                   'cross_terms': False}))
-    return specs
-
-
-def _check_kerr_beam(results_by_name):
-    results = results_by_name['beam']
-    duffing_table = results.result(_SOLID, 'duffing')
-    duffing = dict(zip(duffing_table['columns'], duffing_table['rows'][0]))
-    kerr_table = results.result(_SOLID, _KERR)
-    kerr = dict(zip(kerr_table['columns'], kerr_table['rows'][0]))
-    omega = 2.0 * math.pi * kerr['frequency']
-    errors = {'kappa vs ICE backbone': abs(kerr['kerr_coefficient'] / duffing['backbone_coefficient'] - 1.0),
-              'modal mass vs Duffing table': abs(kerr['modal_mass'] / duffing['modal_mass'] - 1.0),
-              'shift_per_energy = 2 kappa / (omega m)': abs(kerr['shift_per_energy'] * omega * kerr['modal_mass']
-                                                            / (2.0 * kerr['kerr_coefficient']) - 1.0),
-              'self row': 0.0 if kerr['resonance_number'] == 1 and kerr['partner'] == 1 else math.inf,
-              'units': 0.0 if list(kerr_table['units'][5:10]) == ['1/m^2', 'rad/(s J)', '1/(W m)', 'kg', 'J/m^2']
-              else math.inf}
-    tolerances = {'kappa vs ICE backbone': _KERR_BEAM_TOLERANCE, 'modal mass vs Duffing table': _SAME_TOLERANCE,
-                  'shift_per_energy = 2 kappa / (omega m)': _IDENTITY_TOLERANCE, 'self row': 1.0, 'units': 1.0}
-    return scaled_worst_result(errors, tolerances, kerr=kerr, duffing=duffing,
-                               warnings=kerr_table.get('warnings'))
-
-
 # ---- solid_fem3d_kerr_rod (CPU, no model): a uniform rod 0.2 (y) x 0.1 (z) um of 50 nm Kuhn cubes (P2), E 160 GPa, nu
 # 0.22, rho 2330. Cell a = 0.5 um periodic along x at k a = pi / 2, mode 1 (bending across h, travelling): its self
 # (kappa_T) and counter-propagating (kappa_X) rows. Finite rod L = 2 a = pi / k with roller ends (u_x = 0 on x_lo /
@@ -216,6 +177,7 @@ _KERR_MATERIAL = (160e9, 0.22, 2330.0)
 _KERR_MODES = 3
 _ROUND_OFF_TOLERANCE = 1e-9
 _STANDING_TOLERANCE = 2e-2
+_BACKBONE_TOLERANCE = 5e-3   # perturbative kappa against the fitted Duffing backbone
 _FREQUENCY_TOLERANCE = 2e-3
 _PHASE_TOLERANCE = 5e-2
 _BENDING_SHARE = 0.9   # ||u_z|| / ||u|| of a mode bending along z
@@ -292,7 +254,7 @@ def _check_kerr_rod(_):
         'mode 1 bends along z (cell, finite)': 0.0 if _bends_along_z(cell) and _bends_along_z(finite) else math.inf}
     tolerances = {'kappa_X / kappa_T - 2': _ROUND_OFF_TOLERANCE,
                   'standing / (3/2 travelling) per energy per length': _STANDING_TOLERANCE,
-                  'perturbative vs ICE (finite rod)': _KERR_BEAM_TOLERANCE,
+                  'perturbative vs ICE (finite rod)': _BACKBONE_TOLERANCE,
                   'standing vs travelling frequency': _FREQUENCY_TOLERANCE,
                   'phase-sensitive share': _PHASE_TOLERANCE, 'gamma_nls = -shift / v_g^2': _IDENTITY_TOLERANCE,
                   'gamma sign opposite to kappa': 1.0, 'mode 1 bends along z (cell, finite)': 1.0}
@@ -371,24 +333,13 @@ BAND_KERR_3D_CASES = (
         name='solid_fem3d_band_dispersion_exact',
         label='Solid mechanics 3D on tetrahedra: band derivatives against finite differences of the bands',
         description=('The rod cell of solid_fem3d_band_dispersion_rod at bloch_kx a = 0.2 pi and +- 1 % (three '
-                     'eigenfrequency runs on the same mesh): the reported group_velocity of the bending band across h '
-                     'and of the longitudinal band against the centred difference of the solved frequencies, and the '
-                     'bending dispersion_curvature against the second difference, within '
+                     'eigenfrequency runs on one mesh of 100 nm P2 tetrahedra): the reported group_velocity '
+                     'of the bending band across h and of the longitudinal band against the centred '
+                     'difference of the solved frequencies, and the bending dispersion_curvature against '
+                     'the second difference, within '
                      f'{_EXACT_TOLERANCE:g} (exact derivatives of the discrete band: truncation ~1e-7, round-off '
                      '~1e-9). measured = error in tolerance units, tolerance 1.'),
-        specs=_exact_specs, check=_check_band_exact, heavy=True),   # 10 s on a 4-core cpu (three runs)
-    SelfTestCase(
-        name='solid_fem3d_kerr_beam',
-        label='Solid mechanics 3D on tetrahedra: Kerr coefficient of a clamped beam against its Duffing backbone',
-        description=('The clamped-clamped beam of solid_fem3d_duffing_beam (L 2 um, 200 x 100 nm, '
-                     'geometric_nonlinearity, no load) with kerr_coefficients of mode 1 beside duffing_coefficients: '
-                     'the perturbative kappa (Green-Lagrange cubic / quartic forms, own mode dynamic, complement '
-                     'statically condensed) against the implicit-condensation backbone 3 alpha / (8 k) - 5 beta^2 / '
-                     f'(12 k^2) within {_KERR_BEAM_TOLERANCE:g} (the fit\'s truncation), modal_mass against the '
-                     'Duffing table within '
-                     f'{_SAME_TOLERANCE:g}, shift_per_energy = 2 kappa / (omega m) within {_IDENTITY_TOLERANCE:g}, the '
-                     'units. measured = error in tolerance units, tolerance 1.'),
-        specs=_kerr_beam_specs, check=_check_kerr_beam, heavy=True),
+        specs=_exact_specs, check=_check_band_exact),
     SelfTestCase(
         name='solid_fem3d_kerr_rod',
         label='Solid mechanics 3D on tetrahedra: Kerr coefficients of travelling and standing rod waves (no model)',
@@ -398,12 +349,12 @@ BAND_KERR_3D_CASES = (
                      'rod L = 2 a with roller ends and mid-length line holds (its standing wave cos(k x)): its shift '
                      'per stored energy per unit length = 3/2 the travelling one within '
                      f'{_STANDING_TOLERANCE:g} (mesh not mirror symmetric about the ends), its kappa against the '
-                     f'implicit-condensation Duffing backbone within {_KERR_BEAM_TOLERANCE:g}, the two frequencies '
+                     f'implicit-condensation Duffing backbone within {_BACKBONE_TOLERANCE:g}, the two frequencies '
                      f'within {_FREQUENCY_TOLERANCE:g}, the phase-sensitive coefficient of the twin below '
                      f'{_PHASE_TOLERANCE:g} kappa_X (zero in a translation-invariant rod), gamma_nls = '
                      f'-shift_per_energy / v_g^2 within {_IDENTITY_TOLERANCE:g} with the sign opposite to kappa, and '
                      'both modes bending along z. measured = error in tolerance units, tolerance 1.'),
-        specs=dict, check=_check_kerr_rod, heavy=True),
+        specs=dict, check=_check_kerr_rod),
     SelfTestCase(
         name='solid_fem3d_band_kerr_refusals',
         label='Solid mechanics 3D: validation of the band_dispersion and kerr_coefficients features',

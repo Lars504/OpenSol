@@ -1,7 +1,7 @@
 """Self-tests of pressure_acoustics_transient: a 1D duct with rho c absorbing ends (an initial Gaussian splitting into
 d'Alembert halves, Newmark P2 and explicit P1; a piston pulse p = rho c v(t - x / c)) and an axisymmetric monopole
 against the free field rho Q'(t - r / c) / (4 pi r) before any wall echo; every run also judges its
-acoustic_energy_balance record. CPU backend, repeated on the gpu (variant 'gpu': the 'linear' role's auto back end)."""
+acoustic_energy_balance record. CPU backend, one duct run repeated on the gpu (the 'linear' role's auto back end)."""
 import math
 
 import numpy as np
@@ -15,7 +15,7 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
 TYPE_NAME = 'pressure_acoustics_transient'   # = definition_transient.TYPE_NAME (selftests never import definitions)
 PHYSICS = 'pressure_acoustics_transient'
 _RHO, _C = 1.2, 343.0
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('pulse_newmark',)),)
 _BALANCE_TOLERANCE = 1e-6    # acoustic_energy_balance residual (the discrete identity holds to round-off)
 
 # ---- 1. duct: x in [0, _DUCT_LENGTH], sound-hard side walls, rho c impedance on x_lo / x_hi ----
@@ -23,35 +23,35 @@ _BALANCE_TOLERANCE = 1e-6    # acoustic_energy_balance residual (the discrete id
 # halves leaving through the absorbing ends (exact at normal incidence). piston: x_lo moves with v(t) = _PISTON_VELOCITY
 # exp(-((t - _PISTON_DELAY) / _PISTON_WIDTH)^2) into the fluid, x_hi absorbs: p = rho c v(t - x / c).
 _DUCT_LENGTH = 1.0           # m
-_DUCT_WIDTH = 0.02           # m
+_DUCT_WIDTH = 0.005          # m: one Newmark element (a 1D field)
 _PULSE_CENTRE = 0.5          # m
 _PULSE_SIGMA = 0.03          # m
 _PULSE_PROBES = (0.55, 0.7, 0.85)   # m
-_PULSE_DURATION = 2.5e-3     # s: both halves have left (0.5 m / c = 1.46 ms + 3 sigma / c)
+_PULSE_DURATION = 2.1e-3     # s: both halves have left; an echo of x_hi would peak at x = 0.85 m at 1.9 ms
 _PISTON_VELOCITY = 1e-3      # m/s
 _PISTON_WIDTH = 1e-4         # s (c w = 3.4 cm)
 _PISTON_DELAY = 4e-4         # s
-_PISTON_PROBES = (0.2, 0.5, 0.8)    # m
-_PISTON_DURATION = 3.2e-3    # s: the pulse has passed x = 0.8 m (0.4 ms + 2.33 ms + 3 w)
+_PISTON_PROBES = (0.2, 0.35, 0.5)   # m
+_PISTON_DURATION = 2.2e-3    # s: the pulse has passed x = 0.5 m (0.4 ms + 1.46 ms + 3 w)
 _NEWMARK_ELEMENT = 0.005     # m, P2
-_NEWMARK_STEP = 1e-6         # s: omega dt <= 0.03 over the pulse band
-_EXPLICIT_ELEMENT = 0.00125  # m, P1 lumped (CFL step ~0.6 h / c)
+_NEWMARK_STEP = 2e-6         # s: lags a pulse exp(-(t / w)^2) by ~0.33 t dt^2 / w^3 of its peak (~2e-3 here)
+_EXPLICIT_ELEMENT = 0.0025   # m, P1 lumped (CFL step ~0.6 h / c; error ~5e-3)
 _EXPLICIT_STEP_BOUND = 1e-5  # s: above the CFL step, which therefore sets dt
 _DUCT_TOLERANCE = {'pulse_newmark': 5e-3, 'pulse_explicit': 2e-2, 'piston_newmark': 5e-3}   # of the peak
 
 # ---- 2. axisymmetric monopole: (r, z) in [0, _MONOPOLE_RADIUS] x [0, _MONOPOLE_HEIGHT], rho c impedance on x_hi /
 # y_lo / y_hi, Q(t) = _MONOPOLE_FLOW exp(-((t - _MONOPOLE_DELAY) / _MONOPOLE_WIDTH)^2) on the axis at z0: free field
-# p = rho Q'(t - r / c) / (4 pi r) until the first wall echo (path >= 0.48 m: after 1.56 ms) ----
-_MONOPOLE_RADIUS = 0.3       # m
-_MONOPOLE_HEIGHT = 0.6       # m
-_MONOPOLE_SOURCE = (0.0, 0.3)
-_MONOPOLE_PROBES = ((0.0, 0.42), (0.1, 0.3), (0.06, 0.38))   # m: 0.12, 0.1, 0.1 from the source
+# p = rho Q'(t - r / c) / (4 pi r) until the first wall echo (path >= 0.29 m: 3 widths before its centre, 1 ms) ----
+_MONOPOLE_RADIUS = 0.2       # m
+_MONOPOLE_HEIGHT = 0.4       # m
+_MONOPOLE_SOURCE = (0.0, 0.2)
+_MONOPOLE_PROBES = ((0.0, 0.31), (0.1, 0.2), (0.06, 0.28))   # m: 0.11, 0.1, 0.1 from the source
 _MONOPOLE_FLOW = 1e-4        # m^3/s (peak rho Q' / (4 pi 0.1 m) ~ 1 Pa)
 _MONOPOLE_WIDTH = 8e-5       # s
 _MONOPOLE_DELAY = 4e-4       # s
-_MONOPOLE_DURATION = 1.3e-3  # s
-_MONOPOLE_ELEMENT = 0.005    # m, P2
-_MONOPOLE_STEP = 2e-6        # s
+_MONOPOLE_DURATION = 1.0e-3  # s: the pulse has passed every probe (0.4 + 0.32 + 0.24 ms)
+_MONOPOLE_ELEMENT = 0.007    # m, P2
+_MONOPOLE_STEP = 3e-6        # s
 _MONOPOLE_TOLERANCE = 3e-2   # of each probe's peak (the point source's discretisation near field)
 
 
@@ -195,15 +195,14 @@ _DUCT_DESCRIPTION = (
     f"{', '.join(f'{x:g}' for x in _PISTON_PROBES)} m over {_PISTON_DURATION:g} s. Max |p - p_exact| over every "
     f"sample within {_DUCT_TOLERANCE['pulse_newmark']:g} (Newmark) / {_DUCT_TOLERANCE['pulse_explicit']:g} "
     '(explicit) of the peak, and each run\'s acoustic_energy_balance residual (discrete energy change = load + held '
-    f'work - impedance loss) within {_BALANCE_TOLERANCE:g}. measured = error = the worst item in tolerance units, '
-    'tolerance 1.')
+    f'work - impedance loss) within {_BALANCE_TOLERANCE:g}. A gpu variant repeats pulse_newmark. measured = error = '
+    'the worst item in tolerance units, tolerance 1.')
 _MONOPOLE_DESCRIPTION = (
     f'time_dependent axisymmetric pressure_acoustics_transient in air, (r, z) in [0, {_MONOPOLE_RADIUS:g}] x [0, '
     f'{_MONOPOLE_HEIGHT:g}] m (P2 at {_MONOPOLE_ELEMENT:g} m, Newmark dt {_MONOPOLE_STEP:g} s, rho c impedance on '
     f'x_hi / y_lo / y_hi): point_source on the axis at z = {_MONOPOLE_SOURCE[1]:g} m, Q = {_MONOPOLE_FLOW:g} m^3/s x '
     f'gaussian (width {_MONOPOLE_WIDTH:g} s, delay {_MONOPOLE_DELAY:g} s), against the free field rho Q\'(t - r / c) '
-    f'/ (4 pi r) at three probes 0.1-0.12 m away over {_MONOPOLE_DURATION:g} s (the first wall echo arrives after '
-    f'1.56 ms): max error within {_MONOPOLE_TOLERANCE:g} of each probe\'s peak (the ring-angle scaling of the point '
+    f'/ (4 pi r) at three probes 0.1-0.11 m away over {_MONOPOLE_DURATION:g} s (before the first wall echo): max error within {_MONOPOLE_TOLERANCE:g} of each probe\'s peak (the ring-angle scaling of the point '
     f'load and the FEM near field), and the acoustic_energy_balance residual within {_BALANCE_TOLERANCE:g}. measured '
     '= error = the worst item in tolerance units, tolerance 1.')
 

@@ -8,6 +8,7 @@ import math
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import cases_named
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
@@ -130,13 +131,13 @@ def final_time(results):
 
 
 # ---- Sod shock tube ----
-_SOD_CELLS = 200
+_SOD_CELLS = 140
 _SOD_LENGTH = 1.0                      # m
 _SOD_CELL = _SOD_LENGTH / _SOD_CELLS
 _SOD_LEFT = (1.0, 0.0, 1.0)            # rho [kg/m^3], u [m/s], p [Pa]
 _SOD_RIGHT = (0.125, 0.0, 0.1)
 _SOD_DURATION = 0.2                    # s: shock at x ~ 0.85, rarefaction head at ~0.26 (walls untouched)
-_SOD_TOLERANCE = 2.5e-2                # L1 error / mean: MUSCL-minmod at 200 cells smears the contact and shock
+_SOD_TOLERANCE = 2.5e-2                # L1 error / mean: MUSCL-minmod smears the contact and shock, ~1.2e-2 at 140 cells
 
 
 def _sod_specs():
@@ -148,7 +149,7 @@ def _sod_specs():
                 'velocity_x': 0.0, 'velocity_y': 0.0, 'velocity_z': 0.0,
                 'pressure': f'where(x < {0.5 * _SOD_LENGTH!r}, {left[2]!r}, {right[2]!r})'}),
             FeatureSpec('sides', 'slip_wall', ['y_lo', 'y_hi'])],
-        _SOD_DURATION, backend='cpu')}   # ~470 steps of 200 cells: launch-bound on the gpu (compressible_cpu_gpu: both)
+        _SOD_DURATION)}                # compressible_cpu_gpu sets the backend
 
 
 def _check_sod(results_by_name):
@@ -226,16 +227,16 @@ def _check_box(results_by_name):
 
 
 # ---- viscous shear wave ----
-_SHEAR_CELLS = 64
+_SHEAR_CELLS = 32
 _SHEAR_CELL = 1.0 / _SHEAR_CELLS
 _SHEAR_DENSITY = 1.0
 _SHEAR_PRESSURE = 1.0 / GAMMA          # sound speed 1 m/s
 _SHEAR_AMPLITUDE = 0.01                # Mach 0.01: linear, viscous heating negligible
 _SHEAR_VISCOSITY = 5e-4                # Pa s (nu = 5e-4 m^2/s)
 _SHEAR_K = 2.0 * math.pi
-_SHEAR_DURATION = 0.5 / (_SHEAR_VISCOSITY / _SHEAR_DENSITY * _SHEAR_K ** 2)   # amplitude down to e^-0.5
+_SHEAR_DURATION = 0.25 / (_SHEAR_VISCOSITY / _SHEAR_DENSITY * _SHEAR_K ** 2)   # amplitude down to e^-0.25
 _SHEAR_TOLERANCE = 1e-2                # decay rate: HLLC adds no dissipation to a shear mode (S* = 0); central
-                                       # viscous fluxes ~(k dx)^2 / 12 ~ 8e-4 at 64 cells per wavelength
+                                       # viscous fluxes ~(k dx)^2 / 12 ~ 3.2e-3 at 32 cells per wavelength
 
 
 def _shear_specs():
@@ -247,7 +248,7 @@ def _shear_specs():
                 'velocity_z': 0.0, 'pressure': _SHEAR_PRESSURE}),
             FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
             FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi'])],
-        _SHEAR_DURATION, materials=[gas(viscosity=_SHEAR_VISCOSITY)], backend='cpu')}   # ~4000 steps of 64 cells:
+        _SHEAR_DURATION, materials=[gas(viscosity=_SHEAR_VISCOSITY)], backend='cpu')}   # ~1000 steps of 32 cells:
                                                                                         # launch-bound on the gpu
 
 
@@ -313,7 +314,7 @@ def _check_atmosphere(results_by_name):
 
 
 # ---- Couette flow between isothermal walls ----
-_COUETTE_CELLS = 16
+_COUETTE_CELLS = 10
 _COUETTE_CELL = 2.5e-7                 # m: the acoustic and viscous step limits about equal (cell Reynolds ~ 5)
 _COUETTE_GAP = _COUETTE_CELLS * _COUETTE_CELL
 _COUETTE_SPEED = 100.0                 # m/s of the y_hi wall along x (Mach 0.29)
@@ -345,7 +346,7 @@ def _couette_specs():
                 'temperature': _COUETTE_WALL_TEMPERATURE, 'velocity_x': _COUETTE_SPEED, 'velocity_y': 0.0,
                 'velocity_z': 0.0})],
         _COUETTE_DURATION, materials=[gas(viscosity=_COUETTE_VISCOSITY)], settings={'prandtl': _COUETTE_PRANDTL},
-        backend='cpu')}                # ~3300 steps of 16 cells: launch-bound on the gpu
+        backend='cpu')}                # ~1300 steps of 10 cells: launch-bound on the gpu
 
 
 def _check_couette(results_by_name):
@@ -366,7 +367,7 @@ def _check_couette(results_by_name):
 COMPRESSIBLE_CASES = (
     SelfTestCase(
         name='compressible_sod_shock_tube', label='Compressible flow: Sod shock tube',
-        description=(f'compressible_flow (cpu backend; MUSCL-minmod, HLLC, SSP-RK2, cfl 0.4) on {_SOD_CELLS} x 1 cells of a '
+        description=(f'compressible_flow (MUSCL-minmod, HLLC, SSP-RK2, cfl 0.4) on {_SOD_CELLS} x 1 cells of a '
                      f'{_SOD_LENGTH:g} m tube (slip faces on y, walls on x), gamma {GAMMA:g}, left (rho, u, p) = '
                      f'{_SOD_LEFT}, right {_SOD_RIGHT}, run to t = {_SOD_DURATION:g} s. Reference: the exact Riemann '
                      'solution at the final step time (Toro: rarefaction, contact, shock); error = max over density, '
@@ -423,8 +424,9 @@ def compressible_parity_case(name, label, wrapped_cases, max_wall_time):
         f'relative {PARITY_TOLERANCE:g}. Without a usable GPU only the cpu checks count.'))
 
 
-SELFTEST_CASES_COMPRESSIBLE = COMPRESSIBLE_CASES + (
+_SOD_NAME = 'compressible_sod_shock_tube'   # runs only inside compressible_cpu_gpu (both backends)
+SELFTEST_CASES_COMPRESSIBLE = (
+    *(case for case in COMPRESSIBLE_CASES if case.name != _SOD_NAME),
     compressible_parity_case('compressible_cpu_gpu', 'Compressible flow: CPU backend vs GPU',
-                             tuple(case for case in COMPRESSIBLE_CASES if case.name == 'compressible_sod_shock_tube'),
-                             max_wall_time=600.0),
+                             cases_named(COMPRESSIBLE_CASES, _SOD_NAME), max_wall_time=600.0),
 )

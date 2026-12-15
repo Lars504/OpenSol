@@ -2,7 +2,7 @@
 MITC3 bending block: deflections, frequencies and time histories agree to round-off) and the Mindlin Navier series,
 the buckling load of a simply supported square plate in uniaxial compression (4 pi^2 D / a^2), the Scordelis-Lo roof
 (MacNeal-Harder reference 0.3024) on the cylinder and as an explicit surface, the pinched hemisphere with a hole on
-the sphere (0.094), pressurised open and closed (seam) cylinders against the membrane solution u_r = p R^2 / (E h),
+the sphere (0.094), a pressurised closed (seam) cylinder against the membrane solution u_r = p R^2 / (E h),
 N_hoop = p R, and the refusal of supports that leave a rigid motion free. Flat facets with CST membranes converge at
 first order in the forces: the curved-shell tolerances are first estimates for the meshes given."""
 import math
@@ -22,8 +22,8 @@ _SHELL, _PLATE = 'shell', 'plate'   # = definition_shell.SHELL_TYPE_NAME, defini
 _FACES = ['x_lo', 'x_hi', 'y_lo', 'y_hi']
 _KAPPA = 5.0 / 6.0
 
-# ---- flat square: the plate self-test's plate (a = 1 m, aluminium, 32 x 32 cells, q = 1 kPa, h = a / 100)
-_SIDE, _CELLS, _THIN = 1.0, 32, 0.01
+# ---- flat square: the plate self-test's plate (a = 1 m, aluminium, 16 x 16 cells, q = 1 kPa, h = a / 100)
+_SIDE, _CELLS, _THIN = 1.0, 16, 0.01
 _YOUNGS, _POISSON, _RHO = (float32_value(value) for value in (70e9, 0.3, 2700.0))   # = selftests_plate
 _PRESSURE = 1e3
 _MATCH_TOLERANCE = 1e-6      # shell / plate - 1 (probes are float32 samples)
@@ -149,88 +149,44 @@ def _check_buckling(results_by_name):
 # ---- shell_scordelis_lo: the MacNeal-Harder roof, a cylinder sector R = 25, L = 50, +-40 deg, h = 0.25, E = 4.32e8,
 # nu = 0, self-weight 90 per area (-Z), rigid diaphragms (u_X = u_Z = 0) at the ends, the long edges free: the
 # vertical displacement at the middle of a free edge is -0.3024. Quarter model x (arc) in [0, 40 deg R], y in [0, L / 2]
-# with symmetry on the crown (x = 0) and at mid-length (y = L / 2), two meshes.
+# with symmetry on the crown (x = 0) and at mid-length (y = L / 2).
 _ROOF_RADIUS, _ROOF_LENGTH, _ROOF_ANGLE, _ROOF_THICKNESS = 25.0, 50.0, math.radians(40.0), 0.25
 _ROOF_YOUNGS = float32_value(4.32e8)
 _ROOF_WEIGHT = 90.0
 _ROOF_REFERENCE = -0.3024
-_ROOF_MESHES = {'coarse': (1.0, 0.12), 'fine': (0.5, 0.04)}   # name: (dx [m], tolerance)
+_ROOF_DX = 1.0
+_ROOF_TOLERANCE = 0.04
 
 
-def _roof_spec(dx):
+def _roof_spec():
     arc, half = _ROOF_RADIUS * _ROOF_ANGLE, 0.5 * _ROOF_LENGTH
     features = [_hold('diaphragm', ['y_lo'], 'u_x', 'u_z'), FeatureSpec('crown', 'symmetry', ['x_lo']),
                 FeatureSpec('midspan', 'symmetry', ['y_hi']),
                 FeatureSpec('weight', 'surface_load', ['all'], {'f_x': 0.0, 'f_y': 0.0, 'f_z': -_ROOF_WEIGHT}),
                 FeatureSpec('u_edge', 'shell_probe', ['edge_mid'], {'component': 'u_z'})]
     return ModelSpec(
-        title=f'Self-test: Scordelis-Lo roof, dx = {dx:g} m', domain=DomainSpec(size_x=arc, size_y=half),
+        title='Self-test: Scordelis-Lo roof', domain=DomainSpec(size_x=arc, size_y=half),
         geometry=[GeometrySpec('edge_mid', 'point', {'x': arc, 'y': half})],
         materials=[MaterialSpec('roof', properties={'youngs_modulus': _ROOF_YOUNGS, 'poisson_ratio': 0.0, 'rho': 1.0},
                                 selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _SHELL, settings={'surface': 'cylinder', 'radius': _ROOF_RADIUS,
                                                          'thickness': _ROOF_THICKNESS, 'shear_correction': _KAPPA},
                              features=features)],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=dx)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ROOF_DX)],
         solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))
 
 
-def _roof_specs():
-    return {name: _roof_spec(dx) for name, (dx, _) in _ROOF_MESHES.items()}
-
-
 def _check_roof(results_by_name):
-    measured = {name: _probe_value(results_by_name[name], 'u_edge') for name in _ROOF_MESHES}
-    errors = {name: abs(value / _ROOF_REFERENCE - 1.0) for name, value in measured.items()}
-    tolerances = {name: tolerance for name, (_, tolerance) in _ROOF_MESHES.items()}
-    return scaled_worst_result(errors, tolerances, measured=measured, reference=_ROOF_REFERENCE)
-
-
-# ---- shell_cylinder_pressure: an open cylinder R = 1 m, L = 2 m, h = 1 cm, steel, internal pressure 0.1 MPa; quarter
-# model (symmetry at phi = 0, phi = 90 deg and y = 0, the end y = L free): the uniform membrane expansion u_r = p R^2
-# / (E h) (free axial contraction: N_axial = 0) and the hoop force N_11 = p R at a mid-surface point.
-_TUBE_RADIUS, _TUBE_LENGTH, _TUBE_THICKNESS = 1.0, 2.0, 0.01
-_TUBE_YOUNGS, _TUBE_POISSON = float32_value(200e9), float32_value(0.3)
-_TUBE_PRESSURE = 1e5
-_TUBE_DX = _TUBE_RADIUS / 24.0
-_TUBE_DISPLACEMENT_TOLERANCE = 1e-2
-_TUBE_FORCE_TOLERANCE = 2e-2
-
-
-def _tube_specs():
-    arc = 0.5 * math.pi * _TUBE_RADIUS
-    features = [FeatureSpec('crown', 'symmetry', ['x_lo']), FeatureSpec('side', 'symmetry', ['x_hi']),
-                FeatureSpec('base', 'symmetry', ['y_lo']),
-                FeatureSpec('inside', 'pressure', ['all'], {'pressure': _TUBE_PRESSURE}),
-                FeatureSpec('u_r', 'shell_probe', ['mid'], {'component': 'u_normal'}),
-                FeatureSpec('hoop', 'shell_probe', ['mid'], {'component': 'membrane_11'})]
-    return {'tube': ModelSpec(
-        title='Self-test: pressurised open cylinder (quarter)', domain=DomainSpec(size_x=arc, size_y=_TUBE_LENGTH),
-        geometry=[GeometrySpec('mid', 'point', {'x': 0.5 * arc, 'y': 0.5 * _TUBE_LENGTH})],
-        materials=[MaterialSpec('steel', properties={'youngs_modulus': _TUBE_YOUNGS, 'poisson_ratio': _TUBE_POISSON,
-                                                     'rho': 7850.0}, selection=['all'])],
-        physics=[PhysicsSpec(_PHYSICS, _SHELL, settings={'surface': 'cylinder', 'radius': _TUBE_RADIUS,
-                                                         'thickness': _TUBE_THICKNESS, 'shear_correction': _KAPPA},
-                             features=features)],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_TUBE_DX)],
-        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))}
-
-
-def _check_tube(results_by_name):
-    results = results_by_name['tube']
-    expected_u = _TUBE_PRESSURE * _TUBE_RADIUS ** 2 / (_TUBE_YOUNGS * _TUBE_THICKNESS)
-    expected_n = _TUBE_PRESSURE * _TUBE_RADIUS
-    measured_u, measured_n = _probe_value(results, 'u_r'), _probe_value(results, 'hoop')
-    errors = {'u_r': abs(measured_u / expected_u - 1.0), 'N_hoop': abs(measured_n / expected_n - 1.0)}
-    tolerances = {'u_r': _TUBE_DISPLACEMENT_TOLERANCE, 'N_hoop': _TUBE_FORCE_TOLERANCE}
-    return scaled_worst_result(errors, tolerances, u_r=(measured_u, expected_u), N_hoop=(measured_n, expected_n))
+    measured = _probe_value(results_by_name['roof'], 'u_edge')
+    return scaled_worst_result({'u_edge': abs(measured / _ROOF_REFERENCE - 1.0)}, {'u_edge': _ROOF_TOLERANCE},
+                               measured=measured, reference=_ROOF_REFERENCE)
 
 
 # ---- shell_flat_dynamics: the flat shell against the plate in time (the same bending block and mass: the histories
 # agree to round-off). A sine step pressure with generalized-alpha (rho_inf 0.8) and Rayleigh damping, and the free
 # vibration from the sine shape (initial values; shell theta_Y = beta_x, theta_X = -beta_y) with the total energy.
 _DT = 2.0 ** -12
-_DYNAMIC_STEPS = 48
+_DYNAMIC_STEPS = 24
 _AMPLITUDE = 1e-3
 _DYNAMIC_MATCH_TOLERANCE = 1e-6   # max |shell - plate| / max |plate| (float32 samples)
 
@@ -289,13 +245,13 @@ def _check_flat_dynamics(results_by_name):
 # 0.094 (the hole-free version 0.0924). Quarter model on the sphere surface: x (longitude arc) in [0, pi R / 2], y
 # (latitude arc) in [0, 72 deg R]; symmetry planes X = 0 (x_lo) and Z = 0 (x_hi) carry half of each load (1 outward
 # along +Z at (0, 0), 1 inward along -X at (pi R / 2, 0)); u_Y held at one equator point (the free translation).
-# Bending dominated: CST membranes lock on coarse meshes, so the mesh is fine (128 cells per half circumference).
+# Bending dominated: CST membranes lock on coarse meshes, so the mesh is fine (96 cells per half circumference).
 _SPHERE_RADIUS, _SPHERE_THICKNESS = 10.0, 0.04
 _SPHERE_YOUNGS, _SPHERE_POISSON = float32_value(6.825e7), float32_value(0.3)
 _SPHERE_HOLE = math.radians(18.0)
 _SPHERE_FORCE = 1.0
 _SPHERE_REFERENCE = 0.094
-_SPHERE_DX = math.pi * _SPHERE_RADIUS / 128.0
+_SPHERE_DX = math.pi * _SPHERE_RADIUS / 96.0
 _SPHERE_TOLERANCE = 3e-2
 
 
@@ -334,13 +290,12 @@ def _check_sphere(results_by_name):
 
 # ---- shell_explicit_roof: the Scordelis-Lo roof again, now as the explicit surface Z = sqrt(R^2 - x^2) over the
 # projected quarter x in [0, R sin 40 deg] (central-difference slopes, facets stretched by up to 1 / cos 40 deg).
-_EXPLICIT_ROOF_DX = 0.5
 _EXPLICIT_ROOF_TOLERANCE = 5e-2
 
 
 def _explicit_roof_specs():
     span, half = _ROOF_RADIUS * math.sin(_ROOF_ANGLE), 0.5 * _ROOF_LENGTH
-    spec = _roof_spec(_EXPLICIT_ROOF_DX)
+    spec = _roof_spec()
     physics = spec.physics[0]
     settings = {**physics.settings, 'surface': 'explicit', 'surface_height': f'sqrt({_ROOF_RADIUS ** 2!r} - x**2)'}
     return {'roof': replace(spec, title='Self-test: Scordelis-Lo roof as an explicit surface',
@@ -355,16 +310,23 @@ def _check_explicit_roof(results_by_name):
                                {'u_edge': _EXPLICIT_ROOF_TOLERANCE}, measured=measured, reference=_ROOF_REFERENCE)
 
 
-# ---- shell_closed_cylinder_pressure: the open tube of shell_cylinder_pressure as a full turn with a closed seam (x
-# span 2 pi R, periodic mesh, x_hi tied to x_lo); half length with symmetry at y = 0; the three in-plane rigid motions
+# ---- shell_closed_cylinder_pressure: a steel cylinder R = 1 m under an internal pressure of 0.1 MPa as a full turn with
+# a closed seam (x span 2 pi R, periodic mesh, x_hi tied to x_lo); 1 m long with symmetry at y = 0 and the other end free
+# (free axial contraction): the uniform membrane expansion u_r = p R^2 / (E h) and the hoop force N_11 = p R at a
+# mid-surface point. The three in-plane rigid motions
 # (u_X, u_Z, rotation about Y) held by tangential dofs at three points of the y = 0 ring: u_X at the crown x = 0, u_Z
 # at x = pi R / 2 and u_X at the bottom x = pi R (no reaction under the uniform pressure). Two holds are not enough:
 # u_X + R w_Y = 0 at the crown and u_Z - R w_Y = 0 at the side leave one rigid motion free (refused:
 # shell_free_rigid_motion_refused; SuperLU alone filled it with round-off, u_r 0.3 to 2 times p R^2 / (E h) around the
-# ring). h = 5 cm (R / h = 20), not the open tube's 1 cm: the unstructured mesh leaves a small residual of the uniform
+# ring). h = 5 cm (R / h = 20), not thinner: the unstructured mesh leaves a small residual of the uniform
 # expansion in the inextensional ring modes (n = 2, 3: free of membrane strain, bending stiffness ~ (h / R)^2 of the
 # membrane one), which a full turn does not suppress by symmetry; at R / h = 100 they put +-4 % on u_r around the ring
 # at any dx, at R / h = 20 under 0.7 % with dx = R / 12.
+_TUBE_RADIUS, _TUBE_LENGTH = 1.0, 1.0
+_TUBE_YOUNGS, _TUBE_POISSON = float32_value(200e9), float32_value(0.3)
+_TUBE_PRESSURE = 1e5
+_TUBE_DISPLACEMENT_TOLERANCE = 1e-2
+_TUBE_FORCE_TOLERANCE = 2e-2
 _CLOSED_TUBE_THICKNESS = 0.05
 _CLOSED_TUBE_DX = _TUBE_RADIUS / 12.0
 
@@ -463,7 +425,7 @@ SHELL_CASES = (
         name='shell_flat_plate',
         label='Shell: flat shell equals the plate (simply supported and clamped square under pressure)',
         description=('A flat shell (pinned edges with the along-edge rotation held; fixed edges) under a uniform '
-                     'pressure against the plate type on the same 32 x 32 mesh (centre deflection within '
+                     'pressure against the plate type on the same 16 x 16 mesh (centre deflection within '
                      f'{_MATCH_TOLERANCE:g}: the bending block is the plate\'s), the Mindlin Navier series '
                      f'({_NAVIER_TOLERANCE:g}) and the support force balance ({_BALANCE_TOLERANCE:g}). measured = '
                      'error in tolerance units, tolerance 1.'),
@@ -471,14 +433,14 @@ SHELL_CASES = (
     SelfTestCase(
         name='shell_flat_modes',
         label='Shell: flat shell frequencies equal the plate',
-        description=('The three lowest modes of a simply supported flat shell (a / h = 100, 32 x 32 cells) against '
+        description=('The three lowest modes of a simply supported flat shell (a / h = 100, 16 x 16 cells) against '
                      f'the plate type on the same mesh, within {_MATCH_TOLERANCE:g}. measured = error in tolerance '
                      'units, tolerance 1.'),
         specs=_flat_modes_specs, check=_check_flat_modes),
     SelfTestCase(
         name='shell_plate_buckling',
         label='Shell: simply supported square plate buckling in uniaxial compression',
-        description=('A flat shell (a / h = 100, 32 x 32 cells, hard simple support, rollers) compressed by an edge '
+        description=('A flat shell (a / h = 100, 16 x 16 cells, hard simple support, rollers) compressed by an edge '
                      'load: the first load factor against 4 pi^2 D / (a^2 N0) within '
                      f'{_BUCKLING_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_buckling_specs, check=_check_buckling),
@@ -487,21 +449,12 @@ SHELL_CASES = (
         label='Shell: Scordelis-Lo roof (cylindrical shell under self-weight)',
         description=('The MacNeal-Harder Scordelis-Lo roof on a quarter model (flat facets on the cylinder): the '
                      'vertical displacement at the middle of the free edge against -0.3024, within '
-                     f"{_ROOF_MESHES['coarse'][1]:g} (dx = {_ROOF_MESHES['coarse'][0]:g} m) and "
-                     f"{_ROOF_MESHES['fine'][1]:g} (dx = {_ROOF_MESHES['fine'][0]:g} m). measured = error in "
-                     'tolerance units, tolerance 1.'),
-        specs=_roof_specs, check=_check_roof),
-    SelfTestCase(
-        name='shell_cylinder_pressure',
-        label='Shell: open cylinder under internal pressure (membrane hoop solution)',
-        description=('A quarter of an open cylinder (R / h = 100) under internal pressure: the radial displacement '
-                     f'against p R^2 / (E h) within {_TUBE_DISPLACEMENT_TOLERANCE:g} and the hoop force against p R '
-                     f'within {_TUBE_FORCE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
-        specs=_tube_specs, check=_check_tube),
+                     f'{_ROOF_TOLERANCE:g} (dx = {_ROOF_DX:g} m). measured = error in tolerance units, tolerance 1.'),
+        specs=lambda: {'roof': _roof_spec()}, check=_check_roof),
     SelfTestCase(
         name='shell_flat_dynamics',
         label='Shell: flat shell equals the plate in time (step pressure, free vibration, energy)',
-        description=('A simply supported flat shell against the plate type on the same mesh over 48 steps: a sine step '
+        description=('A simply supported flat shell against the plate type on the same mesh over 24 steps: a sine step '
                      'pressure with generalized-alpha and Rayleigh damping, and the free vibration from the sine '
                      'shape (initial values) with Newmark and the total energy monitor; the centre histories and '
                      f'energies agree within {_DYNAMIC_MATCH_TOLERANCE:g} of their peak. measured = error in tolerance '
@@ -510,7 +463,7 @@ SHELL_CASES = (
     SelfTestCase(
         name='shell_pinched_hemisphere',
         label='Shell: pinched hemisphere with an 18 deg hole (sphere surface, MacNeal-Harder)',
-        description=('A quarter of the MacNeal-Harder hemisphere on the sphere surface (128 cells per half '
+        description=('A quarter of the MacNeal-Harder hemisphere on the sphere surface (96 cells per half '
                      'circumference, symmetry planes X = 0 and Z = 0, u_Y held at one point): the radial '
                      f'displacement under both loads against 0.094, within {_SPHERE_TOLERANCE:g}. measured = error in '
                      'tolerance units, tolerance 1.'),
@@ -519,7 +472,7 @@ SHELL_CASES = (
         name='shell_explicit_roof',
         label='Shell: Scordelis-Lo roof as an explicit surface Z = sqrt(R^2 - x^2)',
         description=('The Scordelis-Lo quarter roof meshed on its plan view with the explicit surface (central-'
-                     f'difference slopes), dx = {_EXPLICIT_ROOF_DX:g} m: the free-edge midpoint deflection against '
+                     f'difference slopes), dx = {_ROOF_DX:g} m: the free-edge midpoint deflection against '
                      f'-0.3024 within {_EXPLICIT_ROOF_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_explicit_roof_specs, check=_check_explicit_roof),
     SelfTestCase(

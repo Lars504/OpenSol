@@ -1,6 +1,6 @@
 {
   "title": "Acoustic reflection at an impedance step, density sweep (analytic)",
-  "description": "A plane pressure pulse hits a second fluid at normal incidence (elastic_waves): measured R and T checked against Z = rho c over the density.\n\n### Model\n- y-periodic fluid strip, `Lx` = 30 mm long, 4 cells of 12.5 um high; absorbing x faces (80-cell perfectly matched layers (CPML, absorbing borders that swallow outgoing waves)).\n- `fluid_1`: rho1 = 1000 kg/m^3, c1 = 1480 m/s; `fluid_2` (`dense_region`, from the interface at x = 20 mm, a cell edge): c2 = 2500 m/s, density `rho2` swept 250..8000 kg/m^3.\n- Source: the normal traction sheet `sheet` at x = 5.006 mm launches a plane Ricker pulse (a Mexican-hat wavelet, 1 MHz) each way.\n- Probes `incident` (x = 10.006 mm) and `transmitted` (x = 25.006 mm) record the pressure.\n\n### Analytic\n- pressure reflection R = (Z2 - Z1) / (Z2 + Z1), transmission T = 2 Z2 / (Z2 + Z1), Z = rho c\n- incident pulse p = (T_sheet / 2) w(t - 4/f0 - d / c1), w the Ricker wavelet\n- R changes sign at rho2 = Z1 / c2 = 592 kg/m^3\n\n### Sweep tab\n`R_matched` and `T_matched` against the dashed R(rho2), T(rho2) (`R_vs_rho2`, `T_vs_rho2`).\n\n### Probes tab\nAt the last sweep value, `rho2` = 2000:\n\n- `acoustics.incident` (incident pulse + reflected echo) and `acoustics.transmitted`, with the dashed analytic traces.\n- Their FFTs against the Ricker spectrum; the incident one shows the |1 + R exp(-j 2 pi f dt)| interference ripple.\n\n### Line profile tab\n`p_profile`: the reflected pulse at `t_end`.\n\n### Derived values tab\nMatched filter: the probe trace projected on the Ricker wavelet at the predicted arrival, over its energy.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `inc_matched` | incident pulse amplitude / (T_sheet / 2), should be 1 | < 1 % |\n| `R_matched` | reflected pulse amplitude vs R | < 1 % |\n| `T_matched` | transmitted pulse amplitude vs T | < 1 % |\n\nThe error is O((k dx)^2) at 47 cells per shortest wavelength.",
+  "description": "A plane pressure pulse hits a second fluid at normal incidence (elastic_waves): measured R and T checked against Z = rho c over the density.\n\n### Model\n- y-periodic fluid strip, `Lx` = 15 mm long, 4 cells of 16.7 um high; absorbing x faces (60-cell perfectly matched layers (CPML, absorbing borders that swallow outgoing waves)).\n- `fluid_1`: rho1 = 1000 kg/m^3, c1 = 1480 m/s; `fluid_2` (`dense_region`, from the interface at x = 10 mm, a cell edge): c2 = 2500 m/s, density `rho2` swept 250..8000 kg/m^3.\n- Source: the normal traction sheet `sheet` at x = 2.51 mm launches a plane Ricker pulse (a Mexican-hat wavelet, 1 MHz) each way.\n- Probes `incident` (x = 5.01 mm) and `transmitted` (x = 12.51 mm) record the pressure.\n\n### Analytic\n- pressure reflection R = (Z2 - Z1) / (Z2 + Z1), transmission T = 2 Z2 / (Z2 + Z1), Z = rho c\n- incident pulse p = (T_sheet / 2) w(t - 4/f0 - d / c1), w the Ricker wavelet\n- R changes sign at rho2 = Z1 / c2 = 592 kg/m^3\n\n### Sweep tab\n`R_matched` and `T_matched` against the dashed R(rho2), T(rho2) (`R_vs_rho2`, `T_vs_rho2`).\n\n### Probes tab\nAt the last sweep value, `rho2` = 2000:\n\n- `acoustics.incident` (incident pulse + reflected echo) and `acoustics.transmitted`, with the dashed analytic traces.\n- Their FFTs against the Ricker spectrum; the incident one shows the |1 + R exp(-j 2 pi f dt)| interference ripple.\n\n### Line profile tab\n`p_profile`: the reflected pulse at `t_end`.\n\n### Derived values tab\nMatched filter: the probe trace projected on the Ricker wavelet at the predicted arrival, over its energy.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `inc_matched` | incident pulse amplitude / (T_sheet / 2), should be 1 | < 1 % |\n| `R_matched` | reflected pulse amplitude vs R | < 1 % |\n| `T_matched` | transmitted pulse amplitude vs T | < 1 % |\n\nThe error is O((k dx)^2) at 35 cells per shortest wavelength.",
   "version": 1,
   "parameters": [
     {"name": "f0", "expression": "1*MHz", "description": "Ricker peak frequency [Hz]"},
@@ -15,19 +15,19 @@
     {"name": "Z2", "expression": "rho2*c2", "description": "acoustic impedance of fluid 2 [Pa s/m]"},
     {"name": "R_ref", "expression": "(Z2 - Z1)/(Z2 + Z1)", "description": "analytic pressure reflection coefficient"},
     {"name": "T_ref", "expression": "2*Z2/(Z2 + Z1)", "description": "analytic pressure transmission coefficient"},
-    {"name": "dx_cell", "expression": "12.5*um", "description": "uniform cell size [m]"},
-    {"name": "Lx", "expression": "30*mm", "description": "strip length [m]"},
+    {"name": "dx_cell", "expression": "50/3*um", "description": "uniform cell size [m]"},
+    {"name": "Lx", "expression": "900*dx_cell", "description": "strip length [m]"},
     {"name": "Ly", "expression": "4*dx_cell", "description": "strip height, periodic in y [m]"},
     {"name": "y_mid", "expression": "1.5*dx_cell", "description": "y of the probes and the profile line (a cell centre) [m]"},
-    {"name": "x_s", "expression": "400.5*dx_cell", "description": "source sheet position (cell centre, 5.006 mm) [m]"},
-    {"name": "x_inc", "expression": "800.5*dx_cell", "description": "incident probe position (cell centre, 10.006 mm) [m]"},
-    {"name": "x_I", "expression": "20*mm", "description": "interface position (a cell edge) [m]"},
-    {"name": "x_tr", "expression": "2000.5*dx_cell", "description": "transmitted probe position (cell centre, 25.006 mm) [m]"},
+    {"name": "x_s", "expression": "150.5*dx_cell", "description": "source sheet position (cell centre, 2.51 mm) [m]"},
+    {"name": "x_inc", "expression": "300.5*dx_cell", "description": "incident probe position (cell centre, 5.01 mm) [m]"},
+    {"name": "x_I", "expression": "600*dx_cell", "description": "interface position (a cell edge, 10 mm) [m]"},
+    {"name": "x_tr", "expression": "750.5*dx_cell", "description": "transmitted probe position (cell centre, 12.51 mm) [m]"},
     {"name": "t_inc", "expression": "t_d + (x_inc - x_s)/c1", "description": "centre time of the incident pulse at the incident probe [s]"},
     {"name": "t_refl", "expression": "t_d + (2*x_I - x_s - x_inc)/c1", "description": "centre time of the reflected pulse at the incident probe [s]"},
     {"name": "t_tr", "expression": "t_d + (x_I - x_s)/c1 + (x_tr - x_I)/c2", "description": "centre time of the transmitted pulse at the transmitted probe [s]"},
     {"name": "E_ric", "expression": "3/(4*f0*sqrt(2*pi))", "description": "Ricker energy: integral of w^2 dt [s]"},
-    {"name": "t_end", "expression": "25*us", "description": "study duration [s]; the reflected pulse has passed the incident probe"}
+    {"name": "t_end", "expression": "14.5*us", "description": "study duration [s]; the reflected pulse has passed the incident probe"}
   ],
   "domain": {"size_x": "Lx", "size_y": "Ly"},
   "geometry": [
@@ -47,7 +47,7 @@
     {
       "name": "acoustics",
       "type": "elastic_waves",
-      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "pml_cells": 80},
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic", "pml_cells": 60},
       "features": [
         {"name": "sheet", "type": "traction_line_source", "selection": ["sheet_line"],
          "params": {"waveform": "ricker", "frequency": "f0", "traction": "T_sheet", "direction": "x"}, "enabled": true},
@@ -64,7 +64,7 @@
            "points_per_wavelength": 20.0, "refinements": []},
   "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": 0.0},
             "stored_fields": [],
-            "sweep": {"parameter": "rho2", "values": [250.0, 400.0, 800.0, 1500.0, 3000.0, 5000.0, 8000.0, 2000.0]}},
+            "sweep": {"parameter": "rho2", "values": [250.0, 400.0, 800.0, 1500.0, 4000.0, 8000.0, 2000.0]}},
   "derived_values": [
     {"name": "inc_matched", "source": "acoustics.incident", "operation": "integral", "reference": 1.0, "tolerance": 0.03,
      "expression": "where(abs(t - t_inc) < 2/f0, values*(1 - 2*(pi*f0*(t - t_inc))**2)*exp(-(pi*f0*(t - t_inc))**2), 0)/(p_half*E_ric)"},

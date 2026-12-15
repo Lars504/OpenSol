@@ -15,7 +15,7 @@ from ...model.selftest_helpers import SubChecks, last_value, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
-from .selftests_ac_fem3d import _COIL_CELL, _COIL_CURRENT, _coil_spec, _slab_spec
+from .selftests_ac_fem3d import _COIL_CURRENT, COARSE_COIL_CELL, _coil_spec, _slab_spec
 
 TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'   # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
 _MAGNETIC = 'magnetic'
@@ -139,21 +139,12 @@ _ENERGY_VALUE = 'W_mag'
 # gauge of the identity / exactness checks: its relative effect on the solution is of this order (the default 1e-6
 # would sit at their tolerances)
 _QUIET_GAUGE = 1e-9
-# the coil's boxes lie on even cells, so twice its cell still fits them: these checks are identities or compare runs on
-# one mesh, the discretisation error drops out
-COARSE_COIL_CELL = 2.0 * _COIL_CELL
 
 
-def with_coarse_cells(spec):
-    """The coil model `spec` on Kuhn cubes of COARSE_COIL_CELL (in place)."""
-    spec.meshes[0].dx = COARSE_COIL_CELL
-    return spec
-
-
-def _transient_coil_spec(order, drive='current', backend='cpu'):
-    """The magnetic_ac_3d_coil_inductance coil (mu_dc 50 core, no sigma_dc) on coarse cells as a transient model: one
-    backward-Euler step at constant current, or _RL_STEPS steps in the _RL_NETLIST circuit."""
-    spec = with_coarse_cells(_coil_spec(order, backend, type_name=TRANSIENT_3D_TYPE_NAME))
+def _transient_coil_spec(order, drive='current', backend='cpu', half=False):
+    """The magnetic_ac_3d_coil_inductance coil (mu_dc 50 core, no sigma_dc; half: cut by its midplane) on coarse cells
+    as a transient model: one backward-Euler step at constant current, or _RL_STEPS steps in the _RL_NETLIST circuit."""
+    spec = _coil_spec(order, backend, type_name=TRANSIENT_3D_TYPE_NAME, half=half)
     physics = spec.physics[0]
     physics.settings.update({'time_step': _RL_STEP, 'time_scheme': 'backward_euler',
                              'gauge_regularization': _QUIET_GAUGE})
@@ -202,9 +193,8 @@ def _check_rl(results_by_name):
 
 
 def _energy_runs():
-    ac = with_coarse_cells(_coil_spec('quadratic'))
     return {'quadratic': _transient_coil_spec('quadratic'), 'linear': _transient_coil_spec('linear'),
-            'quadratic_gpu': _transient_coil_spec('quadratic', backend='gpu'), 'ac': ac}
+            'quadratic_gpu': _transient_coil_spec('quadratic', backend='gpu'), 'ac': _coil_spec('quadratic')}
 
 
 def _check_energy(results_by_name):

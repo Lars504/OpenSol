@@ -886,9 +886,9 @@ EM_FDTD_3D = PhysicsType(
 
 def _selftest_cases():
     """The em_fdtd_3d / em_fdfd_3d SelfTestCases (selftests_fem3d: the script-level tetrahedral path), imported on the
-    first registry.selftests()."""
+    first registry.selftests(). PARITY_ONLY_CASES run inside the cpu / gpu parity cases only."""
     from .selftests import SELFTEST_CASES
-    from .selftests_backend import EM3D_BACKEND_SELFTEST_CASES
+    from .selftests_backend import EM3D_BACKEND_SELFTEST_CASES, PARITY_ONLY_CASES
     from .selftests_bloch3d import BLOCH_3D_CASES
     from .selftests_conformal3d import CONFORMAL_3D_CASES
     from .selftests_cylindrical3d import CYLINDRICAL_3D_CASES
@@ -908,9 +908,11 @@ def _selftest_cases():
     from .selftests_resonance3d import RESONANCE_3D_CASES
     from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
-    return (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES, *BLOCH_3D_CASES,
-            *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES,
-            *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
+    fdtd_cases = (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES,
+                  *BLOCH_3D_CASES)
+    return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
+            *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES, *FEM_DRIVEN_3D_CASES,
+            *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES)
 

@@ -151,34 +151,36 @@ def _check_cube(results_by_name):
 # ---- magnetic_transient_3d_vector_ja_uniaxial (CPU) ----
 _VECTOR_TOLERANCE = 1e-9           # the same arithmetic up to a 3 x 3 solve per sub-increment
 _VECTOR_TANGENT_TOLERANCE = 1e-6   # the tangent's columns across the path are central differences (~1e-7 off)
-_VECTOR_SAMPLES = 251
+_VECTOR_CYCLES, _VECTOR_SAMPLES = 1.25, 126   # first magnetisation, then two reversals to a higher peak
+_VECTOR_DIRECTIONS = {'axis_x': (1.0, 0.0, 0.0), 'oblique': (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)}   # unit vectors, a row each
 
 
 def _check_vector_uniaxial(_):
-    """VectorJilesAtherton driven along a fixed unit direction u (x, and an oblique one) against JilesAtherton driven by
-    b = B . u along x: H = H_scalar u and the tangent T u = slope u at every step of a path with reversals and minor
-    loops (B = 1.2 sin(2 pi s) (1 + 0.3 s) T, s in [0, 2.5])."""
+    """VectorJilesAtherton driven along a fixed unit direction u (a row per _VECTOR_DIRECTIONS) against JilesAtherton
+    driven by b = B . u along x: H = H_scalar u and the tangent T u = slope u at every step of a path with reversals (B
+    = 1.2 sin(2 pi s) (1 + 0.3 s) T, s in [0, _VECTOR_CYCLES])."""
     from .hysteresis import JilesAtherton
     from .vector_hysteresis import VectorJilesAtherton
-    parameters = [[value] for value in _JA.values()]
-    path = np.linspace(0.0, 2.5, _VECTOR_SAMPLES)
+    path = np.linspace(0.0, _VECTOR_CYCLES, _VECTOR_SAMPLES)
     flux = 1.2 * np.sin(2.0 * math.pi * path) * (1.0 + 0.3 * path)
+    directions = np.array(list(_VECTOR_DIRECTIONS.values()))
+    scalar = JilesAtherton(*([value] for value in _JA.values()), label='scalar reference')
+    vector = VectorJilesAtherton(*([value] * len(directions) for value in _JA.values()), label='vector model',
+                                 components=3)
+    field_errors, tangent_errors, scale = [], [], 0.0   # errors: (directions,) per step
+    for value in flux[1:]:
+        field, slope, trial = scalar.evaluate(np.array([[value, 0.0]]))
+        scalar.accept(trial)
+        vector_field, tangent, vector_trial = vector.evaluate(value * directions)
+        vector.accept(vector_trial)
+        scale = max(scale, abs(float(field[0, 0])))
+        field_errors.append(np.abs(vector_field - field[0, 0] * directions).max(axis=1))
+        along = np.einsum('rij,rj->ri', tangent, directions)
+        tangent_errors.append(np.abs(along - slope[0, 0] * directions).max(axis=1) / abs(float(slope[0, 0])))
     checks = SubChecks()
-    for name, direction in (('axis_x', np.array([1.0, 0.0, 0.0])), ('oblique', np.array([1.0, 2.0, 2.0]) / 3.0)):
-        scalar = JilesAtherton(*parameters, label='scalar reference')
-        vector = VectorJilesAtherton(*parameters, label='vector model', components=3)
-        field_errors, tangent_errors, scale = [], [], 0.0
-        for value in flux[1:]:
-            field, slope, trial = scalar.evaluate(np.array([[value, 0.0]]))
-            scalar.accept(trial)
-            vector_field, tangent, vector_trial = vector.evaluate((value * direction)[None, :])
-            vector.accept(vector_trial)
-            scale = max(scale, abs(float(field[0, 0])))
-            field_errors.append(float(np.abs(vector_field[0] - field[0, 0] * direction).max()))
-            tangent_errors.append(float(np.abs(tangent[0] @ direction - slope[0, 0] * direction).max())
-                                  / abs(float(slope[0, 0])))
-        checks.add_error(f'{name}_field', max(field_errors) / scale, _VECTOR_TOLERANCE)
-        checks.add_error(f'{name}_tangent', max(tangent_errors), _VECTOR_TANGENT_TOLERANCE)
+    for row, name in enumerate(_VECTOR_DIRECTIONS):
+        checks.add_error(f'{name}_field', float(np.max(field_errors, axis=0)[row]) / scale, _VECTOR_TOLERANCE)
+        checks.add_error(f'{name}_tangent', float(np.max(tangent_errors, axis=0)[row]), _VECTOR_TANGENT_TOLERANCE)
     return checks.result()
 
 
@@ -228,8 +230,8 @@ def _nudged(twin):
 
 def _check_vector_numba(_):
     """numba vs numpy vector sub-increment loop leg by leg along random paths, 2 and 3 components; raises when no row
-    reaches the limiter of the part across the path. Details, not judged: the long saturated legs of numba against
-    numpy beside numpy against numpy from a start nudged by round-off (the law's own sensitivity)."""
+    reaches the limiter of the part across the path. Details, not judged: a long saturated leg (3 components) of numba
+    against numpy beside numpy against numpy from a start nudged by round-off (the law's own sensitivity)."""
     from ...core.kernels import numba_available
     from . import vector_hysteresis
     if not numba_available():
@@ -238,7 +240,7 @@ def _check_vector_numba(_):
     import numba
     twins = (vector_hysteresis._integrate_host, vector_hysteresis._integrate_numba(numba))
     rng = np.random.default_rng(20261215)
-    comparisons, limited, saturated_paths = {}, {}, {}
+    comparisons, limited, saturated_path = {}, {}, {}
 
     def leg_arguments(model, flux):
         """The arguments of the path to `flux`, which becomes the model's state."""
@@ -253,9 +255,9 @@ def _check_vector_numba(_):
         for leg, flux in (('first magnetisation', first), ('half at rest', resting), ('turn', turned),
                           ('reversal', -turned)):
             comparisons[f'{components} components, {leg}'] = (*twins, leg_arguments(model, flux))
-        for leg in ('saturation', 'turn in saturation'):
-            arguments = leg_arguments(model, _random_flux(rng, _TWIN_ROWS, components, _TWIN_SATURATED_FLUX))
-            saturated_paths[f'{components} components, {leg}'] = {
+        arguments = leg_arguments(model, _random_flux(rng, _TWIN_ROWS, components, _TWIN_SATURATED_FLUX))
+        if components == 3:
+            saturated_path = {
                 'numba_vs_numpy': host_twin_difference(*twins, arguments),
                 'numpy_vs_nudged_numpy': host_twin_difference(twins[0], _nudged(twins[0]), arguments)}
         limited[components] = 0
@@ -273,7 +275,7 @@ def _check_vector_numba(_):
     result = numba_twin_result(comparisons, {'3 components': (*twins, arguments, *_TWIN_SPEED_CALLS)}, _TWIN_TOLERANCE,
                                numba)
     result['details'].update(limited_rows={str(key): value for key, value in limited.items()},
-                             long_saturated_paths=saturated_paths, speed_rows=_TWIN_SPEED_ROWS,
+                             long_saturated_path=saturated_path, speed_rows=_TWIN_SPEED_ROWS,
                              speed_sub_increments=passes)
     return result
 
@@ -283,23 +285,23 @@ _ROTATING_WINDOW, _ROTATING_CELL = 2e-3, 5e-4     # m: 4 Kuhn cubes per side (en
 _ROTATING_RANGE = (0.5e-3, 1.5e-3)                # m: the Jiles-Atherton cube (2 cells per side)
 _ROTATING_FIELD, _ROTATING_FREQUENCY = 0.2, 50.0  # T applied (H0 = 1.6e5 A/m; ~1e3 A/m inside the cube), Hz
 _ROTATING_STEPS = 40                 # per period (9 deg each: the vector model's first turn takes 9 Newton passes)
-_ROTATING_PERIODS = {'vector': 2, 'component': 1}   # run (= hysteresis_model) -> periods
+_ROTATING_RUNS = {'vector': (40, 20), 'component': (10, 10)}   # run (= hysteresis_model) -> (steps, steps per snapshot)
 # a cuDSS factorisation costs ~5 ms at any small size (SuperLU here ~0.3 ms): the shorter run covers its
 # refactorisation per Newton iteration
 _ROTATING_BACKENDS = {'vector': 'cpu', 'component': 'gpu'}
 _ROTATING_NEWTON_TOLERANCE = 1e-8
 _ROTATING_BALANCE_TOLERANCE = 1e-6   # |energy_balance_error| / hysteresis_energy
-_ROTATING_LOSS_FRACTION = 1e-3       # the second period's hysteresis work >= this x the first's (a rotational loss)
+_ROTATING_LOSS_FRACTION = 1e-3       # the second half turn's hysteresis work >= this x the first's (rotational loss)
 _HYSTERESIS_VALUE = 'W_hyst'
 
 
-def _rotating_spec(model, periods):
+def _rotating_spec(model, n_steps, steps_per_snapshot):
     """A non-conducting Jiles-Atherton cube in B = B0 (cos, sin, 0)(omega t): two external_field features in quadrature,
-    linear elements, backward Euler, hysteresis_model `model` on its _ROTATING_BACKENDS, a snapshot (derived_series
-    point) per period; one refactorisation per Newton iteration (cpu: SuperLU, gpu: cuDSS)."""
+    linear elements, backward Euler, hysteresis_model `model` on its _ROTATING_BACKENDS, a snapshot = a derived_series
+    point; one refactorisation per Newton iteration (cpu: SuperLU, gpu: cuDSS)."""
     common = {'waveform': 'sine', 'frequency': _ROTATING_FREQUENCY}
     step = 1.0 / (_ROTATING_FREQUENCY * _ROTATING_STEPS)
-    spec = _spec(f'3D transient rotating field on a Jiles-Atherton cube ({model}, {periods} period(s))',
+    spec = _spec(f'3D transient rotating field on a Jiles-Atherton cube ({model}, {n_steps} steps)',
                  (_ROTATING_WINDOW,) * 3,
                  [FeatureSpec('rotating_x', 'external_field', ['all'],
                               {'B_x': _ROTATING_FIELD, 'B_y': 0.0, 'B_z': 0.0, **common, 'phase': 90.0}),
@@ -310,29 +312,28 @@ def _rotating_spec(model, periods):
                  {'time_step': step, 'time_scheme': 'backward_euler', 'discretization': 'linear',
                   'hysteresis_model': model, 'nonlinear_tolerance': _ROTATING_NEWTON_TOLERANCE,
                   'gauge_regularization': _QUIET_GAUGE},
-                 step * _ROTATING_STEPS * periods, backend=_ROTATING_BACKENDS[model],
+                 step * n_steps, backend=_ROTATING_BACKENDS[model],
                  derived_values=[_scalar_value(_HYSTERESIS_VALUE, 'hysteresis_energy'),
                                  _scalar_value(_BALANCE_VALUE, 'energy_balance_error')])
-    spec.study.settings['output_interval'] = step * _ROTATING_STEPS
+    spec.study.settings['output_interval'] = step * steps_per_snapshot
     return spec
 
 
 def _rotating_runs():
-    return {model: _rotating_spec(model, periods) for model, periods in _ROTATING_PERIODS.items()}
+    return {model: _rotating_spec(model, *steps) for model, steps in _ROTATING_RUNS.items()}
 
 
 def _check_rotating(results_by_name):
-    """|energy_balance_error| / hysteresis_energy per run; the vector model's second-period hysteresis work positive
-    (>= _ROTATING_LOSS_FRACTION of the first period's)."""
+    """|energy_balance_error| / hysteresis_energy per run; the vector model's hysteresis work over the second half turn
+    positive (>= _ROTATING_LOSS_FRACTION of the first's)."""
     checks = SubChecks()
     for run, results in results_by_name.items():
         balance = abs(_derived(results, _BALANCE_VALUE)) / abs(_derived(results, _HYSTERESIS_VALUE))
         checks.add_error(f'{run}_balance', balance, _ROTATING_BALANCE_TOLERANCE)
-    first, total = _values_after_periods(results_by_name['vector'], _HYSTERESIS_VALUE, _ROTATING_FREQUENCY,
-                                         _ROTATING_PERIODS['vector'])
+    first, total = _values_after_periods(results_by_name['vector'], _HYSTERESIS_VALUE, 2.0 * _ROTATING_FREQUENCY, 2)
     second = total - first
     checks.add_bound('vector_rotational_loss', second, _ROTATING_LOSS_FRACTION * abs(first), at_least=True)
-    return checks.result(first_period=first, second_period=second)
+    return checks.result(first_half_turn=first, second_half_turn=second)
 
 
 TRANSIENT_3D_FIELD_CASES = (
@@ -365,7 +366,8 @@ TRANSIENT_3D_FIELD_CASES = (
         label='Magnetic fields transient 3D: vector Jiles-Atherton along a fixed direction',
         description=('CPU, no run: vector_hysteresis.VectorJilesAtherton driven along x and along (1, 2, 2) / 3 '
                      f'against hysteresis.JilesAtherton driven by B . u ({_JA}), {_VECTOR_SAMPLES - 1} steps of B = '
-                     '1.2 sin(2 pi s) (1 + 0.3 s) T with reversals and minor loops: H = H_scalar u and the tangent T u '
+                     f'1.2 sin(2 pi s) (1 + 0.3 s) T, s to {_VECTOR_CYCLES:g} (first magnetisation, two reversals): H = '
+                     'H_scalar u and the tangent T u '
                      f'= slope u, tolerances {_VECTOR_TOLERANCE:g} on H (relative to max |H|) and '
                      f'{_VECTOR_TANGENT_TOLERANCE:g} on the tangent (relative to the slope; its columns across the '
                      'path are central differences).'),
@@ -380,7 +382,7 @@ TRANSIENT_3D_FIELD_CASES = (
                      f'{_TWIN_SATURATED_FLUX:g} T), where the part of Man - Mirr across the path is limited: H, M, '
                      'Mirr and the last dM / dB of every leg from the same start state; measured = error = the worst '
                      f'max |numba - numpy| relative to the peak of each output, tolerance {_TWIN_TOLERANCE:g}. Details: '
-                     'the long saturated paths (round-off grows along them in either twin: numpy from a nudged start '
+                     'one long saturated path (round-off grows along it in either twin: numpy from a nudged start '
                      f'beside numba; not judged), ms per call of both at {_TWIN_SPEED_ROWS} rows. Without numba '
                      'nothing is compared (error 0).'),
         specs=lambda: {}, check=_check_vector_numba, max_wall_time=600.0, backends=('cpu',)),
@@ -393,10 +395,10 @@ TRANSIENT_3D_FIELD_CASES = (
                      f'{_ROTATING_FREQUENCY:g} t) T from two external_field features in quadrature, linear elements, '
                      f'backward Euler with {_ROTATING_STEPS} steps per period, Newton tolerance '
                      f'{_ROTATING_NEWTON_TOLERANCE:g}: |energy_balance_error| / hysteresis_energy <= '
-                     f'{_ROTATING_BALANCE_TOLERANCE:g} (vector model {_ROTATING_PERIODS["vector"]} periods on the '
-                     f'{_ROTATING_BACKENDS["vector"]}, component model {_ROTATING_PERIODS["component"]} on the '
+                     f'{_ROTATING_BALANCE_TOLERANCE:g} (vector model {_ROTATING_RUNS["vector"][0]} steps on the '
+                     f'{_ROTATING_BACKENDS["vector"]}, component model {_ROTATING_RUNS["component"][0]} on the '
                      f'{_ROTATING_BACKENDS["component"]} with cuDSS: boundary work with hysteretic reactions) and the '
-                     'vector model\'s second-period hysteresis work (the rotational loss) >= '
-                     f'{_ROTATING_LOSS_FRACTION:g} of the first period\'s.'),
+                     'vector model\'s hysteresis work over the second half turn (the rotational loss) >= '
+                     f'{_ROTATING_LOSS_FRACTION:g} of the first half turn\'s.'),
         specs=_rotating_runs, check=_check_rotating),
 )

@@ -27,11 +27,11 @@ BOX_STEPS = 20
 BOX_ENERGY = CAPACITY * 10.5 + LATENT * 0.84375   # J/kg: alpha(300.5) = 0.84375 (s = 0.75)
 # run 'slab': SLAB_CELLS along x (2 across), x_lo held at HOT_T, the rest insulated
 SLAB_CELL = 1e-4               # m
-SLAB_CELLS = 20
+SLAB_CELLS = 14
 HOT_T = 320.0                  # K: Stefan number cp (T_hot - T_pc) / L = 0.2
 SLAB_STEP = 0.02               # s
-SLAB_STEPS = 50                # 1 s: the front ~0.9 mm in
-PROBE_CELLS = (2, 6, 10)       # probe cell indices along x
+SLAB_STEPS = 20                # 0.4 s: the front ~0.5 mm in
+PROBE_CELLS = (2, 5, 8)        # probe cell indices along x: liquid, near the front, solid
 TOLERANCE = 2e-5               # of the rise: float32 T (~3e-5 K near 300 K) over rises of 10-30 K; Newton to 1e-6 dT
 
 

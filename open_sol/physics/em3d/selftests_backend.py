@@ -2,7 +2,7 @@
 solver_defaults.backend 'cpu' (numpy twins of every engine, CPML, source, TFSF, monitor, mode-port and pole kernel;
 numba twins of the single-precision field kernels when installed) and 'gpu' through physics/em
 selftests_backend.backend_parity_case, plus the CPU case em3d_kernels_numba (numba vs numpy field kernel twins);
-registered by definition.register."""
+registered by definition.register. The cases of PARITY_ONLY_CASES run only here (both backends, own checks)."""
 import math
 from dataclasses import replace
 
@@ -21,10 +21,17 @@ from .selftests_sources3d import SOURCE_CASES
 
 _ALL_CASES = (*SELFTEST_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *BLOCH_3D_CASES, *MATERIAL_CASES, *MIRROR_3D_CASES)
 
+# cases the parity cases below run on cpu and gpu, each run graded by the case's own check: not registered
+# on their own (definition._selftest_cases). Never a case with variants, which a parity case does not run:
+# em3d_far_field_dipole stays registered for its half_storage variant, the only half-precision 3D FDTD run
+PARITY_ONLY_CASES = frozenset((
+    'em3d_plane_wave_fresnel', 'em3d_drude_film_fresnel', 'em3d_resonance_pec_box', 'em3d_bloch_empty_lattice',
+    'em3d_mode_source_transmission', 'em3d_heat_chain', 'em3d_mirror_dipole_pair', 'em3d_bloch_array_monitors'))
+
 
 def _case(name, parity_value=None):
-    """The registered case `name`; parity_value(details) -> float replaces its 'measured' (the parity compares it) for
-    cases whose measured is an error near 0 or a count, so float32 rounding differences cannot dominate it."""
+    """The case `name`; parity_value(details) -> float replaces its 'measured' (the parity compares it) for cases whose
+    measured is an error near 0 or a count, so float32 rounding differences cannot dominate it."""
     case = next(case for case in _ALL_CASES if case.name == name)
     if parity_value is None:
         return case
@@ -211,13 +218,16 @@ EM3D_BACKEND_SELFTEST_CASES = (
                lambda details: details['bands']['kxyz_G000']['frequency'])),
         max_wall_time=1800.0),
     backend_parity_case(
-        'em3d_fdtd_cpu_gpu_media', 'EM 3D FDTD: CPU backend vs GPU (mode ports, losses, mirrors, Bloch monitors)',
+        'em3d_fdtd_cpu_gpu_media', 'EM 3D FDTD: CPU backend vs GPU (mode ports, losses)',
         (_case('em3d_mode_source_transmission'),  # mode source / monitors (host cross-section solves, cb planes)
          _case('em3d_heat_chain',                 # ohmic loss / q_accum into 3D heat, thermo-optic index
-               lambda details: details['P_heat_W']),
-         _case('em3d_mirror_dipole_pair', _first_flux_power),   # mirror rows, mirrored flux box and far field
+               lambda details: details['P_heat_W'])),
+        max_wall_time=3600.0),
+    backend_parity_case(
+        'em3d_fdtd_cpu_gpu_mirrors', 'EM 3D FDTD: CPU backend vs GPU (mirrors, Bloch monitors)',
+        (_case('em3d_mirror_dipole_pair', _first_flux_power),   # mirror rows, mirrored flux box and far field
          _case('em3d_bloch_array_monitors',       # imaginary-set flux planes and DFT layer
                lambda details: details['flux']['plus']['flux_z'])),
-        heavy=True, max_wall_time=3600.0),
+        max_wall_time=3600.0),
     _KERNELS_NUMBA_CASE,
 )

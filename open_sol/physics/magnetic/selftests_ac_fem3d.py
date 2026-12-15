@@ -1,9 +1,9 @@
 """Self-tests of magnetic_fields_ac_3d (MagneticACFEMPhysics3D on builtin Kuhn tetrahedra): the skin effect of a
 conducting slab in a tangential applied field against the 1D phasor solution, a coil around a permeable core (no
-conductor): the energy identity W = L I^2 / 4, the inductance against magnetostatics_3d on the same mesh and the cpu
-vs gpu backends, the coil in an external circuit, and a solid-conductor busbar (DC resistance, drives, skin-effect
-impedance, the Poynting identity, a circuit). Specs built fresh; registered by definition_ac3d (the busbar builders
-are reused by selftests_mirror3d)."""
+conductor): the energy identity W = L I^2 / 4, the half model cut by its midplane, the inductance against
+magnetostatics_3d and the cpu vs gpu backends, the coil in an external circuit, and a solid-conductor busbar (DC
+resistance, drives, skin-effect impedance, the Poynting identity, a circuit). Specs built fresh; registered by
+definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and selftests_transient3d)."""
 import cmath
 import math
 
@@ -91,7 +91,10 @@ def _check_slab(results_by_name):
 
 
 # ---- magnetic_ac_3d_coil_inductance ----
-_COIL_CELL = 4e-5                                   # m, Kuhn cubes (the magnet3d_fem_coil_energy_identity layout)
+_COIL_CELL = 4e-5                                   # m: the unit of the layout and the fine Kuhn cubes
+# the boxes lie on even cells, so twice the cell still fits them: identities and runs compared on one mesh use it (the
+# discretisation error drops out)
+COARSE_COIL_CELL = 2.0 * _COIL_CELL
 _COIL_CELLS = (12, 10, 10)
 _COIL_BOXES = {'coil_outer': ((4, 2, 2), (8, 8, 8)), 'coil_inner': ((4, 4, 4), (8, 6, 6)),
                'core': ((2, 4, 4), (10, 6, 6))}
@@ -101,34 +104,48 @@ _COIL_FREQUENCY = 1e3                               # Hz (no conductor: the fiel
 _IDENTITY_TOLERANCE = 1e-4                          # gauge regularisation 1e-6 x O(1) and float64 quadrature
 _REFERENCE_TOLERANCE = 5e-2                         # A (edge) vs reduced scalar potential FEM on one P2 mesh
 _BACKEND_TOLERANCE = 1e-8                           # double factors on both backends
+_COIL_HALF_TOLERANCE = 1e-2                         # half vs full coil on equal cells: other tetrahedra
+_FACTOR_TOLERANCE = 1e-12                           # the image factors
+# The coil is symmetric about its midplane x = 6 cells: the half model keeps x >= 6 cells (shifted to 0), half the
+# turns, symmetry on x_lo
+_HALF_COIL_SHIFT = _COIL_CELLS[0] // 2
 
 
-def _coil_spec(order, backend='cpu', type_name=MAGNETIC_AC_3D_TYPE_NAME):
-    """Square coil around x with a mu_dc 50 core filling its hole and beyond its ends, every face insulation."""
-    geometry = [_box(name, *(tuple(index * _COIL_CELL for index in corner) for corner in corners))
-                for name, corners in _COIL_BOXES.items()]
+def _coil_spec(order, backend='cpu', type_name=MAGNETIC_AC_3D_TYPE_NAME, cell=COARSE_COIL_CELL, half=False):
+    """Square coil around x with a mu_dc 50 core filling its hole and beyond its ends, every face insulation, on Kuhn
+    cubes of `cell`; half: cut by its midplane normal to x."""
+    shift = _HALF_COIL_SHIFT if half else 0
+    geometry = []
+    for name, (low, high) in _COIL_BOXES.items():
+        low, high = (max(low[0] - shift, 0), *low[1:]), (high[0] - shift, *high[1:])
+        geometry.append(_box(name, *(tuple(index * _COIL_CELL for index in corner) for corner in (low, high))))
     geometry.append(GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']}))
     settings = {'discretization': order}
     if type_name == MAGNETIC_AC_3D_TYPE_NAME:
         settings['frequency'] = _COIL_FREQUENCY
-    return _ac_spec(f'3D coil inductance on tetrahedra ({type_name}, {order}, {backend})',
-                    tuple(count * _COIL_CELL for count in _COIL_CELLS),
-                    [FeatureSpec('coil', 'coil', ['winding'],
-                                 {'axis': 'x', 'turns': _COIL_TURNS, 'current': _COIL_CURRENT})],
-                    _COIL_CELL, materials=[MaterialSpec('core', properties={'mu_dc': _COIL_PERMEABILITY},
-                                                        selection=['core'])],
+    features = [FeatureSpec('coil', 'coil', ['winding'],
+                            {'axis': 'x', 'turns': _COIL_TURNS // 2 if half else _COIL_TURNS,
+                             'current': _COIL_CURRENT})]
+    if half:
+        features.append(FeatureSpec('midplane', 'symmetry', ['x_lo']))
+    cells = (_COIL_CELLS[0] - shift, *_COIL_CELLS[1:])
+    return _ac_spec(f"3D coil {'half model' if half else 'inductance'} on tetrahedra ({type_name}, {order}, {backend})",
+                    tuple(count * _COIL_CELL for count in cells), features, cell,
+                    materials=[MaterialSpec('core', properties={'mu_dc': _COIL_PERMEABILITY}, selection=['core'])],
                     geometry=geometry, settings=settings, backend=backend, type_name=type_name)
 
 
 def _coil_runs():
     return {'quadratic': _coil_spec('quadratic'), 'linear': _coil_spec('linear'),
-            'quadratic_gpu': _coil_spec('quadratic', 'gpu'),
-            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d')}
+            'quadratic_gpu': _coil_spec('quadratic', 'gpu'), 'half': _coil_spec('quadratic', half=True),
+            'half_fine': _coil_spec('quadratic', cell=_COIL_CELL, half=True),
+            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL)}
 
 
 def _check_coil(results_by_name):
-    """Energy identity W = L I^2 / 4 and R = 0 per AC run, the quadratic inductance against magnetostatics_3d's, and
-    the gpu inductance against the cpu one (when the gpu run ran)."""
+    """Energy identity W = L I^2 / 4 and R = 0 per AC run (the unfolded values of the half models), the half model
+    against the full one on the coarse cells, the fine half model's inductance against magnetostatics_3d's, the gpu
+    inductance against the cpu one (when the gpu run ran)."""
     checks = SubChecks()
     inductances = {}
     for run, results in results_by_name.items():
@@ -141,8 +158,12 @@ def _check_coil(results_by_name):
                          _IDENTITY_TOLERANCE)
         reactance = 2.0 * math.pi * _COIL_FREQUENCY * inductances[run]
         checks.add_error(f'{run}_resistance', abs(float(coil['resistance'])) / reactance, _BACKEND_TOLERANCE)
+    full, half = (results_by_name[run].result(_MAGNETIC, 'coil') for run in ('quadratic', 'half'))
+    for key in ('inductance', 'energy'):
+        checks.add_relative(f'half_{key}', half[key], full[key], _COIL_HALF_TOLERANCE)
+    checks.add_error('mirror_factor', abs(float(half['mirror_factor']) - 2.0), _FACTOR_TOLERANCE)
     checks.add_error('quadratic_vs_magnetostatics_3d',
-                     relative_error(inductances['quadratic'], inductances['reference']), _REFERENCE_TOLERANCE)
+                     relative_error(inductances['half_fine'], inductances['reference']), _REFERENCE_TOLERANCE)
     if 'quadratic_gpu' in inductances:
         checks.add_error('gpu_vs_cpu', relative_error(inductances['quadratic_gpu'], inductances['quadratic']),
                          _BACKEND_TOLERANCE)
@@ -288,7 +309,8 @@ AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
         label='Magnetic fields AC 3D: coil driven by an external circuit',
-        description=('The magnetic_ac_3d_coil_inductance coil (linear edge elements) with drive circuit in an '
+        description=('The magnetic_ac_3d_coil_inductance coil (linear edge elements, '
+                     f'{COARSE_COIL_CELL * 1e6:g} um Kuhn cubes) with drive circuit in an '
                      f"external_circuit netlist '{_CIRCUIT_NETLIST.replace(chr(10), '; ')}': its current against 1 V "
                      '/ (R1 + Z_coil), Z_coil = R + j omega L of the same coil current-driven on the same mesh, and '
                      f'KVL V_coil + R1 I = 1 V; tolerance {_CIRCUIT_TOLERANCE:g} (the Schur complement of the field '
@@ -328,13 +350,17 @@ AC_FEM_3D_SELFTEST_CASES = (
         label='Magnetic fields AC 3D: coil inductance and energy identity',
         description=(f'A square coil around x ({_COIL_TURNS} turns x {_COIL_CURRENT:g} A at {_COIL_FREQUENCY:g} Hz) '
                      f'with a mu_dc {_COIL_PERMEABILITY:g} core, no conductor, every face insulation, on Kuhn '
-                     f'tetrahedra of {_COIL_CELL * 1e6:g} um ({_COIL_CELLS[0]} x {_COIL_CELLS[1]} x {_COIL_CELLS[2]} '
-                     'cubes), quadratic and linear edge elements: the time-averaged energy (1/4) Re(a^H K a) equals L '
+                     f'tetrahedra of {COARSE_COIL_CELL * 1e6:g} um, quadratic and linear edge elements: the '
+                     'time-averaged energy (1/4) Re(a^H K a) equals L '
                      'I^2 / 4 of the coil inductance Im(Z) / omega (the coil load is orthogonal to gradients, so the '
                      f'gauge term only enters at the regularisation level; tolerance {_IDENTITY_TOLERANCE:g}) and R = '
-                     '0 (no sigma_dc); the quadratic inductance against magnetostatics_3d (reduced scalar potential, '
-                     f'quadratic) on the same mesh, tolerance {_REFERENCE_TOLERANCE:g} (the two discretisations '
-                     'bracket the true value); the quadratic run on the gpu backend (Automatic: cuDSS with '
-                     f'nvmath-python) against the cpu one, tolerance {_BACKEND_TOLERANCE:g} (skipped without a GPU).'),
-        specs=_coil_runs, check=_check_coil, backends=('cpu', 'gpu'), heavy=True),
+                     '0 (no sigma_dc); the quadratic run on the gpu backend (Automatic: cuDSS with '
+                     f'nvmath-python) against the cpu one, tolerance {_BACKEND_TOLERANCE:g} (skipped without a GPU). '
+                     f'Its half x >= midplane with {_COIL_TURNS // 2} turns and symmetry on the cut (x_lo): the '
+                     f'unfolded inductance and energy against the full coil ({_COIL_HALF_TOLERANCE:g}: other '
+                     'tetrahedra), the same identity, mirror_factor 2. The half on '
+                     f'{_COIL_CELL * 1e6:g} um cubes: the unfolded inductance against the full coil in '
+                     'magnetostatics_3d (reduced scalar potential, quadratic) on the same cubes, tolerance '
+                     f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value).'),
+        specs=_coil_runs, check=_check_coil, backends=('cpu', 'gpu')),
 )

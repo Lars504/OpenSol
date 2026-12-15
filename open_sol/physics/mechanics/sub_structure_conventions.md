@@ -872,7 +872,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - gamma_nls = -shift_per_energy / (|v_g,i| |v_g,j|) (Agrawal's sign: a hardening mode, kappa > 0, has gamma < 0).
 - Estimates: `band_kerr_time` adds the per-resonance bordered factors / per-q condensations to the modal time; memory
   is a host item per feature (heuristic fill factors). Self-tests: `selftests_band_kerr.py` (rod analytic, exactness
-  vs centred differences, clamped beam vs ICE Duffing, travelling vs standing rod; the Kerr ones are heavy).
+  vs centred differences, travelling vs standing rod); the clamped beam's Kerr row vs its ICE Duffing backbone is in
+  `solid_fem3d_duffing_beam`.
 
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and

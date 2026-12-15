@@ -3,7 +3,7 @@ pressure against the Navier series of the Reissner-Mindlin plate (hard support: 
 thick), a clamped square plate against the Kirchhoff coefficient 0.00126532 q a^4 / D, the support force balance, the
 first frequencies of a thin simply supported plate against the Kirchhoff modes, its free vibration (period, Newmark
 energy conservation, Rayleigh decay), the dynamic amplification 2 of a step load and its buckling under a uniaxial
-and a shear prestress. MITC3 is first order in the moments: the tolerances are first estimates for a = 1 m on 32 x 32
+and a shear prestress. MITC3 is first order in the moments: the tolerances are first estimates for a = 1 m on 16 x 16
 cells."""
 import math
 
@@ -18,7 +18,7 @@ from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, M
 _PHYSICS = 'plate'
 _TYPE = 'plate'   # = definition_plate.PLATE_TYPE_NAME (selftests import no definition)
 _SIDE = 1.0
-_CELLS = 32
+_CELLS = 16
 _YOUNGS, _POISSON, _RHO = (float32_value(value) for value in (70e9, 0.3, 2700.0))
 _PRESSURE = 1e3
 _KAPPA = 5.0 / 6.0
@@ -119,11 +119,11 @@ def _check_modes(results_by_name):
                                frequency_measured=measured)
 
 
-# ---- time_dependent and buckling: the thin (a / h = 100) hard simply supported square plate on the same 32 x 32 mesh;
+# ---- time_dependent and buckling: the thin (a / h = 100) hard simply supported square plate on the same 16 x 16 mesh;
 # dt = 2^-12 s (binary exact: the runs take exactly the counted steps) ~ T_11 / 85 (f_11 ~ 48 Hz).
 _DT = 2.0 ** -12
 _AMPLITUDE = 1e-3          # initial w of the free vibration [m]
-_FREE_STEPS = 256          # ~3 periods of mode 11
+_FREE_STEPS = 184          # ~2.2 periods of mode 11: four zero crossings, two interior peaks
 _STEP_STEPS = 64           # ~0.75 period: the step-load peak at T / 2
 _RAMP_STEPS = 4
 _RAYLEIGH_ALPHA = 20.0     # 1/s: the mode amplitude decays as exp(-alpha t / 2)
@@ -321,14 +321,14 @@ PLATE_CASES = (
         name='plate_square_static',
         label='Plate: square plate under pressure (Navier Mindlin series, clamped Kirchhoff coefficient)',
         description=('Hard simply supported square plates (a / h = 100 and 10) and a clamped one (a / h = 100) under a '
-                     'uniform pressure, MITC3 on 32 x 32 cells: centre deflection against the Mindlin Navier series '
+                     'uniform pressure, MITC3 on 16 x 16 cells: centre deflection against the Mindlin Navier series '
                      f'({_NAVIER_TOLERANCE:g}) and 0.00126532 q a^4 / D ({_CLAMPED_TOLERANCE:g}), support force '
                      f'balance ({_BALANCE_TOLERANCE:g}). measured = error in tolerance units, tolerance 1.'),
         specs=_static_specs, check=_check_static),
     SelfTestCase(
         name='plate_square_modes',
         label='Plate: simply supported square plate frequencies',
-        description=('A thin hard simply supported square plate (a / h = 100, MITC3 on 32 x 32 cells): f_11, f_12 and '
+        description=('A thin hard simply supported square plate (a / h = 100, MITC3 on 16 x 16 cells): f_11, f_12 and '
                      f'f_21 against the Kirchhoff plate formula, within {_MODE_TOLERANCE:g}. measured = error in '
                      'tolerance units, tolerance 1.'),
         specs=_modes_specs, check=_check_modes),
@@ -336,7 +336,7 @@ PLATE_CASES = (
         name='plate_newmark_free_vibration',
         label='Plate: free vibration from a sine shape (period, energy conservation, mass damping)',
         description=('The thin simply supported square plate released at rest from w = A sin(pi x) sin(pi y) '
-                     '(initial_values, Newmark, dt ~ T_11 / 85, three periods): the centre period against the mesh '
+                     '(initial_values, Newmark, dt ~ T_11 / 85, 2.2 periods): the centre period against the mesh '
                      f'omega_11 with the Newmark elongation ({_PERIOD_TOLERANCE:g}) and the Kirchhoff one '
                      f'({_KIRCHHOFF_TOLERANCE:g}), the total energy monitor constant ({_ENERGY_TOLERANCE:g}), and with '
                      f'rayleigh_alpha the peak ratio exp(-alpha dT / 2) ({_DECAY_TOLERANCE:g}). measured = error in '
@@ -354,7 +354,7 @@ PLATE_CASES = (
     SelfTestCase(
         name='plate_prestress_buckling',
         label='Plate: simply supported square plate buckling under uniaxial and shear prestress',
-        description=('The thin simply supported square plate (32 x 32 cells) with a uniform prestress: N_cr = k pi^2 '
+        description=('The thin simply supported square plate (16 x 16 cells) with a uniform prestress: N_cr = k pi^2 '
                      f"D / a^2 with k = 4 under N_xx ({_BUCKLING_TOLERANCE['uniaxial']:g}) and k = 9.34 under N_xy "
                      f"({_BUCKLING_TOLERANCE['shear']:g}). measured = error in tolerance units, tolerance 1."),
         specs=_buckling_specs, check=_check_buckling),

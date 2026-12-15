@@ -62,7 +62,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   index q_accum by grid slices; a new writer stays inside q_box. sigma_m loss is not
   counted.
 - Backends (core sub file "Kernel twins"): every array from `engine.xp`; numba twins only for update_h / update_e /
-  ohmic_loss (CPU case em3d_kernels_numba). The numpy twins cache coefficients by input identity
+  ohmic_loss (CPU case em3d_kernels_numba). The cases of `selftests_backend.PARITY_ONLY_CASES` run only inside
+  em3d_fdtd_cpu_gpu / _media / _mirrors (both backends, each graded by its own check), not under their own names. The numpy twins cache coefficients by input identity
   (`kernels3d._host_cached`): a new writer of material_id / tables / face_id must also replace the tables, as
   `rebuild_materials` does.
 - half_storage (`kernels3d` header, `engine.set_field_scale`, `physics3d.HALF_STORAGE_PEAK`): a new field reader
@@ -73,7 +74,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Polar `Domain3D` (scripts only; mechanics, faces and the r_hi CPML approximation: `engine3d` header,
   `_check_cylindrical`). A new curl kernel takes the radial factor arrays (`engine._radial_h` / `_radial_e`; ones on
   Cartesian grids), never a Cartesian-only shortcut; a feature placed by Cartesian widths calls `_require_cartesian`
-  (grep it for the refused list). Self-test em3d_cylindrical_sector_cavity (heavy).
+  (grep it for the refused list). Self-test em3d_cylindrical_sector_cavity.
 
 ## Subpixel smoothing (subpixel_smoothing3d, geometry in model/subpixel_geometry)
 - Refreshed by every `rebuild_materials` from the current tables; E consumers take it through `_face_args` (Engine
@@ -88,7 +89,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (min eps component - pole term) x mu_r of the box cells (`_conformal_stability_cells`, built once: later material
   changes do not rebuild it); the check ignores mixed staircase / conformal contacts. At the default courant 0.99 ~70 % of cut faces are floored (TM101 9.5e-3 vs
   staircase 5.2e-2): full accuracy needs a smaller courant (`_conformal_pec_note`). numpy twin, no numba; memory:
-  `boundary_locator.conformal_memory_estimate`. Self-test em3d_conformal_pec_cavity (heavy).
+  `boundary_locator.conformal_memory_estimate`. Self-test em3d_conformal_pec_cavity.
 
 ## Frequency-domain eigensolver em_fdfd_3d (operators3d, fdfd3d, fem3d, definition_fdfd3d)
 - em_fdfd_3d reuses em_fdtd_3d's grid, faces, mirrors, PEC face rule and material vocabulary (fdfd3d /
@@ -209,7 +210,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
   conformal PEC, a coupled (settable-omega) wavelength scan.
 - Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T, reduced vs direct sweep; the
-  gpu model dipole vs the analytic field and power), example em/fem_dipole_driven_3d.
+  gpu model current box vs the analytic field and power; the point dipole: em3d_fem_far_field_model), example em/fem_dipole_driven_3d.
 
 ## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
@@ -314,7 +315,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   new power of the drawn part entering a ratio with it unfolds too). Phases of E_theta / E_phi refer to the model
   origin.
 - Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
-  gpu model dipole in a PML box and over a PEC mirror, heavy).
+  gpu model dipole in a PML box, also its near field and power, and over a PEC mirror).
 
 ## Beam envelope on tetrahedra (fem_envelope3d, fem.envelope3d, definition_fem_envelope3d)
 - Formulation: `fem.envelope3d` header (weak form, blocks j (G - G^T) + C added to the window and PML curl blocks in

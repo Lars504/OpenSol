@@ -82,6 +82,8 @@ carriers read a phasor's `bulk_terms` only; absorption and the adjoint read the 
 - selftests_sheets / selftests_backend import private spec builders and checks of selftests / selftests_sheets /
   selftests_adjoint: changing one changes those cases too. What each reference relies on (strip layout, tolerances,
   fictitious coefficients) is in the comment above the case.
+- nlfd_cpu_gpu also holds the closed forms of the Kerr SPM phase, the 2D-material sheets and the optimization run (no
+  cases of their own): keep its `_CLOSED_FORMS` when trimming it.
 
 ## cuDSS / host direct (verdict)
 - DIRECT_LINEAR_ROLE has no `auto_back_ends` by design: 'auto' is scipy_splu on the gpu. Right for the strip examples

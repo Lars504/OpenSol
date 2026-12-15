@@ -151,8 +151,8 @@ and docstrings; settings: their help texts.
   nu_t, k / eps (double buffers `_ke_k`, `_ke_eps`) and the per-cell force `_ke_force` (body forces + wall shear
   -u_tau^2 U_par / |U_par| on wall-face cells). The lattice step gets wall faces as slip (`_update_face_values`
   rewrites the device kinds; `_ke_face_kind` keeps the walls for ke_update): the momentum balance of the wall function
-  is exact (drag = rho u_tau^2 per area), so the first cell follows the log law by construction and the self-test
-  grades the next cells. Steady: local pseudo time step; `_march_to_steady` runs a mixing-length stage (mode 0,
+  is exact (drag = rho u_tau^2 per area), so the first cell follows the log law by construction and the 2D
+  self-test grades the next cells. Steady: local pseudo time step; `_march_to_steady` runs a mixing-length stage (mode 0,
   `_mixing_length_sq` also built for k_epsilon) then initializes k / eps from its equilibrium (mode 2) and marches the
   transport (mode 1); snapshots carry k / eps. `_check_tau_offset` only warns for k_epsilon (high-Re molecular tau+
   below the limit: the kernel clamp counts the cells without enough nu_t). Transient (URANS, `_urans`): mode 3
@@ -247,6 +247,12 @@ and docstrings; settings: their help texts.
 
 ## Self-tests
 - The gpu store modes, strides and step graphs are covered only by the fluid_cpu_gpu parities (`selftests_backend.py`).
+- A case listed in a module's `_PARITY_NAMES` (compressible: `_SOD_NAME`) runs only inside that module's `*_cpu_gpu` case,
+  whose cpu and gpu runs are graded by the case's own check; it has no name of its own on the command line.
+- The 3D duct, power-law channel and k-epsilon log law are covered by `examples/fluid` (`square_duct_flow_3d`,
+  `power_law_channel_3d`, `k_epsilon_channel_3d`), not by a self-test.
+- The closure and viscosity-model channels stop at `_MODEL_MARCH_STOP` (1e-4): the error is the mesh's, ~1 / H^2, and
+  the march grows as H^2.
 
 ## Triangles / cuDSS: decision (nothing implemented)
 - LBM stays on the uniform tensor lattice (`grids = (TENSOR_MESH,)`): no unstructured LBM (loses exact streaming,

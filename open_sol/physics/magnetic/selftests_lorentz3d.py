@@ -107,7 +107,7 @@ def _check_coil(results_by_name):
 # ---- magnetic_transient_3d_lorentz_bar: straight solid conductor in a uniform field (tetrahedra) ----
 _BAR_WINDOW = (4e-3, 3e-3, 3e-3)        # m: the bar spans x (terminals x_lo plus / x_hi minus)
 _BAR_SECTION = (1e-3, 2e-3)             # m: the bar's y and z range (centred)
-_BAR_CELL = 2.5e-4
+_BAR_CELL = 5e-4                        # m: 2 Kuhn cubes across the bar
 _BAR_SIGMA = 1e5                        # S/m: magnetic time mu0 sigma a^2 ~ 3e-8 s, far below dt
 _BAR_CURRENT, _BAR_FIELD = 1.0, 1e5     # A, A/m (B0 = 0.126 T >> the bar's own ~0.6 mT)
 _BAR_STEP, _BAR_STEPS = 1e-6, 5

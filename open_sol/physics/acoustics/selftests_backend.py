@@ -161,6 +161,6 @@ BACKEND_SELFTEST_CASES = (
         ('elastic_axisymmetric_cylinder', 'elastic_axisymmetric_hoop_stress', 'elastic_monoclinic_plane_waves'),
         'the axisymmetric velocity / stress updates with the hoop stress and axisymmetric pressure, the hoop '
         'thermoelastic stress, the strain-accumulating monoclinic stress update and the c16 / c26 stress', 1800.0,
-        heavy=True),
+        heavy=False),
     _UPDATES_NUMBA_CASE,
 )

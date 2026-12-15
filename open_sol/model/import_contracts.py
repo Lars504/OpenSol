@@ -1,8 +1,13 @@
 """Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api
 built-in selftest import_contracts. Standard library only; no package module is imported."""
 import ast
+import hashlib
+import os
+import pickle
+import sys
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]   # the open_sol folder
@@ -290,6 +295,7 @@ CONTRACTS = (
 )
 
 
+@lru_cache(maxsize=None)   # few distinct (module, rule patterns) pairs, asked once per import
 def _matches(name, patterns):
     return any(fnmatchcase(name, pattern) for pattern in patterns)
 
@@ -319,6 +325,49 @@ def _internal_targets(base, names, modules):
 
 
 _RAW_IMPORTS = {}   # path -> ((mtime_ns, size), raw import records): a re-check parses only edited files
+_IMPORTS_STORE = PACKAGE_DIR / '__pycache__' / 'import_records.pickle'   # _RAW_IMPORTS kept between processes
+
+
+def _store_key():
+    """Python version, package folder and sha1 of this file: another parser or record rule invalidates the store."""
+    return sys.version, str(PACKAGE_DIR), hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+
+
+def _read_store():
+    """{path text: ((mtime_ns, size), records)} of _IMPORTS_STORE; {} when missing, damaged or of another _store_key."""
+    try:
+        with open(_IMPORTS_STORE, 'rb') as store:
+            saved = pickle.load(store)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):   # every file is parsed, the store rewritten
+        return {}
+    if not isinstance(saved, dict) or saved.get('key') != _store_key() or not isinstance(saved.get('files'), dict):
+        return {}
+    return saved['files']
+
+
+def _write_store(files):
+    """Replace _IMPORTS_STORE atomically; a concurrent selftest holding it open (Windows) keeps the old one."""
+    _IMPORTS_STORE.parent.mkdir(exist_ok=True)
+    temporary = f'{_IMPORTS_STORE}.{os.getpid()}.tmp'
+    with open(temporary, 'wb') as store:
+        pickle.dump({'key': _store_key(), 'files': files}, store, protocol=pickle.HIGHEST_PROTOCOL)
+    try:
+        os.replace(temporary, _IMPORTS_STORE)
+    except PermissionError:   # the next run rewrites it if still stale
+        os.remove(temporary)
+
+
+def _package_edges(modules):
+    """ImportEdges of every module, the unchanged files' records taken from _IMPORTS_STORE (rewritten on a change)."""
+    stored = _read_store()
+    for path, _ in modules.values():
+        if path not in _RAW_IMPORTS and str(path) in stored:
+            _RAW_IMPORTS[path] = stored[str(path)]   # _raw_imports checks its (mtime, size)
+    edges = [edge for parts in modules for edge in module_imports(parts, modules)]
+    files = {str(path): _RAW_IMPORTS[path] for path, _ in modules.values()}
+    if files != stored:
+        _write_store(files)
+    return edges
 
 
 def _raw_imports(path):
@@ -413,12 +462,14 @@ def check(contracts=CONTRACTS):
     = importer patterns matching no module and exceptions no import used (a rule out of date with the code)."""
     modules = _module_files()
     names = [_module_name(parts, modules) for parts in modules]
-    edges = [edge for parts in modules for edge in module_imports(parts, modules)]
+    edges = _package_edges(modules)
     violations, stale = {}, []
     for contract in contracts:
         used = set()
+        importers = {name for name in names
+                     if _matches(name, contract.importers) and not _matches(name, contract.skip)}
         for edge in edges:
-            if not _matches(edge.importer, contract.importers) or _matches(edge.importer, contract.skip):
+            if edge.importer not in importers:
                 continue
             if not _breaks(contract, edge):
                 continue

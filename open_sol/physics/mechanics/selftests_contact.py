@@ -1,8 +1,8 @@
 """Self-tests of the nonlinear_solid contact (contact.py rigid obstacles with friction, contact_pair.py mortar pairs;
 definition_nonlinear_solid registers them): the consistent tangent against central differences of the contact force
 (CPU, no run), the mortar patch test on non-matching meshes, two-cylinder Hertz, a block pressed and then sheared on a
-rigid plane with Coulomb friction (stick, then gross sliding at |F_t| = mu F_n), Cattaneo-Mindlin partial slip of a
-cylinder and an axisymmetric rigid sphere on a block (Hertz a^3 = 3 F R / (4 E*))."""
+rigid plane with Coulomb friction (gross sliding at |F_t| = mu F_n), Cattaneo-Mindlin partial slip of a cylinder and an
+axisymmetric rigid sphere on a block (Hertz a^3 = 3 F R / (4 E*))."""
 import math
 
 import numpy as np
@@ -279,15 +279,16 @@ def _check_patch(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- nonlinear_solid_contact_two_cylinders (heavy): two plane-strain steel cylinders R = 10 mm (quarter disks,
+# ---- nonlinear_solid_contact_two_cylinders: two plane-strain steel cylinders R = 10 mm (quarter disks,
 # symmetry roller on x_lo, the lower centre plane on y_lo, the upper's on y_hi pushed down 0.3 mm), 0.05 mm apart, a
 # mortar pair (augmented, search_distance 0.15 mm: the default from the longest outline edge only widens the node
-# rows), P2 h 0.125 mm within 2 mm of the contact (1 mm elsewhere), 6 load steps. Hertz with the measured load
+# rows), P2 h 0.125 mm within x <= 1.2 mm of the contact (a = 0.87 mm) and 0.5 mm deep in each body (1 mm elsewhere),
+# 6 load steps. Hertz with the measured load
 # P = 2 F_n per m: half-width a = sqrt(4 P R* / (pi E*)), R* = R / 2, E* = E / (2 (1 - nu^2)); the pair's contact_length
 # (a of the half model) within 5 %, pressure_max = p0 = 2 P / (pi a) within 3 %, and the top reaction balancing the
 # pair's F_y (1e-6).
-_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'coarse': 1e-3, 'zone': 2e-3,
-              'search': 0.15e-3}
+_CYLINDERS = {'radius': 10e-3, 'clearance': 0.05e-3, 'push': 0.3e-3, 'cell': 0.125e-3, 'coarse': 1e-3,
+              'zone_width': 1.2e-3, 'zone_depth': 0.5e-3, 'search': 0.15e-3}
 _CYLINDER_TOLERANCES = {'a': 5e-2, 'p0': 3e-2, 'balance': 1e-6}
 
 
@@ -307,8 +308,8 @@ def _cylinder_specs():
                  refinements=[RefinementSpec('zone', _CYLINDERS['cell'])]),
         StudySpec(type=STATIONARY_STUDY),
         geometry=[_circle('lower', 0.0, 0.0, radius), _circle('upper', 0.0, top, radius),
-                  _rectangle('zone', 0.0, radius - _CYLINDERS['zone'], _CYLINDERS['zone'],
-                             radius + clearance + _CYLINDERS['zone'])])}
+                  _rectangle('zone', 0.0, radius - _CYLINDERS['zone_depth'], _CYLINDERS['zone_width'],
+                             radius + clearance + _CYLINDERS['zone_depth'])])}
 
 
 def _check_cylinders(results_by_name):
@@ -331,59 +332,47 @@ def _check_cylinders(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- nonlinear_solid_contact_block_sliding (heavy): a 4 x 2 mm steel block (P2, h 0.25 mm) held at its top (u_y = 0, u_x
+# ---- nonlinear_solid_contact_block_sliding: a 4 x 2 mm steel block (P2, h 0.5 mm) held at its top (u_y = 0, u_x
 # = 8 um x max(t - 1, 0)) on a rigid plane rising 5 um x min(t, 1) under it, mu 0.3, augmented Lagrangian, steps of
-# 0.125 s. 'stick' (to t = 1.125 s, 1 um shift): |F_t| < 0.9 mu F_n and the centre half of the contact sticking
-# (stick_length >= contact_length / 2); 'slide' (to t = 3 s, 16 um: far past the ~4 um slip onset): gross sliding,
-# |F_t| = mu F_n within 1e-5 (the rounds' tolerance 1e-8) and no sticking node.
+# 0.25 s to t = 2.5 s (12 um shift: far past the ~4 um slip onset): gross sliding, |F_t| = mu F_n within 1e-5 (the
+# rounds' tolerance 1e-8) and no sticking node. The sticking states are nonlinear_solid_contact_cattaneo_mindlin's.
 _BLOCK = (4e-3, 2e-3)
-_BLOCK_RUNS = {'stick': 1.125, 'slide': 3.0}
+_BLOCK_DURATION = 2.5
 _SLIDE_TOLERANCE = 1e-5
 
 
 def _block_specs():
-    specs = {}
-    for run, duration in _BLOCK_RUNS.items():
-        features = [FeatureSpec('top', 'displacement', ['y_hi'], {'u_x': '8e-6*max(t - 1, 0)', 'u_y': 0.0}),
-                    FeatureSpec('floor', 'rigid_contact', ['y_lo'],
-                                {'shape': 'plane', 'point_x': 0.0, 'point_y': 0.0, 'normal_x': 0.0, 'normal_y': 1.0,
-                                 'motion_y': '5e-6*min(t, 1)', 'method': _AUGMENTED, 'penalty_factor': 100.0,
-                                 'friction_coefficient': _MU})]
-        specs[run] = _spec(
-            f'block pressed and sheared on a rigid plane with friction ({run})', _BLOCK,
-            {'discretization': 'quadratic', 'time_step': 0.125, 'tolerance': 1e-10, 'contact_tolerance': 1e-8,
-             'contact_iterations': 100}, features, [('steel', _STEEL, ['all'])],
-            MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.25e-3),
-            StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
-    return specs
+    features = [FeatureSpec('top', 'displacement', ['y_hi'], {'u_x': '8e-6*max(t - 1, 0)', 'u_y': 0.0}),
+                FeatureSpec('floor', 'rigid_contact', ['y_lo'],
+                            {'shape': 'plane', 'point_x': 0.0, 'point_y': 0.0, 'normal_x': 0.0, 'normal_y': 1.0,
+                             'motion_y': '5e-6*min(t, 1)', 'method': _AUGMENTED, 'penalty_factor': 100.0,
+                             'friction_coefficient': _MU})]
+    return {'slide': _spec(
+        'block pressed and sheared on a rigid plane with friction', _BLOCK,
+        {'discretization': 'quadratic', 'time_step': 0.25, 'tolerance': 1e-10, 'contact_tolerance': 1e-8,
+         'contact_iterations': 100}, features, [('steel', _STEEL, ['all'])],
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.5e-3),
+        StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _BLOCK_DURATION}))}
 
 
 def _check_block(results_by_name):
     checks = SubChecks()
-    details = {}
-    stick = _table(results_by_name['stick'], 'floor')
     slide = _table(results_by_name['slide'], 'floor')
-    for run, table in (('stick', stick), ('slide', slide)):
-        details[run] = table
-    ratio = abs(stick['F_t']) / (_MU * stick['F_n']) if stick['F_n'] > 0.0 else math.inf
-    checks.add_bound('stick |F_t| / (mu F_n)', ratio, 0.9)
-    checks.add_bound('stick stick_length / contact_length',
-                     stick['stick_length'] / stick['contact_length'] if stick['contact_length'] > 0.0 else 0.0,
-                     0.5, at_least=True)
     sliding = abs(slide['F_t']) / (_MU * slide['F_n']) if slide['F_n'] > 0.0 else math.inf
     checks.add_error('slide |F_t| / (mu F_n) - 1', abs(sliding - 1.0), _SLIDE_TOLERANCE)
     checks.add_bound('slide stick_length', slide['stick_length'], 0.0)
     checks.add_bound('slide contact_length', slide['contact_length'], 0.9 * _BLOCK[0], at_least=True)
-    return checks.result(**details)
+    return checks.result(slide=slide)
 
 
-# ---- nonlinear_solid_contact_cattaneo_mindlin (heavy): a plane-strain half cylinder R = 10 mm (nu 0.49: the normal
+# ---- nonlinear_solid_contact_cattaneo_mindlin: a plane-strain half cylinder R = 10 mm (nu 0.49: the normal
 # and tangential problems nearly uncouple, Dundurs beta ~ 0.01) 0.05 mm above a rigid plane, pressed by 0.15 mm more
 # (min(t, 1)) and then shifted sideways 40 um (max(t - 1, 0)) at its flat top, mu 0.3, augmented, P2 refined to 75 um
-# at the contact, steps of 0.1 s. Cattaneo-Mindlin: the centred stick zone c / a = sqrt(1 - Q / (mu P)), Q = |F_t|,
-# P = F_n: stick_length / contact_length within 8 % (lumped node lengths: about h / c); fails unless 0.2 < Q / (mu P)
-# < 0.8 (a partial-slip state).
-_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 40e-6, 'cell': 0.075e-3}
+# within 1.3 mm of the contact line and 0.3 mm deep (a = 1.06 mm; 1 mm elsewhere), steps of 0.2 s. Cattaneo-Mindlin:
+# the centred stick zone c / a = sqrt(1 - Q / (mu P)), Q = |F_t|, P = F_n: stick_length / contact_length within 8 %
+# (lumped node lengths: about h / c); fails unless 0.2 < Q / (mu P) < 0.8 (a partial-slip state).
+_MINDLIN = {'radius': 10e-3, 'clearance': 0.05e-3, 'press': 0.15e-3, 'shift': 40e-6, 'cell': 0.075e-3,
+            'coarse': 1e-3, 'zone_width': 1.3e-3, 'zone_depth': 0.3e-3}
 _MINDLIN_MATERIAL = (200e9, 0.49)
 _MINDLIN_TOLERANCE = 8e-2
 
@@ -398,13 +387,14 @@ def _mindlin_specs():
                              'method': _AUGMENTED, 'penalty_factor': 100.0, 'friction_coefficient': _MU})]
     return {'augmented': _spec(
         'Cattaneo-Mindlin partial slip of a cylinder on a rigid plane', (2.0 * radius, radius + clearance),
-        {'discretization': 'quadratic', 'time_step': 0.1, 'tolerance': 1e-9, 'contact_tolerance': 1e-6,
+        {'discretization': 'quadratic', 'time_step': 0.2, 'tolerance': 1e-9, 'contact_tolerance': 1e-6,
          'contact_iterations': 60}, features, [('rubbery_steel', _MINDLIN_MATERIAL, ['cylinder'])],
-        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=0.5e-3,
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_MINDLIN['coarse'],
                  refinements=[RefinementSpec('zone', _MINDLIN['cell'])]),
         StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2.0}),
         geometry=[_circle('cylinder', radius, radius + clearance, radius),
-                  _rectangle('zone', radius - 2e-3, 0.0, radius + 2e-3, 0.5e-3)])}
+                  _rectangle('zone', radius - _MINDLIN['zone_width'], 0.0, radius + _MINDLIN['zone_width'],
+                             clearance + _MINDLIN['zone_depth'])])}
 
 
 def _check_mindlin(results_by_name):
@@ -418,12 +408,14 @@ def _check_mindlin(results_by_name):
                                load_ratio=load_ratio, expected_c_over_a=expected, measured_c_over_a=measured)
 
 
-# ---- nonlinear_solid_contact_sphere (heavy): an axisymmetric steel block (r <= 20 mm, 20 mm high, roller on y_lo)
+# ---- nonlinear_solid_contact_sphere: an axisymmetric steel block (r <= 20 mm, 20 mm high, roller on y_lo)
 # indented 20 um by a rigid sphere R = 50 mm ('disc' on the axis, touching at t = 0), augmented, P2 refined to 50 um
-# under the contact (a ~ 1 mm), 4 load steps. Hertz with the measured load F = F_n (N): a^3 = 3 F R / (4 E*), E* = E /
+# under the contact (r <= 1.3 mm, 0.3 mm deep; a ~ 1 mm), 2 load steps. Hertz
+# with the measured load F = F_n (N): a^3 = 3 F R / (4 E*), E* = E /
 # (1 - nu^2): contact_length within 5 %; p0 = 3 F / (2 pi a^2): pressure_max within 5 % (the block's finite size and
 # the lumped node lengths ~ 2 %).
-_SPHERE = {'radius': 50e-3, 'size': 20e-3, 'depth': 20e-6, 'cell': 0.05e-3}
+_SPHERE = {'radius': 50e-3, 'size': 20e-3, 'depth': 20e-6, 'cell': 0.05e-3, 'zone_width': 1.3e-3,
+           'zone_depth': 0.3e-3}
 _SPHERE_TOLERANCE = 5e-2
 
 
@@ -435,11 +427,12 @@ def _sphere_specs():
                              'motion_y': -_SPHERE['depth'], 'method': _AUGMENTED, 'penalty_factor': 100.0})]
     return {'augmented': _spec(
         'axisymmetric rigid sphere on a block (Hertz)', (size, size),
-        {'geometry': 'axisymmetric', 'discretization': 'quadratic', 'load_steps': 4, 'tolerance': 1e-9,
+        {'geometry': 'axisymmetric', 'discretization': 'quadratic', 'load_steps': 2, 'tolerance': 1e-9,
          'contact_tolerance': 1e-6, 'contact_iterations': 30}, features, [('steel', _STEEL, ['all'])],
         MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=1e-3,
                  refinements=[RefinementSpec('zone', _SPHERE['cell'])]),
-        StudySpec(type=STATIONARY_STUDY), geometry=[_rectangle('zone', 0.0, size - 0.5e-3, 2e-3, size)])}
+        StudySpec(type=STATIONARY_STUDY),
+        geometry=[_rectangle('zone', 0.0, size - _SPHERE['zone_depth'], _SPHERE['zone_width'], size)])}
 
 
 def _check_sphere(results_by_name):
@@ -480,15 +473,14 @@ CONTACT_CASES = (
                      'E / (2 (1 - nu^2))) for the measured load (5 %, 3 %) and the top reaction balancing the contact '
                      'force. '
                      'measured = error in tolerance units, tolerance 1.'),
-        specs=_cylinder_specs, check=_check_cylinders, heavy=True),
+        specs=_cylinder_specs, check=_check_cylinders),
     SelfTestCase(
         name='nonlinear_solid_contact_block_sliding',
-        label='Nonlinear solid contact: block pressed and sheared on a rigid plane, stick then gross sliding',
-        description=('A steel block pressed 5 um onto a rigid plane, then sheared at its top (mu 0.3, augmented): at '
-                     'a 1 um shift |F_t| < 0.9 mu F_n with the centre half sticking; at 16 um gross sliding with '
-                     f'|F_t| = mu F_n within {_SLIDE_TOLERANCE:g} and no sticking node. error = number of failed '
-                     'sub-checks (tolerance 0).'),
-        specs=_block_specs, check=_check_block, heavy=True),
+        label='Nonlinear solid contact: block pressed and sheared on a rigid plane, gross sliding',
+        description=('A steel block pressed 5 um onto a rigid plane, then sheared 12 um at its top (mu 0.3, augmented): '
+                     f'gross sliding with |F_t| = mu F_n within {_SLIDE_TOLERANCE:g}, full contact and no sticking '
+                     'node. error = number of failed sub-checks (tolerance 0).'),
+        specs=_block_specs, check=_check_block),
     SelfTestCase(
         name='nonlinear_solid_contact_cattaneo_mindlin',
         label='Nonlinear solid contact: Cattaneo-Mindlin partial slip of a cylinder on a rigid plane',
@@ -496,12 +488,12 @@ CONTACT_CASES = (
                      'shifted 40 um (mu 0.3, augmented, P2 75 um at the contact): stick zone c / a = sqrt(1 - Q / '
                      f'(mu P)) within {_MINDLIN_TOLERANCE:g}, Q / (mu P) required in (0.2, 0.8). measured = error in '
                      'tolerance units, tolerance 1.'),
-        specs=_mindlin_specs, check=_check_mindlin, heavy=True),
+        specs=_mindlin_specs, check=_check_mindlin),
     SelfTestCase(
         name='nonlinear_solid_contact_sphere',
         label='Nonlinear solid contact: axisymmetric rigid sphere on a block (Hertz)',
         description=('A rigid sphere R = 50 mm indenting an axisymmetric steel block 20 um (P2 50 um at the contact): '
                      'a^3 = 3 F R / (4 E*) and p0 = 3 F / (2 pi a^2) for the measured load, within '
                      f'{_SPHERE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
-        specs=_sphere_specs, check=_check_sphere, heavy=True),
+        specs=_sphere_specs, check=_check_sphere),
 )

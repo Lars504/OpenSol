@@ -134,4 +134,6 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   parabola only on uniform widths (graded cases keep Q = 0, or polar Q = q0 / r_c^2), a cell-centred cosine is an
   eigenvector of the insulated operator. Constant-valued faces cannot impose a sloped boundary, so k_xy tests write a
   linear T into `system.unknown2d` after the solve, or check that a uniform box stays uniform.
+- The phase-change front on triangles is covered by `examples/heat/stefan_melting_front_triangles`, not a self-test
+  (heat_phase_change_fem_stefan runs tetrahedra, heat_phase_change_fem_box both meshes).
 - Not covered by self-tests: illumination weightings, particle_noise, values of t on triangles.

@@ -194,5 +194,5 @@ WALL_3D_CASES = (
                      f'Sub-checks: |K / K_ref - 1| <= {_SPHERE_TOLERANCE:g} with Bouzidi walls; the momentum-exchange '
                      'force on the sphere (solid_force_x) equals G V_fluid on both runs within '
                      f'{_FORCE_BALANCE_TOLERANCE:g}.'),
-        specs=_sphere_specs, check=_check_sphere, heavy=True, max_wall_time=1800.0),
+        specs=_sphere_specs, check=_check_sphere),
 )

@@ -19,10 +19,13 @@ error = number of failed sub-checks, tolerance 0; registered by study.register."
 import json
 import re
 import xml.etree.ElementTree as ElementTree
+from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks, no_runs
+from .spec import SolverDefaultsSpec
 
 _PACKAGE = Path(__file__).resolve().parents[1]
 _EXAMPLES = _PACKAGE.parent / 'examples'
@@ -105,6 +108,7 @@ def _terms_checks(add):
 
 # ---- diagrams -------------------------------------------------------------------------------------------------------
 
+@lru_cache(maxsize=4096)   # most examples draw the same pictures
 def svg_contract(svg) -> str:
     """'' when the SVG meets the app_state.flow_diagrams contract, else what it breaks."""
     root_tag = svg[:svg.find('>') + 1]
@@ -170,15 +174,18 @@ def _diagram_checks(add):
 
 def _signature(data) -> str:
     """What decides the solve flow content of an example: physics types and solver settings, study type, mesh kinds,
-    dimensions."""
+    dimensions, the solver defaults that differ from SolverDefaultsSpec's."""
     meshes = data.get('meshes') or ([data['mesh']] if isinstance(data.get('mesh'), dict) else [])
+    defaults = asdict(SolverDefaultsSpec())
+    solver_defaults = {name: value for name, value in data.get('solver_defaults', {}).items()
+                       if name not in defaults or value != defaults[name]}
     return json.dumps([sorted(str(physics.get('type')) for physics in data.get('physics', [])),
                        sorted(json.dumps(physics.get('solvers', {}), sort_keys=True)
                               for physics in data.get('physics', [])),
                        (data.get('study') or {}).get('type'), sorted(str(mesh.get('kind')) for mesh in meshes),
                        data.get('dimensions'),
                        sorted(json.dumps(solver, sort_keys=True) for solver in data.get('solvers', [])),
-                       json.dumps(data.get('solver_defaults', {}), sort_keys=True)], sort_keys=True)
+                       solver_defaults], sort_keys=True)
 
 
 def _representatives() -> list:

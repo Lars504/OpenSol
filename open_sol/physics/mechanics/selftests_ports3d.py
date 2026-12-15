@@ -18,11 +18,11 @@ _SOLID = 'solid'
 _MATERIAL = (170e9, 0.28, 2330.0)          # E [Pa], nu, rho [kg/m^3]: silicon-like, isotropic
 _WIDTH = 0.4 * UM                          # section along y
 _HEIGHT = 0.25 * UM                        # section along z
-_STEP = 0.05 * UM                          # Kuhn cubes (P2)
+_STEP = 0.1 * UM                           # Kuhn cubes (P2)
 
 
 # ---- solid_fem3d_safe_bar_modes: SAFE modes of a 0.4 x 0.25 um bar section (CPU, no model) ----
-# Plane x = 0 between two layers of 50 nm Kuhn cubes (P2 trace: 17 x 11 dofs, 561 unknowns), E 170 GPa, nu 0.28, rho
+# Plane x = 0 between two layers of 100 nm Kuhn cubes (P2 trace: 9 x 7 dofs, 189 unknowns), E 170 GPa, nu 0.28, rho
 # 2330, lossless, at 47 MHz: four propagating modes (two flexural, torsion, longitudinal). The longitudinal k against
 # omega sqrt(rho / E) (Pochhammer correction ~ nu^2 (k r)^2 / 2 ~ 1e-6): 1e-3. The flexural k against Euler-Bernoulli
 # k^4 = rho A omega^2 / (E I) for bending along y (I = H W^3 / 12) and z (I = W H^3 / 12): k W ~ 0.22, k H ~ 0.17, the
@@ -41,7 +41,8 @@ _GROUP_VELOCITY_TOLERANCE = 1e-4
 
 
 def _edges(length):
-    return np.linspace(0.0, length, int(round(length / _STEP)) + 1)
+    """Uniform cell edges over length, cells of at most _STEP."""
+    return np.linspace(0.0, length, math.ceil(length / _STEP - 1e-6) + 1)
 
 
 def _check_safe_bar(_):
@@ -105,7 +106,7 @@ def _check_safe_bar(_):
 
 
 # ---- solid_fem3d_waveguide_port_bar: S of a uniform bar between two ports ----
-# The bar section above (free sides), 2 um long, 50 nm Kuhn cubes (P2), 16-layer elastic PMLs on x_lo and x_hi
+# The bar section above (free sides), 1 um long, 100 nm Kuhn cubes (P2), 8-layer elastic PMLs on x_lo and x_hi
 # (pml_reflection 1e-3 at target_frequency 0.5 GHz), waveguide ports on both (inset 0, n_modes 4: every propagating
 # mode, all excited) at 0.5 and 0.6 GHz (the next mode cuts on near ~6 GHz). Exact for the semi-discrete guide: S =
 # [[0, D], [D, 0]], D = diag(e^{-j k_n L}) with k_n the SAFE wavenumbers of the ports (the two port planes carry the
@@ -113,15 +114,16 @@ def _check_safe_bar(_):
 # is the 3D mesh's departure from the semi-discrete guide along x. Reflection: every |S_ij| of one port's block (i, j
 # channels of the same port) below the PML target pml_reflection = 1e-3. Estimate: the amplitudes are reciprocity
 # functionals of the P2 solution, error O((k h)^4) (the 1D P2 bar's impedance mismatch is ~(k h)^4 / 1440); the
-# slowest (flexural, Timoshenko) mode has k ~ 2.6e6 / m at 0.6 GHz, k h ~ 0.13, (k h)^4 ~ 3e-4 even at a unit
-# coefficient; the launch excites no evanescent SAFE mode (ports_fem3d), so their near field on the launch plane
+# slowest (flexural, Timoshenko) mode has k ~ 2.6e6 / m at 0.6 GHz, k h ~ 0.26, (k h)^4 ~ 5e-3 with a coefficient
+# ~ 0.03 (1e-5 measured at 50 nm): ~2e-4; the launch excites no evanescent SAFE mode (ports_fem3d),
+# so their near field on the launch plane
 # enters at second order. Transmission magnitude | |S_n,n'| - 1 | (port_lo:n <-> port_hi:n) within 1e-3 (first order
 # in the same mismatch); |S - S0| within 1e-2 (the phase e^{-j k L}: P2 dispersion ~ k L (k h)^4 / 1440, mode
 # conversion); max |S^H S - I| within 2e-3; max |S - S^T| within 1e-3.
-_PORT_LENGTH = 2.0 * UM
+_PORT_LENGTH = 1.0 * UM
 _PORT_FREQUENCIES = (0.5e9, 0.6e9)
 _PORT_MODES = 4
-_PORT_PML_CELLS = 16
+_PORT_PML_CELLS = 8
 _PORT_REFLECTION = 1e-3                    # pml_reflection, also the bound of the port blocks of S
 _PORT_NAMES = ('port_lo', 'port_hi')
 _MAGNITUDE_TOLERANCE = 1e-3
@@ -223,7 +225,7 @@ def _check_port_bar(results):
 PORTS_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_safe_bar_modes', label='Solid mechanics 3D on tetrahedra: SAFE modes of a bar section',
-        description=('safe_modes3d directly (no model run, P2 trace of 50 nm Kuhn cubes): the 0.4 x 0.25 um section '
+        description=('safe_modes3d directly (no model run, P2 trace of 100 nm Kuhn cubes): the 0.4 x 0.25 um section '
                      'of an isotropic bar (E 170 GPa, nu 0.28, rho 2330) at 47 MHz: four propagating modes; the '
                      f'longitudinal k against omega sqrt(rho / E) within {_LONGITUDINAL_TOLERANCE:g}, both flexural k '
                      f'against Euler-Bernoulli within {_FLEXURAL_TOLERANCE:g} (k W ~ 0.22: shear corrections ~ 4e-3), '
@@ -234,18 +236,17 @@ PORTS_3D_CASES = (
         specs=dict, check=_check_safe_bar),
     SelfTestCase(
         name='solid_fem3d_waveguide_port_bar', label='Solid mechanics 3D on tetrahedra: S matrix of a uniform bar',
-        description=('frequency_response study of solid_mechanics_3d (quadratic builtin tetrahedra, 50 nm Kuhn cubes) '
-                     'on a free 2 x 0.4 x 0.25 um silicon-like bar with 16-layer elastic PMLs (pml_reflection 1e-3) on '
+        description=('frequency_response study of solid_mechanics_3d (quadratic builtin tetrahedra, 100 nm Kuhn cubes) '
+                     'on a free 1 x 0.4 x 0.25 um silicon-like bar with 8-layer elastic PMLs (pml_reflection 1e-3) on '
                      'x_lo / x_hi and a '
                      'waveguide port on each (4 modes, all excited) at 0.5 and 0.6 GHz: every |S| of a port\'s own '
                      f'block (reflection, mode conversion at one port) below pml_reflection {_PORT_REFLECTION:g} '
-                     '(estimated SAFE-vs-3D mismatch <= (k h)^4 ~ 3e-4), | |S21_nn| - 1 | within '
+                     '(estimated SAFE-vs-3D mismatch ~ 2e-4), | |S21_nn| - 1 | within '
                      f'{_MAGNITUDE_TOLERANCE:g}, S against [[0, D], [D, 0]], D = diag(e^{{-j k_n L}}), within '
                      f'{_THROUGH_TOLERANCE:g}, max |S^H S - I| within '
                      f'{_UNITARITY_TOLERANCE:g}, max |S - S^T| within {_RECIPROCITY_TOLERANCE:g}, the two ports\' '
                      f'wavenumbers equal within {_PORT_K_TOLERANCE:g}. Pins the PML frequency response, the SAFE '
                      'modes, the launch, the reciprocity amplitudes and S = B A^-1. measured = error = the worst '
                      'deviation in tolerance units, tolerance 1.'),
-        specs=lambda: {'bar': _port_spec()}, check=lambda results_by_name: _check_port_bar(results_by_name['bar']),
-        heavy=True),   # 94 s on a 4-core cpu (build 25, study 69)
+        specs=lambda: {'bar': _port_spec()}, check=lambda results_by_name: _check_port_bar(results_by_name['bar'])),
 )

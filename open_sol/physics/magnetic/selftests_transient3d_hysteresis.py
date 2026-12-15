@@ -109,10 +109,13 @@ def _check_ja(results_by_name):
     |energy_balance_error| / hysteresis_energy after either period."""
     volume = _JA_SIZE[0] * _JA_SIZE[1] * (_SLAB_RANGE[1] - _SLAB_RANGE[0])
     checks = SubChecks()
+    reference_times, reference_loop = None, None   # both orders take the same steps: the scalar model is solved once
     for order in _JA_RUNS:
         results = results_by_name[order]
         times, values = _series(results, 'centre_B')
-        flux, field = _reference_loop(times)
+        if reference_times is None or not np.array_equal(times, reference_times):
+            reference_times, reference_loop = times, _reference_loop(times)
+        flux, field = reference_loop
         error = float(np.abs(values - flux).max()) / float(np.abs(flux).max())
         checks.add_error(f'{order}_loop_flux', error, _JA_FLUX_TOLERANCE, samples=int(times.size))
         step = 1.0 / (_JA_FREQUENCY * _JA_STEPS_PER_PERIOD)

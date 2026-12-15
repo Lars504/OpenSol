@@ -1,31 +1,28 @@
 """Self-tests of the model mirror planes of the 3D vector-potential types (magnetic_fields_ac_3d and
 magnetic_fields_transient_3d on builtin Kuhn tetrahedra): half models against the full ones. A busbar halved across its
 width by a symmetry plane (its image in parallel), halved along its length by an antisymmetry plane through a terminal
-(in series) and halved by a plane another physics declares; a coil cut by its midplane normal to its axis (its image in
-series); the transient bar halved by a symmetry plane and the transient coil halved like the AC one; an AC copper cube in
+(in series) and halved by a plane another physics declares; the transient bar halved by a symmetry plane; the transient
+coil cut by its midplane normal to its axis (its image in series; the AC one: selftests_ac_fem3d); an AC copper cube in
 an external field cut to its eighth by two antisymmetry planes and one symmetry plane. Kuhn cubes are
 not mirror-symmetric, so a half and a full model hold different tetrahedra: their totals agree to the discretisation
 error, the identities inside one model to round-off. Specs built fresh; registered by definition_ac3d and
 definition_transient3d."""
-from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, SelfTestCase
 from ...model.selftest_helpers import SubChecks
-from ...model.spec import DerivedValueSpec, FeatureSpec, GeometrySpec, MaterialSpec, PhysicsSpec, StudySpec
+from ...model.spec import DerivedValueSpec, FeatureSpec, MaterialSpec, PhysicsSpec
 from .selftests_3d import _box
-from .selftests_ac_fem3d import (_COIL_BOXES, _COIL_CELL, _COIL_CELLS, _COIL_CURRENT, _COIL_PERMEABILITY,
-                                 _COIL_TURNS, BUS_SIZE, MAGNETIC_AC_3D_TYPE_NAME, _ac_spec, _coil_spec, bus_spec,
-                                 complex_result, result_impedance)
+from .selftests_ac_fem3d import (_COIL_CURRENT, _COIL_HALF_TOLERANCE, BUS_SIZE, COARSE_COIL_CELL,
+                                 MAGNETIC_AC_3D_TYPE_NAME, _ac_spec, bus_spec, complex_result, result_impedance)
 from .selftests_transient3d import (_BAR_CELL, _BAR_CURRENT, _BAR_SIGMA, _BAR_SIZE, _BAR_STEP, _BAR_STEPS,
-                                    _BAR_VOLTAGE, _ENERGY_VALUE, _QUIET_GAUGE, _RL_STEP, COARSE_COIL_CELL,
-                                    TRANSIENT_3D_TYPE_NAME, _derived, _scalar_value, _spec, _transient_coil_spec,
-                                    with_coarse_cells)
+                                    _BAR_VOLTAGE, _ENERGY_VALUE, _derived, _scalar_value, _spec,
+                                    _transient_coil_spec)
 
 _MAGNETIC = 'magnetic'
 _ENERGY = 'W_unfolded'
 _HALF_TOLERANCE = 2e-3          # half vs full busbar: the same 1D field on differently cut Kuhn cubes
 _OTHER_TOLERANCE = 1e-10        # the plane declared by another physics: the very same system as the own symmetry
 _EXACT_TOLERANCE = 1e-12        # a prescribed unfolded current, the image factors
-_COIL_HALF_TOLERANCE = 1e-2     # half vs full coil inductance / energy (the coil inductance case's mesh accuracy)
-_IDENTITY_TOLERANCE = 1e-4      # W = L I^2 / 4 (AC) or I lambda / 2 (transient) inside the half model
+_IDENTITY_TOLERANCE = 1e-4      # W = I lambda / 2 inside the half coil model
 _BAR_RESISTANCE_TOLERANCE = 1e-10
 _BAR_STEADY_TOLERANCE = 1e-4
 _BAR_ENERGY_TOLERANCE = 2e-2
@@ -92,58 +89,7 @@ def _check_busbar(results_by_name):
     return checks.result(impedance=[full_impedance.real, full_impedance.imag])
 
 
-# ---- magnetic_ac_3d_mirror_coil / magnetic_transient_3d_mirror_coil ----
-# The coil of magnetic_ac_3d_coil_inductance is symmetric about its midplane x = 6 cells: the half model keeps x >= 6
-# cells (shifted to 0), half the turns, symmetry on x_lo
-_HALF_COIL_SHIFT = _COIL_CELLS[0] // 2
-
-
-def _half_coil_spec(type_name=MAGNETIC_AC_3D_TYPE_NAME):
-    """The magnetic_ac_3d_coil_inductance coil cut by its midplane normal to its axis (x), quadratic."""
-    geometry = []
-    for name, (low, high) in _COIL_BOXES.items():
-        low = (max(low[0] - _HALF_COIL_SHIFT, 0), *low[1:])
-        high = (high[0] - _HALF_COIL_SHIFT, *high[1:])
-        geometry.append(_box(name, *(tuple(index * _COIL_CELL for index in corner) for corner in (low, high))))
-    geometry.append(GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']}))
-    settings = {'discretization': 'quadratic'}
-    if type_name == MAGNETIC_AC_3D_TYPE_NAME:
-        settings['frequency'] = 1e3
-    cells = (_COIL_CELLS[0] - _HALF_COIL_SHIFT, *_COIL_CELLS[1:])
-    return _ac_spec(f'3D coil half model ({type_name})', tuple(count * _COIL_CELL for count in cells),
-                    [FeatureSpec('coil', 'coil', ['winding'],
-                                 {'axis': 'x', 'turns': _COIL_TURNS // 2, 'current': _COIL_CURRENT}),
-                     FeatureSpec('midplane', 'symmetry', ['x_lo'])],
-                    _COIL_CELL, materials=[MaterialSpec('core', properties={'mu_dc': _COIL_PERMEABILITY},
-                                                        selection=['core'])],
-                    geometry=geometry, settings=settings, type_name=type_name)
-
-
-def _check_ac_coil(results_by_name):
-    """The half coil's unfolded inductance against the full one, W = L I^2 / 4 in the half model, mirror_factor 2."""
-    checks = SubChecks()
-    full, half = (results_by_name[run].result(_MAGNETIC, 'coil') for run in ('full', 'half'))
-    checks.add_relative('inductance', half['inductance'], full['inductance'], _COIL_HALF_TOLERANCE)
-    checks.add_relative('energy', half['energy'], full['energy'], _COIL_HALF_TOLERANCE)
-    energy = float(half['energy'])
-    checks.add_error('half_energy_identity', abs(energy - 0.25 * float(half['inductance']) * _COIL_CURRENT ** 2)
-                     / energy, _IDENTITY_TOLERANCE)
-    checks.add_error('mirror_factor', abs(float(half['mirror_factor']) - 2.0), _EXACT_TOLERANCE)
-    return checks.result(inductances=[float(full['inductance']), float(half['inductance'])])
-
-
-def _transient_half_coil_spec():
-    """_half_coil_spec as one backward-Euler step at constant current (the _transient_coil_spec cells and settings)."""
-    spec = with_coarse_cells(_half_coil_spec(TRANSIENT_3D_TYPE_NAME))
-    physics = spec.physics[0]
-    physics.settings.update({'time_step': _RL_STEP, 'time_scheme': 'backward_euler',
-                             'gauge_regularization': _QUIET_GAUGE})
-    physics.features[0].params.update({'drive': 'current', 'waveform': 'constant'})
-    spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _RL_STEP})
-    spec.derived_values = [_scalar_value(_ENERGY_VALUE, 'energy')]
-    return spec
-
-
+# ---- magnetic_transient_3d_mirror_coil (the AC half coil: magnetic_ac_3d_coil_inductance) ----
 def _check_transient_coil(results_by_name):
     """The half coil's unfolded energy and flux linkage against the full one, W = I lambda / 2 in the half model."""
     checks = SubChecks()
@@ -198,7 +144,7 @@ def _check_bar(results_by_name):
 
 
 # ---- magnetic_ac_3d_mirror_external_field ----
-_EXTERNAL_WINDOW, _EXTERNAL_CELL = 3e-3, 2.5e-4   # m: the full window cube (12 Kuhn cubes per side)
+_EXTERNAL_WINDOW, _EXTERNAL_CELL = 1.5e-3, 2.5e-4   # m: the full window cube (6 Kuhn cubes per side, 1 of air around)
 _EXTERNAL_CUBE = 1e-3                             # m: side of the centred copper cube
 _EXTERNAL_FIELD, _EXTERNAL_FREQUENCY, _EXTERNAL_SIGMA = 1e-3, 5e3, 5.8e7   # T (B_z), Hz, S/m
 _EXTERNAL_TOLERANCE = 5e-3                        # eighth vs full: other tetrahedra, a 3D eddy field (4 cells/side)
@@ -242,8 +188,7 @@ MIRROR_AC_3D_CASES = (
                      'x_lo and y_lo (the field along them, the reference point on both) and symmetry on z_lo (the '
                      'field normal to it): the unfolded eddy_loss and energy against the full model '
                      f'({_EXTERNAL_TOLERANCE:g}: other tetrahedra).'),
-        specs=lambda: {'full': _external_spec(False), 'eighth': _external_spec(True)}, check=_check_external,
-        heavy=True),
+        specs=lambda: {'full': _external_spec(False), 'eighth': _external_spec(True)}, check=_check_external),
     SelfTestCase(
         name='magnetic_ac_3d_mirror_busbar',
         label='Magnetic fields AC 3D: busbar half models on mirror planes',
@@ -257,15 +202,6 @@ MIRROR_AC_3D_CASES = (
                      f'({_EXACT_TOLERANCE:g}), the other-physics plane against the own symmetry '
                      f'({_OTHER_TOLERANCE:g}).'),
         specs=_busbar_runs, check=_check_busbar),
-    SelfTestCase(
-        name='magnetic_ac_3d_mirror_coil',
-        label='Magnetic fields AC 3D: coil cut by its midplane',
-        description=('The magnetic_ac_3d_coil_inductance coil (quadratic) against its half x >= midplane with '
-                     f'{_COIL_TURNS // 2} turns and symmetry on the cut (x_lo): the unfolded inductance and energy '
-                     f'against the full coil ({_COIL_HALF_TOLERANCE:g}), W = L I^2 / 4 inside the half model '
-                     f'({_IDENTITY_TOLERANCE:g}), mirror_factor 2.'),
-        specs=lambda: {'full': _coil_spec('quadratic'), 'half': _half_coil_spec()}, check=_check_ac_coil,
-        heavy=True),
 )
 
 MIRROR_TRANSIENT_3D_CASES = (
@@ -286,6 +222,6 @@ MIRROR_TRANSIENT_3D_CASES = (
                      'against its half with symmetry on the cut: the unfolded flux linkage and energy against '
                      f'the full coil ({_COIL_HALF_TOLERANCE:g}), W = I lambda / 2 inside the half model '
                      f'({_IDENTITY_TOLERANCE:g}), mirror_factor 2.'),
-        specs=lambda: {'full': _transient_coil_spec('quadratic'), 'half': _transient_half_coil_spec()},
+        specs=lambda: {'full': _transient_coil_spec('quadratic'), 'half': _transient_coil_spec('quadratic', half=True)},
         check=_check_transient_coil),
 )

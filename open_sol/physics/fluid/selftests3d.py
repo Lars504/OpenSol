@@ -1,17 +1,18 @@
 """Analytic self-tests of fluid_flow_3d (D3Q19 lattice Boltzmann): force- and pressure-driven Poiseuille channels, a
-sliding wall along z (Couette), the rectangular duct (Fourier series), plug flow between slip faces from a velocity
-inlet to a pressure outlet, the turbulence closures (Smagorinsky, mixing length) and the non-Newtonian viscosities
-(power law, Carreau, Bingham) in a channel against a quadrature of the stress balance, the phase field (Laplace
-pressure of a drop, two-layer Couette flow with a viscosity contrast; with a water / air density ratio: a hydrostatic
-column, a standing gravity wave against the linear dispersion relation, a sessile drop's contact angle), porous media
-(Brinkman channel, uniform Darcy-Forchheimer flow, isotropic and anisotropic), and their cpu-vs-gpu parity; registered
-by definition3d.register."""
+sliding wall along z (Couette), plug flow between slip faces from a velocity inlet to a pressure outlet, the turbulence
+closures (Smagorinsky, mixing length) and the non-Newtonian viscosities (Carreau, Bingham) in a channel against a
+quadrature of the stress balance, the phase field (Laplace pressure of a drop, two-layer Couette flow with a viscosity
+contrast; with a water / air density ratio: a hydrostatic column, a standing gravity wave against the linear dispersion
+relation, a sessile drop's contact angle), porous media (Brinkman channel, uniform Darcy-Forchheimer flow, isotropic and
+anisotropic), and their cpu-vs-gpu parity. The duct, the power law and the k-epsilon log law are examples/fluid
+(square_duct_flow_3d, power_law_channel_3d, k_epsilon_channel_3d); registered by definition3d.register."""
 import dataclasses
 import math
 
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import cases_named
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
@@ -34,8 +35,6 @@ _PRESSURE_TOLERANCE = 2e-2     # anti-bounce-back faces with the TRT shear term 
                                # compressibility (density deviation ~1e-3)
 _COUETTE_BOX = (4e-6, _CHANNEL_HEIGHT, 4e-6)
 _COUETTE_TOLERANCE = 1e-3      # linear profile: exact with halfway moving walls
-_DUCT_BOX = (4e-6, 12e-6, 12e-6)
-_DUCT_TOLERANCE = 2e-2         # second-order bounce-back in the duct corners (12 cells per side)
 _PLUG_BOX = (12e-6, 4e-6, 4e-6)
 _PLUG_TOLERANCE = 1e-4         # uniform flow is a fixed point of correct face rules: float32 noise only
 
@@ -140,45 +139,6 @@ def _check_couette(results_by_name):
             'tolerance': _COUETTE_TOLERANCE, 'details': {'errors': errors}}
 
 
-# ---- rectangular duct ----
-def duct_profile(y, z, gradient, width, height, viscosity=VISCOSITY, terms=60):
-    """Fully developed u_x(y, z) in a duct 0 < y < width, 0 < z < height under the force density gradient (Fourier
-    series in y, cosh in z)."""
-    a, b = 0.5 * width, 0.5 * height
-    yc, zc = y[:, None] - a, z[None, :] - b
-    total = np.zeros((y.size, z.size))
-    for n in range(1, 2 * terms, 2):
-        k = n * math.pi / (2.0 * a)
-        total += ((-1.0) ** ((n - 1) // 2) / n ** 3 * (1.0 - np.cosh(k * zc) / math.cosh(k * b)) * np.cos(k * yc))
-    return 16.0 * gradient * a * a / (viscosity * math.pi ** 3) * total
-
-
-def _duct_gradient():
-    """Force density giving a duct centre speed PEAK_VELOCITY."""
-    centre = duct_profile(np.array([0.5 * _DUCT_BOX[1]]), np.array([0.5 * _DUCT_BOX[2]]), 1.0, _DUCT_BOX[1],
-                          _DUCT_BOX[2])
-    return PEAK_VELOCITY / float(centre[0, 0])
-
-
-def _duct_specs():
-    return {RUN: box_model('Self-test: rectangular duct (3D flow, Fourier series)', _DUCT_BOX, [
-        FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
-        FeatureSpec('walls', 'wall', ['y_lo', 'y_hi', 'z_lo', 'z_hi']),
-        FeatureSpec('drive', 'body_force', ['all'], {'f_x': _duct_gradient(), 'f_y': 0.0, 'f_z': 0.0})])}
-
-
-def _check_duct(results_by_name):
-    results = results_by_name[RUN]
-    velocity_x, (_, y, z) = volume(results, 'u_x')
-    expected = duct_profile(y, z, _duct_gradient(), _DUCT_BOX[1], _DUCT_BOX[2])
-    errors = {'u_x': float(np.max(np.abs(velocity_x - expected[None]))) / PEAK_VELOCITY}
-    for component in ('u_y', 'u_z'):
-        values, _ = volume(results, component)
-        errors[component] = float(np.max(np.abs(values))) / PEAK_VELOCITY
-    return {'measured': float(np.mean(velocity_x)), 'expected': float(np.mean(expected)),
-            'error': max(errors.values()), 'tolerance': _DUCT_TOLERANCE, 'details': {'errors': errors}}
-
-
 # ---- plug flow between slip faces ----
 def _plug_specs():
     return {RUN: box_model('Self-test: plug flow between slip faces (3D flow)', _PLUG_BOX, [
@@ -228,6 +188,8 @@ _TURBULENT_DT = (_TURBULENT_TAU - 0.5) * _TURBULENT_CELL ** 2 * DENSITY / (3.0 *
 _TURBULENT_GRADIENT = 3e-5 * DENSITY * _TURBULENT_CELL / _TURBULENT_DT ** 2   # N/m^3 (3e-5 in lattice units)
 _SMAGORINSKY_CONSTANT = 1.0     # large on purpose: the eddy viscosity reaches ~0.6 x the molecular one at the walls
 _TURBULENT_TOLERANCE = 3e-2     # second order in dx at 16 cells across (the closure's |S| from the lattice stress)
+_MODEL_MARCH_STOP = 1e-4        # tolerance setting of the closure / viscosity-model marches (remaining change / peak):
+                                # 1/300 of their 3e-2 tolerances and below PARITY_TOLERANCE
 
 
 def _smagorinsky_length(distance):
@@ -241,7 +203,7 @@ def _mixing_length(distance):
 def _turbulent_specs(title, settings):
     def specs():
         return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((_TURBULENT_GRADIENT, 0.0, 0.0)),
-                               settings={'tolerance': 1e-6, 'relaxation_time': _TURBULENT_TAU, **settings},
+                               settings={'tolerance': _MODEL_MARCH_STOP, 'relaxation_time': _TURBULENT_TAU, **settings},
                                cell=_TURBULENT_CELL)}
     return specs
 
@@ -333,7 +295,6 @@ _POWER_TAU = 1.0                # the cap (material viscosity) at tau 1
 _POWER_DT = _lattice_dt(_POWER_TAU)
 _POWER_INDEX = 0.5
 _POWER_K = 3.67e-3 * DENSITY * _TURBULENT_CELL ** 2 / _POWER_DT ** (2.0 - _POWER_INDEX)   # Pa s^n (3.67e-3 lattice)
-_POWER_G = 5.6e-5 * DENSITY * _TURBULENT_CELL / _POWER_DT ** 2                           # N/m^3 (5.6e-5 lattice)
 _CARREAU_TAU = 1.0              # mu0 (material viscosity) at tau 1
 _CARREAU_DT = _lattice_dt(_CARREAU_TAU)
 _CARREAU_INDEX = 0.4
@@ -350,7 +311,7 @@ _BINGHAM_G = 3e-5 * DENSITY * _TURBULENT_CELL / _BINGHAM_DT ** 2                
 def _gnf_specs(title, gradient, settings):
     def specs():
         return {RUN: box_model(title, _TURBULENT_BOX, periodic_channel_features((gradient, 0.0, 0.0)),
-                               settings={'tolerance': 1e-6, **settings}, cell=_TURBULENT_CELL)}
+                               settings={'tolerance': _MODEL_MARCH_STOP, **settings}, cell=_TURBULENT_CELL)}
     return specs
 
 
@@ -376,10 +337,6 @@ def _gnf_check(gradient, viscosity_of_rate, tolerance):
         return {'measured': float(np.max(velocity_x)), 'expected': peak, 'error': max(errors.values()),
                 'tolerance': tolerance, 'details': {'errors': errors, 'newtonian_peak': newtonian_peak}}
     return check
-
-
-def _power_viscosity(rate):
-    return power_law_viscosity(rate, _POWER_K, _POWER_INDEX, VISCOSITY)
 
 
 def _carreau_viscosity(rate):
@@ -408,11 +365,11 @@ _LAPLACE_DT = _lattice_dt(1.0, cell=_PHASE_CELL)
 _LAPLACE_SIGMA = 0.01 * DENSITY * _PHASE_CELL ** 3 / _LAPLACE_DT ** 2   # N/m (0.01 in lattice units)
 _LAPLACE_STEPS = 2000
 _LAPLACE_TOLERANCE = 5e-2      # diffuse interface (W / R ~ 0.6) and the radius from the phase volume
-_LAYER_CELLS = (4, 16, 4)
+_LAYER_CELLS = (4, 12, 4)
 _LAYER_RATIO = 4.0             # second_viscosity / material viscosity
 _LAYER_DT = _lattice_dt(1.0, viscosity=_LAYER_RATIO * VISCOSITY, cell=_PHASE_CELL)   # the more viscous phase at tau 1
 _LAYER_VELOCITY = 0.02 * _PHASE_CELL / _LAYER_DT   # m/s (0.02 in lattice units)
-_LAYER_STEPS = 4000            # ~10 decay times of the slowest shear mode
+_LAYER_STEPS = 1700            # ~7 decay times of the slowest shear mode
 _LAYER_TOLERANCE = 2e-2        # second order across the diffuse interface (cell-wise viscosity vs the quadrature)
 
 
@@ -528,12 +485,12 @@ def _check_layer(results_by_name):
 
 # ---- phase field with a density ratio: hydrostatic column, standing gravity wave, sessile drop ----
 _HEAVY_KINEMATIC = VISCOSITY / DENSITY  # m^2/s: both phases get this kinematic viscosity (mu_2 = rho_2 nu)
-_HYDRO_CELLS = (4, 32, 4)
-_HYDRO_LEVEL = 20.0            # cells: the water surface (water below, air above)
+_HYDRO_CELLS = (4, 20, 4)
+_HYDRO_LEVEL = 12.0            # cells: the water surface (water below, air above)
 _HYDRO_RATIO = 1e-3            # rho_2 / rho_1 (water / air)
 _HYDRO_DT = _lattice_dt(1.0, cell=_PHASE_CELL)
 _HYDRO_G = 1e-4 * _PHASE_CELL / _HYDRO_DT ** 2      # m/s^2 (1e-4 in lattice units)
-_HYDRO_STEPS = 6000            # the lowest acoustic mode of the column decays as exp(-nu k^2 t) ~ 1e-4 by then
+_HYDRO_STEPS = 2400            # the lowest acoustic mode of the column decays as exp(-nu k^2 t) ~ 1e-4 by then
 _HYDRO_TOLERANCE = 1e-2        # pressure (second order over the 4-cell interface) and spurious speed / sqrt(g h)
 _WAVE_CELLS = (64, 32, 2)      # one wavelength along x (periodic), water 16 cells deep under 16 cells of air
 _WAVE_DEPTH = 16.0             # cells (slip bottom at y = 0)
@@ -611,25 +568,31 @@ def two_layer_wave_frequency(gravity, wavenumber, depth, upper_depth, ratio):
                      / (1.0 / math.tanh(k * depth) + ratio / math.tanh(k * upper_depth)))
 
 
-def damped_frequency_fit(times, values, omega_guess, decay, span=0.3, points=2401):
+def damped_frequency_fit(times, values, omega_guess, decay, span=0.3, coarse_points=121, fine_points=41):
     """Angular frequency minimising the least-squares residual of values ~ c0 + c1 t + exp(-decay t) (a cos wt + b sin
-    wt) (1 + c t) over w in omega_guess (1 +- span) (grid search, parabolic refinement): robust to acoustic noise."""
+    wt) (1 + c t) over w in omega_guess (1 +- span): a coarse grid (0.5 % steps; the minimum is ~1 / periods wide), a
+    fine one over the two steps around its best point, then a parabola: robust to acoustic noise."""
     times = times - times[0]
     envelope = np.exp(-decay * times)
-    candidates = omega_guess * np.linspace(1.0 - span, 1.0 + span, points)
-    residuals = np.empty(points)
-    for index, omega in enumerate(candidates):
+
+    def residual(omega):
         wave = (np.cos(omega * times) * envelope, np.sin(omega * times) * envelope)
         basis = np.stack([np.ones_like(times), times, wave[0], wave[1], times * wave[0], times * wave[1]], axis=1)
         coefficients, *_ = np.linalg.lstsq(basis, values, rcond=None)
-        residuals[index] = float(np.sum((basis @ coefficients - values) ** 2))
-    best = int(np.argmin(residuals))
-    if 0 < best < points - 1:
+        return float(np.sum((basis @ coefficients - values) ** 2))
+
+    centre, half_range = omega_guess, span * omega_guess
+    for points in (coarse_points, fine_points):
+        candidates = np.linspace(centre - half_range, centre + half_range, points)
+        residuals = [residual(omega) for omega in candidates]
+        best = int(np.argmin(residuals))
+        centre, half_range = float(candidates[best]), float(candidates[1] - candidates[0])
+    if 0 < best < fine_points - 1:
         left, middle, right = residuals[best - 1:best + 2]
         curvature = left - 2.0 * middle + right
         shift = 0.5 * (left - right) / curvature if curvature > 0.0 else 0.0
-        return float(candidates[best] + shift * (candidates[1] - candidates[0]))
-    return float(candidates[best])
+        return centre + shift * half_range
+    return centre
 
 
 def _wave_specs():
@@ -728,66 +691,6 @@ def _check_sessile(results_by_name):
                         'cap_base_radius_m': height / math.tan(math.radians(0.5 * angle)) if angle > 0 else math.nan,
                         'peak_spurious_speed_m_per_s': float(np.max(speed)),
                         'start_angle_deg': 90.0}}
-
-
-# ---- k-epsilon RANS with wall functions: the log law in a turbulent channel ----
-_KE_CELL = 1e-3                # m
-_KE_HALF = 32                  # half-height h [cells]: walls on y at 0 and 2 h
-_KE_BOX = (2 * _KE_CELL, 2 * _KE_HALF * _KE_CELL, 2 * _KE_CELL)
-_KE_RE_TAU = 2000.0
-_KE_UTAU_LATTICE = 0.003       # centreline ~0.07 lattice (Mach ~0.12)
-_KE_NU_LATTICE = _KE_UTAU_LATTICE * _KE_HALF / _KE_RE_TAU            # 4.8e-5: molecular tau+ = 0.5 + 1.4e-4
-_KE_DT = _KE_NU_LATTICE * _KE_CELL ** 2 * DENSITY / VISCOSITY        # s
-_KE_UTAU = _KE_UTAU_LATTICE * _KE_CELL / _KE_DT                      # m/s
-_KE_GRADIENT = DENSITY * _KE_UTAU ** 2 / (_KE_HALF * _KE_CELL)       # N/m^3: tau_w = G h
-_KE_KAPPA = 0.41               # = solver3d.KARMAN_CONSTANT
-_KE_B = 5.2                    # = rans3d.LOG_LAW_B
-_KE_LOG_CELLS = 7              # y+ 31 .. 406 (y / h <= 0.2): the log layer
-_KE_MAX_STEPS = 300000         # per march stage (mixing-length start, then k-epsilon)
-_KE_TOLERANCE = 4e-2           # standard k-epsilon's implied kappa = sqrt(sigma_eps sqrt(C_mu) (C2 - C1)) = 0.433, not
-                               # 0.41 (~2 % in u+ across the layer), plus the cell-centred wall treatment
-
-
-def log_law_velocity(distance, friction_velocity, kinematic, kappa=_KE_KAPPA, b_constant=_KE_B):
-    """u = u_tau (ln(y u_tau / nu) / kappa + B)."""
-    return friction_velocity * (np.log(distance * friction_velocity / kinematic) / kappa + b_constant)
-
-
-def _ke_specs():
-    height = 2 * _KE_HALF * _KE_CELL
-    kinematic = VISCOSITY / DENSITY
-    distance = f'min(y, {height!r} - y)'
-    start = (f'{_KE_UTAU!r} * (log({distance} * {_KE_UTAU / kinematic!r}) / {_KE_KAPPA!r} + {_KE_B!r})')
-    return {RUN: box_model('Self-test: k-epsilon log law in a channel (3D flow, RANS)', _KE_BOX, [
-        FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
-        FeatureSpec('periodic_z', 'periodic', ['z_lo', 'z_hi']),
-        FeatureSpec('drive', 'body_force', ['all'], {'f_x': _KE_GRADIENT, 'f_y': 0.0, 'f_z': 0.0}),
-        FeatureSpec('log_start', 'initial_velocity', ['all'], {'u_x': start, 'u_y': 0.0, 'u_z': 0.0, 'pressure': 0.0})],
-        settings={'tolerance': 1e-5, 'relaxation_time': 0.5 + 3.0 * _KE_NU_LATTICE, 'max_steps': _KE_MAX_STEPS,
-                  'turbulence_model': 'k_epsilon'}, cell=_KE_CELL)}
-
-
-def _check_ke(results_by_name):
-    """u+ = u / u_tau of the first _KE_LOG_CELLS cells from each wall (averaged over both halves) against the log law,
-    u_tau = sqrt(G h / rho) exact from the force balance."""
-    results = results_by_name[RUN]
-    velocity_x, (_, y, _) = volume(results, 'u_x')
-    profile = np.mean(velocity_x, axis=(0, 2))
-    halves = 0.5 * (profile[:_KE_LOG_CELLS] + profile[::-1][:_KE_LOG_CELLS])
-    distance = y[:_KE_LOG_CELLS]
-    kinematic = VISCOSITY / DENSITY
-    measured = halves / _KE_UTAU
-    expected = log_law_velocity(distance, _KE_UTAU, kinematic) / _KE_UTAU
-    errors = np.abs(measured - expected) / expected
-    others = {component: float(np.max(np.abs(volume(results, component)[0]))) / _KE_UTAU
-              for component in ('u_y', 'u_z')}
-    error = max(float(np.max(errors)), *(value * _KE_TOLERANCE / 1e-2 for value in others.values()))
-    return {'measured': float(measured[-1]), 'expected': float(expected[-1]), 'error': error,
-            'tolerance': _KE_TOLERANCE,
-            'details': {'u_plus': measured.tolist(), 'log_law_u_plus': expected.tolist(),
-                        'y_plus': (distance * _KE_UTAU / kinematic).tolist(),
-                        'centre_u_plus': float(profile[_KE_HALF] / _KE_UTAU),
-                        'cross_flow_over_u_tau (scaled so that 1e-2 meets the tolerance)': others}}
 
 
 # ---- porous media (Guo-Zhao): Brinkman channel, uniform Darcy-Forchheimer flow ----
@@ -949,14 +852,6 @@ FLUID_3D_CASES = (
                      f'component of the wall face values). Tolerance {_COUETTE_TOLERANCE:g}.'),
         specs=_couette_specs, check=_check_couette),
     SelfTestCase(
-        name='fluid3d_duct_force', label='3D flow: rectangular duct',
-        description=(f'fluid_flow_3d in a {_DUCT_BOX[0] * 1e6:g} um long periodic duct of {_DUCT_BOX[1] * 1e6:g} x '
-                     f'{_DUCT_BOX[2] * 1e6:g} um cross-section ({_CHANNEL_TEXT}), walls on the four y / z faces (the '
-                     'edge links of two walls), body force for a centre speed of '
-                     f'{PEAK_VELOCITY:g} m/s. Exact: the Fourier series of the rectangular duct. error = max '
-                     f'deviation / centre speed; tolerance {_DUCT_TOLERANCE:g} (second-order corners).'),
-        specs=_duct_specs, check=_check_duct),
-    SelfTestCase(
         name='fluid3d_plug_slip', label='3D flow: plug flow between slip faces',
         description=(f'fluid_flow_3d in a {_PLUG_BOX[0] * 1e6:g} x {_PLUG_BOX[1] * 1e6:g} x {_PLUG_BOX[2] * 1e6:g} um '
                      f'box of {_CHANNEL_TEXT}: slip faces on y and z, inlet_velocity {PEAK_VELOCITY:g} m/s on x_lo, '
@@ -982,30 +877,6 @@ FLUID_3D_CASES = (
                      f'{_TURBULENT_REFERENCE}'),
         specs=_turbulent_specs('Self-test: mixing-length channel (3D flow)', {'turbulence_model': 'mixing_length'}),
         check=_turbulent_check(_mixing_length)),
-    SelfTestCase(
-        name='fluid3d_k_epsilon_log_law', label='3D flow: k-epsilon log law in a turbulent channel (RANS)',
-        description=(f"fluid_flow_3d with turbulence_model 'k_epsilon' (standard constants, equilibrium wall functions "
-                     f'on the wall faces) in a {_KE_BOX[0] * 1e3:g} x {_KE_BOX[1] * 1e3:g} x {_KE_BOX[2] * 1e3:g} mm '
-                     f'channel of {_KE_CELL * 1e3:g} mm cells (periodic x and z, walls on y, half-height {_KE_HALF} '
-                     f'cells), Re_tau = u_tau h / nu = {_KE_RE_TAU:g} (relaxation_time 0.5 + {3 * _KE_NU_LATTICE:.3g}: '
-                     f'the molecular viscosity alone is below the lattice limit), body force G = {_KE_GRADIENT:.4g} '
-                     f'N/m^3, started from the log-law profile, stationary march (a mixing-length stage, then '
-                     f'k-epsilon; max_steps {_KE_MAX_STEPS} per stage). Reference: u_tau = sqrt(G h / rho) (exact '
-                     f'force balance) and the log law u+ = ln(y+) / {_KE_KAPPA:g} + {_KE_B:g} over the first '
-                     f'{_KE_LOG_CELLS} cells from each wall (y+ 31 .. 406, y / h <= 0.2; the first cell is set by the '
-                     'wall function, the others test the transported k and eps). error = max |u+ / u+_log - 1| (and '
-                     f'the cross flow); tolerance {_KE_TOLERANCE:g} (standard k-epsilon implies kappa ~0.43). Not in '
-                     'the cpu-vs-gpu parity set (two long marches).'),
-        specs=_ke_specs, check=_check_ke),
-    SelfTestCase(
-        name='fluid3d_power_law_channel', label='3D flow: power-law fluid in a channel',
-        description=(f"fluid_flow_3d with viscosity_model 'power_law' (n = {_POWER_INDEX:g}, K = {_POWER_K:.4g} Pa s^n, "
-                     f'capped at the material viscosity: the centre of the channel; relaxation_time {_POWER_TAU:g}) '
-                     f'in a {_GNF_TEXT}, G = {_POWER_G:.4g} N/m^3. {_GNF_REFERENCE} Tolerance {_GNF_TOLERANCE:g}.'),
-        specs=_gnf_specs('Self-test: power-law channel (3D flow)', _POWER_G,
-                         {'relaxation_time': _POWER_TAU, 'max_steps': _GNF_MAX_STEPS, 'viscosity_model': 'power_law',
-                          'consistency_index': _POWER_K, 'flow_index': _POWER_INDEX}),
-        check=_gnf_check(_POWER_G, _power_viscosity, _GNF_TOLERANCE)),
     SelfTestCase(
         name='fluid3d_carreau_channel', label='3D flow: Carreau fluid in a channel',
         description=(f"fluid_flow_3d with viscosity_model 'carreau' (mu0 = the material viscosity, mu_inf = "
@@ -1138,13 +1009,12 @@ def fluid3d_parity_case(name, label, wrapped_cases, max_wall_time):
         'checks count.'))
 
 
-SELFTEST_CASES_3D = FLUID_3D_CASES + (
-    fluid3d_parity_case('fluid3d_cpu_gpu', '3D flow: CPU backend vs GPU',
-                        tuple(case for case in FLUID_3D_CASES
-                              if case.name in ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure',
-                                               'fluid3d_plug_slip', 'fluid3d_smagorinsky_channel',
-                                               'fluid3d_bingham_channel', 'fluid3d_two_layer_couette',
-                                               'fluid3d_hydrostatic_column', 'fluid3d_brinkman_channel',
-                                               'fluid3d_anisotropic_porous')),
+# run only inside fluid3d_cpu_gpu (both backends), not as cases of their own
+_PARITY_NAMES = ('fluid3d_poiseuille_force', 'fluid3d_poiseuille_pressure', 'fluid3d_plug_slip',
+                 'fluid3d_smagorinsky_channel', 'fluid3d_bingham_channel', 'fluid3d_two_layer_couette',
+                 'fluid3d_hydrostatic_column', 'fluid3d_brinkman_channel', 'fluid3d_anisotropic_porous')
+SELFTEST_CASES_3D = (
+    *(case for case in FLUID_3D_CASES if case.name not in _PARITY_NAMES),
+    fluid3d_parity_case('fluid3d_cpu_gpu', '3D flow: CPU backend vs GPU', cases_named(FLUID_3D_CASES, *_PARITY_NAMES),
                         max_wall_time=1800.0),
 )

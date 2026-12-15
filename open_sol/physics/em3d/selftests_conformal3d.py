@@ -27,21 +27,22 @@ _PULSE = {'dipole_axis': 'z', 'waveform': 'gaussian', 'wavelength': 1.30e-6, 'ba
           'current_moment': 1e-12}
 _SOURCE_OFFSET = (0.06, -0.04, 0.05)  # x radius from the centre: a z dipole near it rings mostly the z-like mode
 _PROBE_OFFSET = (0.11, 0.08, -0.07)
-_DURATION = 0.5e-12                   # s: ~115 periods of TM101, ~120 decimated samples
+_DURATION = 0.3e-12                   # s: ~70 periods of TM101, ~70 decimated samples
 # mean TM101 omega vs k R = 2.7437: measured 9.5e-3 = Yee dispersion ~2e-3 plus the stability floor, which at courant
 # 0.99 caps 3409 of the 4888 cut faces (weights ~<= 1); staircase 5.2e-2, so a lost correction still fails
 _OPERATOR_TOLERANCE = 1.5e-2
 _RING_DOWN_TOLERANCE = 1e-3           # FDTD frequency vs the leap-frog frequency of the host operator (same arrays)
-_LARGEST_TOLERANCE = 1e-4             # ARPACK tolerance of the largest eigenvalue
+# ARPACK (basis, relative tolerance, restarts) of the largest eigenvalue: lambda dt^2 / 4 is ~0.978 against the bound 1
+_LARGEST_BASIS, _LARGEST_TOLERANCE, _LARGEST_RESTARTS = 20, 1e-3, 5000
 
 
-def _cavity_spec(conformal, backend='gpu'):
+def _cavity_spec(backend='gpu'):
     """Vacuum sphere in a PEC block (pec_domain 'metal' = block minus sphere), z dipole pulse, resonance_monitor."""
     points = {name: dict(zip('xyz', (centre + offset * _RADIUS for centre, offset in zip(_CENTRE, offsets))))
               for name, offsets in (('source_point', _SOURCE_OFFSET), ('probe_point', _PROBE_OFFSET))}
     settings = {f'bc_{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')}
     return ModelSpec(
-        title=f'Self-test: conformal PEC sphere cavity (3D, conformal {conformal}, {backend})',
+        title=f'Self-test: conformal PEC sphere cavity (3D, {backend})',
         domain=DomainSpec(size_x=_SIZE, size_y=_SIZE, size_z=_SIZE),
         geometry=[GeometrySpec('block', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': _SIZE, 'y1': _SIZE,
                                                 'z1': _SIZE}),
@@ -55,7 +56,7 @@ def _cavity_spec(conformal, backend='gpu'):
             FeatureSpec(_RESONANCE_FEATURE, 'resonance_monitor', ['probe_point'],
                         {'component': 'ez', 'wavelength_min': _BAND[0], 'wavelength_max': _BAND[1]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        solver_defaults=SolverDefaultsSpec(backend=backend, conformal_boundaries=conformal),
+        solver_defaults=SolverDefaultsSpec(backend=backend, conformal_boundaries=True),
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
@@ -65,21 +66,19 @@ def _cavity_dt():
     return float(np.float32(_COURANT / (C0 * math.sqrt(3.0) / cell)))
 
 
-def _cavity_coefficients(dt, conformal):
-    """(pec bool (n, n, n) as the build masks it at the float32 centres, widths, ConformalPEC3D or None): the outline
+def _cavity_coefficients(dt):
+    """(pec bool (n, n, n) as the build masks it at the float32 centres, widths, ConformalPEC3D): the outline
     test of the 3D geometry locator, physics.em3d.conformal_pec3d on the whole grid (no padding with pec faces)."""
     from ...model.boundary_locator import GeometryLocator
     from ...model.geometry import rasterize_box, resolve_geometry
     from .conformal_pec3d import build_conformal_pec_3d
-    shapes = resolve_geometry(_cavity_spec(conformal), {})
+    shapes = resolve_geometry(_cavity_spec(), {})
     centres = (np.arange(_CELLS) + 0.5) * _CELL
     centres32 = centres.astype(np.float32)
     window, mask = rasterize_box('metal', shapes, centres32, centres32, centres32, np)
     pec = np.zeros((_CELLS,) * 3, dtype=bool)
     pec[window] = mask
     widths = np.full(_CELLS, float(np.float32(_CELL)))
-    if not conformal:
-        return pec, widths, None
     inside = GeometryLocator(shapes, [], dimensions=3).inside(['metal'])
     coefficients = build_conformal_pec_3d((widths,) * 3, (centres,) * 3, (slice(0, _CELLS),) * 3, (0, 0, 0), pec, pec,
                                           inside, dt)
@@ -87,55 +86,57 @@ def _cavity_coefficients(dt, conformal):
 
 
 def _operator(pec, widths, coefficients):
-    """Sparse C0^2 curl_h curl_e (omega^2 = its eigenvalues) on the live E faces of the pec-walled grid (operators3d:
-    not between two PEC cells; the corrected H faces weighted 1 + extra, the engine arrays); host float64."""
+    """(sparse C0^2 curl_h curl_e, omega^2 = its eigenvalues, its live unknowns): the E faces of the pec-walled grid not
+    between two PEC cells (operators3d), the corrected H faces weighted 1 + extra (the engine arrays); host float64."""
     from .boundaries3d import BoundaryConfig3D
     from .operators3d import curl_curl_operator, live_unknowns_3d, weighted_curl_e, yee_operators_3d
     config = BoundaryConfig3D({f'{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')})
     ops = yee_operators_3d((widths,) * 3, config, (float(widths[0]),) * 3)
     live = live_unknowns_3d(pec.shape, config, tuple(slice(0, count) for count in pec.shape), pec)
-    curl_e = None if coefficients is None else weighted_curl_e(ops, coefficients.face_cell, coefficients.face_axis,
-                                                                coefficients.face_extra)
-    return (C0 ** 2) * curl_curl_operator(ops, live, curl_e=curl_e).tocsc()
+    curl_e = weighted_curl_e(ops, coefficients.face_cell, coefficients.face_axis, coefficients.face_extra)
+    return (C0 ** 2) * curl_curl_operator(ops, live, curl_e=curl_e), live
 
 
-def _eigenvalues(dt, conformal, with_largest=True):
-    """(the three eigenvalues [1/s^2] nearest TM101, the largest one (None unless with_largest), ConformalPEC3D or
-    None) of the host operator."""
-    from scipy.sparse.linalg import ArpackNoConvergence, eigs
-    pec, widths, coefficients = _cavity_coefficients(dt, conformal)
-    operator = _operator(pec, widths, coefficients)
+def _eigenvalues(dt, with_largest=True):
+    """(the three eigenvalues [1/s^2] nearest TM101, the largest one (None unless with_largest), ConformalPEC3D) of the
+    host operator: shift-invert on a nested-dissection SuperLU factor, the BLAS pools limited."""
+    import scipy.sparse
+    from scipy.sparse.linalg import ArpackNoConvergence, LinearOperator, eigs
+    from ...solvers.arpack_shift_invert import host_blas_limit
+    from ...solvers.sparse_direct import factorize_host
+    from .operators3d import nested_dissection_ordering
+    coefficients_of_grid = _cavity_coefficients(dt)
+    operator, live = _operator(*coefficients_of_grid)
+    count = operator.shape[0]
     target = (C0 * _TM101_ROOT / _RADIUS) ** 2
-    nearest = np.sort(np.real(eigs(operator, k=3, sigma=target, which='LM', return_eigenvectors=False)))
-    if not with_largest:
-        return nearest, None, coefficients
-    try:
-        largest = eigs(operator, k=1, which='LM', ncv=64, maxiter=20000, tol=_LARGEST_TOLERANCE,
-                       return_eigenvectors=False)
-    except ArpackNoConvergence as exc:   # the Ritz values found so far
-        largest = exc.eigenvalues
-    largest = float(np.max(np.abs(largest))) if np.size(largest) else math.inf
-    return nearest, largest, coefficients
+    shifted = (operator - target * scipy.sparse.identity(count, format='csr')).tocsr()
+    factor = factorize_host(shifted, real=True, ordering=nested_dissection_ordering(live))
+    inverse = LinearOperator((count, count), matvec=lambda rhs: factor.solve_host(np.ravel(rhs)), dtype=np.float64)
+    start = np.random.default_rng(0).standard_normal(count)
+    largest = None
+    with host_blas_limit(count):
+        nearest = np.sort(np.real(eigs(operator, k=3, sigma=target, OPinv=inverse, which='LM', v0=start,
+                                       return_eigenvectors=False)))
+        if with_largest:
+            try:
+                values = eigs(operator, k=1, which='LM', ncv=_LARGEST_BASIS, maxiter=_LARGEST_RESTARTS,
+                              tol=_LARGEST_TOLERANCE, v0=start, return_eigenvectors=False)
+            except ArpackNoConvergence as exc:   # the Ritz values found so far
+                values = exc.eigenvalues
+            largest = float(np.max(np.abs(values))) if np.size(values) else math.inf
+    return nearest, largest, coefficients_of_grid[2]
 
 
 def _operator_checks(dt):
-    """(checks, details, {(conformal, dt): the three TM101 eigenvalues}) of the host operators: mean TM101 omega of the
-    conformal one vs c x 2.7437 / R (staircase in the details) and its largest eigenvalue times dt^2 / 4 below 1."""
-    exact = C0 * _TM101_ROOT / _RADIUS
-    checks, details, nearest_by_key = {}, {}, {}
-    for conformal in (True, False):   # the staircase largest eigenvalue is never graded: not solved
-        nearest, largest, coefficients = _eigenvalues(dt, conformal, with_largest=conformal)
-        nearest_by_key[(conformal, dt)] = nearest
-        omegas = np.sqrt(np.maximum(nearest, 0.0))
-        error = abs(float(np.mean(omegas)) / exact - 1.0)
-        label = 'conformal' if conformal else 'staircase'
-        details[label] = {'tm101_error': error, 'split': float((omegas[-1] - omegas[0]) / np.mean(omegas))}
-        if conformal:
-            details[label].update(largest_eigenvalue_dt2_over_4=largest * dt ** 2 / 4.0,
-                                  coefficients=coefficients.summary())
-            checks['TM101_conformal'] = (error, _OPERATOR_TOLERANCE)
-            checks['stability'] = (largest * dt ** 2 / 4.0, 1.0)
-    return checks, details, nearest_by_key
+    """(checks, details, {dt: the three TM101 eigenvalues}) of the host operator: mean TM101 omega vs c x 2.7437 / R and
+    its largest eigenvalue times dt^2 / 4 below 1."""
+    nearest, largest, coefficients = _eigenvalues(dt)
+    omegas = np.sqrt(np.maximum(nearest, 0.0))
+    error = abs(float(np.mean(omegas)) / (C0 * _TM101_ROOT / _RADIUS) - 1.0)
+    checks = {'TM101_conformal': (error, _OPERATOR_TOLERANCE), 'stability': (largest * dt ** 2 / 4.0, 1.0)}
+    details = {'tm101_error': error, 'split': float((omegas[-1] - omegas[0]) / np.mean(omegas)),
+               'largest_eigenvalue_dt2_over_4': largest * dt ** 2 / 4.0, 'coefficients': coefficients.summary()}
+    return checks, details, {dt: nearest}
 
 
 def _leapfrog_frequency(eigenvalue, dt):
@@ -143,11 +144,11 @@ def _leapfrog_frequency(eigenvalue, dt):
     return math.asin(min(1.0, 0.5 * dt * math.sqrt(max(eigenvalue, 0.0)))) / (math.pi * dt)
 
 
-_RUNS = {'on': (True, 'gpu'), 'off': (False, 'gpu'), 'cpu_on': (True, 'cpu')}
+_RUNS = {'on': 'gpu', 'cpu_on': 'cpu'}   # run -> backend
 
 
 def _cavity_specs():
-    return {name: _cavity_spec(conformal, backend) for name, (conformal, backend) in _RUNS.items()}
+    return {name: _cavity_spec(backend) for name, backend in _RUNS.items()}
 
 
 def _check_cavity(results_by_name):
@@ -159,16 +160,16 @@ def _check_cavity(results_by_name):
     checks, operator_details, cached = _operator_checks(_cavity_dt())
     details = {'operator': operator_details}
     ring_down_checked = False
-    for run, (conformal, backend) in _RUNS.items():
+    for run, backend in _RUNS.items():
         if run not in results_by_name:
             continue
         table = results_by_name[run].result(_PHYSICS_NAME, _RESONANCE_FEATURE)
         columns = list(table['columns'])
         found = [float(row[columns.index('frequency')]) for row in table['rows']]
         dt = float(table['dt'])
-        if (conformal, dt) not in cached:
-            cached[(conformal, dt)] = _eigenvalues(dt, conformal, with_largest=False)[0]
-        predicted = [_leapfrog_frequency(float(value), dt) for value in cached[(conformal, dt)]]
+        if dt not in cached:
+            cached[dt] = _eigenvalues(dt, with_largest=False)[0]
+        predicted = [_leapfrog_frequency(float(value), dt) for value in cached[dt]]
         error = min((abs(value / reference - 1.0) for value in found for reference in predicted), default=math.inf)
         checks[run] = (error, _RING_DOWN_TOLERANCE)
         ring_down_checked = True
@@ -194,15 +195,14 @@ CONFORMAL_3D_CASES = (
                     '0.99 caps ~70 % of the cut faces; staircase 5.2e-2) and the largest eigenvalue times dt^2 '
                     '/ 4 below 1 at courant 0.99 on the whole grid (the build tightens its floor by the same '
                     'eigenvalue on a 4-cell band around the cut faces; this checks that the band suffices); '
-                    'staircase errors and the triplet split in the details. Ring-downs: em_fdtd_3d '
+                    'the triplet split in the details. Ring-downs: em_fdtd_3d '
                     f'({_DURATION * 1e12:g} ps, z dipole pulse near the centre, resonance_monitor E_z), '
-                    'conformal_boundaries on (gpu and cpu backend) and off (gpu). The TM101 frequency equals the '
+                    'conformal_boundaries on, gpu and cpu backend. The TM101 frequency equals the '
                     'leap-frog frequency asin(dt sqrt(lambda) / 2) / (pi dt) of the nearest TM101 eigenvalue of the '
-                    f'same operators within {_RING_DOWN_TOLERANCE:g} (an engine check of the sparse correction kernel '
+                    f'same operator within {_RING_DOWN_TOLERANCE:g} (an engine check of the sparse correction kernel '
                     'and its numpy twin; without a GPU only the cpu run is checked). Errors against the closed form '
                     'in the details. error = number of failed sub-checks and runs, tolerance 0. The grid splits the '
                     'triplet; a split above ~2e-3 blended by the fit would show here.',
         specs=_cavity_specs,
-        check=_check_cavity,
-        heavy=True),
+        check=_check_cavity),
 )

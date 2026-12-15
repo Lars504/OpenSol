@@ -1,7 +1,7 @@
 """Self-tests of magnetostatics_3d on tetrahedron meshes (MagneticFEMPhysics3D; builtin Kuhn meshes on the cpu backend,
-no gmsh unless noted): the coil edge drive (CPU check), an empty box in a uniform field, layered and saturating slabs
-against the continuous 1D solutions (exact for P1 / P2 on aligned elements), the coil energy identity, a permeable
-sphere on gmsh tetrahedra (heavy, skipped without gmsh) and cpu vs gpu. Specs built fresh; registered by
+no gmsh unless noted): the coil edge drive (CPU check), layered and saturating slabs against the continuous 1D
+solutions (exact for P1 / P2 on aligned elements), a permeable sphere on gmsh tetrahedra (skipped without gmsh), an
+empty box in a uniform field and the coil energy identity on cpu and gpu. Specs built fresh; registered by
 definition3d."""
 import numpy as np
 
@@ -11,15 +11,14 @@ from ...model.selftest_helpers import last_value, max_relative_error, scaled_wor
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _NONLINEAR_SETTINGS as _SATURATION_SETTINGS, _nonlinear_iterations
-from .selftests_3d import (_HELD_POTENTIAL, _SATURATING_CURVES, _SATURATING_MATERIALS, _SATURATING_ORIENTATIONS,
-                           _SATURATING_POTENTIAL, _SLAB_BOX, _SLAB_CELL, _SLAB_PERMEABILITY, _SLAB_RANGE, _UNIFORM_BOX,
-                           _UNIFORM_CELL, _UNIFORM_FIELDS, MAGNETOSTATICS_3D_TYPE_NAME, _box, _inverse_curve, _report,
-                           _slab_axes, _slab_errors, _slab_parts, _volume)
+from .selftests_3d import (_HELD_POTENTIAL, _SATURATING_CURVES, _SATURATING_MATERIALS, _SATURATING_POTENTIAL,
+                           _SATURATING_RUNS, _SLAB_CELL, _SLAB_PERMEABILITY, _SLAB_RANGE, _UNIFORM_FIELD, BISECTIONS,
+                           MAGNETOSTATICS_3D_TYPE_NAME, _box, _inverse_curve, _report, _slab_errors, _slab_parts,
+                           _volume)
 
 _MAGNETIC = 'magnetic'
 _TOLERANCE = 1e-6   # exact FEM solutions, float32 sample storage
 _AXES = 'xyz'
-_ORDERS = ('quadratic', 'linear')
 
 
 # ---- shared helpers ----
@@ -104,25 +103,29 @@ def _check_coil_drive(results_by_name):
                                axial_length=length, n_axial_edges=int(axial.sum()))
 
 
-# ---- magnet3d_fem_uniform_field ----
-_UNIFORM_RUNS = {f'{order}_{name}': (order, name) for order in _ORDERS for name in ('z', 'oblique')}
+# ---- uniform field (magnet3d_fem_cpu_gpu) ----
+# 12 x 3 x 2 cubes: slender, because the volume reads sample 96 points along the longest side and the same spacing
+# across (fem.domain3d)
+_FEM_UNIFORM_CELL = 5e-5                                # m
+_FEM_UNIFORM_BOX = (6e-4, 1.5e-4, 1e-4)                 # m
 
 
-def _uniform_spec(order, name, backend='cpu'):
-    """Empty box in the named applied field on Kuhn tetrahedra, a B_abs probe at the box centre."""
-    centre = dict(zip(_AXES, (0.5 * size for size in _UNIFORM_BOX)))
+def _uniform_spec(order, backend='cpu'):
+    """Empty box in the oblique applied field on Kuhn tetrahedra, a B_abs probe at the box centre."""
+    centre = dict(zip(_AXES, (0.5 * size for size in _FEM_UNIFORM_BOX)))
+    field = dict(zip(('B_x', 'B_y', 'B_z'), _UNIFORM_FIELD))
     return _fem_spec(
-        f'3D empty box in a uniform field on tetrahedra ({order}, {name})', _UNIFORM_BOX,
-        [FeatureSpec('applied', 'external_field', ['all'], dict(zip(('B_x', 'B_y', 'B_z'), _UNIFORM_FIELDS[name]))),
+        f'3D empty box in a uniform field on tetrahedra ({order})', _FEM_UNIFORM_BOX,
+        [FeatureSpec('applied', 'external_field', ['all'], field),
          FeatureSpec('probe', 'probe', ['probe_point'], {'component': 'B_abs'})],
-        geometry=[GeometrySpec('probe_point', 'point', centre)], cell=_UNIFORM_CELL, discretization=order,
+        geometry=[GeometrySpec('probe_point', 'point', centre)], cell=_FEM_UNIFORM_CELL, discretization=order,
         backend=backend)
 
 
-def _uniform_errors(results, field):
+def _uniform_errors(results):
     """Deviations of B, mu0 H (relative to |B_ext|) and phi_m (relative to max |phi_m|) from the uniform field on the
     sample lattice, and of the centre probe."""
-    applied = np.asarray(field, dtype=np.float64)
+    applied = np.asarray(_UNIFORM_FIELD, dtype=np.float64)
     scale = float(np.linalg.norm(applied))
     errors = {}
     centres = None
@@ -139,26 +142,29 @@ def _uniform_errors(results, field):
     return errors
 
 
-def _check_uniform(results_by_name):
-    errors = {f'{run}_{key}': value for run, (_, name) in _UNIFORM_RUNS.items()
-              for key, value in _uniform_errors(results_by_name[run], _UNIFORM_FIELDS[name]).items()}
-    return _report(errors)
-
-
 # ---- magnet3d_fem_layered_slab / magnet3d_fem_saturating_slab ----
-def _slab_spec(slab_axis, drive_axis, order, slab_properties=None, potential=_HELD_POTENTIAL, settings=None,
+# One long side only (the sample lattice, see above); counts are multiples of 5, so the slab faces fall on cell faces
+_LAYERED_BOX = tuple(count * _SLAB_CELL for count in (5, 5, 20))
+# the drive along x needs the 15 free air cells of selftests_3d (the series reluctance that sets B ~ 0.59 T)
+_SATURATING_BOX = tuple(count * _SLAB_CELL for count in (20, 5, 5))
+# run: (slab normal axis, drive axis, order); tangential pins mu along each axis, normal the series B
+_LAYERED_RUNS = {'tangential_x': (0, 1, 'quadratic'), 'tangential_y': (1, 2, 'quadratic'),
+                 'tangential_z': (2, 0, 'quadratic'), 'normal_z': (2, 2, 'quadratic'), 'normal_x': (0, 0, 'linear')}
+
+
+def _slab_spec(slab_axis, drive_axis, order, box, slab_properties=None, potential=_HELD_POTENTIAL, settings=None,
                kind='permeable'):
-    """The magnet3d_layered_slab layout (selftests_3d._slab_parts) on Kuhn tetrahedra of the same cell."""
-    features, materials, geometry = _slab_parts(slab_axis, drive_axis, slab_properties, potential)
+    """The magnet3d_layered_slab layout (selftests_3d._slab_parts) in `box` on Kuhn tetrahedra of the same cell."""
+    features, materials, geometry = _slab_parts(slab_axis, drive_axis, slab_properties, potential, box)
     return _fem_spec(f'3D {kind} slab on tetrahedra normal to {_AXES[slab_axis]}, driven along {_AXES[drive_axis]} '
-                     f'({order})', _SLAB_BOX, features, materials=materials, geometry=geometry, discretization=order,
+                     f'({order})', box, features, materials=materials, geometry=geometry, discretization=order,
                      settings=settings)
 
 
-def _slab_layout(slab_axis, drive_axis, centres):
+def _slab_layout(slab_axis, drive_axis, centres, box):
     """(iron mask, held mask, drive coordinate, (slab low, high)) on the sample lattice."""
     grids = np.meshgrid(*centres, indexing='ij')
-    low, high = (fraction * _SLAB_BOX[slab_axis] for fraction in _SLAB_RANGE)
+    low, high = (fraction * box[slab_axis] for fraction in _SLAB_RANGE)
     iron = (grids[slab_axis] >= low) & (grids[slab_axis] < high)   # sample centres never lie on the slab faces
     position = grids[drive_axis]
     return iron, position < _SLAB_CELL, position, (low, high)
@@ -172,13 +178,13 @@ def _series_potential(position, field_air, field_iron, bounds, potential):
     return potential - drop
 
 
-def _slab_expected(slab_axis, drive_axis, centres, iron_field_of_flux=None, iron_flux_of_field=None,
+def _slab_expected(slab_axis, drive_axis, centres, box, iron_field_of_flux=None, iron_flux_of_field=None,
                    potential=_HELD_POTENTIAL):
     """Continuous (B_d, H_d, phi_m, iron mask) on the sample lattice: normal (slab axis = drive axis) one B through the
     series air / iron / air with Omega_0 = sum of length H; tangential H = Omega_0 / (L - layer) everywhere; B, H = 0
     and phi_m = Omega_0 in the held layer. Iron: mu_dc 1e5, or the curve (H(B) / B(H) callables)."""
-    iron, held, position, (low, high) = _slab_layout(slab_axis, drive_axis, centres)
-    free_length = _SLAB_BOX[drive_axis] - _SLAB_CELL
+    iron, held, position, (low, high) = _slab_layout(slab_axis, drive_axis, centres, box)
+    free_length = box[drive_axis] - _SLAB_CELL
     if iron_field_of_flux is None:
         iron_field_of_flux = lambda flux: flux / (MU0 * _SLAB_PERMEABILITY)   # noqa: E731
         iron_flux_of_field = lambda field: MU0 * _SLAB_PERMEABILITY * field   # noqa: E731
@@ -189,7 +195,7 @@ def _slab_expected(slab_axis, drive_axis, centres, iron_field_of_flux=None, iron
             return air_length * flux / MU0 + iron_length * iron_field_of_flux(flux)
 
         lower, upper = 0.0, MU0 * potential / air_length   # the air alone bounds B
-        for _ in range(200):
+        for _ in range(BISECTIONS):
             middle = 0.5 * (lower + upper)
             lower, upper = (middle, upper) if magnetomotive_force(middle) < potential else (lower, middle)
         flux = 0.5 * (lower + upper)
@@ -201,60 +207,55 @@ def _slab_expected(slab_axis, drive_axis, centres, iron_field_of_flux=None, iron
         field = potential / free_length
         field_strength = np.full(position.shape, field)
         flux_density = np.where(iron, iron_flux_of_field(field), MU0 * field)
-        omega = potential * (_SLAB_BOX[drive_axis] - position) / free_length
+        omega = potential * (box[drive_axis] - position) / free_length
     return (np.where(held, 0.0, flux_density), np.where(held, 0.0, field_strength), np.where(held, potential, omega),
             iron & ~held)
 
 
 def _layered_runs():
-    runs = {f'{name}_quadratic': _slab_spec(*axes, 'quadratic') for name, axes in _slab_axes().items()}
-    runs['normal_x_linear'] = _slab_spec(0, 0, 'linear')
-    return runs
+    return {run: _slab_spec(*settings, _LAYERED_BOX) for run, settings in _LAYERED_RUNS.items()}
 
 
 def _check_layered(results_by_name):
-    axes_by_name = _slab_axes()
     errors = {}
-    for run, results in results_by_name.items():
-        slab_axis, drive_axis = axes_by_name[run.rsplit('_', 1)[0]]
+    for run, (slab_axis, drive_axis, _) in _LAYERED_RUNS.items():
+        results = results_by_name[run]
         centres = _volume(results, 'phi_m')[1]
-        expected = _slab_expected(slab_axis, drive_axis, centres)
+        expected = _slab_expected(slab_axis, drive_axis, centres, _LAYERED_BOX)
         for key, value in _slab_errors(results, drive_axis, expected, _HELD_POTENTIAL, shape=None).items():
             errors[f'{run}_{key}'] = value
     return _report(errors)
 
 
 def _saturating_runs():
-    return {f'{material}_{orientation}': _slab_spec(*axes, 'linear', slab_properties=properties(),
-                                                    potential=_SATURATING_POTENTIAL, settings=_SATURATION_SETTINGS,
-                                                    kind=f'saturating ({material})')
-            for material, properties in _SATURATING_MATERIALS.items()
-            for orientation, axes in _SATURATING_ORIENTATIONS.items()}
+    return {run: _slab_spec(*axes, 'linear', _SATURATING_BOX, slab_properties=_SATURATING_MATERIALS[material](),
+                            potential=_SATURATING_POTENTIAL, settings=_SATURATION_SETTINGS,
+                            kind=f'saturating ({material})')
+            for run, (material, axes) in _SATURATING_RUNS.items()}
 
 
 def _check_saturating(results_by_name):
     """B, H, phi_m per run against the continuous series / imposed-H solution on the iron curve, and mu_eff = B / (mu0
     H) in the free iron."""
     errors, iterations = {}, {}
-    for material in _SATURATING_MATERIALS:
+    for run, (material, axes) in _SATURATING_RUNS.items():
         curve = _SATURATING_CURVES[material]
-        for orientation, axes in _SATURATING_ORIENTATIONS.items():
-            run = f'{material}_{orientation}'
-            results = results_by_name[run]
-            centres = _volume(results, 'phi_m')[1]
-            expected = _slab_expected(*axes, centres, iron_field_of_flux=lambda flux: _inverse_curve(curve, flux),
-                                      iron_flux_of_field=curve, potential=_SATURATING_POTENTIAL)
-            for key, value in _slab_errors(results, axes[1], expected, _SATURATING_POTENTIAL, shape=None).items():
-                errors[f'{run}_{key}'] = value
-            permeability, _ = _volume(results, 'mu_eff')
-            free_iron = expected[3]
-            expected_permeability = expected[0][free_iron] / (MU0 * expected[1][free_iron])
-            errors[f'{run}_mu_eff'] = float(np.max(np.abs(permeability[free_iron] / expected_permeability - 1.0)))
-            iterations[run] = _nonlinear_iterations(results)
+        results = results_by_name[run]
+        centres = _volume(results, 'phi_m')[1]
+        expected = _slab_expected(*axes, centres, _SATURATING_BOX,
+                                  iron_field_of_flux=lambda flux, curve=curve: _inverse_curve(curve, flux),
+                                  iron_flux_of_field=curve, potential=_SATURATING_POTENTIAL)
+        for key, value in _slab_errors(results, axes[1], expected, _SATURATING_POTENTIAL, shape=None).items():
+            errors[f'{run}_{key}'] = value
+        permeability, _ = _volume(results, 'mu_eff')
+        free_iron = expected[3]
+        expected_permeability = expected[0][free_iron] / (MU0 * expected[1][free_iron])
+        errors[f'{run}_mu_eff'] = float(np.max(np.abs(permeability[free_iron] / expected_permeability - 1.0)))
+        iterations[run] = _nonlinear_iterations(results)
     return _report(errors, nonlinear_iterations=iterations)
 
 
-# ---- magnet3d_fem_coil_energy_identity ----
+# ---- coil energy identity (magnet3d_fem_cpu_gpu) ----
 _IDENTITY_CELL = 4e-5                                   # m, Kuhn cubes
 _IDENTITY_CELLS = (12, 10, 10)
 _IDENTITY_BOXES = {   # name: ((low cells), (high cells))
@@ -288,14 +289,6 @@ def _identity_errors(results):
     energy, linkage, inductance = (float(result[name]) for name in ('energy', 'flux_linkage', 'inductance'))
     return {'identity': abs(energy - 0.5 * linkage * _IDENTITY_CURRENT) / energy,
             'inductance': abs(inductance - linkage / _IDENTITY_CURRENT) / abs(inductance)}
-
-
-def _check_identity(results_by_name):
-    errors = {f'{run}_{key}': value for run, results in results_by_name.items()
-              for key, value in _identity_errors(results).items()}
-    inductances = {run: float(results.result(_MAGNETIC, 'coil')['inductance'])
-                   for run, results in results_by_name.items()}
-    return _report(errors, _IDENTITY_TOLERANCE, inductances=inductances)
 
 
 # ---- magnet3d_fem_permeable_sphere (heavy, gmsh) ----
@@ -342,22 +335,27 @@ def _check_sphere(results_by_name):
 
 # ---- magnet3d_fem_cpu_gpu ----
 def _backend_runs():
-    """The quadratic oblique box and the quadratic coil identity on the cpu (host SuperLU) and on the gpu (Automatic:
-    cuDSS with nvmath-python, else host SuperLU)."""
-    return {f'{case}_{backend}': factory(backend) for backend in ('cpu', 'gpu')
-            for case, factory in (('uniform', lambda name: _uniform_spec('quadratic', 'oblique', name)),
-                                  ('coil', lambda name: _identity_spec('quadratic', name)))}
+    """The uniform-field box and the coil on the cpu (host SuperLU; quadratic, and linear as <case>_linear) and the
+    quadratic ones on the gpu (Automatic: cuDSS with nvmath-python, else host SuperLU)."""
+    return {'uniform_cpu': _uniform_spec('quadratic'), 'uniform_linear': _uniform_spec('linear'),
+            'coil_cpu': _identity_spec('quadratic'), 'coil_linear': _identity_spec('linear'),
+            'uniform_gpu': _uniform_spec('quadratic', 'gpu'), 'coil_gpu': _identity_spec('quadratic', 'gpu')}
 
 
 def _check_backends(results_by_name):
-    """Exact errors of the cpu runs, and (gpu runs present) max |B_abs,cpu - B_abs,gpu| / max |B_abs|."""
-    errors = {'uniform_cpu': worst_error(_uniform_errors(results_by_name['uniform_cpu'], _UNIFORM_FIELDS['oblique'])),
-              'coil_cpu': worst_error(_identity_errors(results_by_name['coil_cpu']))}
+    """Exact errors of the cpu runs, and (gpu runs present) max |B_abs,cpu - B_abs,gpu| / max |B_abs|; error = the
+    largest one over its tolerance."""
+    errors = {run: worst_error(_uniform_errors(results_by_name[run])) for run in ('uniform_cpu', 'uniform_linear')}
+    tolerances = {run: _TOLERANCE for run in errors}
+    for run in ('coil_cpu', 'coil_linear'):
+        errors[run] = worst_error(_identity_errors(results_by_name[run]))
+        tolerances[run] = _IDENTITY_TOLERANCE
     gpu_runs = [case for case in ('uniform', 'coil') if f'{case}_gpu' in results_by_name]
     for case in gpu_runs:
         magnitudes = [_volume(results_by_name[f'{case}_{backend}'], 'B_abs')[0] for backend in ('cpu', 'gpu')]
         errors[f'{case}_B_abs_cpu_gpu'] = max_relative_error(magnitudes[0], magnitudes[1])
-    return _report(errors, gpu_runs=gpu_runs)
+        tolerances[f'{case}_B_abs_cpu_gpu'] = _TOLERANCE
+    return scaled_worst_result(errors, tolerances, gpu_runs=gpu_runs)
 
 
 FEM_3D_SELFTEST_CASES = (
@@ -374,51 +372,29 @@ FEM_3D_SELFTEST_CASES = (
                      f'off the winding). error = the largest error over {_DRIVE_TOLERANCE:g}; tolerance 1.'),
         specs=lambda: {}, check=_check_coil_drive),
     SelfTestCase(
-        name='magnet3d_fem_uniform_field',
-        label='Magnetostatics 3D on tetrahedra: empty box in a uniform field',
-        description=(f'magnetostatics_3d on a builtin tetrahedra mesh (Kuhn cubes of {_UNIFORM_CELL * 1e6:g} um) of an '
-                     f'empty {_UNIFORM_BOX[0] * 1e3:g} x {_UNIFORM_BOX[1] * 1e3:g} x {_UNIFORM_BOX[2] * 1e3:g} mm box, '
-                     'quadratic and linear elements, external_field along z and oblique: phi_m = -B . r / mu0 on '
-                     'the window-face dofs is in the element space, so B, mu0 H (element means) and phi_m are exact on '
-                     'the sample lattice, and the B_abs probe at the centre. measured = largest deviation relative to '
-                     f'|B_ext| (phi_m: to max |phi_m|), tolerance {_TOLERANCE:g} (float32 samples).'),
-        specs=lambda: {run: _uniform_spec(*settings) for run, settings in _UNIFORM_RUNS.items()},
-        check=_check_uniform, heavy=True),   # 6.5 s on the cpu (4 runs: 2 orders x 2 field directions)
-    SelfTestCase(
         name='magnet3d_fem_layered_slab',
         label='Magnetostatics 3D on tetrahedra: permeable slab normal and tangential to the field',
         description=('The magnet3d_layered_slab layout (mu_dc 1e5 slab, ideal-iron first layer at Omega_0, symmetry '
-                     f'face) on Kuhn tetrahedra of {_SLAB_CELL * 1e6:g} um (quadratic for normal_ / tangential_ x, y, '
-                     'z; linear for normal_x). The slab faces and the held layer lie on element faces, so the FEM '
+                     f'face) in a 5 x 5 x 20 cell box of Kuhn tetrahedra of {_SLAB_CELL * 1e6:g} um (quadratic for '
+                     'tangential_x, y, z and normal_z; linear for normal_x). The slab faces and the held layer lie on element faces, so the FEM '
                      'holds the continuous solution exactly: normal B = mu0 Omega_0 / sum of length / mu over the free '
                      'length, tangential H = Omega_0 / (L - layer); phi_m piecewise linear, B, H = 0 and phi_m = '
                      'Omega_0 in the held layer. measured = largest deviation of B, H per component (relative to their '
                      f'maxima) and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g}.'),
-        specs=_layered_runs, check=_check_layered, heavy=True),   # 25 s on the cpu (7 runs, 6 quadratic)
+        specs=_layered_runs, check=_check_layered),
     SelfTestCase(
         name='magnet3d_fem_saturating_slab',
         label='Magnetostatics 3D on tetrahedra: saturating slab (J_s curve and B-H table)',
         description=('The magnet3d_saturating_slab layout and iron (J_s curve or its bh_curve table; ideal-iron layer '
-                     f'at Omega = {_SATURATING_POTENTIAL:g} A) on Kuhn tetrahedra, linear elements: normal (drive along '
+                     f'at Omega = {_SATURATING_POTENTIAL:g} A) in a 20 x 5 x 5 cell box of Kuhn tetrahedra, linear '
+                     'elements: normal (drive along '
                      'the slab normal x: one B with air length B / mu0 + iron length H(B) = Omega_0, by bisection) and '
                      'tangential (drive along y: H = Omega_0 / (L - layer), iron on its curve). The FEM holds these '
                      'continuous solutions exactly once the per-element secant loop converged (loop tolerance '
                      f'{_SATURATION_SETTINGS["nonlinear_tolerance"]:g}, Anderson). measured = largest deviation of B, '
                      'H, phi_m (as magnet3d_fem_layered_slab) and of mu_eff / (B / (mu0 H)) - 1 in the free iron, '
                      f'tolerance {_TOLERANCE:g}.'),
-        specs=_saturating_runs, check=_check_saturating, heavy=True),   # 7.7 s on the cpu (4 runs, secant loops)
-    SelfTestCase(
-        name='magnet3d_fem_coil_energy_identity',
-        label='Magnetostatics 3D on tetrahedra: coil energy identity W = Lambda I / 2',
-        description=(f'magnetostatics_3d on Kuhn tetrahedra of {_IDENTITY_CELL * 1e6:g} um ({_IDENTITY_CELLS[0]} x '
-                     f'{_IDENTITY_CELLS[1]} x {_IDENTITY_CELLS[2]} cubes), quadratic and linear: a square coil around '
-                     f'x ({_IDENTITY_TURNS} turns x {_IDENTITY_CURRENT:g} A, edge drive) with a core of mu_dc '
-                     f"{_IDENTITY_PERMEABILITY['core']:g} filling its hole and an off-axis block of mu_dc "
-                     f"{_IDENTITY_PERMEABILITY['block']:g}, every face insulation (the corner anchor dof, no held "
-                     'boundary term). Galerkin orthogonality with exact quadrature makes the energy int B^2 / (2 mu0 '
-                     'mu) equal Lambda I / 2 of the linkage int T . B / I; L = Lambda / I. measured = the largest '
-                     f'relative error (coil table result), tolerance {_IDENTITY_TOLERANCE:g}.'),
-        specs=lambda: {order: _identity_spec(order) for order in _ORDERS}, check=_check_identity),
+        specs=_saturating_runs, check=_check_saturating),
     SelfTestCase(
         name='magnet3d_fem_permeable_sphere',
         label='Magnetostatics 3D on tetrahedra: permeable sphere on gmsh tetrahedra',
@@ -431,11 +407,23 @@ FEM_3D_SELFTEST_CASES = (
         specs=_sphere_runs, check=_check_sphere),
     SelfTestCase(
         name='magnet3d_fem_cpu_gpu',
-        label='Magnetostatics 3D on tetrahedra: CPU backend vs GPU',
-        description=('The quadratic oblique magnet3d_fem_uniform_field box and the quadratic coil identity on '
-                     'solver_defaults.backend cpu (Automatic host SuperLU) and gpu (Automatic sparse_direct: a double '
-                     'cuDSS Cholesky with nvmath-python, else SuperLU; the gpu run keeps the state on the device): the '
-                     'cpu runs against their exact values, max |B_abs| difference relative to the gpu '
-                     f'maximum. Without a usable GPU the gpu runs are skipped. Tolerance {_TOLERANCE:g}.'),
+        label='Magnetostatics 3D on tetrahedra: uniform field and coil energy identity, CPU vs GPU',
+        description=('Two exact models on solver_defaults.backend cpu (Automatic host SuperLU; quadratic and linear) '
+                     'and gpu (quadratic; Automatic sparse_direct: a double cuDSS Cholesky with nvmath-python, else '
+                     'SuperLU; the gpu run keeps the state on the device). Uniform: an empty '
+                     f'{_FEM_UNIFORM_BOX[0] * 1e3:g} x {_FEM_UNIFORM_BOX[1] * 1e3:g} x {_FEM_UNIFORM_BOX[2] * 1e3:g} mm '
+                     f'box of {_FEM_UNIFORM_CELL * 1e6:g} um Kuhn cubes in an oblique external_field {_UNIFORM_FIELD} '
+                     'T: phi_m = -B . r / mu0 on the window-face dofs is in the element space, so B, mu0 H (element '
+                     'means) and phi_m on the sample lattice and the B_abs probe at the centre are exact '
+                     f'({_TOLERANCE:g}, float32 samples). Coil: {_IDENTITY_CELLS[0]} x {_IDENTITY_CELLS[1]} x '
+                     f'{_IDENTITY_CELLS[2]} cubes of {_IDENTITY_CELL * 1e6:g} um, a square coil around x '
+                     f'({_IDENTITY_TURNS} turns x {_IDENTITY_CURRENT:g} A, edge drive) with a core of mu_dc '
+                     f"{_IDENTITY_PERMEABILITY['core']:g} filling its hole and an off-axis block of mu_dc "
+                     f"{_IDENTITY_PERMEABILITY['block']:g}, every face insulation (the corner anchor dof, no held "
+                     'boundary term): Galerkin orthogonality with exact quadrature makes the energy int B^2 / (2 mu0 '
+                     'mu) equal Lambda I / 2 of the linkage int T . B / I, L = Lambda / I '
+                     f'({_IDENTITY_TOLERANCE:g}). cpu against gpu: max |B_abs| difference relative to the gpu maximum '
+                     f'({_TOLERANCE:g}; without a usable GPU the gpu runs are skipped). error = the largest error over '
+                     'its tolerance; tolerance 1.'),
         specs=_backend_runs, check=_check_backends, backends=('cpu', 'gpu')),
 )

@@ -80,9 +80,9 @@ def _check_column(results_by_name):
 
 # ---- solid_fem3d_column_buckling: a square cantilever column on P2 tetrahedra, 40 x 2 x 2 mm, fixed x_lo,
 # compressive traction on x_hi; modes 1 and 2 are the degenerate pair bending about y and z, P = Engesser with E and I
-# = a^4 / 12 (the 3D column takes no plane-strain stiffening), tolerance 2 % (coarse P2, 4 cells across).
+# = a^4 / 12 (the 3D column takes no plane-strain stiffening), tolerance 2 % (coarse P2, 2 cells across).
 _COLUMN_3D = (0.04, 0.002, 0.002)
-_COLUMN_3D_CELL = 0.0005
+_COLUMN_3D_CELL = 0.001
 _COLUMN_3D_STRESS = 1e7   # Pa
 _COLUMN_3D_TOLERANCE = 2e-2
 
@@ -126,5 +126,5 @@ BUCKLING_3D_CASES = (
                      f'{_COLUMN_3D_STRESS:g} Pa: the degenerate first pair of load factors against the Engesser '
                      f'cantilever load pi^2 E I / (4 L^2), I = a^4 / 12, within {_COLUMN_3D_TOLERANCE:g} relative. '
                      'measured = error in tolerance units, tolerance 1.'),
-        specs=_column_3d_specs, check=_check_column_3d, heavy=True),
+        specs=_column_3d_specs, check=_check_column_3d),
 )

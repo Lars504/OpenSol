@@ -23,7 +23,7 @@ _WIDTH = 0.003           # m, strip width (planar) / radius (axisymmetric)
 _PULSE_OFFSET = 0.075    # m, initial pulse centre past the interface (5 sigma)
 _PULSE_SIGMA = 0.015     # m: exp(-(x / sigma)^2), band to ~84 kHz (spectrum 1e-3)
 _ELEMENT = 0.001         # m, P2 (~18 per fluid wavelength at the band edge)
-_STEP = 1e-7             # s: omega dt <= 0.053 over the band
+_STEP = 4e-7             # s: omega dt <= 0.21 over the band (Newmark lag ~5e-3 of the peak at the end)
 _DURATION = 1.4e-4       # s: the reflected pulse has passed every probe, not yet reached the far end
 _PROBE_OFFSETS = (0.01, 0.03, 0.05)   # m past the interface
 _TOLERANCE = 2e-2        # of the incident half's peak (0.5)
@@ -153,6 +153,5 @@ COUPLING_TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_transient_structure_coupling',
         label='Pressure acoustics transient: pulse reflected by a fluid-loaded elastic layer (two-way coupling in time)',
-        description=_DESCRIPTION, specs=_specs, check=_check,
-        heavy=True),   # 2 x 1400 coupled Newmark steps with per-step solid publishing (estimated >= 5 s; not timed)
+        description=_DESCRIPTION, specs=_specs, check=_check),
 )

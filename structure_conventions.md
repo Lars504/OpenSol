@@ -353,6 +353,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
     reference or an analytic curve); the others are not selftests and are not run or listed.
   - Each physics type and solver runtime has at least one cpu run and one gpu run; a `*_cpu_gpu` parity case counts
     as both.
+  - A case that a `*_cpu_gpu` parity case runs is not also registered on its own, unless it has variants (the parity
+    wrapper runs none).
   - A backend variant is only for a module with no other case on that backend. Precision variants are a separate
     question and stay.
 - Self-tests: `selftests*.py` modules hold SelfTestCases and template factories; a definition's `register` registers

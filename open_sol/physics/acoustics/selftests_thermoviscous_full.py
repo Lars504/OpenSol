@@ -27,10 +27,10 @@ _PROBE_FRACTIONS = (0.4, 0.5, 0.6, 0.7, 0.8, 0.9)   # x / L; the first is the re
 _DUCT_TOLERANCE = 2e-3          # ratios p(x) / p(0.4 L), relative to the largest expected ratio
 _TEMPERATURE_TOLERANCE = 5e-3   # mid-gap T relative to its closed form
 # runs: (kind, gap h or radius a [m], length L [m], element size [m])
-_NARROW = ('slit', 50e-6, 2e-3, 12.5e-6)
+_NARROW = ('slit', 50e-6, 2e-3, 16e-6)
 _WIDE = ('slit', 0.3e-3, 3e-3, 60e-6)
-_WIDE_STRIP, _WIDE_STRIP_DX, _WIDE_MAX_RATIO, _WIDE_H_MIN = 60e-6, 15e-6, 1.3, 5e-6
-_TUBE = ('tube', 50e-6, 2e-3, 12.5e-6)
+_WIDE_STRIP, _WIDE_STRIP_DX, _WIDE_MAX_RATIO, _WIDE_H_MIN = 60e-6, 25e-6, 1.3, 5e-6
+_TUBE = ('tube', 50e-6, 2e-3, 16e-6)
 # Stokes layer: H x W window, y_lo moving at U0 along x, y_hi wall, x faces pressure 0
 _STOKES_FREQUENCY = 1e3   # Hz: delta_v = 69.4 um
 _STOKES_SIZE = (0.1e-3, 0.4e-3)
