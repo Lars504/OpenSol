@@ -362,41 +362,51 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
         sample after a re-solve and at every dt = inf call."""
         system = self.system
+        if system.bloch is not None or self.pml_faces:
+            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
+            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only (its static state '
+                             'relaxes the prestress of the pencils), not by stationary / time_dependent steps')
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
 
     def _static_refused(self) -> str:
-        """Why the solid has no static solve ('' when it has one): periodic axes, an elastic PML or free rigid
-        motions (call after an assembly)."""
+        """Why the solid has no static state ('' when it has one): free rigid motions outside a Bloch cell (call after
+        an assembly). A Bloch cell relaxes on its phase-1 periodic cell with gauge pins on its free rigid motions, an
+        elastic PML with the shell as a clamped elastic continuation (system_fem3d)."""
+        if self.system.n_rigid_motions and self.system.bloch is None:
+            return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
+        return ''
+
+    def _linear_static_only(self) -> str:
+        """Why the static state stays linear under geometric_nonlinearity ('' = Newton): a Bloch cell or an elastic
+        PML, whose pencils phase / stretch K and K_sigma while a tangent K_T has no such form."""
         if self.system.bloch is not None:
             return 'a Bloch cell (periodic axes)'
         if self.pml_faces:
             return 'an elastic PML'
-        if self.system.n_rigid_motions:
-            return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
         return ''
 
     def _static_solve(self):
         """The static solve of every load, prescribed displacement, initial stress and input (assembling first when
-        dirty); ValueError for a Bloch cell, an elastic PML or a free body."""
+        dirty; a Bloch cell on its phase-1 cell, an elastic PML with the shell as a clamped elastic continuation, both
+        linear); ValueError for a free body."""
         system = self.system
-        if system.bloch is not None or self.pml_faces:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only, not by static solves')
         self._refuse_mixed('a static solve')
         if system.operator_dirty:
             self._assemble()
-        self._refuse_free_body('a static solve')
+        if system.bloch is None:
+            self._refuse_free_body('a static solve')
+        nonlinear = self.geometric_nonlinearity and not self._linear_static_only()
         if self.piezoelectric:
             self._solve_piezo(self._total_load())
-        elif self.geometric_nonlinearity:
+        elif nonlinear:
             displacement, residual = self._nonlinear_state(with_loads=True)
             system.accept_solution(displacement, self._external_load(), residual=residual)
         else:
             system.solve(self._total_load())
         self._shows_mode = self._shows_harmonic = self._shows_complex = False
         self.selected_resonance = None
-        self._write_outputs(green_lagrange=self.geometric_nonlinearity)
+        self._write_outputs(green_lagrange=nonlinear)
         self._loads_dirty = False
 
     # --- geometric nonlinearity (total-Lagrangian Newton) ----
@@ -452,21 +462,25 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         """PrestressSolver hook: the static state whose K_sigma (int grad N . sigma grad N dV x I3 of its total stress)
         joins every later pencil until the next assembly / material / input change; with_loads: every load (the step's
         static solve, shown afterwards), else the initial stress and thermal strain alone with every hold at 0 (a
-        frequency response, whose loads are its drive; dT is static, never a drive). A Bloch cell, an elastic PML or a
-        free body: the initial stress alone, unrelaxed. Geometric nonlinearity: the pencil stiffness is the tangent K_T
-        of the nonlinear static state instead."""
+        frequency response, whose loads are its drive; dT is static, never a drive). A free body: the initial stress
+        alone, unrelaxed. A Bloch cell: relaxed on the phase-1 periodic cell (gauge pins on its free rigid motions); an
+        elastic PML: the shell solved as a clamped elastic continuation, its K_sigma stretched as its K. Geometric
+        nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state instead (a Bloch cell or a
+        PML: K + K_sigma of the linear static state)."""
         system = self.system
         if system.operator_dirty:
             self._assemble()
         initial = self._initial_stress()
         refused = self._static_refused()
+        linear_only = self._linear_static_only() if self.geometric_nonlinearity else ''
+        nonlinear = self.geometric_nonlinearity and not linear_only
         solid = self._solid
         tangent = None
         if refused:
             stress = None if initial is None else StressField(prescribed=initial)
             text = (f'stress stiffening: {refused} has no static solve, K_sigma of the initial stress alone'
                     if initial is not None else f'stress stiffening: {refused} and no initial stress, K_sigma = 0')
-        elif with_loads and self.geometric_nonlinearity:
+        elif with_loads and nonlinear:
             self._static_solve()
             self._require_converged_state('the pencils (every load)')
             stress = None
@@ -488,7 +502,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             stress = None
             text = ('stress stiffening: no initial stress or thermal strain (the loads are the harmonic drive), '
                     'K_sigma = 0')
-        elif self.geometric_nonlinearity:
+        elif nonlinear:
             displacement, _ = self._nonlinear_state(with_loads=False)
             self._require_converged_state('the pencils (initial stress and thermal strain, holds at 0)')
             stress = None
@@ -501,6 +515,14 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                                  thermal=background.thermal)
             text = ('stress stiffening: K_sigma of the relaxed initial stress and thermal strain (holds at 0, loads '
                     'are the drive)')
+        if not refused:
+            if system.bloch is not None:
+                text += '; relaxed on the periodic cell at phase 1 (k = 0, gauge pins on its free rigid motions)'
+            elif system.pml is not None:
+                text += '; the PML shell solved as a clamped elastic continuation, its K_sigma stretched as its K'
+            if linear_only:
+                text += (f'; geometric nonlinearity: {linear_only} keeps the linear static state (K + K_sigma, no '
+                         'tangent K_T)')
         geometric = None if stress is None else self._geometric_stiffness(stress)
         self._prestress = (bool(with_loads), geometric, text, tangent)
         self._drop_harmonic()
@@ -519,6 +541,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_DIRECT_BACK_ENDS
         back_end = self.system.runtime.back_end
         return (back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
+                and self.system.bloch is None and self.system.pml is None   # a K_r / unstretched K: another pattern
                 and getattr(self.eigen_solver, 'factorization', None) == back_end and not self.piezoelectric
                 and not self._loss_factors().any())
 

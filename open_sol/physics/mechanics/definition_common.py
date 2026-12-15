@@ -424,9 +424,12 @@ STRESS_STIFFENING_PARAM = Param(
          'the static state (eigenfrequency: every load, prescribed displacement, initial_stress, thermal strain and '
          'coupled input; frequency_response: initial_stress and thermal strain alone, holds at 0, since the loads are '
          'its drive) and adds the lossless geometric stiffness K_sigma = int grad N . sigma grad N dV of its total '
-         'stress to K in every pencil (strings and membranes stiffen, compression softens toward buckling). A free '
-         'body, Bloch cell or elastic PML has no static solve: K_sigma of the initial_stress alone (unrelaxed). Off: '
-         'loads and initial_stress play no part in the pencil. Not with piezoelectric or on a tensor mesh.',
+         'stress to K in every pencil (strings and membranes stiffen, compression softens toward buckling). An elastic '
+         'PML solves its ring / shell as a clamped elastic continuation (K_sigma stretched there as K); a tetrahedra '
+         'Bloch cell relaxes on its periodic cell at phase 1 (k = 0; the free rigid motions of a cell without '
+         'supports pinned, its loads must balance). A free body has no static solve: K_sigma of the initial_stress '
+         'alone (unrelaxed). Off: loads and initial_stress play no part in the pencil. Not with piezoelectric or on a '
+         'tensor mesh.',
     tip='On: vibration frequencies include the stiffening by the static stress (from loads, built-in stress or '
         'heating), like a tensioned string. Used by the eigenfrequency and frequency response studies.')
 
@@ -453,7 +456,9 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
                'Eigenfrequency linearises about the nonlinear state (K_T, stress stiffening included whatever '
                'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0); '
                'both stop with an error when that state did not converge. '
-               'A Bloch cell, elastic PML or free body has no static solve: K + K_sigma of the initial stress. Not '
+               'A free body has no static solve: K + K_sigma of the initial stress. A tetrahedra Bloch cell or elastic '
+               'PML keeps the linear static state (K + K_sigma of it: the phased / stretched pencil has no tangent '
+               'form). Not '
                'with piezoelectric or on a tensor mesh; on triangles not with azimuthal_order >= 1, an elastic PML or '
                'generalized plane strain.',
           tip='On: large deflections and rotations are followed exactly, for example the stiffening of a string or a '
@@ -696,12 +701,16 @@ def free_body_allowed(study_type, settings_values) -> bool:
                 or study_type == FREQUENCY_RESPONSE_STUDY)
 
 
-def nonlinear_state_infos(vctx, path, static_refused) -> list:
-    """geometric_nonlinearity infos: no nonlinear static solve (static_refused), or the frequency_response study
-    (linear about the state of the initial stress)."""
+def nonlinear_state_infos(vctx, path, static_refused, linear_only='') -> list:
+    """geometric_nonlinearity infos: no static solve (static_refused), a linear static state (linear_only: why), or
+    the frequency_response study (linear about the state of the initial stress)."""
     if static_refused:
         return [Issue('info', path, f'geometric_nonlinearity: {static_refused} has no static solve, so the pencil takes '
                                     'K + K_sigma of the initial stress (the tangent at u = 0)')]
+    if linear_only:
+        return [Issue('info', path, f'geometric_nonlinearity: {linear_only} keeps the linear static state (its pencil '
+                                    'is phased / stretched, a tangent K_T has no such form), so the pencil takes K + '
+                                    'K_sigma of the linear relaxed state')]
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         return [Issue('info', path, 'geometric_nonlinearity: the frequency response stays linear (small vibrations) '
                                     'about the nonlinear static state of the initial stress and thermal strain alone; '

@@ -420,13 +420,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Piezoelectric: K_uu is the system's CSR (`system.assemble` still builds holds / active set / rigid check; its K
   factor is never made). Electric outputs are allocated per element on tetrahedra even without piezo (0); the tensor
   solid keeps them out of state_fields (its renderer returns zeros).
-- Not built: PML with piezo (G and its scaling are real) or in frequency response; static periodic solves.
+- Not built: PML with piezo (G and its scaling are real) or in frequency response; stationary / time_dependent steps
+  of a Bloch cell or a PML (`step` refuses them).
+- Static state of a PML / Bloch cell (only `solve_static_state`, the prestress of the pencils): every static path goes
+  through the `DirectElasticSystem` hooks `_static_matrix()` (PML: `static_operator`, the unstretched real K of every
+  solid element; `operator` stays the stretched pencil K) and `_periodic_layout()` (Bloch, any k: the phase-1 cell
+  P^T K P, gauge pins on the free rigid motions by `_gauge_columns`, pin reactions checked: unbalanced loads raise).
+  A new static solve must use `_static_correction` / these hooks, never `operator` or `_solve_free` directly, and its
+  factor is never handed to a pencil (another pattern). geometric_nonlinearity keeps that state linear there
+  (`_linear_static_only`): a phased / stretched pencil has no tangent form.
 - mode_shapes (a GUI Compute adds one in the modal studies: model sub file "GUI run features") has no memory estimate:
   r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
   results.npz). A new derived quantity belongs on the page (viz mode_player), a new linear field (e.g. E / D) in
   `mode_surface_tensors`. solid_fem3d_bloch_mode_shapes pins the phase convention (the opposite sign fails by O(1)).
 - Free bodies (`definition_common.free_body_allowed`, also triangles): `rigid_motions_allowed` counts the rigid motions
-  (`n_rigid_motions`) instead of refusing; static solves raise while any is free, the frequency response does not;
+  (`n_rigid_motions`) instead of refusing; static solves raise while any is free (a Bloch cell: gauge pins instead),
+  the frequency response does not;
   mode solvers ask them on top of n + EXTRA_EIGENVALUES and drop them below RIGID_EIGENVALUE_FRACTION. Tensor meshes
   refuse free bodies.
 

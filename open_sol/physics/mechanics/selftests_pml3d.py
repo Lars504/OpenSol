@@ -143,6 +143,71 @@ def _check_bar(results):
     return scaled_worst_result(errors, tolerances, measured_f_Q=measured, expected_f_Q=expected)
 
 
+# ---- solid_fem3d_pml_relaxed_prestress (CPU, no model): the static state of an elastic PML as a clamped continuation --
+# A 1 x 0.25 x 0.25 um window (P2, 0.125 um Kuhn cubes) with a 0.5 um shell beyond x_hi (pml_faces x_hi, its outer side
+# clamped), E 100 GPa, nu 0 (no lateral strain: a 1D field with free lateral faces), rho 2000, Fixed x_lo, a body force
+# f_x on the window (the shell carries none), stress_stiffening, target 1 GHz: solve_static_state takes the shell as an
+# unstretched elastic continuation, -E u'' = f on [0, L], 0 on [L, L + W], u(0) = u(L + W) = 0: u = A x - f x^2 / (2 E)
+# with A = f L (W + L / 2) / (E (L + W)) in the window, B (L + W - x) in the shell (B = f L / E - A), exact in P2; u_y =
+# u_z = 0. K_sigma is stretched in the shell as K (complex there) and real on the window block.
+_RELAX_FORCE = 1e15            # N/m^3
+_RELAX_TOLERANCE = 1e-8        # direct solve of an exact discrete field
+
+
+def _relaxed_bar_expected(x, youngs):
+    length, shell = _OPERATOR_LENGTH, _OPERATOR_SHELL
+    total = length + shell
+    slope = _RELAX_FORCE * length * (shell + 0.5 * length) / (youngs * total)
+    outer = _RELAX_FORCE * length / youngs - slope
+    return np.where(x <= length, slope * x - _RELAX_FORCE * x ** 2 / (2.0 * youngs), outer * (total - x))
+
+
+def _check_relaxed_bar(_):
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from ...model.selftest_helpers import float32_value
+    from .solver_fem3d import SolidMechanicsFEMPhysics3D
+    x_edges = np.arange(0.0, _OPERATOR_LENGTH + _OPERATOR_SHELL + 0.5 * _OPERATOR_STEP, _OPERATOR_STEP)
+    side = np.arange(0.0, _OPERATOR_SIDE + 0.5 * _OPERATOR_STEP, _OPERATOR_STEP)
+    mesh = structured_box_mesh(x_edges, side, side, window=(0.0, 0.0, 0.0, _OPERATOR_LENGTH, _OPERATOR_SIDE,
+                                                            _OPERATOR_SIDE))
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = SolidMechanicsFEMPhysics3D(domain, order=2, pml_faces=('x_hi',), target_frequency=1e9,
+                                         stress_stiffening=True)
+    youngs, _, density = _OPERATOR_MATERIAL
+    material = {'youngs_modulus': youngs, 'poisson_ratio': 0.0, 'rho': density}
+    domain.materials.add_properties({name: 0.0 for name in material if name not in domain.materials.property_names()})
+    for name, value in material.items():
+        domain.materials.assign(name, None, value)
+    physics.hold_face('x_lo', 0.0, 0.0, 0.0)
+    physics.add_body_force(np.ones(mesh.n_elements, dtype=bool), _RELAX_FORCE, 0.0, 0.0)
+    text = physics.solve_static_state(with_loads=True)
+    system = physics.system
+    active = np.asarray(system.active, dtype=bool)
+    points = system.full.dof_points()[active]
+    displacement = np.asarray(system.unknown, dtype=np.float64)[active]
+    expected = _relaxed_bar_expected(points[:, 0], float32_value(youngs))
+    scale = float(np.abs(expected).max())
+    errors = {'u_x': float(np.abs(displacement[:, 0] - expected).max()) / scale,
+              'u_y, u_z': float(np.abs(displacement[:, 1:]).max()) / scale}
+    tolerances = {'u_x': _RELAX_TOLERANCE, 'u_y, u_z': _RELAX_TOLERANCE}
+    geometric = physics._prestress[1]
+    window = mesh.window_elements()
+    window_dofs = np.zeros(system.n_dofs, dtype=bool)
+    window_dofs[system.full.element_dofs[window].ravel()] = True
+    shell_dofs = np.zeros(system.n_dofs, dtype=bool)
+    shell_dofs[system.full.element_dofs[~window].ravel()] = True
+    inner = np.flatnonzero(np.repeat(window_dofs & ~shell_dofs, 3))
+    peak = float(abs(geometric).max())
+    checks = {'shell continuation text': 'clamped elastic continuation' in text,
+              'K_sigma complex in the shell': bool(np.iscomplexobj(geometric.data)
+                                                    and float(abs(geometric.imag).max()) > 1e-6 * peak),
+              'K_sigma real on the window': float(abs(geometric[inner][:, inner].imag).max()) <= 1e-12 * peak}
+    for name, passed in checks.items():
+        errors[name], tolerances[name] = (0.0 if passed else math.inf), 1.0
+    return scaled_worst_result(errors, tolerances, text=text, peak_u_x=scale)
+
+
 PML_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_pml_operator', label='Solid mechanics 3D on tetrahedra: elastic PML operator identities',
@@ -152,6 +217,17 @@ PML_3D_CASES = (
                      f'and 1 - j beta at the outer side (beta = 3 ln(1 / R) c / (2 omega w)) within '
                      f'{_OPERATOR_TOLERANCE:g}.'),
         specs=dict, check=_check_operator),
+    SelfTestCase(
+        name='solid_fem3d_pml_relaxed_prestress',
+        label='Solid mechanics 3D on tetrahedra: static state of an elastic PML as a clamped elastic continuation',
+        description=('SolidMechanicsFEMPhysics3D directly (no model run, CPU, P2): the 1 x 0.25 x 0.25 um bar of '
+                     'solid_fem3d_pml_operator (E 100 GPa, nu 0) with its 0.5 um x_hi shell, Fixed x_lo, a body force '
+                     f'{_RELAX_FORCE:g} N/m^3 along x on the window, stress_stiffening: solve_static_state solves the '
+                     "shell as an unstretched clamped continuation, u_x against the 1D closed form (-E u'' = f on the "
+                     'window, 0 in the shell, u = 0 at both clamps) and u_y = u_z = 0 within '
+                     f'{_RELAX_TOLERANCE:g} of the peak; K_sigma is complex (stretched) in the shell and real on the '
+                     'window block. measured = error in tolerance units, tolerance 1.'),
+        specs=dict, check=_check_relaxed_bar),
     SelfTestCase(
         name='solid_fem3d_pml_bar_radiation', label='Solid mechanics 3D on tetrahedra: PML radiation Q of a leaky bar',
         description=('eigenfrequency study of solid_mechanics_3d (quadratic builtin tetrahedra, 50 nm Kuhn cubes) on a '
