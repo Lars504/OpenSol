@@ -1330,7 +1330,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         stored = [] if tangents else None
         _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
         if self._hysteresis is not None:
-            self._hysteresis.begin(first_pass)
+            self._hysteresis.begin(first_pass, tangents=tangents)
         for start in range(0, self._nonlinear.size, NONLINEAR_CHUNK):
             chunk = self._nonlinear[start:start + NONLINEAR_CHUNK]
             part = slice(start, start + chunk.size)

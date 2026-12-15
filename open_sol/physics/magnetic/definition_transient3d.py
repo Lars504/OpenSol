@@ -94,7 +94,8 @@ _SETTINGS = (
           help="Jiles-Atherton materials only. 'component': the scalar inverse model along x, y and z independently "
                "(exact for fields along one axis; a diagonal Newton tangent); 'vector': the vector inverse model "
                '(Leite et al. 2004: anhysteretic and irreversible magnetisation as vectors, a full symmetric 3 x 3 '
-               'tangent, about 3 times the work per point): the rotational hysteresis loss of rotating fields. Both '
+               'tangent from 5 path integrations, about 3 times the work per point and path, so ~15 times on a '
+               'Newton pass): the rotational hysteresis loss of rotating fields. Both '
                'agree for fields along one axis.',
           tip='How the hysteresis model treats fields that change direction; vector for rotating fields.'),
 )

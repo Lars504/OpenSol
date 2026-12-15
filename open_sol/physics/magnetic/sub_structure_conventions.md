@@ -463,8 +463,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   chi_an(0) / (1 - alpha chi_an(0)). Setting `hysteresis_model`: 'component' (default, independent along x, y, z,
   diagonal tangent) or 'vector' (`vector_hysteresis.VectorJilesAtherton`, the vector inverse model of Leite et al. 2004
   with the Bergqvist pinning term: dM/dB = (I + mu0 (1 - alpha) X)^-1 X per sub-increment, rotational loss). The
-  vector tangent is I / mu0 - dM/dB of the last sub-increment with its start held, symmetrised; `HysteresisPoints3D`
-  floors its eigenvalues (eigh) at MIN_TANGENT_FRACTION / mu0. Along one fixed direction both models give the scalar
+  vector tangent is the symmetrised Jacobian of the integrated path map: along the path direction the last
+  sub-increment's I / mu0 - dM/dB (exact), across it central differences of the path (c - 1 extra pairs of
+  integrations; turning B turns the whole path, so the last slope there is ~1 / c too stiff and Newton crawls). The
+  Jacobian itself is a few % non-symmetric, so Newton on the symmetric operator converges linearly (~8 passes per
+  step). `HysteresisPoints3D.begin(tangents=False)` (line searches) skips the extra paths; it floors the eigenvalues
+  (eigh) at MIN_TANGENT_FRACTION / mu0. Along one fixed direction both models give the scalar
   JA loop (self-test); a model change rebinds the state. The explicit sub-increments run past the Euler stability
   limit in saturation (dB / (mu0 k) >> 2): harmless along the direction (the gap overshoots and switches off), but
   across it the gap grows from round-off, so `_slopes` limits the across part to closing; keep any change of the

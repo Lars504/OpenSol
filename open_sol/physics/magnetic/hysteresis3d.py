@@ -38,6 +38,7 @@ class HysteresisPoints3D:
                                      for value in parameters), label=label, components=3)
         self._pending = []
         self._first_pass = False
+        self._tangents = True
 
     @property
     def size(self) -> int:
@@ -72,11 +73,14 @@ class HysteresisPoints3D:
             return flux[:, :1, :]   # degree 1: curl W is constant, every rule point holds the same B
         raise ValueError(f'{self.model.label}: {flux.shape[1]} rule points against {self.points} JA rows per element')
 
-    def begin(self, first_pass=False) -> None:
+    def begin(self, first_pass=False, tangents=True) -> None:
         """Start a pass over the hysteretic elements (the trial pieces of the last pass are dropped); first_pass: at
-        the accepted B of a new step, where evaluate returns the reversible tangent."""
+        the accepted B of a new step, where evaluate returns the reversible tangent; tangents False: a pass whose
+        tangents are not used (a line search), evaluate returns zeros there (the vector model skips its turned
+        paths)."""
         self._pending = []
         self._first_pass = bool(first_pass)
+        self._tangents = bool(tangents)
 
     def evaluate(self, positions, flux) -> tuple:
         """(H (m, q, 3) [A/m], tangent (m, q, 6) [m/H] in fem.assembly3d pair order: diagonal for 'component', the
@@ -84,12 +88,16 @@ class HysteresisPoints3D:
         accepted state; the trial joins the pending pieces."""
         count, quadrature, _ = flux.shape
         rows = self.rows(positions)
-        field, slope, trial = self.model.evaluate(self._sampled(flux).reshape(-1, 3), rows)
+        wanted = self._tangents and not self._first_pass
+        options = {} if self.kind == 'component' else {'tangent': wanted}
+        field, slope, trial = self.model.evaluate(self._sampled(flux).reshape(-1, 3), rows, **options)
         self._pending.append((rows, trial))
-        if self._first_pass:
-            slope = self.model.reversible_slope(rows)
         shape = (count, self.points, 3)
         H = np.broadcast_to(field.reshape(shape), (count, quadrature, 3)).copy()
+        if not self._tangents:
+            return H, np.zeros((count, quadrature, 6))
+        if self._first_pass:
+            slope = self.model.reversible_slope(rows)
         floor = MIN_TANGENT_FRACTION / MU0
         if self.kind == 'component':
             tangent = np.zeros((count, quadrature, 6))

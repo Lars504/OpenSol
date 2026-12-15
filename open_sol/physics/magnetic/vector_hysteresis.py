@@ -15,9 +15,10 @@ Along one axis every matrix is diagonal and the model is hysteresis.JilesAtherto
 self-test magnetic_transient_3d_vector_ja_uniaxial checks it); for rotating fields it gives the rotational loss the
 component-wise model misses. Integrated like hysteresis.JilesAtherton: explicit Euler along the straight path from the
 accepted B to the new one, in full sub-increments of MAX_SUBSTEP_FRACTION mu0 Ms (path length) plus one remainder, so
-H(B) is continuous; more than MAX_SUBSTEPS raises. The tangent dH / dB = I / mu0 - dM / dB of the last sub-increment
-(the exact derivative of that sub-increment's linear map with its start held; along a fixed direction the exact
-derivative of H(B)), symmetrised. Pure numpy (host)."""
+H(B) is continuous; more than MAX_SUBSTEPS raises. The tangent: along the path direction d, I / mu0 - dM / dB of the
+last sub-increment (the exact derivative of H(B) along d); across d central differences of the integrated H(B)
+(turning B turns the whole path, so the last sub-increment's slope there, the reversible part only, is ~1 / c too
+stiff and Newton crawls); symmetrised. Pure numpy (host)."""
 import numpy as np
 
 from ...core.constants import MU0
@@ -31,6 +32,26 @@ def _langevin_ratio(x):
     return np.where(small, 1.0 / 3.0 - x * x / 45.0, (1.0 / np.tanh(safe) - 1.0 / safe) / safe)
 
 
+TURN_STEP = 1e-4   # central-difference step across the path / max(path length, one full sub-increment)
+
+
+def _across_directions(direction):
+    """c - 1 orthonormal unit vectors (n, c) across each row's unit direction (n, c) (2: its normal, 3: two crosses with
+    the axis least along it); rows of zero direction get unit vectors too (their results are dropped)."""
+    if direction.shape[1] == 2:
+        normal = np.stack((-direction[:, 1], direction[:, 0]), axis=1)
+        return [np.where(np.any(normal != 0.0, axis=1)[:, None], normal, np.array([1.0, 0.0]))]
+    axis = np.eye(3)[np.argmin(np.abs(direction), axis=1)]
+    first = np.cross(direction, axis)
+    size = np.sqrt(np.einsum('nc,nc->n', first, first))
+    first = np.where((size > 0.0)[:, None], first / np.where(size > 0.0, size, 1.0)[:, None], np.array([1.0, 0, 0]))
+    second = np.cross(direction, first)
+    size = np.sqrt(np.einsum('nc,nc->n', second, second))
+    second = np.where((size > 0.0)[:, None], second / np.where(size > 0.0, size, 1.0)[:, None],
+                      np.array([0.0, 1.0, 0.0]))
+    return [first, second]
+
+
 def _symmetrised(matrices):
     return 0.5 * (matrices + np.swapaxes(matrices, -1, -2))
 
@@ -38,7 +59,7 @@ def _symmetrised(matrices):
 class VectorJilesAtherton:
     """Vector inverse Jiles-Atherton model of n rows (parameters (n,) arrays, checked by the rules of
     hysteresis.JilesAtherton) from the demagnetised state; the interface of hysteresis.JilesAtherton with matrix slopes:
-    evaluate -> (H (n, c), dH / dB (n, c, c) symmetric, trial JAState), reversible_slope -> (n, c, c). JAState.direction
+    evaluate -> (H (n, c), dH / dB (n, c, c) symmetric or None, trial JAState), reversible_slope -> (n, c, c). JAState.direction
     holds the unit direction of the last B increment per row (0 before the first)."""
 
     def __init__(self, ms, a, k, c, alpha, label='Jiles-Atherton', components=2):
@@ -117,16 +138,32 @@ class VectorJilesAtherton:
         return JAState(*(value[rows] for value in (self.state.B, self.state.H, self.state.M, self.state.Mirr,
                                                    self.state.direction)))
 
-    def evaluate(self, B, rows=None) -> tuple:
-        """(H (n, c), dH / dB (n, c, c) symmetrised, trial JAState) at flux density B (n, c) from the accepted state
-        (rows: as hysteresis.JilesAtherton.evaluate). Every sub-increment stays <= MAX_SUBSTEP_FRACTION mu0 Ms along the
-        path; more than MAX_SUBSTEPS of them, or a non-finite B, raises RuntimeError."""
+    def evaluate(self, B, rows=None, tangent=True) -> tuple:
+        """(H (n, c), dH / dB (n, c, c) symmetrised or None (tangent False), trial JAState) at flux density B (n, c)
+        from the accepted state (rows: as hysteresis.JilesAtherton.evaluate). Every sub-increment stays <=
+        MAX_SUBSTEP_FRACTION mu0 Ms along the path; more than MAX_SUBSTEPS of them, or a non-finite B, raises
+        RuntimeError. The tangent of a row that moved: along the path direction d the last sub-increment's slope (the
+        exact derivative), across d (B turned: the whole path turns) central differences of the integrated H(B) over
+        c - 1 directions across d (TURN_STEP of the path length), symmetrised (the Jacobian itself is not symmetric: a
+        few % after a turn); a row that did not move keeps the slope."""
         B = np.asarray(B, dtype=np.float64)
         start = self._start(rows)
         parameters = self._parameters(rows)
-        ms, alpha = parameters[0], parameters[4]
         if B.shape != start.B.shape:
             raise ValueError(f'{self.label}: evaluate needs B of shape {start.B.shape}, got {B.shape}')
+        H, M, Mirr, direction, distance, last_slope = self._integrate(parameters, start, B)
+        trial = JAState(B.copy(), H, M, Mirr, direction)
+        if not tangent:
+            return H, None, trial
+        moved = distance > 0.0
+        if not moved.any():
+            return H, _symmetrised(self._identity / MU0 - last_slope), trial
+        return H, self._turned_tangent(parameters, start, B, H, direction, distance, moved, last_slope), trial
+
+    def _integrate(self, parameters, start, B) -> tuple:
+        """(H, M, Mirr, direction (n, c), path length (n,), dM / dB of the last sub-increment (n, c, c)) of the
+        straight path from the start state to B."""
+        ms, alpha = parameters[0], parameters[4]
         change = B - start.B
         distance = np.sqrt(np.einsum('nc,nc->n', change, change))
         moved = distance > 0.0
@@ -156,8 +193,22 @@ class VectorJilesAtherton:
             Mirr = Mirr + np.einsum('nij,nj->ni', irreversible, increment - feedback * dM)
             M = M + dM
             H = (start.B + direction * travelled[:, None]) / MU0 - M
-        trial = JAState(B.copy(), H, M, Mirr, direction)
-        return H, _symmetrised(self._identity / MU0 - last_slope), trial
+        return H, M, Mirr, direction, distance, last_slope
+
+    def _turned_tangent(self, parameters, start, B, H, direction, distance, moved, last_slope) -> np.ndarray:
+        """The symmetrised Jacobian of the integrated H(B): its column along the path direction d is (I / mu0 - dM /
+        dB) d of the last sub-increment (exact), its columns across d central differences of H(B) over c - 1 unit
+        directions across it; rows that did not move: the symmetrised last-sub-increment slope."""
+        step = TURN_STEP * np.maximum(distance, MAX_SUBSTEP_FRACTION * MU0 * parameters[0][:, 0])
+        column = np.einsum('nij,nj->ni', self._identity / MU0 - last_slope, direction)
+        jacobian = column[:, :, None] * direction[:, None, :]
+        for turn in _across_directions(direction):
+            shift = step[:, None] * turn
+            forward = self._integrate(parameters, start, B + shift)[0]
+            backward = self._integrate(parameters, start, B - shift)[0]
+            jacobian += ((forward - backward) / (2.0 * step[:, None]))[:, :, None] * turn[:, None, :]
+        slope = _symmetrised(self._identity / MU0 - last_slope)
+        return np.where(moved[:, None, None], _symmetrised(jacobian), slope)
 
     def reversible_slope(self, rows=None) -> np.ndarray:
         """dH / dB (n, c, c) at the accepted state without the irreversible part (stiffer than any irreversible slope:

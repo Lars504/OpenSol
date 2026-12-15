@@ -148,6 +148,7 @@ def _check_cube(results_by_name):
 
 # ---- magnetic_transient_3d_vector_ja_uniaxial (CPU) ----
 _VECTOR_TOLERANCE = 1e-9           # the same arithmetic up to a 3 x 3 solve per sub-increment
+_VECTOR_TANGENT_TOLERANCE = 1e-6   # the tangent's columns across the path are central differences (~1e-7 off)
 _VECTOR_SAMPLES = 251
 
 
@@ -175,7 +176,7 @@ def _check_vector_uniaxial(_):
             tangent_errors.append(float(np.abs(tangent[0] @ direction - slope[0, 0] * direction).max())
                                   / abs(float(slope[0, 0])))
         checks.add_error(f'{name}_field', max(field_errors) / scale, _VECTOR_TOLERANCE)
-        checks.add_error(f'{name}_tangent', max(tangent_errors), _VECTOR_TOLERANCE)
+        checks.add_error(f'{name}_tangent', max(tangent_errors), _VECTOR_TANGENT_TOLERANCE)
     return checks.result()
 
 
@@ -258,7 +259,9 @@ TRANSIENT_3D_FIELD_CASES = (
         description=('CPU, no run: vector_hysteresis.VectorJilesAtherton driven along x and along (1, 2, 2) / 3 '
                      f'against hysteresis.JilesAtherton driven by B . u ({_JA}), {_VECTOR_SAMPLES - 1} steps of B = '
                      '1.2 sin(2 pi s) (1 + 0.3 s) T with reversals and minor loops: H = H_scalar u and the tangent T u '
-                     f'= slope u, tolerance {_VECTOR_TOLERANCE:g} (relative to max |H| and to the slope).'),
+                     f'= slope u, tolerances {_VECTOR_TOLERANCE:g} on H (relative to max |H|) and '
+                     f'{_VECTOR_TANGENT_TOLERANCE:g} on the tangent (relative to the slope; its columns across the '
+                     'path are central differences).'),
         specs=lambda: {}, check=_check_vector_uniaxial),
     SelfTestCase(
         name='magnetic_transient_3d_rotating_vector_ja',

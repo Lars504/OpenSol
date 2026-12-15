@@ -109,7 +109,8 @@ _SETTINGS = (
           help="Jiles-Atherton materials only (ja_ms > 0). 'component': hysteresis.JilesAtherton along x and y "
                "(axisymmetric r and z) independently, exact for fields along one axis, a diagonal tangent; 'vector': "
                'vector_hysteresis.VectorJilesAtherton (anhysteretic and irreversible magnetisation as vectors, a '
-               'full symmetric 2 x 2 tangent, about 3 times the work per element): the rotational hysteresis loss of '
+               'full symmetric 2 x 2 tangent from 3 path integrations, about 9 times the work per element): the '
+               'rotational hysteresis loss of '
                'rotating fields. Both agree for fields along one axis.',
           tip='How the hysteresis model treats fields that change direction. Choose the vector model for rotating '
               'fields; only used by materials with hysteresis.'),
@@ -699,8 +700,9 @@ _STEP_BYTES_PER_POINT = 200         # _finish_step: the step flux, the trapezoid
 _STEP_NUMPY_CALLS = 250
 _JA_BYTES_PER_ELEMENT = 2600        # per sub-increment of JilesAtherton.evaluate, both components
 _JA_NUMPY_CALLS = 64
-_VECTOR_JA_FACTOR = 3.0             # VectorJilesAtherton work per sub-increment / the component model's (its 2 x 2
-                                    # slopes, inverse and products; uncalibrated)
+_VECTOR_JA_FACTOR = 9.0             # VectorJilesAtherton work per sub-increment / the component model's (its 2 x 2
+                                    # slopes, inverse and products, ~3; x 3 paths: the tangent's central differences
+                                    # across the path; uncalibrated)
 _HARMONIC_BYTES_PER_VALUE = 200     # RunningHarmonics.add per element and order: the segment integrals, the sum
 _HARMONIC_CALLS_PER_ORDER = 12      # numpy calls per order and signal of one add
 _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
