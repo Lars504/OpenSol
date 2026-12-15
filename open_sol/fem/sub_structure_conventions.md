@@ -35,11 +35,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   is paired in the half mesh). No periodic size field.
 - Boundary layers (`boundary_layers.py`, rules in its header): the layer nodes are fixed PSLG vertices placed before
   refinement; `mesh_pslg(layers=)` keeps refinement out of the zone quads (no centre inside, zone triangles never bad)
-  and never splits an `exempt` segment (the layer rows' ends). The zone is identified structurally
-  (`LayerSet.zone_triangles`: chain / row / column neighbours), never by a point test, so a stretched cell is never
-  re-flagged as a quality failure; the quality report and size-ratio checks skip `layer_elements`. An exempt segment
-  that is no Delaunay edge raises (the rows are not boxed by other constraints): a new constraint near a zone goes
-  through `_check_zones`. Built-in mesher only (gmsh refuses).
+  and splits an `exempt` (layered) segment only when it is no Delaunay edge: beside a corner where the rows converge
+  (mitred column) the row nodes lie inside the circle of a long side, which then halves towards the corner (below
+  h_min: raises). Zone triangles (`LayerSet.zone_triangles`): structural (chain / row / column neighbours) plus, with
+  points, a centroid inside a cell (the split cells), so a stretched cell is never re-flagged as a quality failure;
+  the quality report and size-ratio checks skip `layer_elements`. A new constraint near a zone goes through
+  `_check_zones`. Built-in mesher only (gmsh refuses).
 
 ## gmsh (optional)
 - An external process (never imported, linked or vendored): rules in the `gmsh_io` / `gmsh3d` headers (pinned output

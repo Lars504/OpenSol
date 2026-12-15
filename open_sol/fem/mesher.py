@@ -807,20 +807,24 @@ class _RefineState:
         obtuse_local = (to_start * to_end).sum(axis=1) < -1e-12 * length_squared
         obtuse = np.bincount(edges.local[local[obtuse_local]], minlength=len(edges.keys)) > 0
         # a present segment below h_min stays even when an apex sees it obtuse (stops split cascades near small angles)
-        splittable = present & (np.linalg.norm(self.points[self.segments[:, 1]] - self.points[self.segments[:, 0]],
-                                               axis=1) >= self.h_min)
+        long_enough = np.linalg.norm(self.points[self.segments[:, 1]] - self.points[self.segments[:, 0]],
+                                     axis=1) >= self.h_min
+        splittable = present & long_enough
         encroached = ~present | (splittable & obtuse[position])
         if self.layers is None:
             return encroached
+        # a layered side is split only when it is no Delaunay edge: next to a corner where the rows converge (a
+        # mitred column) the row nodes lie inside the circle of a long side, so it halves towards the corner until
+        # the circle clears them (its cells then count as layer cells by their centroid: zone_triangles(points=))
         exempt = self.layers.exempt[self.origin_segment]
         missing = exempt & ~present
-        if missing.any():
-            xy = self.points[self.segments[np.flatnonzero(missing)[0]]].mean(axis=0) * self.scale + self.origin
+        stuck = missing & ~long_enough
+        if stuck.any():
+            xy = self.points[self.segments[np.flatnonzero(stuck)[0]]].mean(axis=0) * self.scale + self.origin
             raise RuntimeError(f'triangle mesher: a side with boundary layers is no Delaunay edge near ({xy[0]:.6g}, '
-                               f'{xy[1]:.6g}) m (the first layer rows are not Delaunay there: a side element much '
-                               'longer than the layer next to a sharp bend); thicker first layer or a finer size '
-                               'along the side')
-        return encroached & ~exempt
+                               f'{xy[1]:.6g}) m even below the minimum element size (layer rows folding at a sharp '
+                               'bend); thicker first layer, fewer layers or a smaller minimum element size')
+        return encroached & (~exempt | missing)
 
     def _bad_triangles(self, edges) -> tuple:
         """(bad, size_bad) bool per triangle: smallest angle below the target (unless skipped at small input angles
@@ -842,7 +846,7 @@ class _RefineState:
         skip = (lengths[rows, shortest] < self.h_min) | self._on_shells(node_p, node_q)
         bad = size_bad | (skinny & ~skip)
         if self.layers is not None:   # layer cells keep their stretched triangles
-            zone = self.layers.zone_triangles(triangles)
+            zone = self.layers.zone_triangles(triangles, self.points, self._zone_quads)
             bad &= ~zone
             size_bad &= ~zone
         if first:

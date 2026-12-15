@@ -42,7 +42,8 @@ class LayerChainRequest:
 class LayerSet:
     """The layer zones of a PSLG after add_boundary_layers: per node (the new PSLG's vertices) its chain (-1: none),
     row (0 on the side, k the k-th layer) and column along the chain; per chain its column count and whether it is
-    closed; exempt (n_segments,) bool: the layered side segments (never split, never encroached); quads (n, 4, 2) [m]
+    closed; exempt (n_segments,) bool: the layered side segments (never encroached; split only when the layer nodes
+    keep one from being a Delaunay edge); quads (n, 4, 2) [m]
     of every layer cell (the zone, for rejecting refinement points); labels per chain."""
     node_chain: np.ndarray
     node_row: np.ndarray
@@ -53,11 +54,20 @@ class LayerSet:
     quads: np.ndarray
     labels: tuple
 
-    def zone_triangles(self, triangles) -> np.ndarray:
+    def zone_triangles(self, triangles, points=None, quads=None) -> np.ndarray:
         """bool per triangle (node indices into the PSLG vertices followed by any later nodes, which are never zone
         nodes): the triangles of one layer cell, i.e. all three nodes zone nodes of one chain within two adjacent rows
-        and two adjacent columns (a closed chain wraps)."""
+        and two adjacent columns (a closed chain wraps); with points, also every triangle whose centroid lies inside a
+        layer cell (a cell whose side the mesher had to split: see mesher._RefineState._encroached_segments). quads:
+        the cells in the frame of points (default self.quads, physical)."""
         triangles = np.asarray(triangles, dtype=np.int64)
+        if points is not None:
+            structural = self.zone_triangles(triangles)
+            rest = np.flatnonzero(~structural)
+            if len(rest):
+                centroids = np.asarray(points, dtype=np.float64)[triangles[rest]].mean(axis=1)
+                structural[rest] = _points_in_quads(centroids, self.quads if quads is None else quads)
+            return structural
         n_nodes = len(self.node_chain)
         known = (triangles < n_nodes).all(axis=1)
         result = np.zeros(len(triangles), dtype=bool)
