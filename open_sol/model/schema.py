@@ -570,6 +570,10 @@ class CouplingType:
     # resets a time-stepped source's window, so validation allows one such reader per FDTD source; the EM definitions
     # count it as a q_accum reference (definition_common._q_accum_referenced: memory, Bloch / em3d refusals)
     reads_absorbed_power: bool = False
+    # optional_material_schema arrays of the target type the coupling writes (a material writer: the magnetostrictive
+    # initial stress): allocated on the target's mesh whenever an enabled coupling of this type targets the type
+    # (meshing.optional_material_arrays), whether or not a material sets them
+    target_material_arrays: tuple = ()
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"

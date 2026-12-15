@@ -2802,6 +2802,7 @@ def optional_material_arrays(spec, physics_types) -> dict:
             candidates.setdefault(array, (default, triggers))
     if not candidates:
         return {}
+    coupled = _coupling_written_arrays(spec, physics_types)
     set_names = set()
     for material in spec.materials:
         try:
@@ -2809,7 +2810,22 @@ def optional_material_arrays(spec, physics_types) -> dict:
         except (ValueError, TypeError):   # reported by validate
             continue
         set_names.update(name for name, value in properties.items() if value is not None)
-    return {array: default for array, (default, triggers) in candidates.items() if not set_names.isdisjoint(triggers)}
+    return {array: default for array, (default, triggers) in candidates.items()
+            if array in coupled or not set_names.isdisjoint(triggers)}
+
+
+def _coupling_written_arrays(spec, physics_types) -> frozenset:
+    """Arrays of CouplingType.target_material_arrays of the enabled spec couplings whose target is a physics of one of
+    physics_types (unknown coupling types are left to validate)."""
+    names = {physics_type.name for physics_type in physics_types}
+    target_types = {physics.name: physics.type for physics in spec.physics}
+    writers = {coupling_type.name: coupling_type.target_material_arrays
+               for coupling_type in get_registry().coupling_types() if coupling_type.target_material_arrays}
+    arrays = set()
+    for coupling in spec.couplings:
+        if coupling.enabled and coupling.type in writers and target_types.get(coupling.target) in names:
+            arrays.update(writers[coupling.type])
+    return frozenset(arrays)
 
 
 def material_array_names(spec, present_types) -> list:

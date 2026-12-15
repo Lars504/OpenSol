@@ -266,6 +266,16 @@ class LorentzForceSolver(Protocol):
 
 
 @runtime_checkable
+class MagneticStressSolver(Protocol):
+    """Magnetic solvers whose `fields` hold no per-item B / H components (couplings magnetic_solid_maxwell_force_3d,
+    the magnetostriction couplings: physics/magnetic/magnetoelastic.py): magnetic_stress_fields() -> (B, H), each a
+    tuple of 3 per-element arrays (n_elements,) on the solver's backend, element means of the latest solve; real
+    instantaneous values, or complex peak phasors (exp(+j omega t)) of a time-harmonic solver (time averages taken by
+    the reader)."""
+    def magnetic_stress_fields(self): ...
+
+
+@runtime_checkable
 class SteadyStateStopSolver(Protocol):
     """Optional on a time-stepping solver (time_dependent study): steady_state_stop() -> None (no stop rule), False
     (rule set, not reached) or True (its periodic steady state is reached: the study may end). The study checks it

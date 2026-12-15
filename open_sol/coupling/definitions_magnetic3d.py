@@ -41,8 +41,9 @@ MAGNETIC_SOLID_LORENTZ_FORCE_3D = CouplingType(
                 'step; magnetic_fields_ac_3d the time average Re(J B*) / 2 (the 2 omega part is dropped). Handed per '
                 'cell / element to body_force_x / _y / _z, additive (sums with other force couplings); void solid '
                 'cells (youngs_modulus 0) drop it, so a winding modelled as air carries no load. Different meshes: '
-                'the density moves by value (mesh_transfer). No magnetisation force (permeable or magnetised material, '
-                'Maxwell stress at mu_dc jumps) and no magnetostriction. Transfers after each magnetic solve (a '
+                'the density moves by value (mesh_transfer). The magnetisation force (permeable or magnetised '
+                'material) is in magnetic_solid_maxwell_force_3d (total force, not beside this coupling), '
+                'magnetostriction in magnetic_solid_magnetostriction. Transfers after each magnetic solve (a '
                 'transient: every step, or every N with the coupling\'s every). The force and torque totals per coil '
                 '/ conductor are scalars of the magnetic physics (<feature>_force_x .. _torque_z).',
     create=_create_lorentz_3d,
