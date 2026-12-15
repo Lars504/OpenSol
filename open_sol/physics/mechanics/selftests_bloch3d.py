@@ -450,6 +450,79 @@ def _check_mode_shapes(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+# ---- solid_fem3d_bloch_relaxed_prestress (CPU, no model): the relaxed prestress of a free Bloch cell ----
+# A 0.4 x 0.4 x 0.2 um cell (P2, 0.1 um Kuhn cubes), periodic along x and y with bloch_kx = 0.3 pi / a (the vibration
+# phase; the static state relaxes on the phase-1 cell), no support at all (3 free translations: gauge pins), isotropic
+# (E 100 GPa, nu 0.3), initial_stress_xx = Sx and _zz = Sz, stress_stiffening. The periodic constraint keeps the in-plane
+# mean strain 0 and the free z faces relax sigma_zz: eps_zz = -Sz / (lambda + 2 mu), so u_x, u_y are uniform (a
+# translation), u_z = eps_zz z + c (exact in P2), and the total stress (Sx + lambda eps_zz, lambda eps_zz, 0) is uniform:
+# K_sigma equals that of the uniform analytic stress to round-off. A body force f_z on the free cell has a net resultant
+# and must raise the unbalanced-load ValueError.
+_RELAX_CELL = (0.4 * UM, 0.4 * UM, 0.2 * UM)
+_RELAX_STEP = 0.1 * UM
+_RELAX_ELASTIC = (100e9, 0.3)
+_RELAX_STRESS = (1e9, 0.5e9)         # Sx, Sz [Pa]
+_RELAX_K = 0.3 * math.pi / _RELAX_CELL[0]
+_RELAX_TOLERANCE = 1e-8              # direct solve of an exact discrete field
+
+
+def _relaxed_cell_physics(body_force_z=0.0):
+    """SolidMechanicsFEMPhysics3D (P2, cpu, stress_stiffening) of the free periodic cell."""
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import structured_box_mesh
+    from .solver_fem3d import SolidMechanicsFEMPhysics3D
+    edges = [np.linspace(0.0, side, int(round(side / _RELAX_STEP)) + 1) for side in _RELAX_CELL]
+    domain = TetrahedronDomain(structured_box_mesh(*edges), backend='cpu')
+    physics = SolidMechanicsFEMPhysics3D(domain, order=2, periodic=(True, True, False), bloch_k=(_RELAX_K, 0.0, 0.0),
+                                         stress_stiffening=True)
+    material = {'youngs_modulus': _RELAX_ELASTIC[0], 'poisson_ratio': _RELAX_ELASTIC[1],
+                'initial_stress_xx': _RELAX_STRESS[0], 'initial_stress_zz': _RELAX_STRESS[1]}
+    domain.materials.add_properties({name: 0.0 for name in material if name not in domain.materials.property_names()})
+    for name, value in material.items():
+        domain.materials.assign(name, None, value)
+    if body_force_z:
+        physics.add_body_force(np.ones(domain.n_elements, dtype=bool), 0.0, 0.0, body_force_z)
+    return physics
+
+
+def _check_relaxed_cell(_):
+    from ...fem.elasticity import StressField
+    from ...fem.elasticity3d import assemble_geometric_stiffness_3d
+    from ...model.selftest_helpers import raises
+    from .materials import PRESTRESS_ARRAYS_3D
+    physics = _relaxed_cell_physics()
+    text = physics.solve_static_state(with_loads=True)
+    system = physics.system
+    lame_lambda, mu = _lame(*(float32_value(value) for value in _RELAX_ELASTIC))
+    stress_x, stress_z = (float32_value(value) for value in _RELAX_STRESS)
+    strain_zz = -stress_z / (lame_lambda + 2.0 * mu)
+    active = np.asarray(system.active, dtype=bool)
+    points = system.full.dof_points()[active]
+    displacement = np.asarray(system.unknown, dtype=np.float64)[active]
+    scale = abs(strain_zz) * _RELAX_CELL[2]
+    errors, tolerances = {}, {}
+    for index, axis in enumerate('xy'):
+        values = displacement[:, index]
+        errors[f'u_{axis} uniform'] = float(np.ptp(values)) / scale
+    shifted = displacement[:, 2] - strain_zz * points[:, 2]
+    errors['u_z = eps_zz z + c'] = float(np.ptp(shifted)) / scale
+    relaxed = np.zeros((physics.domain.n_elements, len(PRESTRESS_ARRAYS_3D)))
+    relaxed[:, PRESTRESS_ARRAYS_3D.index('initial_stress_xx')] = stress_x + lame_lambda * strain_zz
+    relaxed[:, PRESTRESS_ARRAYS_3D.index('initial_stress_yy')] = lame_lambda * strain_zz
+    expected = assemble_geometric_stiffness_3d(system.full, StressField(prescribed=relaxed),
+                                               elements=np.ones(physics.domain.n_elements, dtype=bool)).tocsr()
+    measured = physics._prestress[1]
+    errors['K_sigma'] = float(abs(measured - expected).max()) / float(abs(expected).max())
+    for name in errors:
+        tolerances[name] = _RELAX_TOLERANCE
+    checks = {'relaxed on the phase-1 cell': 'phase 1' in text,
+              'unbalanced body force raises': raises(
+                  lambda: _relaxed_cell_physics(body_force_z=1e12).solve_static_state(with_loads=True))}
+    for name, passed in checks.items():
+        errors[name], tolerances[name] = (0.0 if passed else math.inf), 1.0
+    return scaled_worst_result(errors, tolerances, text=text, strain_zz=strain_zz)
+
+
 BLOCH_FEM_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_bloch_operator', label='Solid mechanics 3D on tetrahedra: Bloch cell operator identities',
@@ -463,6 +536,18 @@ BLOCH_FEM_3D_CASES = (
                      'refused at k = 0, counted as 1 motion when allowed, none at k != 0). measured = error = the worst '
                      'deviation in tolerance units, tolerance 1.'),
         specs=dict, check=_check_operator),
+    SelfTestCase(
+        name='solid_fem3d_bloch_relaxed_prestress',
+        label='Solid mechanics 3D on tetrahedra: relaxed prestress of a free Bloch cell (phase-1 static state)',
+        description=('SolidMechanicsFEMPhysics3D directly (no model run, CPU, P2): a free 0.4 x 0.4 x 0.2 um cell of '
+                     '0.1 um Kuhn cubes, periodic along x and y with bloch_kx = 0.3 pi / a, no support (its 3 '
+                     'translations pinned by the gauge), E 100 GPa, nu 0.3, initial_stress_xx 1 GPa and _zz 0.5 GPa, '
+                     'stress_stiffening: solve_static_state relaxes on the phase-1 cell, the free z faces release '
+                     'sigma_zz (eps_zz = -Sz / (lambda + 2 mu), u_x / u_y uniform, u_z = eps_zz z + c) and K_sigma '
+                     'equals that of the uniform stress (Sx + lambda eps_zz, lambda eps_zz, 0), within '
+                     f'{_RELAX_TOLERANCE:g}; a body force along z on the free cell raises the unbalanced-load error. '
+                     'measured = error in tolerance units, tolerance 1.'),
+        specs=dict, check=_check_relaxed_cell),
     SelfTestCase(
         name='solid_fem3d_bloch_bulk_bands', label='Solid mechanics 3D on tetrahedra: Bloch bulk bands (Christoffel)',
         description=('eigenfrequency study of solid_mechanics_3d on quadratic builtin tetrahedra (62.5 nm Kuhn cubes) of '

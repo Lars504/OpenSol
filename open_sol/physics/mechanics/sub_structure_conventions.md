@@ -229,6 +229,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `guided_by_study` for backward scattering (`definition_optomechanics.backward_scattering`, read by create, validate
   and the estimator) and calls `set_axial_wavenumber(2 Re beta)` after the optical solve; `modal_overlap_data` then
   carries 3 dofs per node.
+- Group velocity / propagation loss (both mesh kinds): the pencil's finish (`guided_modes.with_group_velocities`) adds
+  info['group_velocity'] = Re[u^T K'(k) u / (2 omega u^T M u)] (Hellmann-Feynman; conjugated products for Hermitian
+  Bloch pencils), and `modal.modal_table_result` appends GUIDED_TABLE_COLUMNS (loss_db_per_cm = 20 log10(e) Im omega /
+  |v_g|; 0 undamped, NaN at v_g = 0, so k_z = 0 gives v_g = 0 and NaN loss). The slope is a callable so it is only
+  assembled when the solve converged. Tensor: K'(k) = (K(2k) - K(0)) / (2k) (K is quadratic in k); triangles:
+  `assemble_guided_stiffness(..., derivative=True)` and the K_sigma / loss terms the same way.
+- Triangles (`SolidMechanicsFEMPhysics(axial_wavenumber=...)`, fem/elasticity.py "guided" section): plane strain
+  only; the static system stays 2-component (prestress, thermal rows, PML), the modal pencil is 3-component
+  (GUIDED_COMPONENTS interleaved). While a guided mode is shown, `system.unknown` / the written displacement has 3
+  columns and `_output_wavenumber` routes `_strains` to `guided_element_strains` (6 rows, GUIDED_ROWS); a 2-column
+  static state still writes u_z = 0. Holds on faces / cells also hold W (`_held_axial`, also the clamped PML ring);
+  rollers leave W free. Rigid motions are always allowed in the guided pencil (`_guided_rigid_motions`: 0 at k_z > 0;
+  at k_z = 0 the plane rigid motions + one W translation per region without a held W). The prestress
+  (`_guided_field`) keeps sigma_zz of plane strain; K_sigma adds k^2 sigma_zz N N. Refused: geometric_nonlinearity,
+  periodic axes, anisotropic c_ij (no c44 / c55 in 2D), frequency response, the optomechanical overlap, TED.
+  The elastic PML stretches x, y only and is tuned for the bulk wave at the target: modes near cutoff (small
+  in-plane wavenumber) need a thicker layer.
 
 ## Bloch cells, 2D (`bloch2d.py`, `definition_bloch2d.py`; settings periodic_x / _y, bloch_kx / _ky)
 - One machinery with the tetrahedra cells: a 2D cell is a `bloch3d.BlochCell3D` with z never periodic (convention and
@@ -396,9 +413,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   renderer instance drops its `absent_fields` (tensor: the triangle-only Im / pressure fields; triangles:
   om_integrand), since a study without stored_fields stores every field the instance lists.
 - Why the gaps stay open: piezo needs phi on every window element + G on a DofMap (~a piezo_fem.py, would unlock
-  admittance); guided modes need a 3-component guided stiffness; the planar optomechanics overlap is written on Yee
-  faces (needs em_modes on triangles); solid_em_strain_optic has no mesh_transfer (the optical force reaches a
-  triangle solid through em_solid_optical_force's mesh_transfer).
+  admittance); the planar optomechanics overlap is written on Yee faces (needs em_modes on triangles);
+  solid_em_strain_optic has no mesh_transfer (the optical force reaches a triangle solid through
+  em_solid_optical_force's mesh_transfer).
 - cuDSS verdict: static K gains little (2D SuperLU is fast to ~1e6 dofs); eigen (indefinite above omega_1: LDL^T) runs
   on cuDSS double / mixed; frequency response is the best candidate (complex symmetric, one pattern, 100-600
   frequencies: plan reuse). The triangle Automatic on the gpu is cudss_mixed (SOLID_LINEAR_ROLE comment): consumer
@@ -437,13 +454,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the stretch too, or the shell reflects. Mixed + PML stays refused (V22: `mixed_elasticity3d` has no stretched form);
   modal reduced sweeps refused (complex pencil). The sweep reflection check is `definition_common.pml_sweep_issues`
   (both definitions); the estimators count K / M complex with a PML (`_complex_response_factor`, `stretched=`).
-- Not built: PML with piezo (G and its scaling are real); static periodic solves.
+- Not built: PML with piezo (G and its scaling are real); stationary / time_dependent steps of a Bloch cell or a
+  PML (`step` refuses them).
+- Static state of a PML / Bloch cell (only `solve_static_state`, the prestress of the pencils): every static path goes
+  through the `DirectElasticSystem` hooks `_static_matrix()` (PML: `static_operator`, the unstretched real K of every
+  solid element; `operator` stays the stretched pencil K) and `_periodic_layout()` (Bloch, any k: the phase-1 cell
+  P^T K P, gauge pins on the free rigid motions by `_gauge_columns`, pin reactions checked: unbalanced loads raise).
+  A new static solve must use `_static_correction` / these hooks, never `operator` or `_solve_free` directly, and its
+  factor is never handed to a pencil (another pattern). geometric_nonlinearity keeps that state linear there
+  (`_linear_static_only`): a phased / stretched pencil has no tangent form.
 - mode_shapes (a GUI Compute adds one in the modal studies: model sub file "GUI run features") has no memory estimate:
   r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
   results.npz). A new derived quantity belongs on the page (viz mode_player), a new linear field (e.g. E / D) in
   `mode_surface_tensors`. solid_fem3d_bloch_mode_shapes pins the phase convention (the opposite sign fails by O(1)).
 - Free bodies (`definition_common.free_body_allowed`, also triangles): `rigid_motions_allowed` counts the rigid motions
-  (`n_rigid_motions`) instead of refusing; static solves raise while any is free, the frequency response does not;
+  (`n_rigid_motions`) instead of refusing; static solves raise while any is free (a Bloch cell: gauge pins instead),
+  the frequency response does not;
   mode solvers ask them on top of n + EXTRA_EIGENVALUES and drop them below RIGID_EIGENVALUE_FRACTION. Tensor meshes
   refuse free bodies.
 
@@ -535,6 +561,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rows (`tangent_update.HeldRows`), dropped as soon as an iteration refactorises: the estimate books the full values
   in the 'Newton tangent assembly' phase. The reused factor's lift is rows^T correction, exact only for a symmetric
   tangent: a non-symmetric term (follower loads) must keep the held columns instead.
+- Robustness (`nonlinear_start.ramp`): every Newton step is line-searched on the free residual norm
+  (`tangent_update.ResidualMerit`), a cold ramp brings sigma0 - beta dT in with the loads (`scaled_stress`: a new
+  StressField object per increment, so the 3D device assembler re-uploads S0 once per increment), and an increment that
+  does not converge is retried from the last converged state at half size (`MAX_STEP_CUTS` per ramp, growing back
+  after each success). `latest` carries the stress fraction: a force kept from a partial-stress increment is never the
+  final residual. `solve_static_state` raises (`_require_converged_state`) on an unconverged state: the pencils never
+  linearise about one; a stationary solve keeps the warning path. duffing_coefficients passes `max_cuts=0` (its
+  amplitude search retries smaller itself).
 - Case gotcha: prescribed_displacement_domain on every node of a 3D selection locks cross-section rotation; a deflection
   hold on a whole end face of a thin structure adds a spurious quartic energy (Duffing alpha + 2 .. 5 %): the Duffing
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades

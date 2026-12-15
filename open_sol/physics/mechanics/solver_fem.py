@@ -22,10 +22,12 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.dofs import bloch_prolongation, lagrange_dofs
-from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, StressField, TangentAssembler,
-                               assemble_body_load, assemble_edge_traction, assemble_elastic_stiffness_groups,
-                               assemble_stress_load, azimuthal_element_strains, element_strains,
-                               green_lagrange_strains, initial_stress_force, local_dof_points)
+from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, GUIDED_COMPONENTS, GUIDED_ROWS, StressField,
+                               TangentAssembler, assemble_body_load, assemble_edge_traction,
+                               assemble_elastic_stiffness_groups, assemble_guided_geometric_stiffness,
+                               assemble_guided_mass, assemble_guided_stiffness, assemble_stress_load,
+                               azimuthal_element_strains, element_strains, green_lagrange_strains,
+                               guided_element_strains, initial_stress_force, local_dof_points)
 from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.fixed_pattern import scatter_rows
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
@@ -38,6 +40,7 @@ from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG
 from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
+from .guided_modes import with_group_velocities
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
                                        terms_about_origin)
 from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PRESTRESS_ARRAYS,
@@ -45,7 +48,7 @@ from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICA
                         STIFFNESS_TENSOR_ARRAYS, VISCOELASTIC_ARRAYS)
 from .modal import ModalPencil, MultiShiftModes
 from .nonlinear_start import NonlinearStart
-from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_wave_speed
+from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
 from .renderer import SolidRenderer
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
@@ -106,7 +109,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     = 2 G* dev eps - p I and the pressure fields from the pressure unknowns; the static K of the system (deviatoric
     where K0 is unset, liquids 0) only carries the dof map and the rigid-mode check. dynamics (structural_dynamics.
     DynamicsSettings, a time_dependent study): Newmark / generalised-alpha steps with the consistent mass (planar plane
-    strain / plane stress or axisymmetric at order 0, displacement formulation, no prestress)."""
+    strain / plane stress or axisymmetric at order 0, displacement formulation, no prestress). axial_wavenumber k_z
+    (planar plane strain, eigenfrequency): guided (2.5D) modes (U_x, U_y, W) of fem.elasticity's guided form, with
+    K_sigma(k_z) of the plane-strain static state, mechanical_loss_factor and an elastic PML ring (complex modes), each
+    mode's group velocity in the solve info (propagation loss = Im omega / v_g); the static solves stay two-component."""
 
     _output_groups = _OUTPUT_GROUPS
 
@@ -116,7 +122,6 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     input_arrays = INPUT_ARRAYS
     source_slots = SOURCE_SLOTS
     piezoelectric = False   # electrode features are tensor only (validation)
-    guided = False          # no 2.5D modes on triangles (validation)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
     # an external two-way harmonic coupling that solves this solid inside its own monolithic system (acoustics
     # structure_coupling.StructureCoupling, bound by the acoustics): solid_solution(omega, load, operators) -> (x, A x
@@ -133,7 +138,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                  free_body=None, azimuthal_order: int = 0, pml_faces=(), pml_reflection: float = DEFAULT_PML_REFLECTION,
                  geometric_nonlinearity: bool = False, load_steps: int = 1, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 25, tangent_update: str = 'when_slow', periodic=(False, False),
-                 bloch_k=(0.0, 0.0), formulation: str = DISPLACEMENT, dynamics=None):
+                 bloch_k=(0.0, 0.0), formulation: str = DISPLACEMENT, dynamics=None, axial_wavenumber=None):
         # unknowns: the displacement, or (mixed, frequency_response only) displacement and pressure
         if formulation not in FORMULATIONS:
             raise ValueError(f"formulation must be one of {', '.join(FORMULATIONS)}, got {formulation!r}")
@@ -148,6 +153,22 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             if refused:
                 raise ValueError(f"formulation mixed is not available with {', '.join(refused)} (quadratic, plane "
                                  'strain or axisymmetric, no prestress or periodic axes)')
+        # [rad/m] k_z of the guided (2.5D) vibration modes (eigenfrequency study: three amplitudes U_x, U_y, W per dof,
+        # fem.elasticity guided form); None = in-plane modes. Static solves stay plane strain (the prestress state).
+        if axial_wavenumber is not None:
+            wavenumber = float(axial_wavenumber)
+            if not (math.isfinite(wavenumber) and wavenumber >= 0.0):
+                raise ValueError(f'axial_wavenumber must be None or a finite k_z >= 0 [rad/m], got '
+                                 f'{axial_wavenumber!r}')
+            refused = [text for text, flag in (
+                ('geometry axisymmetric', geometry == 'axisymmetric'),
+                (f'out_of_plane {out_of_plane}', geometry != 'axisymmetric' and out_of_plane != PLANE_STRAIN),
+                ('formulation mixed', formulation == MIXED), ('geometric_nonlinearity', geometric_nonlinearity),
+                ('periodic axes', any(periodic))) if flag]
+            if refused:
+                raise ValueError(f"guided (2.5D) modes (axial_wavenumber) need planar plane strain; not available with "
+                                 f"{', '.join(refused)}")
+        self.axial_wavenumber = None if axial_wavenumber is None else float(axial_wavenumber)
         # K_sigma of the static state in every pencil; free rigid motions allowed (None: target > 0)
         self.stress_stiffening = bool(stress_stiffening)
         self._free_body = None if free_body is None else bool(free_body)
@@ -208,7 +229,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
                                                         max_iterations=int(nonlinear_max_iterations)),
                                         lambda: f'{self._label()} geometrically nonlinear solve',
-                                        physics=lambda: self.name, method='Newton iteration',
+                                        physics=lambda: self.name,
+                                        method='Newton iteration with a residual line search',
                                         task='finding the large-deflection equilibrium (stiffness follows the shape)',
                                         quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
@@ -267,9 +289,13 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         domain.materials.add_properties(self.material_schema)
         self.system = ElasticFEMSystem(domain.mesh, self.order, self._axisymmetric, self._label, self.linear_solver,
                                        backend=domain.backend.name, azimuthal_order=self.azimuthal_order)
-        # modes about a target > 0 or a frequency response: free rigid motions counted, static solves refused
-        self.system.rigid_motions_allowed = (self.target_frequency > 0.0 if self._free_body is None
-                                             else self._free_body)
+        # modes about a target > 0 or a frequency response: free rigid motions counted, static solves refused; guided
+        # modes count them always (none at k_z > 0; at k_z = 0 _guided_rigid_motions refuses a target 0)
+        self.system.rigid_motions_allowed = (True if self.guided else self.target_frequency > 0.0
+                                             if self._free_body is None else self._free_body)
+        self._held_axial = np.zeros(self.system.n_global, dtype=bool)   # full-mesh dofs with u_z (W) held at 0
+        self._guided_prestress = None    # StressField (xx, yy, zz, xy) of the static state's guided K_sigma
+        self._output_wavenumber = None   # k_z of a shown guided mode (its 6-row strains), None otherwise
         if any(self.periodic):   # every assembly identifies the periodic sides of its solid map (bloch2d)
             self.system.periodic = (self.periodic, self.bloch_k)
         n_elements = domain.n_elements
@@ -326,9 +352,11 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self._axisymmetric:   # the axis rule on the x_lo window edge (r = 0)
             self._hold_axis()
         mesh = domain.mesh
-        for face in self.pml_faces:   # the ring's outer side is clamped
+        for face in self.pml_faces:   # the ring's outer side is clamped (W of a guided mode too)
             edges = np.asarray(mesh.edge_tags.get(face, ()), dtype=np.int64)
-            self.system.hold(self.system.global_ids_of_edges(edges), 0.0, 0.0, 0.0)
+            ids = self.system.global_ids_of_edges(edges)
+            self.system.hold(ids, 0.0, 0.0, 0.0)
+            self._held_axial[ids] = True
         self._reset_dynamics()   # time followers, initial values, the integrator
 
     def _hold_axis(self):
@@ -553,6 +581,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                     if initial is not None else f'stress stiffening: {refused} without initial stress, K_sigma = 0')
         elif with_loads and self.geometric_nonlinearity:
             self._static_solve()
+            self._require_converged_state('the pencils (every load)')
             stress = None
             tangent = self._newton_assembler().tangent(system.unknown, initial_stress=self._fixed_stress(thermal=True))
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state '
@@ -570,6 +599,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                     'K_sigma = 0')
         elif self.geometric_nonlinearity:
             displacement, _ = self._nonlinear_state(with_loads=False)
+            self._require_converged_state('the pencils (initial stress and thermal strain, holds at 0)')
             stress = None
             tangent = self._newton_assembler().tangent(displacement, initial_stress=background)
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear state of the '
@@ -580,11 +610,27 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                  displacement=relaxed.reshape(-1, COMPONENTS), thermal=background.thermal)
             text = ('stress stiffening: K_sigma of the relaxed initial stress and thermal strain (holds at 0, loads '
                     'are the drive)')
-        geometric = None if stress is None else system.geometric_stiffness(stress)
+        if self.guided:   # the guided pencil assembles K_sigma(k_z) itself from the (xx, yy, zz, xy) field
+            self._guided_prestress = None if stress is None else self._guided_field(stress)
+            geometric = None
+            if stress is not None:
+                text += ('; guided: + k_z^2 sigma_zz on every amplitude, sigma_zz of plane strain (initial_stress_zz + '
+                         'c13 eps_xx + c23 eps_yy - beta_z dT)')
+        else:
+            geometric = None if stress is None else system.geometric_stiffness(stress)
         self._prestress = (bool(with_loads), geometric, text, tangent)
         if not refused:   # the pencil / harmonic factorisations follow: free the static factor (cuDSS: device memory)
             system.release_factor()
         return text
+
+    def _guided_field(self, stress) -> StressField:
+        """The plane StressField of a static state in the guided rows (xx, yy, zz, xy): initial stress with its zz,
+        thermal beta dT with beta_z, the displacement with the plane-strain coefficients plus c13 / c23 / c33."""
+        initial = self._initial_stress()
+        return StressField(prescribed=None if stress.prescribed is None else initial[:, [0, 1, 3, 2]],
+                           material=None if stress.displacement is None else self._guided_coefficients(),
+                           displacement=stress.displacement,
+                           thermal=None if stress.thermal is None else self._thermal_rows(axial=True))
 
     def _static_refused(self) -> str:
         """Why the stress-stiffened pencils take the initial stress alone ('' when a static state exists): an azimuthal
@@ -644,11 +690,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             raise ValueError(f'{self._label()}: plane stress holds sigma_zz = 0, so initial_stress_zz must be 0')
         return stress
 
-    def _thermal_rows(self):
-        """(n_elements, k) beta dT of the thermal load in the fem.elasticity Voigt rows (plane stress: reduced beta)."""
+    def _thermal_rows(self, axial=False):
+        """(n_elements, k) beta dT of the thermal load in the fem.elasticity Voigt rows (plane stress: reduced beta);
+        axial: the four rows (xx, yy, zz, xy) of a planar guided prestress too."""
         beta_x, beta_y, beta_z, beta_xy = self._thermal_coefficients(plane_stress=self.out_of_plane == PLANE_STRESS)
         temperature_change = self._temperature_change()
-        rows = (beta_x, beta_y, beta_z, beta_xy) if self._axisymmetric else (beta_x, beta_y, beta_xy)
+        rows = (beta_x, beta_y, beta_z, beta_xy) if self._axisymmetric or axial else (beta_x, beta_y, beta_xy)
         return np.where(self._solid[:, None], np.stack([_host(row) * temperature_change for row in rows], axis=1), 0.0)
 
     def inject_source(self, name: str, array) -> None:
@@ -727,7 +774,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if u_z not in (None, 0.0) and not self.azimuthal_order:
             raise ValueError(f'hold_face: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')
         system = self.system
-        return system.hold(system.global_ids_of_edges(system.face_edges(face)), u_x, u_y, u_z)
+        ids = system.global_ids_of_edges(system.face_edges(face))
+        self._hold_axial(ids, u_z)
+        return system.hold(ids, u_x, u_y, u_z)
 
     def hold_cells(self, mask, u_x=0.0, u_y=0.0, u_z=0.0):
         """Hold components [m] (None = free; u_z = u_phi of an azimuthal order m >= 1, any value there, else only None
@@ -737,7 +786,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if (callable(u_z) or u_z not in (None, 0.0)) and not self.azimuthal_order:
             raise ValueError(f'hold_cells: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')
         system = self.system
-        return system.hold(system.global_ids_of_elements(self._element_mask(mask, 'fixed domain')), u_x, u_y, u_z)
+        ids = system.global_ids_of_elements(self._element_mask(mask, 'fixed domain'))
+        self._hold_axial(ids, u_z)
+        return system.hold(ids, u_x, u_y, u_z)
+
+    def _hold_axial(self, ids, u_z) -> None:
+        """Mark full-mesh dof ids whose u_z is held (at 0: two components) for the guided modes' W."""
+        if u_z is not None and not self.azimuthal_order:
+            self._held_axial[ids] = True
 
     def add_face_traction(self, face: str, t_x: float, t_y: float) -> None:
         """Add a traction (t_x, t_y) [Pa] on an outer face of the window (consistent edge loads)."""
@@ -918,20 +974,23 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         tie prolongation) -> ModalSolve, kept as eigen_solve. solve_eigenfrequencies_targets / _band
         (modal.MultiShiftModes) share the _modal_pencil."""
         self.eigen_solve = None
-        pencil, _ = self._modal_pencil(self.target_frequency)
+        pencil, finish = self._modal_pencil(self.target_frequency)
         try:
-            self.eigen_solve = pencil.solve_at(2.0 * math.pi * self.target_frequency, n_resonances)
+            solve = pencil.solve_at(2.0 * math.pi * self.target_frequency, n_resonances)
         finally:
             pencil.release()
+        self.eigen_solve = finish(solve)
         return self.eigen_solve
 
     def _modal_pencil(self, lowest_target):
-        """(modal.ModalPencil of solve_eigenfrequencies' pencil, identity finish); lowest_target [Hz] (None: a band) <=
-        0 with free rigid motions raises."""
+        """(modal.ModalPencil of solve_eigenfrequencies' pencil, identity finish; guided: _guided_pencil);
+        lowest_target [Hz] (None: a band) <= 0 with free rigid motions raises."""
         system = self.system
         self._refuse_mixed('vibration modes')
         if system.operator_dirty:
             self._assemble()
+        if self.guided:
+            return self._guided_pencil(lowest_target)
         if system.n_rigid_motions and lowest_target is not None and lowest_target <= 0.0:
             raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) are free and the target '
                              'frequency is 0, where K - 0 M is singular: set the target > 0 or add supports')
@@ -957,15 +1016,112 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                  bloch_text=bloch_text)
         return pencil, lambda solve: solve
 
+    @property
+    def guided(self) -> bool:
+        """True when the eigenfrequency solve finds guided (2.5D) modes at axial_wavenumber."""
+        return self.axial_wavenumber is not None
+
     def set_axial_wavenumber(self, wavenumber):
-        """Guided (2.5D) k_z of the optomechanics study: not available on a triangle mesh (ValueError)."""
-        raise ValueError(f'{self._label()}: no guided (2.5D) modes on a triangle mesh')
+        """k_z [rad/m, finite >= 0] of the next guided modal solve; ValueError for a solid made without
+        axial_wavenumber (in-plane modes)."""
+        if not self.guided:
+            raise ValueError(f'{self._label()} solves in-plane modes: create it with axial_wavenumber to set a k_z')
+        value = float(wavenumber)
+        if not (math.isfinite(value) and value >= 0.0):
+            raise ValueError(f'{self._label()}: k_z must be finite and >= 0 [rad/m], got {wavenumber!r}')
+        self.axial_wavenumber = value
+
+    def _guided_coefficients(self) -> dict:
+        """Host coefficients {c11, c12, c13, c22, c23, c33, c66, c16 = c26 = 0} per element of the guided form
+        (plane strain, unreduced); ValueError for c_ij materials (the yz / xz shear moduli c44 / c55 are not
+        defined in 2D)."""
+        stiffness = self._stiffness
+        if stiffness.anisotropic:
+            raise ValueError(f'{self._label()}: guided (2.5D) modes take isotropic materials only (youngs_modulus / '
+                             'poisson_ratio or the shear / bulk moduli): a c_ij set defines no yz / xz shear modulus '
+                             'in 2D')
+        return {**self._coefficients, **{name: np.asarray(stiffness[name], dtype=np.float64) for name in HOOP_NAMES}}
+
+    def _guided_rigid_motions(self) -> int:
+        """Free rigid motions of the guided pencil: none at k_z > 0; at k_z = 0 the plane ones the assembly counted
+        plus a z translation per solid region (joined through its elements) without a held u_z."""
+        if self.axial_wavenumber > 0.0:
+            return 0
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        dofs = self.system.dofs
+        local = dofs.element_dofs
+        first = np.broadcast_to(local[:, :1], local.shape).ravel()
+        graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, local.ravel())),
+                           shape=(dofs.n_dofs, dofs.n_dofs))
+        n_regions, labels = connected_components(graph, directed=False)
+        held_regions = np.unique(labels[self._held_axial[dofs.global_ids]]).size
+        return self.system.n_rigid_motions + int(n_regions) - int(held_regions)
+
+    def _guided_pencil(self, lowest_target):
+        """(ModalPencil of the guided (2.5D) modes at k_z = axial_wavenumber, finish adding their group velocities):
+        K(k_z) of the solid elements (fem.elasticity guided form, isotropic), + K_sigma(k_z) of the plane-strain static
+        state (stress_stiffening: the in-plane sigma on every amplitude + k_z^2 sigma_zz), + j K(eta C)
+        (mechanical_loss_factor), every term and the mass stretched in an elastic PML ring (x, y only; PML modes
+        filtered); free: not held (W by Fixed / Fixed (domain) and the clamped ring side). At k_z = 0 free rigid motions
+        need a target > 0 (dropped there)."""
+        system = self.system
+        wavenumber = self.axial_wavenumber
+        coefficients = self._guided_coefficients()
+        rigid_motions = self._guided_rigid_motions()
+        if rigid_motions and lowest_target is not None and lowest_target <= 0.0:   # a band shifts above 0 itself
+            raise ValueError(f'{self._label()}: at axial_wavenumber 0, {rigid_motions} rigid motion(s) of the guided '
+                             'modes are free (a solid region without a held u_x / u_y, or without a held u_z: Fixed '
+                             'and Fixed (domain) hold it, Roller and Displacement do not) and the target frequency is '
+                             '0, where K - 0 M is singular: set target_frequency > 0, add supports or set '
+                             'axial_wavenumber > 0')
+        dofs = system.dofs
+        stretch = system.stretch_arguments().get('stretch')
+        self.modal_mass = assemble_guided_mass(dofs, self._solid_density('an eigenfrequency study'), stretch=stretch)
+        stiffness = [assemble_guided_stiffness(dofs, coefficients, wavenumber, stretch=stretch)]
+        if self.prestressed:
+            if self._prestress is None or not self._prestress[0]:
+                self.solve_static_state(with_loads=True)
+            if self._guided_prestress is not None:
+                stiffness.append(assemble_guided_geometric_stiffness(dofs, self._guided_prestress, wavenumber,
+                                                                     stretch=stretch))
+        eta = self._loss_factors()
+        loss = ({name: np.asarray(values, dtype=np.float64) * eta for name, values in coefficients.items()}
+                if eta.any() else None)
+        if loss is not None:   # K_el (1 + j eta), K_sigma lossless
+            stiffness.append(1j * assemble_guided_stiffness(dofs, loss, wavenumber, stretch=stretch))
+        held = np.concatenate([system.held[dofs.global_ids], self._held_axial[dofs.global_ids, None]], axis=1)
+        shell = (None if system.pml is None else
+                 ring_only_dofs(dofs.element_dofs, dofs.mesh.pml_faces[dofs.elements] == 0, dofs.n_dofs,
+                                GUIDED_COMPONENTS))
+        pencil = ModalPencil(pattern_sum(stiffness) if len(stiffness) > 1 else stiffness[0], self.modal_mass,
+                             ~held.reshape(-1), GUIDED_COMPONENTS, self.eigen_solver, rigid_motions=rigid_motions,
+                             damped=loss is not None, shell_dofs=shell, axial_wavenumber=wavenumber,
+                             pml_text='' if system.pml is None else system.pml.text(),
+                             loss_text='' if loss is None else 'mechanical_loss_factor')
+        prestress = self._guided_prestress if self.prestressed else None
+
+        def slope():
+            """dK / dk_z of every pencil term (stiffness, K_sigma, loss) at k_z."""
+            terms = [assemble_guided_stiffness(dofs, coefficients, wavenumber, stretch=stretch, derivative=True)]
+            if prestress is not None:
+                terms.append(assemble_guided_geometric_stiffness(dofs, prestress, wavenumber, stretch=stretch,
+                                                                 derivative=True))
+            if loss is not None:
+                terms.append(1j * assemble_guided_stiffness(dofs, loss, wavenumber, stretch=stretch, derivative=True))
+            return pattern_sum(terms) if len(terms) > 1 else terms[0]
+
+        mass = self.modal_mass
+        return pencil, lambda solve: with_group_velocities(solve, slope, mass, wavenumber)
 
     def modal_overlap_data(self):
         """Host data the g0 overlap (optomechanics_fem) reads after an eigenfrequency solve: kind 'triangles', the solid
         Lagrange map and components of the modes, solid elements, p11 / p12 / p44 per element and the consistent mass."""
         if self.eigen_solve is None or self.modal_mass is None:
             raise ValueError(f'{self._label()}: no eigenfrequency solve yet')
+        if self.guided:
+            raise ValueError(f'{self._label()}: the optomechanical overlap of guided (2.5D) modes on a triangle mesh '
+                             'is not modelled (use a tensor mesh)')
         materials = self.domain.materials
         return {'kind': TRIANGLE_MESH, 'axisymmetric': self._axisymmetric, 'azimuthal_order': self.azimuthal_order,
                 'dofs': self.system.dofs, 'components': self.system.components,
@@ -987,13 +1143,15 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         of the peak-normalised mode shape and its time-averaged energy densities (a damped complex mode: its real part,
         u_abs = |u|)."""
         resonance = self.eigen_solve.resonances[number - 1]
-        mode = np.asarray(resonance.displacement).reshape(-1, self.system.components)
+        wavenumber = self.eigen_solve.info.get('axial_wavenumber')   # a guided solve: (U_x, U_y, W) at its k_z
+        components = self.system.components if wavenumber is None else GUIDED_COMPONENTS
+        mode = np.asarray(resonance.displacement).reshape(-1, components)
         if np.iscomplexobj(mode):   # eta only: the modes take the relaxed moduli (no omega-dependent ones)
-            self._show_harmonic(mode, omega=resonance.omega, viscoelastic=False)
+            self._show_harmonic(mode, omega=resonance.omega, viscoelastic=False, wavenumber=wavenumber)
         else:
             self.system.unknown = np.array(mode, dtype=np.float64)
             self._complex_displacement = None
-            self._write_outputs(thermal=False, omega=resonance.omega)
+            self._write_outputs(thermal=False, omega=resonance.omega, wavenumber=wavenumber)
         self._shows_mode, self._shows_harmonic = True, False
         self.selected_resonance = number
 
@@ -1054,7 +1212,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _checked_harmonic_operators(self) -> HarmonicOperators:
         """The HarmonicOperators of a driven solve after its refusals (generalized plane strain; Bloch, periodic axes;
-        an elastic PML is solved: its stretched pencil at target_frequency) and the assembly they need."""
+        an elastic PML is solved: its stretched pencil at target_frequency; guided modes) and the assembly they need."""
+        if self.guided:
+            raise ValueError(f'{self._label()}: axial_wavenumber (guided 2.5D modes) is read by the eigenfrequency '
+                             'study only; a frequency response at k_z is not available (create the solid without it)')
         if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
             raise ValueError(f'{self._label()}: generalized plane strain has no frequency response (the uniform eps_zz '
                              'carries no mass)')
@@ -1387,13 +1548,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """FEMSolidCommon._harmonic_moduli hook: stiffness.harmonic_stiffness_pair of the last assembly."""
         return harmonic_stiffness_pair(self._stiffness, shear, bulk, loss, members, deviatoric=deviatoric)
 
-    def _show_harmonic(self, displacement, omega=None, pressure=None, viscoelastic=True, space=None):
+    def _show_harmonic(self, displacement, omega=None, pressure=None, viscoelastic=True, space=None, wavenumber=None):
         """Write the real parts of a complex response or damped mode (n_dofs, c) into the outputs (no thermal part, no
         initial stress: both are static), u_abs = |u| (nodal and at the centroids), the imaginary parts (u_x_im /
         u_y_im / u_z_im), the complex-correct stresses Re(C*(omega) eps(u)) (viscoelastic False: a damped mode, eta
         only) with the pressure fields and the time-averaged energy densities at omega [rad/s]; reactions become
         unavailable. pressure: the mixed formulation's complex pressure unknowns (n_p,) on its PressureSpace `space`
-        (sigma = 2 G* dev eps - p I, the pressure fields from p), else None (the displacement formulation)."""
+        (sigma = 2 G* dev eps - p I, the pressure fields from p), else None (the displacement formulation). wavenumber:
+        k_z of a guided mode (displacement (n_dofs, 3)), else None."""
         if (pressure is None) != (self.formulation != MIXED) or (pressure is None) != (space is None):
             raise ValueError(f'{self._label()}: a shown mixed response needs its pressure unknowns and space (and only '
                              'the mixed formulation has them)')
@@ -1401,7 +1563,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         omega = 0.0 if omega is None else float(omega)
         self._write_outputs(thermal=False, prestress=False, omega=omega,
                             imaginary=np.ascontiguousarray(displacement.imag),
-                            moduli=self._harmonic_moduli(omega, viscoelastic))
+                            moduli=self._harmonic_moduli(omega, viscoelastic), wavenumber=wavenumber)
         if pressure is not None:   # after _write_outputs (which resets them), as the complex displacement
             # booked (estimate): the shown pressure, complex128 (n_p,), host (one per snapshot solution state)
             self._pressure = np.array(pressure, dtype=np.complex128)
@@ -1417,7 +1579,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return {'unknown': np.array(self.system.unknown), 'complex': _copy_or_none(self._complex_displacement),
                 'imaginary': _copy_or_none(self._output_imaginary), 'axial_terms': np.array(self._axial_terms),
                 'thermal': self._output_thermal, 'prestress': self._output_prestress, 'omega': self._output_omega,
-                'green_lagrange': self._output_green_lagrange,
+                'green_lagrange': self._output_green_lagrange, 'wavenumber': self._output_wavenumber,
                 'moduli': self._output_moduli,   # read-only (C', C'') of that frequency: shared, never written
                 'pressure': _copy_or_none(self._pressure),
                 'pressure_space': self._pressure_space}   # read-only, shared (its operators may be rebuilt since)
@@ -1428,7 +1590,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._axial_terms = shown['axial_terms'].copy()
         self._write_outputs(thermal=shown['thermal'], prestress=shown['prestress'], omega=shown['omega'],
                             imaginary=_copy_or_none(shown['imaginary']), green_lagrange=shown['green_lagrange'],
-                            moduli=shown.get('moduli'))
+                            moduli=shown.get('moduli'), wavenumber=shown.get('wavenumber'))
         self._pressure = _copy_or_none(shown.get('pressure'))
         self._pressure_space = shown.get('pressure_space')
         self._complex_displacement = _copy_or_none(shown['complex'])   # after _write_outputs, as _show_harmonic
@@ -1731,8 +1893,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     def _point_outputs(self, elements, strains, thermal, points=None, prestress=False, energy_scale=0.5,
                        material=None, imaginary_strains=None, pressure=None):
         """{output: (m, q)} strain / stress values at points (m, q, 2) of mesh elements from Voigt strains (m, q, k; k
-        = 6 for an azimuthal order: the outputs are the cos parts at phi = 0): the out-of-plane strain of the condition
-        (plane stress sigma_zz = 0, generalized plane strain e0 + e1 x + e2 y, axisymmetric the hoop row), sigma = C
+        = 6 for an azimuthal order or a guided mode: the outputs are the cos parts at phi = 0): the out-of-plane strain
+        of the condition (plane stress sigma_zz = 0, generalized plane strain e0 + e1 x + e2 y, axisymmetric the hoop
+        row, guided k_z W), sigma = C
         eps - beta dT (thermal False: dT = 0 and eps_zz = 0, a mode shape) + the initial stress sigma0 (prestress: a
         static solve); strain_energy_density = energy_scale x (C eps_el) : eps_el (no sigma0; azimuthal: + the sin
         shears mu (g_zt^2 + g_rt^2)); pressure = -tr(sigma) / 3, pressure_im 0. material (C', C'') ElementStiffness
@@ -1749,7 +1912,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         alpha_xx, alpha_yy, alpha_zz = (values[elements][:, None] for values in self._expansion())
         beta_x, beta_y, beta_z, beta_xy = (values[elements][:, None] for values in self._thermal_coefficients())
         temperature_change = self._temperature_change()[elements][:, None] if thermal else 0.0
-        if self._axisymmetric:
+        if self._axisymmetric or rows == GUIDED_ROWS:   # the hoop row, or zz = k_z W of guided strains (planar)
             strain_zz = strains[..., 2]
         elif self.out_of_plane == PLANE_STRESS:
             strain_zz = plane_stress_strain(stiffness, strain_xx, strain_yy, shear, beta_z * temperature_change)
@@ -1767,7 +1930,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         elastic_yy = strain_yy - alpha_yy * temperature_change
         elastic_zz = strain_zz - alpha_zz * temperature_change   # axisymmetric: the hoop part
         contraction = stress_xx * elastic_xx + stress_yy * elastic_yy + stress_zz * elastic_zz + stress_xy * shear
-        if rows == 6:   # the sin-part shears of an azimuthal order (isotropic: c44 = c55 = c66)
+        if rows == GUIDED_ROWS:   # the sin-part shears of an azimuthal order / guided mode (isotropic: c44 = c55 = c66)
             contraction = contraction + stiffness['c66'] * (strains[..., 4] ** 2 + strains[..., 5] ** 2)
         initial = self._initial_stress() if prestress else None
         if initial is not None:   # columns xx, yy, xy, zz (axisymmetric: rr, zz, rz, hoop)
@@ -1788,7 +1951,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         stress condensation (on the storage C', its eps_zz is real-linear) or 0."""
         rows = strains.shape[-1]
         strain_xx, strain_yy, shear = strains[..., 0], strains[..., 1], strains[..., 2 if rows == 3 else 3]
-        if self._axisymmetric:
+        if self._axisymmetric or rows == GUIDED_ROWS:
             strain_zz = strains[..., 2]
         elif self.out_of_plane == PLANE_STRESS:
             strain_zz = plane_stress_strain(storage, strain_xx, strain_yy, shear, 0.0)
@@ -1818,7 +1981,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             stress_im[2] = np.zeros_like(stress_im[2])
         contraction = sum(sigma * strain for sigma, strain in zip(storage_real, real_parts)) + sum(
             sigma * strain for sigma, strain in zip(storage_imaginary, imaginary_parts))
-        if rows == 6:   # the sin-part shears of an azimuthal order (isotropic: c44 = c55 = c66)
+        if rows == GUIDED_ROWS:   # the sin-part shears of an azimuthal order / guided mode (isotropic)
             contraction = contraction + storage['c66'] * (strains[..., 4] ** 2 + strains[..., 5] ** 2
                                                           + imaginary_strains[..., 4] ** 2
                                                           + imaginary_strains[..., 5] ** 2)
@@ -1845,6 +2008,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         dofs = self.system.dofs
         if self.azimuthal_order:
             return azimuthal_element_strains(dofs, displacement, reference_points, self.azimuthal_order)
+        if self._output_wavenumber is not None:   # a shown guided mode (U_x, U_y, W)
+            return guided_element_strains(dofs, displacement, reference_points, self._output_wavenumber)
         values, strains = element_strains(dofs, displacement, reference_points, axisymmetric=self._axisymmetric)
         if self._output_green_lagrange:
             strains = green_lagrange_strains(dofs, displacement, reference_points, axisymmetric=self._axisymmetric)
@@ -1896,7 +2061,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return values, outputs
 
     def _write_outputs(self, thermal=True, prestress=None, omega=None, imaginary=None, green_lagrange=False,
-                       moduli=None):
+                       moduli=None, wavenumber=None):
         """Mark the outputs of system.unknown pending; each _OUTPUT_GROUPS group is computed on its first read
         (_ensure_outputs): nodal display values (displacement exact, strain / stress / energy densities averaged from
         the element values at the dof points over the solid elements) and the per-element centroid fields (0 off the
@@ -1905,7 +2070,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         response (time averages, imaginary = Im u of a complex one, _output_values; _show_harmonic sets the complex
         displacement after; moduli: the (C', C'') pair of its complex-correct stresses, None = C). green_lagrange:
         Green-Lagrange strains and second Piola-Kirchhoff stresses of a nonlinear static solve. An azimuthal order: u_z =
-        U_phi, the strain / stress outputs the cos parts (phi = 0)."""
+        U_phi, the strain / stress outputs the cos parts (phi = 0). wavenumber: k_z of a shown guided mode
+        (system.unknown (n_dofs, 3) = U_x, U_y, W; outputs the phi = 0 values, elastic_strain_zz = k_z W)."""
         self._output_thermal = thermal
         self._output_prestress = thermal if prestress is None else prestress
         self._output_omega = omega
@@ -1913,6 +2079,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._output_moduli = moduli
         self._pressure = self._pressure_space = None   # a shown mixed response sets them after this (as the complex u)
         self._output_green_lagrange = bool(green_lagrange)
+        self._output_wavenumber = None if wavenumber is None else float(wavenumber)
         self._complex_displacement = self._imag_centroids = self._derived_centroids = None
         self._nodal = {}
         self._pending_outputs = set(_OUTPUT_GROUPS)
@@ -1932,7 +2099,11 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         displacement = system.unknown
         full_index = np.searchsorted(system.full_dofs.global_ids, dofs.global_ids)
         nodal = self._nodal
-        names = ('u_x', 'u_y', 'u_z')[:system.components]
+        components = displacement.shape[1]   # 3: an azimuthal order or a shown guided mode
+        names = ('u_x', 'u_y', 'u_z')[:components]
+        if self.guided and components == COMPONENTS:   # a static state after a guided mode: no stale W
+            nodal['u_z'] = np.zeros(system.n_global)
+            self._write_element_field('u_z', np.zeros(len(dofs.elements)))
         for component, name in enumerate(names):
             nodal[name] = np.zeros(system.n_global)
             nodal[name][full_index] = displacement[:, component]
@@ -1950,7 +2121,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         centre_imag = np.einsum('n,mnc->mc', basis, complex_displacement.imag[dofs.element_dofs])
         self._write_element_field('u_abs', np.sqrt(np.sum(centre ** 2 + centre_imag ** 2, axis=-1)))
         self._imag_centroids = {}
-        for component, name in enumerate(_IMAG_FIELDS[:system.components]):
+        for component, name in enumerate(_IMAG_FIELDS[:components]):
             nodal[name] = np.zeros(system.n_global)
             nodal[name][full_index] = complex_displacement[:, component].imag
             self._imag_centroids[name] = np.zeros(self.domain.n_elements)
