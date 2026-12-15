@@ -204,7 +204,7 @@ class DrivenSolve3D:
 
 def driven_operator(curl, mass, k0_squared):
     """CSR K - k0^2 M keeping every stored entry (values only when K and M share one canonical pattern, as
-    element_blocks_csr makes them; else a pattern-keeping sum, e.g. Bloch P^H K P)."""
+    assemble_nedelec_parts_3d makes them; else a pattern-keeping sum, e.g. Bloch P^H K P)."""
     import scipy.sparse
     if (mass.has_canonical_format and curl.has_canonical_format and np.array_equal(mass.indptr, curl.indptr)
             and np.array_equal(mass.indices, curl.indices)):

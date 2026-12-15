@@ -23,9 +23,11 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # Eigen solves add the passive boundary terms (surface impedances: n_excitations 0) frozen at the target omega to K
 # (_with_passive_terms; complex B makes the resonances lossy: Q from Im omega); ports stay driven-only.
 # Driven solves (fem_driven3d header) assemble the same K, M at the solve's omega (no energy matrix / window rows) and
-# keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target. The shown
-# field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at its own
-# omega (complex for a resonance) with the 1 / mu of the materials it was solved with.
+# keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target (every
+# assembly streams its blocks into the dof map's kept pattern: fem.assembly3d.assemble_nedelec_parts_3d; a frequency
+# sweep sums by kept slot maps from its PATTERN_REUSE_CALLS-th assembly on, while the PEC / PML element sets stay).
+# The shown field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at
+# its own omega (complex for a resonance) with the 1 / mu of the materials it was solved with.
 # Beam envelope (set_envelope, fem_envelope3d header; driven solves only): the driven assembly adds the envelope blocks
 # (fem.envelope3d) of the frequency's wave vector to the curl blocks of the window and the PML shell (the system is
 # then Hermitian-like, symmetric False: general LU); the coefficients are the envelope A, so fields_at multiplies by
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...fem.assembly3d import element_blocks_csr, nedelec_blocks_3d
+from ...fem.assembly3d import assemble_nedelec_parts_3d, nedelec_blocks_3d
 from ...fem.dofs import bloch_prolongation
 from ...fem.dofs3d import bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix
 from ...fem.elements3d import tetrahedron_geometry
@@ -165,7 +167,7 @@ class BlochIdentification:
 
 def _shifted_operator(mass, curl, target_squared):
     """CSR target_squared M - K keeping every stored entry: values only when M and K share one pattern
-    (canonical, element_blocks_csr), else pattern_combination (Bloch P^H A P)."""
+    (canonical, assemble_nedelec_parts_3d), else pattern_combination (Bloch P^H A P)."""
     if (mass.has_canonical_format and curl.has_canonical_format and np.array_equal(mass.indptr, curl.indptr)
             and np.array_equal(mass.indices, curl.indices)):
         import scipy.sparse
@@ -377,20 +379,23 @@ class FEMPhysics3D:
         in_pml = ~mesh.window_elements() if self.pml.active else np.zeros(mesh.n_elements, dtype=bool)
         degree = 2 * self.element_order
         energy_eps = np.abs(eps.real)
-        # K, M and W blocks in one element order (window elements, then the PML shell's, as parts: no concatenated
-        # copy): one COO -> CSR slot map and one free restriction for all three (element_blocks_csr; the pattern is
-        # value-free, explicit zeros kept)
-        elements, curl, mass = nedelec_blocks_3d(dofs, inverse_mu, eps, elements=~pec & ~in_pml, degree=degree)
+        # K, M and W blocks of the window elements, then the PML shell's, streamed per chunk into one kept pattern
+        # (fem.assembly3d.assemble_nedelec_parts_3d: no block stacks, the slot map kept across frequencies; the
+        # pattern is value-free, explicit zeros kept) with one free restriction for all three
         enveloped = wave_vector is not None and any(value != 0.0 for value in wave_vector)
-        if enveloped:   # same element order as the curl blocks (fem.envelope3d)
-            curl = curl + envelope_blocks_3d(dofs, inverse_mu, wave_vector, elements=elements, degree=degree)[1]
-        if not eigen:
-            energy = None
-        elif np.array_equal(energy_eps[elements], eps[elements]):   # real eps >= 0: W blocks = M blocks (a view)
-            energy = [mass.real]
-        else:
-            energy = [nedelec_blocks_3d(dofs, None, energy_eps, elements=elements, degree=degree)[2]]
-        curl, mass = [curl], [mass]
+        window = ~pec & ~in_pml
+        same_energy = np.array_equal(energy_eps[window], eps[window])   # real eps >= 0: W blocks = M blocks (a view)
+
+        def window_blocks(chunk):
+            _, curl, mass = nedelec_blocks_3d(dofs, inverse_mu, eps, elements=chunk, degree=degree)
+            if enveloped:   # same element order as the curl blocks (fem.envelope3d)
+                curl = curl + envelope_blocks_3d(dofs, inverse_mu, wave_vector, elements=chunk, degree=degree)[1]
+            if not eigen:
+                return curl, mass, None
+            if same_energy:
+                return curl, mass, mass.real
+            return curl, mass, nedelec_blocks_3d(dofs, None, energy_eps, elements=chunk, degree=degree)[2]
+        parts = [(window, window_blocks)]
         if in_pml.any():
             def stretched_nu(points, elements):
                 return inverse_mu[elements][:, None, None] / self.pml.tensor(points, omega)
@@ -398,24 +403,22 @@ class FEMPhysics3D:
             def stretched_eps(points, elements):
                 return eps[elements][:, None, :] * self.pml.tensor(points, omega)
 
-            pml_elements, curl_pml, mass_pml = nedelec_blocks_3d(dofs, stretched_nu, stretched_eps,
-                                                                 elements=~pec & in_pml, degree=degree + 2)
-            if enveloped:
-                curl_pml = curl_pml + envelope_blocks_3d(dofs, stretched_nu, wave_vector, elements=pml_elements,
-                                                         degree=degree + 2)[1]
-            if eigen:
-                energy.append(nedelec_blocks_3d(dofs, None, energy_eps, elements=pml_elements, degree=degree)[2])
-            elements = np.concatenate([elements, pml_elements])
-            curl.append(curl_pml)
-            mass.append(mass_pml)
-        element_dofs = dofs.element_dofs[elements]
+            def pml_blocks(chunk):
+                _, curl, mass = nedelec_blocks_3d(dofs, stretched_nu, stretched_eps, elements=chunk,
+                                                  degree=degree + 2)
+                if enveloped:
+                    curl = curl + envelope_blocks_3d(dofs, stretched_nu, wave_vector, elements=chunk,
+                                                     degree=degree + 2)[1]
+                energy = nedelec_blocks_3d(dofs, None, energy_eps, elements=chunk, degree=degree)[2] if eigen else None
+                return curl, mass, energy
+            parts.append((~pec & in_pml, pml_blocks))
         pinned = self._pinned(pec, eigen)
         prolongation = None
         if self.bloch is None:
             free = np.setdiff1d(np.arange(dofs.n_dofs), pinned)
-            curl, mass, energy = element_blocks_csr(dofs.n_dofs, element_dofs, (curl, mass, energy), free=free)
+            curl, mass, energy = assemble_nedelec_parts_3d(dofs, parts, free=free)
         else:
-            curl, mass, energy = element_blocks_csr(dofs.n_dofs, element_dofs, (curl, mass, energy))
+            curl, mass, energy = assemble_nedelec_parts_3d(dofs, parts)
             unpinned = np.ones(dofs.n_dofs, dtype=bool)
             unpinned[pinned] = False   # a master is pinned with any dof it stands for (PEC or wall on either side)
             free, prolongation = bloch_prolongation(self.bloch.master, self.bloch.phase, unpinned)
