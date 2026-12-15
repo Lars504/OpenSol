@@ -20,7 +20,7 @@ from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, PO
                               YOUNGS_MODULUS_PARAM)
 from .materials import (LOSS_ARRAYS, MECHANICAL_PROPERTY_ARRAYS, MODULUS_ARRAYS, PERMITTIVITY_TENSOR_ARRAYS_3D,
                         PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, STIFFNESS_ARRAYS, STIFFNESS_TENSOR_ARRAYS_3D)
-from .modal import DAMPED_TABLE_COLUMNS, MODAL_TABLE_COLUMNS, ModalTable, modal_table_result
+from .modal import DAMPED_TABLE_COLUMNS, GUIDED_TABLE_COLUMNS, MODAL_TABLE_COLUMNS, ModalTable, modal_table_result
 from .tangent_update import SLOW_RESIDUAL_RATIO, TANGENT_UPDATES
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED
 
@@ -424,9 +424,12 @@ STRESS_STIFFENING_PARAM = Param(
          'the static state (eigenfrequency: every load, prescribed displacement, initial_stress, thermal strain and '
          'coupled input; frequency_response: initial_stress and thermal strain alone, holds at 0, since the loads are '
          'its drive) and adds the lossless geometric stiffness K_sigma = int grad N . sigma grad N dV of its total '
-         'stress to K in every pencil (strings and membranes stiffen, compression softens toward buckling). A free '
-         'body, Bloch cell or elastic PML has no static solve: K_sigma of the initial_stress alone (unrelaxed). Off: '
-         'loads and initial_stress play no part in the pencil. Not with piezoelectric or on a tensor mesh.',
+         'stress to K in every pencil (strings and membranes stiffen, compression softens toward buckling). An elastic '
+         'PML solves its ring / shell as a clamped elastic continuation (K_sigma stretched there as K); a tetrahedra '
+         'Bloch cell relaxes on its periodic cell at phase 1 (k = 0; the free rigid motions of a cell without '
+         'supports pinned, its loads must balance). A free body has no static solve: K_sigma of the initial_stress '
+         'alone (unrelaxed). Off: loads and initial_stress play no part in the pencil. Not with piezoelectric or on a '
+         'tensor mesh.',
     tip='On: vibration frequencies include the stiffening by the static stress (from loads, built-in stress or '
         'heating), like a tensioned string. Used by the eigenfrequency and frequency response studies.')
 
@@ -437,19 +440,24 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           help='Triangle and tetrahedron meshes: large deflections and rotations in every static solve (stationary, '
                'time_dependent, the static state of eigenfrequency / frequency_response). Total-Lagrangian Saint '
                'Venant-Kirchhoff (small strains, large rotations): Green-Lagrange strain E = (H + H^T + H^T H) / 2 (H '
-               'the displacement gradient), second Piola-Kirchhoff stress S = C E + sigma0 - beta dT; damped Newton on '
+               'the displacement gradient), second Piola-Kirchhoff stress S = C E + sigma0 - beta dT; Newton on '
                'K_T = int (B + B_NL)^T C (B + B_NL) dV + K_sigma(S) over load_steps equal increments (typically 3-6 '
-               'iterations each). Boundary loads and body forces are dead loads (fixed direction, reference area); the '
-               'steps scale them, prescribed displacements and coupled body forces; initial stress and thermal strain '
-               'enter in full every step. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff S, both '
+               'iterations each, full Newton steps); an increment that does not converge is retried as two half '
+               'increments from the last converged state (at most 8 halvings per ramp). Boundary loads and body '
+               'forces are dead loads (fixed direction, reference area); the steps scale them, prescribed '
+               'displacements and coupled body forces; from rest (a cold start) initial stress and thermal strain '
+               'ramp with them, from a warm start they enter in full. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff S, both '
                'on the undeformed mesh in material axes: the Cauchy stress is J^-1 F S F^T ~ R S R^T (R the local '
                'rotation), so von_mises equals the Cauchy one to first order in the strain, but at large rotations '
                'the components are not the Cauchy ones along fixed x / y (z) (a part turned by 90 deg shows its '
                'axial stress in stress_xx, Cauchy in sigma_yy); support reactions = int (B + B_NL)^T S dV - f at the '
                'held dofs (not K u - f). '
                'Eigenfrequency linearises about the nonlinear state (K_T, stress stiffening included whatever '
-               'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0). '
-               'A Bloch cell, elastic PML or free body has no static solve: K + K_sigma of the initial stress. Not '
+               'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0); '
+               'both stop with an error when that state did not converge. '
+               'A free body has no static solve: K + K_sigma of the initial stress. A tetrahedra Bloch cell or elastic '
+               'PML keeps the linear static state (K + K_sigma of it: the phased / stretched pencil has no tangent '
+               'form). Not '
                'with piezoelectric or on a tensor mesh; on triangles not with azimuthal_order >= 1, an elastic PML or '
                'generalized plane strain.',
           tip='On: large deflections and rotations are followed exactly, for example the stiffening of a string or a '
@@ -458,8 +466,9 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
               'only.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, visible_if=_NONLINEAR_VISIBLE,
           help='Geometric nonlinearity: loads and prescribed displacements ramp in this many equal steps, each '
-               'Newton-converged from the previous (raise it when a large load does not converge; initial stress and '
-               'thermal strain are not ramped).',
+               'Newton-converged from the previous (a step that does not converge is halved automatically, at most 8 '
+               'times; raise it when a large load still does not converge). From rest the initial stress and thermal '
+               'strain ramp with them; a warm start (the last solution, a sweep seed) holds them in full.',
           tip='Number of steps the loads are applied in; more steps help a strongly nonlinear solve converge.'),
     Param('nonlinear_tolerance', 'float', 1e-8, label='Nonlinear tolerance', unit='1', min=0.0, min_exclusive=True,
           visible_if=_NONLINEAR_VISIBLE,
@@ -468,9 +477,11 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           tip='Accuracy of the nonlinear static solve: smaller is more accurate and takes an iteration more.'),
     Param('nonlinear_max_iterations', 'int', 25, label='Nonlinear iteration limit', min=1,
           visible_if=_NONLINEAR_VISIBLE,
-          help='Geometric nonlinearity: Newton iterations per load step; then a warning, and the next step continues '
-               'from the damped state.',
-          tip='Most Newton iterations per load step; when they run out a warning is shown and the next step goes on.'),
+          help='Geometric nonlinearity: Newton iterations per load increment; then the increment is halved and '
+               'retried from the last converged state (at most 8 halvings per ramp). A ramp that still does not '
+               'converge: a warning for a stationary solve, an error for the static state of eigenfrequency / '
+               'frequency_response (its pencils would linearise about an unconverged state).',
+          tip='Most Newton iterations per load step; when they run out the step is halved and retried.'),
     Param('tangent_update', 'choice', 'when_slow', label='Stiffness update', choices=TANGENT_UPDATES,
           choice_labels=(('every_iteration', 'Every iteration (full Newton)'),
                          ('when_slow', 'Only when convergence slows (modified Newton)')),
@@ -734,12 +745,16 @@ def free_body_allowed(study_type, settings_values) -> bool:
                 or study_type == FREQUENCY_RESPONSE_STUDY)
 
 
-def nonlinear_state_infos(vctx, path, static_refused) -> list:
-    """geometric_nonlinearity infos: no nonlinear static solve (static_refused), or the frequency_response study
-    (linear about the state of the initial stress)."""
+def nonlinear_state_infos(vctx, path, static_refused, linear_only='') -> list:
+    """geometric_nonlinearity infos: no static solve (static_refused), a linear static state (linear_only: why), or
+    the frequency_response study (linear about the state of the initial stress)."""
     if static_refused:
         return [Issue('info', path, f'geometric_nonlinearity: {static_refused} has no static solve, so the pencil takes '
                                     'K + K_sigma of the initial stress (the tangent at u = 0)')]
+    if linear_only:
+        return [Issue('info', path, f'geometric_nonlinearity: {linear_only} keeps the linear static state (its pencil '
+                                    'is phased / stretched, a tangent K_T has no such form), so the pencil takes K + '
+                                    'K_sigma of the linear relaxed state')]
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         return [Issue('info', path, 'geometric_nonlinearity: the frequency response stays linear (small vibrations) '
                                     'about the nonlinear static state of the initial stress and thermal strain alone; '
@@ -994,7 +1009,10 @@ def resonance_table_feature(order_text):
                      f"frequency order). Result 'table', one row per mode: {', '.join(MODAL_TABLE_COLUMNS)} (1-based "
                      'rank, Hz, rad/s); damped modes (elastic PML, loss factor, resistive_load electrode) append '
                      f"{', '.join(DAMPED_TABLE_COLUMNS)} (Hz, > 0 decays; Re omega / (2 Im omega); 1/s, 2 Im omega = "
-                     'kappa_e of a resistive load). Extras target_frequency (Hz; NaN for several targets or a band), '
+                     'kappa_e of a resistive load); guided modes (axial_wavenumber) append '
+                     f"{', '.join(GUIDED_TABLE_COLUMNS)} (m/s, Re d omega / d k_z by Hellmann-Feynman; dB/cm, 20 "
+                     'log10(e) Im omega / |v_g| / 100: the power loss along the guide, 0 undamped, NaN at v_g = 0 as '
+                     'at k_z = 0). Extras target_frequency (Hz; NaN for several targets or a band), '
                      'targets, band, expected_count, selected_resonance, axial_wavenumber (rad/m; None = plane strain). '
                      "Frequency versus a parameter: a derived value with source '<physics>.<this feature>', expression "
                      'frequency, operation at, at = 0 (the first mode).'),

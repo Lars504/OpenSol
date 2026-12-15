@@ -2,7 +2,8 @@
 total-Lagrangian states (model runs: plane-stress stretch with its nominal reaction, released initial stress,
 Prescribed displacement (domain), an axisymmetric released ring; validation refusals), the geometric Duffing coefficient
 of a prestressed in-plane string against the Hirsch E4 closed forms (CPU, structured mesh) and the released nanostring
-modes linearised about its nonlinear state (Hirsch E1 B). definition registers them."""
+modes linearised about its nonlinear state (Hirsch E1 B) and a strongly tensioned thin film curling off its clamp (line
+search, stress ramp, increment halving; the unconverged-state refusal). definition registers them."""
 import math
 
 import numpy as np
@@ -486,6 +487,91 @@ def _check_tangent_kernel(_):
     return result
 
 
+# ---- solid_fem_nonlinear_curled_film (CPU, no model): a strongly tensioned thin film released from a substrate, the
+# case whose cold Newton stopped unconverged before the fixed-stress ramp and the increment halving (and with a
+# residual-norm line search: its good bending steps raise that norm 10^2 - 10^4 x, so Newton takes full steps).
+# 50 um x 200 nm Si3N4 (E 250 GPa, nu 0.23, plane strain), P2 on 250 x 2 structured triangles, Fixed x_lo, every other
+# edge free, load_steps 1 (the default): initial_stress_xx 0.5 GPa in the lower and 1.5 GPa in the upper half. Away
+# from the clamp the released film is an arc with S ~ 0: E_xx = -S0_eq(Y) / E' (E' = E / (1 - nu^2), S0_eq the linear
+# profile of the same force and moment, slope 1.5 dS / h), E_yy = -nu' E_xx (nu' = nu / (1 - nu)); a material line at
+# Y has the stretch lambda(Y) = rho(Y) c (rho the deformed radius, c the turn per reference length) and rho' = mu (the
+# thickness stretch), so c = lambda'(Y_m) / mu_m = |g| / (lambda_m mu_m) (g = dE_xx / dY, m: the mid-plane) and the
+# mid-plane tip of the arc of length lambda_m L sits at (R sin theta, h / 2 + R (1 - cos theta)), R = lambda_m / c,
+# theta = c L (~1.42 rad: the upper half shortens more, the film curls up). The clamp layer (~h) and the S0_eq
+# linearisation of the bilayer shift the tip by O(h / L). A second film with nonlinear_max_iterations 1 must raise the
+# unconverged-state ValueError from solve_static_state (the pencils would linearise about it).
+_FILM_SIZE = (50.0 * UM, 0.2 * UM)
+_FILM_CELLS = (250, 2)
+_FILM_ELASTIC = (250e9, 0.23)
+_FILM_STRESSES = (0.5e9, 1.5e9)    # Pa, lower and upper half
+_FILM_TOLERANCE = 2e-2             # tip position / L
+
+
+def _film_physics(**settings):
+    """SolidMechanicsFEMPhysics (P2 plane strain, cpu, geometric nonlinearity, load_steps 1) of the bilayer film,
+    Fixed x_lo."""
+    from ...fem.domain import TriangleDomain
+    from ...fem.selftests_harmonic import _rectangle_mesh
+    from .solver_fem import SolidMechanicsFEMPhysics
+    length, height = _FILM_SIZE
+    mesh = _rectangle_mesh(np.linspace(0.0, length, _FILM_CELLS[0] + 1),
+                           np.linspace(0.0, height, _FILM_CELLS[1] + 1))
+    domain = TriangleDomain(mesh, backend='cpu')
+    physics = SolidMechanicsFEMPhysics(domain, discretization='quadratic', geometric_nonlinearity=True, load_steps=1,
+                                       **settings)
+    youngs_modulus, poisson_ratio = _FILM_ELASTIC
+    names = ('youngs_modulus', 'poisson_ratio', 'initial_stress_xx')
+    domain.materials.add_properties({name: 0.0 for name in names if name not in domain.materials.property_names()})
+    domain.materials.assign('youngs_modulus', None, youngs_modulus)
+    domain.materials.assign('poisson_ratio', None, poisson_ratio)
+    upper = mesh.centroids()[:, 1] > 0.5 * height
+    domain.materials.assign('initial_stress_xx', None, _FILM_STRESSES[0])
+    domain.materials.assign('initial_stress_xx', upper, _FILM_STRESSES[1])
+    physics.hold_face('x_lo', u_x=0.0, u_y=0.0)
+    return physics
+
+
+def _film_tip_expected():
+    """(x, y) [m] of the mid-plane tip of the released arc, and the arc's (theta, lambda_m, mu_m)."""
+    length, height = _FILM_SIZE
+    youngs_modulus, poisson_ratio = (float32_value(value) for value in _FILM_ELASTIC)
+    stresses = [float32_value(value) for value in _FILM_STRESSES]
+    plane_modulus = youngs_modulus / (1.0 - poisson_ratio ** 2)
+    mid_strain = -0.5 * (stresses[0] + stresses[1]) / plane_modulus
+    slope = -1.5 * (stresses[1] - stresses[0]) / height / plane_modulus   # dE_xx / dY of the equivalent profile
+    stretch = math.sqrt(1.0 + 2.0 * mid_strain)
+    thickness_stretch = math.sqrt(1.0 - 2.0 * poisson_ratio / (1.0 - poisson_ratio) * mid_strain)
+    turn = abs(slope) / (stretch * thickness_stretch)
+    theta, radius = turn * length, stretch / turn
+    return (radius * math.sin(theta), 0.5 * height + radius * (1.0 - math.cos(theta))), (theta, stretch,
+                                                                                         thickness_stretch)
+
+
+def _check_curled_film(_):
+    from ...model.selftest_helpers import raises
+    length, height = _FILM_SIZE
+    physics = _film_physics()
+    physics.solve_static_state(with_loads=True)   # the eigenfrequency path: raises when the state is unconverged
+    system = physics.system
+    points = system.dofs.dof_points()
+    tip = int(np.argmin(np.hypot(points[:, 0] - length, points[:, 1] - 0.5 * height)))
+    if abs(points[tip, 0] - length) > 1e-6 * height or abs(points[tip, 1] - 0.5 * height) > 1e-6 * height:
+        raise RuntimeError('curled film self-test: no dof on the mid-plane tip (P2 on 2 layers puts one there)')
+    displacement = np.asarray(system.unknown, dtype=np.float64)[tip]
+    measured = (length + displacement[0], 0.5 * height + displacement[1])
+    expected, (theta, stretch, thickness_stretch) = _film_tip_expected()
+    errors = {'tip x': abs(measured[0] - expected[0]) / length, 'tip y': abs(measured[1] - expected[1]) / length}
+    tolerances = {'tip x': _FILM_TOLERANCE, 'tip y': _FILM_TOLERANCE}
+    checks = {'converged at load_steps 1': physics.last_converged,
+              'unconverged state raises': raises(
+                  lambda: _film_physics(nonlinear_max_iterations=1).solve_static_state(with_loads=True))}
+    for name, passed in checks.items():
+        errors[name], tolerances[name] = (0.0 if passed else math.inf), 1.0
+    return scaled_worst_result(errors, tolerances, measured_tip=measured, expected_tip=expected, theta=theta,
+                               stretch=stretch, thickness_stretch=thickness_stretch,
+                               newton=physics._nonlinear_text(), counters=physics.work_counters())
+
+
 NONLINEAR_CASES = (
     SelfTestCase(
         name='solid_fem_tangent_kernel_numba',
@@ -557,4 +643,18 @@ NONLINEAR_CASES = (
                      f'stress_yy = 0 of a stationary run within {_STRESS_TOLERANCE:g}. measured = error in tolerance '
                      'units, tolerance 1.'),
         specs=_released_specs, check=_check_released),
+    SelfTestCase(
+        name='solid_fem_nonlinear_curled_film',
+        label='Solid mechanics on triangles: strongly tensioned thin film curling off its clamp (full Newton steps, '
+              'stress ramp, increment halving)',
+        description=('A 50 um x 200 nm Si3N4 film (plane strain, P2 on 250 x 2 structured triangles, CPU, no model) '
+                     'clamped on x_lo and free elsewhere, initial_stress_xx 0.5 GPa in the lower and 1.5 GPa in the '
+                     'upper half, geometric_nonlinearity with load_steps 1: the cold Newton (full steps) brings the stress '
+                     'in over the ramp and halves increments that do not converge, and the '
+                     'released film curls by ~1.4 rad into an arc. The mid-plane tip against the arc of the released '
+                     "Green-Lagrange strains E_xx = -S0_eq / E' (turn |dE_xx / dY| / (lambda mu) per reference length) "
+                     f'within {_FILM_TOLERANCE:g} of L; solve_static_state converges, and with '
+                     'nonlinear_max_iterations 1 it raises the unconverged-state ValueError. measured = error in '
+                     'tolerance units, tolerance 1.'),
+        specs=dict, check=_check_curled_film),
 )

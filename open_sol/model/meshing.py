@@ -27,9 +27,10 @@ from ..physics.em.dispersion import complex_permittivity
 from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS
-from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d, domain_map,
-                       domain_size, domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
-                       paint_material_index, point_z, rasterize_window, resolve_geometry, sheet_plane, z_extent)
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, SPLINE_KIND, axis_parallel_faces, bounding_box, contains_points_3d,
+                       domain_map, domain_size, domain_size_z, expand_entities, is_plain, line_orientation,
+                       material_selections, paint_material_index, point_z, rasterize_window, resolve_geometry,
+                       sheet_plane, z_extent)
 from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_owner, get_registry,
                      permittivity_arrays, resolve_values, resolved_solvers, solver_backend, study_default_roles)
 from .spec import REFINEMENT_PLACES
@@ -1872,8 +1873,8 @@ def _segment_distance(x, y, values):
 
 
 def _smallest_curvature_radius(shape):
-    """Smallest radius of curvature [m] of a circle / ellipse / rounded-rectangle outline (ellipse: b^2 / a, a >= b),
-    a sphere or z cylinder surface; None otherwise."""
+    """Smallest radius of curvature [m] of a circle / ellipse / rounded-rectangle / spline outline (ellipse: b^2 / a,
+    a >= b; spline: at its samples), a sphere or z cylinder surface; None otherwise."""
     if shape.kind in ('circle', 'sphere', 'cylinder_z'):
         return float(shape.values['r'])
     if shape.kind == 'rounded_rectangle' and shape.values['r'] > 0.0:
@@ -1881,6 +1882,8 @@ def _smallest_curvature_radius(shape):
     if shape.kind == 'ellipse':
         major, minor = sorted((float(shape.values['a']), float(shape.values['b'])), reverse=True)
         return minor ** 2 / major
+    if shape.kind == SPLINE_KIND and 0.0 < shape.values['curvature_radius'] < math.inf:
+        return float(shape.values['curvature_radius'])
     return None
 
 

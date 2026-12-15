@@ -473,9 +473,10 @@ def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tange
     if tangent_update not in TANGENT_UPDATES:
         raise ValueError(f"tangent_update must be one of {', '.join(TANGENT_UPDATES)}, got {tangent_update!r}")
     modified = tangent_update == 'when_slow'
-    text = (f'The load is applied in {int(load_steps)} step(s). At each, the stiffness of the deformed shape (the '
-            f'tangent) is assembled and the displacement corrected, about {int(iterations_per_step)} rounds per step, '
-            'until the forces balance.')
+    text = (f'The load (with the initial stress and thermal strain, from rest) is applied in {int(load_steps)} '
+            'step(s). At each, the stiffness of the deformed shape (the tangent) is assembled and the displacement '
+            f'corrected, about {int(iterations_per_step)} rounds per step, until the forces balance. A step that does '
+            'not converge is retried as two half steps (at most 8 halvings).')
     symbols = ((r'\mathbf{u}_{m}', 'displacement after Newton round m'),
                (r'\mathbf{g}_{m}', 'force imbalance of round m: the applied load minus the internal force'),
                (r'\mathbf{r}\left( \mathbf{u}_{m} \right)', 'internal force of the deformed shape (the stress of the '

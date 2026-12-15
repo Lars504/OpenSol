@@ -2321,6 +2321,7 @@ def _selftest_cases():
     from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
+    from .selftests_geometry_spline import GEOMETRY_SPLINE_SELFTEST_CASES
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
@@ -2335,6 +2336,7 @@ def _selftest_cases():
     from .selftests_symmetry_check import SYMMETRY_CHECK_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     return (*CORE_3D_SELFTEST_CASES, *GEOMETRY_3D_SELFTEST_CASES, *GEOMETRY_ARRAY_SELFTEST_CASES,
+            *GEOMETRY_SPLINE_SELFTEST_CASES,
             *ANALYTIC_SELFTEST_CASES, *MESH_SELFTEST_CASES,
             *SUBPIXEL_SELFTEST_CASES, *SYMMETRY_CHECK_SELFTEST_CASES, *CONFORMAL_SELFTEST_CASES,
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,

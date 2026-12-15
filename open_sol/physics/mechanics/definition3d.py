@@ -61,7 +61,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
-from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM, block_modes_method, cg_steps,
+from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM,
+                                 block_modes_method, cg_steps,
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
                                  lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
                                  response_method,
@@ -895,16 +896,16 @@ def _mirror_issues(vctx, physics_spec):
 
 
 def _nonlinear_issues(vctx, physics_spec, settings_values, path, static_refused):
-    """Geometric nonlinearity on tetrahedra: error with piezoelectric; infos where it has no nonlinear static solve
-    (static_refused: a Bloch cell, an elastic PML, a free body) and in the frequency_response study (linear about the
-    state of the initial stress)."""
+    """Geometric nonlinearity on tetrahedra: error with piezoelectric; infos where it has no static solve
+    (static_refused: a free body), where the static state stays linear (a Bloch cell, an elastic PML:
+    _linear_prestress_only) and in the frequency_response study (linear about the state of the initial stress)."""
     if not settings_values.get('geometric_nonlinearity'):
         return []
     issues = []
     if settings_values.get('piezoelectric'):
         issues.append(Issue('error', path, 'geometric_nonlinearity is not available with piezoelectric on (the coupled '
                                            'operator has no total-Lagrangian form): turn one of them off'))
-    issues.extend(nonlinear_state_infos(vctx, path, static_refused))
+    issues.extend(nonlinear_state_infos(vctx, path, static_refused, _linear_prestress_only(settings_values)))
     return issues
 
 
@@ -984,12 +985,12 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     tetrahedra = on_tetrahedra(vctx, physics_spec)
     issues = _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahedra)
-    static_refused = ''   # why the stress-stiffened modes take the initial stress alone
-    if _periodic_axes(settings_values):
-        static_refused = 'a Bloch cell'
-    elif _pml_faces(settings_values):
-        static_refused = 'an elastic PML'
-    elif _free_body_modes(vctx, settings_values, tetrahedra) and not support_holders(vctx, physics_spec, _held_components):
+    # why the stress-stiffened modes take the initial stress alone (a Bloch cell relaxes on its phase-1 cell, an
+    # elastic PML with the shell as a clamped continuation: solver_fem3d._static_refused)
+    static_refused = ''
+    if (not _periodic_axes(settings_values) and not _pml_faces(settings_values)
+            and _free_body_modes(vctx, settings_values, tetrahedra)
+            and not support_holders(vctx, physics_spec, _held_components)):
         static_refused = 'a free body'
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, tetrahedra,
                                    static_refused=static_refused))
@@ -1341,14 +1342,36 @@ def _estimated_rigid_motions(settings_values, context) -> int:
     return 0 if _pml_faces(settings_values) else 6
 
 
+def _linear_prestress_only(settings_values) -> str:
+    """Why geometric_nonlinearity keeps the linear static state ('' = Newton): a Bloch cell or an elastic PML
+    (solver_fem3d._linear_static_only)."""
+    if not settings_values.get('geometric_nonlinearity'):
+        return ''
+    if _periodic_axes(settings_values):
+        return 'a Bloch cell'
+    return 'an elastic PML' if _pml_faces(settings_values) else ''
+
+
+def _newton_static(settings_values) -> bool:
+    """geometric_nonlinearity solved by Newton (not kept linear by a Bloch cell or an elastic PML)."""
+    return bool(settings_values.get('geometric_nonlinearity')) and not _linear_prestress_only(settings_values)
+
+
+def _linear_stiffened(settings_values) -> bool:
+    """The pencils take K + K_sigma of a linear static state: stress_stiffening, or geometric_nonlinearity kept linear
+    (_linear_prestress_only)."""
+    return bool(settings_values.get('stress_stiffening')) or bool(_linear_prestress_only(settings_values))
+
+
 def _static_state_solved(settings_values, context, with_loads) -> bool:
-    """stress_stiffening on tetrahedra: solve_static_state factorises K by the 'linear' role before the pencils (every
-    load with_loads, else an initial stress to relax), unless a Bloch cell, an elastic PML or a free body refuses it."""
-    if not settings_values.get('stress_stiffening'):
+    """A linear prestress on tetrahedra (_linear_stiffened): solve_static_state factorises K by the 'linear' role
+    before the pencils (every load with_loads, else an initial stress to relax; a Bloch cell its phase-1 K_r, an
+    elastic PML the unstretched K of the shell continuation), unless a free body refuses it."""
+    if not _linear_stiffened(settings_values):
         return False
     initial = any(context.material_sets(name) for name in OPTIONAL_PRESTRESS_SCHEMA_3D)
     supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    refused = bool(_periodic_axes(settings_values)) or bool(_pml_faces(settings_values)) or not supported
+    refused = not (supported or _periodic_axes(settings_values) or _pml_faces(settings_values))
     return (with_loads or initial) and not refused
 
 
@@ -1372,7 +1395,7 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
                   factor_scale=_TET_LU_TIME_SCALE[order] * periodic_factor,
                   solve_scale=_TET_SOLVE_TIME_SCALE[order] * periodic_fill)
     complex_scales = dict(scales, value_bytes=_COMPLEX_BYTES)
-    nonlinear = bool(settings_values.get('geometric_nonlinearity'))
+    nonlinear = _newton_static(settings_values)
     if nonlinear and context.study.type in (*MODAL_STUDIES, FREQUENCY_RESPONSE_STUDY):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
@@ -1486,9 +1509,9 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
 
 
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
-    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force assemblies
-    (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure), one back
-    substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
+    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations of one
+    internal-force assembly (a held factor's iteration assembles the force alone: priced as a full tangent pass, an
+    upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
     'guess'); the gpu backend with a cuDSS 'linear' back end assembles on the device."""
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
@@ -1519,7 +1542,8 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
     else:
         ops = (te.HostStream(_TANGENT_BYTES_PER_COO[order] * coo_entries), te.PythonCalls(60))
         label = TANGENT_ITEM
-    assembly = te.TimeItem(label, 'iteration', iterations, count_kind, ops, per_step=per_step)
+    assembly = te.TimeItem(label, 'force pass', iterations, count_kind, ops,
+                           per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=factorizations,
         factorizations_kind=count_kind, per_step=per_step, factorizations_per_step=per_step, device_values=True,
@@ -1602,7 +1626,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     # static / Newton solves by the 'linear' runtime: every study but frequency_response, an eigenfrequency study only
     # for the static state of its pencils (geometric nonlinearity, or stress stiffening: solve_static_state)
     static_solve = not frequency_response and (
-        not eigenfrequency or bool(settings_values.get('geometric_nonlinearity'))
+        not eigenfrequency or _newton_static(settings_values)
         or _static_state_solved(settings_values, context, context.spec.study.type == EIGENFREQUENCY_STUDY))
     resolved = (context.solvers or {}).get('linear')
     linear_back_end = None if resolved is None else resolved.values.get('back_end')
@@ -1651,7 +1675,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         parts['solve'] += [buffers, kept_solution]
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
     # Newton tangents on the GPU: system_fem3d.device_tangent = gpu backend and a cuDSS 'linear' back end
-    device_tangent = (bool(settings_values.get('geometric_nonlinearity')) and static_solve
+    device_tangent = (_newton_static(settings_values) and static_solve
                       and on_gpu and linear_back_end in CUDSS_BACK_ENDS)
     if device_tangent:
         held, passing = _device_tangent_items(order, elements, scalar_dofs, entries, factored_entries, factored)
@@ -1687,6 +1711,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                    * solid_elements)]
     parts['assembled'] += host_items[:6]
     parts['outputs'] += host_items[6:]
+    if static_solve and eigenfrequency and (_periodic_axes(settings_values) or _pml_faces(settings_values)):
+        # the static state's own matrices (system_fem3d): the unstretched K of the PML shell continuation, or the
+        # phase-1 prolongation P and K_r = P^T K P of a Bloch cell (its product temporary), kept per assembly
+        host_items.append(('static stiffness of the PML continuation / phase-1 periodic P and K_r (float64 CSR)',
+                           2 * csr_bytes))
+        parts['static'].append(host_items[-1])
     # the element moduli (every study, once a modulus / viscoelastic array exists), the viscoelastic group terms and
     # the mixed u-p blocks (definition_viscoelastic); the group matrices on the full map (3 x its scalar dofs)
     # (an elastic PML of the frequency response: the group matrices stretched, complex128)
@@ -1714,7 +1744,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         host_items.extend(piezo_items)
         parts['assembled'] += piezo_items[:2]
         parts['outputs'] += piezo_items[2:]
-    if settings_values.get('geometric_nonlinearity'):   # the Newton tangent replaces K in the 'linear' factor
+    if _newton_static(settings_values):   # the Newton tangent replaces K in the 'linear' factor
         # TangentAssembler3D: rule gradients + weights (kept up to its cache limit), the int32 scatter map of every
         # element-block entry, element vector dofs and the free-free restriction (int32 indices and take, written
         # directly by the restriction loop) on the stiffness's kept block pattern; building the restriction (numpy
@@ -1743,7 +1773,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     if eigenfrequency:
         pencil = 'coupled A - sigma M' if piezoelectric else 'K - sigma M'
         complex_factor = 2 if eigen_bytes == _COMPLEX_BYTES else 1
-        if settings_values.get('stress_stiffening'):
+        if _linear_stiffened(settings_values):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)', 2 * csr_bytes))
             parts['stiffened'].append(host_items[-1])
         # mass, the restricted K and M; piezoelectric: + G^T M G, the restricted coupled A in place of K; Bloch: the
@@ -1802,7 +1832,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     if frequency_response:
         # mass and loss CSR, the reduced K / loss / M of the free dofs, the complex sum and its factor copy
         complex_csr = (_COMPLEX_BYTES + INT32_BYTES) * _tetrahedra_entries(settings_values, mesh, spec)
-        if settings_values.get('stress_stiffening'):
+        if _linear_stiffened(settings_values):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)', 2 * csr_bytes))
             parts['stiffened'].append(host_items[-1])
         if _pml_faces(settings_values):   # the stretched K (kept operator), loss and mass: complex128 values
@@ -1863,7 +1893,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
     outputs = item_labels(parts['outputs']) + tuple(viscoelastic_steps['fields'])
     back_end = linear_back_end(context, unknowns)
-    nonlinear = bool(settings_values.get('geometric_nonlinearity'))
+    nonlinear = _newton_static(settings_values)
     before = ()
     if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
         before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
