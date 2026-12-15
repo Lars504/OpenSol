@@ -198,10 +198,10 @@ def _check_streamed_assembly(_):
     ~10 % bent edges (straight and curved elements), Nedelec degree 1 and 2: all elements with per-element nu / eps
     (the public wrapper, one chunk), an element subset with a complex callable stretch (several chunks), two parts
     (subset constant + rest callable, like the window and PML shell) with a free restriction; each over
-    PATTERN_REUSE_CALLS + 1 repeated calls (the last two on the kept slot maps, which must be kept)."""
+    NEDELEC_REUSE_CALLS + 1 repeated calls (the last two on the kept slot maps, which must be kept)."""
     from dataclasses import replace
 
-    from .assembly3d import (_NEDELEC_PATTERNS, PATTERN_REUSE_CALLS, assemble_nedelec_3d, assemble_nedelec_parts_3d,
+    from .assembly3d import (_NEDELEC_PATTERNS, NEDELEC_REUSE_CALLS, assemble_nedelec_3d, assemble_nedelec_parts_3d,
                              element_blocks_csr, nedelec_blocks_3d)
     from .dofs3d import nedelec_dofs_3d
     checks = SubChecks()
@@ -238,7 +238,7 @@ def _check_streamed_assembly(_):
             expected = element_blocks_csr(dofs.n_dofs, dofs.element_dofs[np.concatenate(listed)], (curls, masses),
                                           free=free_dofs)
             worst = 0.0
-            for _call in range(PATTERN_REUSE_CALLS + 1):
+            for _call in range(NEDELEC_REUSE_CALLS + 1):
                 if stream is None:
                     found = assemble_nedelec_3d(dofs, nu, eps)
                 else:
@@ -294,10 +294,10 @@ CURVED_3D_SELFTEST_CASES = (
         label='FEM tetrahedra: streamed Nedelec assembly = whole-stack assembly',
         description='CPU: on the graded Kuhn box with ~10 % bent edges (straight and curved elements), '
                     'assemble_nedelec_3d / assemble_nedelec_parts_3d (blocks streamed per chunk into the kept pattern, '
-                    'slot maps kept from the PATTERN_REUSE_CALLS-th call) equal nedelec_blocks_3d + element_blocks_csr '
+                    'slot maps kept from the NEDELEC_REUSE_CALLS-th call) equal nedelec_blocks_3d + element_blocks_csr '
                     '(same CSR pattern, data within 1e-12 of the largest entry), Nedelec degree 1 and 2: all elements '
                     '(per-element nu / eps), a subset with a complex callable stretch over several chunks, window + '
-                    'shell parts with a free restriction, each over PATTERN_REUSE_CALLS + 1 calls (slot map kept), and '
+                    'shell parts with a free restriction, each over NEDELEC_REUSE_CALLS + 1 calls (slot map kept), and '
                     'a mass-only call (K None). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_streamed_assembly,

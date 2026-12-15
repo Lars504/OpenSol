@@ -328,10 +328,11 @@ def _row_sum_case(rng, elements):
 
 
 def _check_row_sum_numba(_):
-    """numba row sum vs bincount of FixedPatternCsr.add, and the numba block scatter vs bincount of add_elements, on
-    random real / complex P2-sized blocks."""
+    """numba row sum vs bincount of FixedPatternCsr.add, the numba block scatter vs bincount of add_elements, on
+    random real / complex P2-sized blocks, and the numba slot maps / pair order vs their numpy forms (exact)."""
     from ..core.kernels import numba_available
     from ..model.selftest_helpers import NUMBA_MISSING_DETAILS, numba_twin_result
+    from .fixed_pattern import FixedPatternCsr, _pair_order_host, _pair_order_numba
     if not numba_available():
         return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _NUMBA_TOLERANCE,
                 'details': dict(NUMBA_MISSING_DETAILS)}
@@ -365,13 +366,51 @@ def _check_row_sum_numba(_):
                                    (data.copy(), rng.standard_normal((_ROW_SUM_ELEMENTS, width, width))))
     comparisons['scatter complex'] = (as_float(numpy_scatter), as_float(numba_scatter),
                                       (data.astype(np.complex128), complex_blocks, np.zeros(2 * data.size)))
+
+    def slot_twins(target_pattern, element_dofs):   # the group slot map, written as float64 (the compared output)
+        def build(numba_flag):
+            def run(out):
+                low, _, slots = target_pattern._scatter_maps([element_dofs], numba=numba_flag)[0]
+                out[...] = slots.astype(np.int64) + low
+            return run
+        return build(False), build(True)
+
+    def order_twin(pair_order):   # order and the starts of the touched rows (the rest of starts_out stays 0)
+        def run(indptr, first_slots, order_out, starts_out):
+            order, starts = pair_order(indptr, first_slots)
+            order_out[...] = order
+            starts_out[:starts.size] = starts
+        return run
+    scalar_pattern = FixedPatternCsr(_ROW_SUM_NODES, [dofs], slots=False)
+    subset = dofs[::3]   # leaves rows untouched
+    for label, target, columns in (('block 3', pattern, width), ('block 1', scalar_pattern, _ROW_SUM_LOCAL)):
+        comparisons[f'slot map {label}'] = (*slot_twins(target, subset), (np.zeros((len(subset), columns, columns)),))
+        low, _, slots = target._scatter_maps([subset], numba=False)[0]
+        first_slots = slots.reshape(-1, columns)[:, 0].astype(np.int64) + low
+        comparisons[f'pair order {label}'] = (
+            order_twin(_pair_order_host), order_twin(_pair_order_numba(numba)),
+            (target.indptr, first_slots, np.zeros(first_slots.size), np.zeros(target.n + 1)))
     speed_pattern, speed_data, speed_dofs = _row_sum_case(rng, _ROW_SUM_SPEED_ELEMENTS)
     speed_blocks = rng.standard_normal((_ROW_SUM_SPEED_ELEMENTS, width, width))
     timings['P2 tangent sum'] = (*twins(speed_pattern), (speed_data, speed_blocks), *_ROW_SUM_SPEED_CALLS)
     timings['P2 block scatter'] = (*scatter_twins(speed_pattern, speed_dofs), (speed_data.copy(), speed_blocks),
                                    *_ROW_SUM_SPEED_CALLS)
+    speed_scalar = FixedPatternCsr(_ROW_SUM_NODES, [speed_dofs], slots=False)
+    timings['slot map block 1'] = (*slot_twins(speed_scalar, speed_dofs),
+                                   (np.zeros((_ROW_SUM_SPEED_ELEMENTS, _ROW_SUM_LOCAL, _ROW_SUM_LOCAL)),),
+                                   *_ROW_SUM_SPEED_CALLS)
     result = numba_twin_result(comparisons, timings, _NUMBA_TOLERANCE, numba)
     result['details']['speed_block_entries'] = _ROW_SUM_SPEED_ELEMENTS * width * width
+    outside = dofs[:1].copy()   # a dof pair no element couples: the numba search must refuse it
+    row_columns = scalar_pattern.indices[scalar_pattern.indptr[outside[0, 0]]:scalar_pattern.indptr[outside[0, 0] + 1]]
+    outside[0, 1] = np.setdiff1d(np.arange(_ROW_SUM_NODES), row_columns)[0]
+    try:
+        scalar_pattern._scatter_maps([outside], numba=True)
+    except ValueError:
+        result['details']['pair_outside_refused'] = True
+    else:
+        result['details']['pair_outside_refused'] = False
+        result['measured'] = result['error'] = 1.0
     return result
 
 
@@ -478,7 +517,10 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     f'block-3 pattern of {_ROW_SUM_ELEMENTS} elements of {_ROW_SUM_LOCAL} distinct nodes out of '
                     f'{_ROW_SUM_NODES}, real and complex blocks, and add_elements with numba=True (the block scatter: '
                     'a slot search per dof pair, no kept slots) against numba=False (searchsorted + bincount) on the '
-                    'same blocks; measured = error = the worst max |numba - bincount| '
+                    'same blocks; the group slot maps (element-parallel search) and the pair order of the row sum '
+                    '(counting sort) against searchsorted / argsort on a subset of the elements, block 3 and 1 '
+                    '(integers: equal), and a dof pair outside the pattern is refused (else error 1); measured = error '
+                    '= the worst max |numba - numpy| '
                     f'relative to the peak, tolerance {_NUMBA_TOLERANCE:g}. Details: ms per call of both on '
                     f'{_ROW_SUM_SPEED_ELEMENTS} elements (1.4e6 block entries). Without numba nothing is compared.',
         specs=lambda: {},

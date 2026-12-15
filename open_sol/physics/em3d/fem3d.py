@@ -25,7 +25,7 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # Driven solves (fem_driven3d header) assemble the same K, M at the solve's omega (no energy matrix / window rows) and
 # keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target (every
 # assembly streams its blocks into the dof map's kept pattern: fem.assembly3d.assemble_nedelec_parts_3d; a frequency
-# sweep sums by kept slot maps from its PATTERN_REUSE_CALLS-th assembly on, while the PEC / PML element sets stay).
+# sweep sums by kept slot maps from its NEDELEC_REUSE_CALLS-th assembly on, while the PEC / PML element sets stay).
 # The shown field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at
 # its own omega (complex for a resonance) with the 1 / mu of the materials it was solved with.
 # Beam envelope (set_envelope, fem_envelope3d header; driven solves only): the driven assembly adds the envelope blocks

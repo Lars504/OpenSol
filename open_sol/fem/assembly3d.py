@@ -21,8 +21,9 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 # (m, n, n) stacks (degree 2 on 64k elements: 400-800 MB each). The value-free pattern of the listed elements' dofs is
 # kept per dof map from the first call (fixed_pattern.kept_pattern); until a slot map is kept each chunk is scattered
 # by a slot search (numba binary search, else one searchsorted per chunk shared by every matrix); the
-# PATTERN_REUSE_CALLS-th call on one element list (parts, order and chunk size: the digest) keeps the chunks' slot
-# maps (int32 per block entry, <= PATTERN_MAX_SLOT_BYTES), later calls sum by the row-parallel numba row sum / bincount.
+# NEDELEC_REUSE_CALLS-th call on one element list (parts, order and chunk size: the digest) keeps the chunks' slot
+# maps (int32 per block entry, <= PATTERN_MAX_SLOT_BYTES), it and later calls sum by the row-parallel numba row sum /
+# bincount.
 # The free restriction is fixed_pattern.free_restriction (kept per pattern arrays: K, M, W and later calls share it).
 # nedelec_blocks_3d stays public (raw stacks for callers that edit blocks; the curved split per call / chunk).
 # Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
@@ -50,6 +51,9 @@ CHUNK_ELEMENTS = 1000   # elements per vectorised block: (chunk, q <= 64, 20, 3)
 CURVED_EXTRA_DEGREE = 2   # extra rule degree on curved elements (non-polynomial P2 Jacobian inverses)
 FACE_QUADRATURE_ENTRIES = 32      # face sets kept per DofMap3D (_face_entities), then the cache is cleared
 STREAM_ELEMENTS = 8192   # elements per streamed chunk of assemble_nedelec_parts_3d (degree 2: ~52 MB complex / matrix)
+# calls on one element list from which the Nedelec slot maps are kept (37k elements of degree 2: the numba build costs
+# ~70 ms once, each call on the maps saves ~350 of 780 ms); a single assembly holds no map through its solve
+NEDELEC_REUSE_CALLS = 2
 _NEDELEC_PATTERNS = weakref.WeakKeyDictionary()   # DofMap3D -> [list digest, calls, slot pattern | None, element_dofs]
 
 
@@ -110,7 +114,7 @@ def assemble_nedelec_parts_3d(dofs, parts, free=None, stream_elements=STREAM_ELE
     indices or a bool mask; sorted, unique), blocks(chunk int64 ascending) -> tuple of (k, n, n) blocks or None per
     matrix)], every chunk giving one tuple length and None for a matrix in all chunks or none (then None returned).
     Full (n_dofs, n_dofs), or with free (sorted dof indices) the free rows / columns renumbered (element_blocks_csr's
-    free). The pattern of the part elements is kept per dof map; the slot map once PATTERN_REUSE_CALLS calls asked for
+    free). The pattern of the part elements is kept per dof map; the slot map once NEDELEC_REUSE_CALLS calls asked for
     one element list (module header). Each matrix owns its index arrays (as element_blocks_csr)."""
     import scipy.sparse
 
@@ -213,7 +217,7 @@ def _widened(data, blocks, nnz) -> np.ndarray:
 def _kept_nedelec_slots(dofs, base, listed, lengths, stream_elements, groups):
     """The kept FixedPatternCsr with the slot maps of the streamed chunks (groups: their element ids) of one element
     list (listed, the part lengths and the chunk size: the digest), built from the slot-free base pattern at the
-    PATTERN_REUSE_CALLS-th call on that list (slot map <= PATTERN_MAX_SLOT_BYTES), else None (slot-free scatter);
+    NEDELEC_REUSE_CALLS-th call on that list (slot map <= PATTERN_MAX_SLOT_BYTES), else None (slot-free scatter);
     one list per dof map, as assembly.kept_block_pattern."""
     hasher = hashlib.blake2b(np.ascontiguousarray(listed, dtype=np.int64), digest_size=16)
     hasher.update(np.array(list(lengths) + [stream_elements], dtype=np.int64).tobytes())
@@ -226,7 +230,7 @@ def _kept_nedelec_slots(dofs, base, listed, lengths, stream_elements, groups):
         state = [digest, 0, None, dofs.element_dofs]
         _NEDELEC_PATTERNS[dofs] = state
     state[1] += 1
-    if (state[2] is None and state[1] >= PATTERN_REUSE_CALLS
+    if (state[2] is None and state[1] >= NEDELEC_REUSE_CALLS
             and 4 * len(listed) * dofs.n_local ** 2 <= PATTERN_MAX_SLOT_BYTES):
         state[2] = base.with_groups([dofs.element_dofs[chunk] for chunk in groups])
     return state[2]

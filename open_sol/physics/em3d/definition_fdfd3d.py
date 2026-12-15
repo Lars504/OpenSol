@@ -1072,7 +1072,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                                            symmetric_mass=symmetric, symmetric_operator=symmetric,
                                                            single_basis=fem_single_basis, real_values=fem_real)
     assembled_items = (
-        (f'streamed assembly: one chunk of K, M and W blocks ({n_local} x {n_local}; one assembly per target keeps '
+        (f'streamed assembly: one chunk of K, M and W blocks ({n_local} x {n_local}; a single assembly keeps '
          'no slot map)', nedelec_stream_bytes(n_elements, n_local, 3, slot_map=False)),
         (f'operator A, K, M, energy W and their free-dof slices (~{row_entries} entries per row)', 6 * matrix_bytes),
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),

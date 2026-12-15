@@ -86,8 +86,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   coefficients: the precondition of cuDSS plan reuse. Never `eliminate_zeros` such an operator; sum terms per root "Solver contract"
   (`pattern_sum`). `CsrAccumulator` adds its batches with `+` (exact-zero sums drop): not for a pattern refreshed in
   place.
-- FixedPatternCsr (`fixed_pattern.py` header and docstrings: numba row sum / block scatter, cold thresholds, kept
-  patterns and free restrictions): kept objects share their index arrays (`kept_pattern`, `with_groups`,
+- FixedPatternCsr (`fixed_pattern.py` header and docstrings: numba row sum / slot search / block scatter, cold
+  thresholds, kept patterns and free restrictions): kept objects share their index arrays (`kept_pattern`, `with_groups`,
   `free_restriction`, `full()` / `reduced()` results): never sort / eliminate_zeros / sum_duplicates such a CSR in
   place or write into its index arrays (`full(copy_pattern=True)` / `TangentAssembler3D.tangent()` give own copies,
   e.g. for pencils). The reduced CSR is canonical: hand it to
@@ -100,7 +100,7 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   maps), never whole-mesh `nedelec_blocks_3d` stacks into `element_blocks_csr` (degree 2, 64k elements: 13 s and > 2 GB
   per call); a caller that edits blocks does it in its chunk function (magnetic AC small-signal bias). One element list
   per dof map is tracked: its digest covers the part order and the chunk size, so keep both fixed across calls; another
-  list assembled between them (a one-off subset) restarts the PATTERN_REUSE_CALLS count, and each new list keeps a base
+  list assembled between them (a one-off subset) restarts the NEDELEC_REUSE_CALLS count, and each new list keeps a base
   pattern (`fixed_pattern.KEPT_BASE_PATTERNS` per dof map, oldest dropped).
 - Block patterns (`FixedPatternCsr(block=3)`, interleaved vector dofs 3 d + component): which 3D terms share the kept
   base per mesh (stiffness, TangentAssembler3D, geometric stiffness, compact scalar mass): elasticity3d header;
