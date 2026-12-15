@@ -9,17 +9,22 @@ Per component:
 integrated by explicit Euler in sub-increments of MAX_SUBSTEP_FRACTION mu0 Ms per component plus the remainder: an
 evaluation that would need more than MAX_SUBSTEPS raises (a smaller time step) instead of coarsening. JilesAtherton
 holds the accepted state (B, H, M, Mirr, last direction); evaluate(B) returns the trial (H, dH/dB, state) from the
-accepted state without changing it, accept(trial) commits it. Pure numpy (host)."""
+accepted state without changing it, accept(trial) commits it. Host only: the sub-increments run as a host twin (numba,
+each value its own count; numpy in short runs)."""
+import sys
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.constants import MU0
+from ...core.kernels import host_twin
 
 JA_PARAMETERS = ('ja_ms', 'ja_a', 'ja_k', 'ja_c', 'ja_alpha')   # material arrays: Ms [A/m], a [A/m], k [A/m], c, alpha
 MAX_SUBSTEP_FRACTION = 2e-3     # largest |dB| per Euler sub-increment / (mu0 Ms)
 MAX_SUBSTEPS = 20000            # sub-increments of one evaluation past which evaluate raises (|dB| > 40 mu0 Ms)
 _SMALL_ARGUMENT = 1e-4          # |x| below which L(x) and L'(x) use their series
+_COLD_VALUES = 10_000_000       # values x numpy passes (~60 ns each) after which a model imports numba for its twin
+_PASS_OVERHEAD_VALUES = 500     # numpy calls of one pass in values
 
 
 def langevin(x):
@@ -31,6 +36,72 @@ def langevin(x):
     hyperbolic = np.sinh(np.clip(safe, -700.0, 700.0))
     slope = np.where(small, 1.0 / 3.0 - x ** 2 / 15.0, 1.0 / safe ** 2 - 1.0 / hyperbolic ** 2)
     return value, slope
+
+
+def _slopes(ms, a, k, c, alpha, H, M, Mirr, direction) -> tuple:
+    """(dM / dB, dMirr / dBe) at a state for increments of sign `direction` (parameters as (n, 1) columns)."""
+    value, slope = langevin((H + alpha * M) / a)
+    gap = ms * value - Mirr
+    irreversible = np.where(gap * direction > 0.0, gap / (MU0 * k * direction), 0.0)
+    mixed = (1.0 - c) * irreversible + c * (ms / a * slope) / MU0
+    return mixed / (1.0 + MU0 * (1.0 - alpha) * mixed), irreversible
+
+
+def _integrate_host(ms, a, k, c, alpha, largest_increment, start_B, distance, direction, H, M, Mirr, last_slope):
+    """Explicit Euler over `distance` |dB| (n, components) along `direction`: H, M, Mirr advance in place, last_slope
+    gets dM / dB of each value's last sub-increment. Full sub-increments, then the remainder: H(B) is continuous and
+    piecewise linear, last_slope its exact derivative (an even split over a count shared by the rows makes H(B) jump
+    where the count changes). Every pass runs all values (largest count); the numba form each value's own count."""
+    travelled = np.zeros_like(distance)
+    for index in range(max(int(np.ceil(np.max(distance / largest_increment, initial=0.0))), 1)):
+        slope, irreversible = _slopes(ms, a, k, c, alpha, H, M, Mirr, direction)
+        np.copyto(last_slope, slope, where=(travelled < distance) | (index == 0))
+        reached = np.minimum(distance, (index + 1) * largest_increment)
+        increment = direction * (reached - travelled)
+        travelled = reached
+        dM = slope * increment
+        Mirr += irreversible * (increment - MU0 * (1.0 - alpha) * dM)
+        M += dM
+        np.subtract((start_B + direction * travelled) / MU0, M, out=H)
+
+
+def _integrate_numba(numba):
+    """_integrate_host per value (its arguments and arithmetic), rows in parallel."""
+    @numba.njit(parallel=True, cache=True)
+    def integrate(ms, a, k, c, alpha, largest_increment, start_B, distance, direction, H, M, Mirr, last_slope):
+        for prange_row in numba.prange(distance.shape[0]):
+            row = np.int64(prange_row)
+            row_ms, row_a, row_k, row_c, row_alpha = ms[row, 0], a[row, 0], k[row, 0], c[row, 0], alpha[row, 0]
+            limit = largest_increment[row, 0]
+            for component in range(distance.shape[1]):
+                total, sign, origin = distance[row, component], direction[row, component], start_B[row, component]
+                field, magnetisation = H[row, component], M[row, component]
+                irreversible_part, slope = Mirr[row, component], 0.0
+                travelled = 0.0
+                index = 0
+                while index == 0 or travelled < total:
+                    x = (field + row_alpha * magnetisation) / row_a
+                    if abs(x) < _SMALL_ARGUMENT:
+                        value, derivative = x / 3.0 - x ** 3 / 45.0, 1.0 / 3.0 - x * x / 15.0
+                    else:
+                        hyperbolic = np.sinh(min(max(x, -700.0), 700.0))
+                        value = 1.0 / np.tanh(x) - 1.0 / x
+                        derivative = 1.0 / (x * x) - 1.0 / (hyperbolic * hyperbolic)
+                    gap = row_ms * value - irreversible_part
+                    irreversible = gap / (MU0 * row_k * sign) if gap * sign > 0.0 else 0.0
+                    mixed = (1.0 - row_c) * irreversible + row_c * (row_ms / row_a * derivative) / MU0
+                    slope = mixed / (1.0 + MU0 * (1.0 - row_alpha) * mixed)
+                    index += 1
+                    reached = min(total, index * limit)
+                    increment = sign * (reached - travelled)
+                    travelled = reached
+                    change = slope * increment
+                    irreversible_part += irreversible * (increment - MU0 * (1.0 - row_alpha) * change)
+                    magnetisation += change
+                    field = (origin + sign * travelled) / MU0 - magnetisation
+                H[row, component], M[row, component] = field, magnetisation
+                Mirr[row, component], last_slope[row, component] = irreversible_part, slope
+    return integrate
 
 
 @dataclass(frozen=True)
@@ -67,6 +138,7 @@ class JilesAtherton:
         self.label = label
         self.components = int(components)
         self.ms, self.a, self.k, self.c, self.alpha = (value[:, None] for value in (ms, a, k, c, alpha))
+        self._numpy_values = 0   # values x passes the numpy integration ran (_integrate)
         self.reset()
 
     def reset(self) -> None:
@@ -84,19 +156,6 @@ class JilesAtherton:
         columns = (self.ms, self.a, self.k, self.c, self.alpha)
         return columns if rows is None else tuple(column[rows] for column in columns)
 
-    @staticmethod
-    def _slopes(parameters, H, M, Mirr, direction):
-        """(dM / dB, dMirr / dBe) at a state for increments of sign `direction` (parameters: _parameters)."""
-        ms, a, k, c, alpha = parameters
-        effective = H + alpha * M
-        value, slope = langevin(effective / a)
-        anhysteretic = ms * value
-        anhysteretic_slope = ms / a * slope
-        gap = anhysteretic - Mirr
-        irreversible = np.where(gap * direction > 0.0, gap / (MU0 * k * direction), 0.0)
-        mixed = (1.0 - c) * irreversible + c * anhysteretic_slope / MU0
-        return mixed / (1.0 + MU0 * (1.0 - alpha) * mixed), irreversible
-
     def evaluate(self, B, rows=None) -> tuple:
         """(H, dH / dB, trial JAState) at flux density B (n, components), all (n, components), from the accepted
         state; the slope is that of each row's last sub-increment (the exact derivative of the integrated H(B)),
@@ -108,7 +167,7 @@ class JilesAtherton:
         start = self.state if rows is None else JAState(*(value[rows] for value in (
             self.state.B, self.state.H, self.state.M, self.state.Mirr, self.state.direction)))
         parameters = self._parameters(rows)
-        ms, alpha = parameters[0], parameters[4]
+        ms = parameters[0]
         if B.shape != start.B.shape:
             raise ValueError(f'{self.label}: evaluate needs B of shape {start.B.shape}, got {B.shape}')
         change = B - start.B
@@ -122,24 +181,21 @@ class JilesAtherton:
                 f'{int(np.ceil(needed))} sub-increments of {MAX_SUBSTEP_FRACTION:g} mu0 Ms (cap {MAX_SUBSTEPS}); '
                 'use a smaller time_step (or check that the Newton iteration is not diverging)')
         largest_increment = MAX_SUBSTEP_FRACTION * MU0 * ms
-        distance = np.abs(change)
-        travelled = np.zeros_like(distance)
-        H, M, Mirr = start.H.copy(), start.M.copy(), start.Mirr.copy()
-        last_slope = None
-        for index in range(max(int(np.ceil(needed)), 1)):
-            slope, irreversible = self._slopes(parameters, H, M, Mirr, direction)
-            # full sub-increments, then the remainder: H(B) is continuous and piecewise linear, last_slope its exact
-            # derivative (an even split over a count shared by the rows makes H(B) jump where the count changes)
-            last_slope = slope if last_slope is None else np.where(travelled < distance, slope, last_slope)
-            reached = np.minimum(distance, (index + 1) * largest_increment)
-            increment = direction * (reached - travelled)
-            travelled = reached
-            dM = slope * increment
-            Mirr = Mirr + irreversible * (increment - MU0 * (1.0 - alpha) * dM)
-            M = M + dM
-            H = (start.B + direction * travelled) / MU0 - M
+        passes = max(int(np.ceil(needed)), 1)
+        H, M, Mirr, last_slope = start.H.copy(), start.M.copy(), start.Mirr.copy(), np.empty_like(change)
+        arguments = (*parameters, largest_increment, start.B, np.abs(change), direction, H, M, Mirr, last_slope)
+        self._integrate(passes)(*(np.ascontiguousarray(values) for values in arguments[:-4]), *arguments[-4:])
         trial = JAState(B.copy(), H, M, Mirr, direction)
         return H, 1.0 / MU0 - last_slope, trial
+
+    def _integrate(self, passes):
+        """The sub-increment integration for an evaluation of `passes` numpy passes: the numba twin once numba is loaded
+        or this model's numpy passes have cost about its import and compile (_COLD_VALUES), else the numpy form."""
+        integrate = host_twin('magnetic.jiles_atherton', _integrate_host, _integrate_numba)
+        if 'numba' in sys.modules or self._numpy_values >= _COLD_VALUES:
+            return integrate
+        self._numpy_values += passes * (self.size * self.components + _PASS_OVERHEAD_VALUES)
+        return integrate.cpu
 
     def reversible_slope(self, rows=None) -> np.ndarray:
         """dH / dB at the accepted state without the irreversible part: the larger (stiffer) of the slopes for rising

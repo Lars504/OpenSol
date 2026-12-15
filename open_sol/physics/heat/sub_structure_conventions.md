@@ -50,7 +50,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   whose linear solver adds rows beside A_solve overrides it: heat_fluid's convection). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
   `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
   (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
-  next step's start), so heat_balance books the latent storage of the phase cells under losses.
+  next step's start), so heat_balance books the latent storage of the phase cells under losses. On small windows its
+  many small device calls and host reads outweigh the solves: the run-time item `PHASE_NEWTON_ITEM` counts them
+  (`_PHASE_*_CALLS` / `_READS` in definition.py), change them with the loop.
 - Phase change on element meshes (`FEMHeatPhysics._solve_phase_change`, shared by triangles planar / axisymmetric and
   tetrahedra; linear elements only, refused at validation and at add_phase_change): the enthalpy is per NODE, E_i =
   C_i T + L_i alpha(T) with C_i / L_i the row sums of rho cp / rho L over the node's phase elements

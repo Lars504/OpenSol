@@ -15,11 +15,12 @@ from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
-                                         MAGNETIC_AC_LINEAR_ROLE, conducts, coupling_target, element_order,
-                                         evaluates_to, host_direct_back_end, is_axisymmetric, linear_solver_cudss,
-                                         make_point_probe, material_follows_state, on_triangles,
-                                         optional_material_param, reports_model_checks, resolve_values,
-                                         selected_material_data, validate_points_inside)
+                                         MAGNETIC_AC_LINEAR_ROLE, conducts, coupling_target, dof_map_bytes,
+                                         element_order, element_term_ops, evaluates_to, host_direct_back_end,
+                                         is_axisymmetric, linear_solver_cudss, make_point_probe,
+                                         material_follows_state, numpy_calls, on_triangles, optional_material_param,
+                                         reports_model_checks, resolve_values, selected_material_data,
+                                         validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
@@ -715,10 +716,24 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind == TRIANGLE_MESH:
         order = element_order(settings_values)
         dofs = float(int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
-        skipped = 'triangle assembly and post-processing' + ('' if on_cudss else ' and recycled-factor GMRES')
-        nnz = lagrange_entries_per_dof(mesh, order) * dofs
-        return te.combine((te.TimeEstimate(not_estimated=(skipped,)), linear_work(dofs + rows, nnz),
-                           nonlinear_time_estimate(settings_values, context, dofs + rows, nnz, 2, *static)))
+        entries = lagrange_entries_per_dof(mesh, order) * dofs
+        elements = float(mesh.n_elements)
+        points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings_values))).weights.size
+        local = 6 if order == 2 else 3
+        element_bytes = (_FEM_UPDATE_BYTES_PER_POINT * points + _FEM_RECOVERY_BYTES_PER_NODE * local
+                         + _FEM_RESULT_BYTES_PER_ELEMENT)
+        update_ops = (te.HostStream(element_bytes * elements + _FEM_UPDATE_BYTES_PER_DOF * dofs
+                                    + _FEM_BORDER_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+                      te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements), numpy_calls(_FEM_UPDATE_NUMPY_CALLS))
+        update = te.TimeItem(FIELD_UPDATE_ITEM, 'solve', 1.0 if per_step else 1.0 + later, kind, update_ops,
+                             per_step=per_step, counter=('solvers', context.name, 'counters', 'solves'))
+        nonlinear = nonlinear_time_estimate(settings_values, context, dofs + rows, entries, 2, *static)
+        # the first operator is the build's (_build_time_estimate)
+        skipped = ('triangle operator rebuilds' + ('' if on_cudss else ' and recycled-factor GMRES'),) if rebuilds else ()
+        if nonlinear.items:
+            skipped += ('triangle operator rebuilds of the effective permeability iterations',)
+        return te.combine((te.TimeEstimate((update,), not_estimated=skipped), linear_work(dofs + rows, entries),
+                           nonlinear))
     cells = float(context.window_cells())
     unknowns = cells + rows
     nnz = 5.0 * cells
@@ -750,6 +765,38 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem(REBUILD_ITEM + ' (effective permeability iterations)', 'build', extra, 'guess',
                                  build_ops))
     return te.combine((te.TimeEstimate(tuple(items)), linear, nonlinear))
+
+
+# Host bytes (read + written) of one triangle re-solve, counted from MagneticACFEMPhysics._solve / _publish. Per rule
+# point: flux and potential (the operator and the gathered dofs, ~440), E (~140), the four densities (~480), the six
+# element integrals (~150) and the source load (~80)
+_FEM_UPDATE_BYTES_PER_POINT = 1300
+# per local node of nodal_flux_density: geometry (340), gradients and curl operator (1000), B (320), the nodal mean (190)
+_FEM_RECOVERY_BYTES_PER_NODE = 1850
+_FEM_RESULT_BYTES_PER_ELEMENT = 3000   # centroid values, means, currents, amplitudes and the float32 casts
+_FEM_UPDATE_BYTES_PER_DOF = 400        # right-hand side, solution scatters, three ring-extended full-mesh arrays
+_FEM_BORDER_COPIES = 4                 # CSR passes of bordered_system (copy, border, conversion to the solver's layout)
+_FEM_UPDATE_NUMPY_CALLS = 250
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """Triangles: the dof maps of the full mesh and the window and the first operator of finalize (complex curl, real
+    eddy mass); the tensor window builds its operator in the study (_time_estimate)."""
+    if mesh.kind != TRIANGLE_MESH:
+        return te.TimeEstimate()
+    order = element_order(settings_values)
+    axisymmetric = is_axisymmetric(settings_values)
+    dofs = float(int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
+    elements = float(mesh.n_elements)
+    term = dict(elements=elements, dofs=dofs, order=order, degree=PLANAR_DEGREES[order] + int(axisymmetric), pml=False,
+                axisymmetric=axisymmetric)
+    maps = 2.0 * dof_map_bytes(elements * (6 if order == 2 else 3), order)
+    return te.TimeEstimate((
+        te.TimeItem('triangle dof maps', 'build', 1.0, 'exact', (te.HostStream(maps), numpy_calls(30))),
+        te.TimeItem('curl matrix assembly', 'build', 1.0, 'exact',
+                    element_term_ops(kind='stiffness', value_bytes=COMPLEX128_BYTES, **term)),
+        te.TimeItem('eddy-current mass assembly', 'build', 1.0, 'exact',
+                    element_term_ops(kind='mass', value_bytes=FLOAT64_BYTES, **term))))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -871,6 +918,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     validate=_validate_ac,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
     scalar_outputs=_scalar_outputs,
     scalar_outputs_help=_SCALARS_HELP,
     dimensions=(2,),

@@ -25,17 +25,17 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/eme/: lines 750-768
 - open_sol/physics/fluid/: lines 770-801
 - open_sol/physics/heat/: lines 803-838
-- open_sol/physics/magnetic/: lines 840-896
-- open_sol/physics/mechanics/: lines 898-1041
-- open_sol/physics/membrane/: lines 1043-1063
-- open_sol/physics/nlfd/: lines 1065-1085
-- open_sol/physics/pde/: lines 1087-1098
-- open_sol/physics/potential/: lines 1100-1121
-- open_sol/physics/semiconductor/: lines 1123-1160
-- open_sol/quantum/: lines 1162-1172
-- open_sol/solvers/: lines 1174-1195
-- open_sol/viz/: lines 1197-1211
-- open_sol/web/: lines 1213-1244
+- open_sol/physics/magnetic/: lines 840-897
+- open_sol/physics/mechanics/: lines 899-1042
+- open_sol/physics/membrane/: lines 1044-1064
+- open_sol/physics/nlfd/: lines 1066-1086
+- open_sol/physics/pde/: lines 1088-1100
+- open_sol/physics/potential/: lines 1102-1123
+- open_sol/physics/semiconductor/: lines 1125-1162
+- open_sol/quantum/: lines 1164-1174
+- open_sol/solvers/: lines 1176-1197
+- open_sol/viz/: lines 1199-1213
+- open_sol/web/: lines 1215-1246
 
 ## open_sol/
 
@@ -894,6 +894,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_transient_fem.py`: magnetic_fields_transient on a planar triangle mesh (MagneticTransientFEMPhysics): curl(H(B)) + sigma dA/dt = J_z for A_z by P1 Lagrange elements on the window, backward Euler in time, H(B) linear (mu_dc per axis) or Jiles-Atherton ...
 - `solver_transient_fem3d.py`: magnetic_fields_transient_3d on a tetrahedron mesh (MagneticTransientFEMPhysics3D): 3D time-domain magnetics with eddy currents, curl(H(B)) + sigma (dA/dt + V grad phi0) + alpha A = curl T, for the modified vector potential A (E = -dA/dt ...
 - `system_fem.py`: MagneticFEMSystem: 2D magnetostatics of A (planar A_z [T m], axisymmetric A_phi [T m]) on a triangle mesh: Lagrange P1 / P2 on the window elements in B-space (fem.magnetostatics), Dirichlet faces on the window edge, the axis A = 0, held ...
+- `transient_points3d.py`: Rule-point loops of the step post-processing of magnetic_fields_transient_3d (solver_transient_fem3d._publish) as host twins on straight tetrahedra: step_fields (B, its change over the step, H = nu B, E, positions at the rule points) and ...
 
 ## open_sol/physics/mechanics/
 
@@ -1090,6 +1091,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `coefficients.py`: Names and evaluation of the coefficient_form_pde coefficients (shared by the solver and the definition's validation): dependent variables u, v, w with their gradient names (ux, uy, uz, ...) and time-derivative names (ut, ...), the coupled ...
 - `definition.py`: Model-layer definition of 'coefficient_form_pde' (equation-based modelling, coefficient-form PDE): settings, features (coefficients, Dirichlet, flux, initial values, probe, eigenvalue table), validation of the coefficient expressions, the ...
 - `definition_forms.py`: Model-layer definitions of 'general_form_pde' (e_a u_tt + d_a u_t + div(Gamma) = F with user flux and source expressions) and 'weak_form_pde' (weak expressions with test(), grad(), dot(), weak boundary terms and weak constraints by ...
+- `definition_time.py`: Run-time recipe of the PDE types (coefficient_form_pde, general_form_pde, weak_form_pde): the host numpy assemblies, the 'linear' / 'eigen' solver work and the published element state, counted from solver.py and fem/coefficient_pde.py.
 - `form_solver.py`: FormPDEPhysics: the general_form_pde and weak_form_pde solver, a CoefficientFormPDEPhysics whose domain terms, boundary terms and weak constraints are FormTerms (physics/pde/forms.py: flux F_k, source S_k, boundary density G_k and their ...
 - `forms.py`: Terms of the general_form_pde and weak_form_pde types (shared by the solver and the definitions' validation): the vocabulary beside coefficients.py (first / second rate names ut / utt, test symbols test__u / test__ux), lowering of grad(), ...
 - `renderer.py`: Field vocabulary of coefficient_form_pde: the dependent variables u, v, w (nodal), their gradients and time derivatives (per element) and the coupled source slots; pde_field_infos picks those of an instance.

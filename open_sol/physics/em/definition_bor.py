@@ -47,8 +47,8 @@ from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
 from .materials import EM_MATERIAL_SCHEMAS
-from .memory_estimates import (bor_focused_beam_memory_estimate, bor_memory_estimate, pec_memory_estimate,
-                               search_single_basis)
+from .memory_estimates import (_bor_entries_per_row, bor_focused_beam_memory_estimate, bor_memory_estimate,
+                               pec_memory_estimate, search_single_basis)
 from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM
 from .renderer_bor import BORRenderer
 from .selftests_bor import MICRODISK_DESCRIPTION, MICRODISK_LABEL, MICRODISK_SUMMARY, microdisk_bor_eigenmodes_spec
@@ -1025,6 +1025,8 @@ def _time_estimate(settings_values, mesh, context):
         if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS:   # squared Cayley: complex128 basis
             single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns, True, True,
                                                spectral_map='squared_cayley')
+            orders = listed or [abs(int(settings_values['azimuthal_order']))]
+            common['nnz'] = _bor_entries_per_row(max(orders)) * unknowns   # the stored pattern: the cuDSS fill
             return te.combine((assembly, context.solver_work('eigen', factorizations=n_orders, rhs=2,
                                                              single_basis=single_basis, **common)))
         factors = te.TimeItem('shift-invert factorisations', 'factorisation', n_orders, 'exact',
@@ -1054,10 +1056,14 @@ def _time_estimate(settings_values, mesh, context):
                                                          solves=assemblies * n_orders + scan, solves_kind=kind,
                                                          rhs=solves_per_assembly / n_orders, block_size=block)))
     # a material change at the same omega: GMRES on the kept SuperLU factor (cuDSS refactorises on its kept plan)
-    recycled = context.coupled and not listed and not linear_solver_cudss(context.solvers)
+    cudss = linear_solver_cudss(context.solvers)
+    recycled = context.coupled and not listed and not cudss
+    orders = listed or [abs(int(settings_values['azimuthal_order']))]
     return te.combine((assembly, context.solver_work(
-        'linear', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=assemblies * solves_per_assembly + scan,
+        'linear', unknowns=unknowns, nnz=_bor_entries_per_row(max(orders)) * unknowns, value_bytes=16,
+        solves=assemblies * solves_per_assembly + scan,
         solves_kind=kind, factorizations=points if recycled else assemblies * n_orders, factorizations_kind=kind,
+        plans=float(len({order > 0 for order in orders})),   # m = 0 leaves out the m / r couplings: a second pattern
         factor_scale=BOR_LU_SCALE, solve_scale=BOR_SOLVE_SCALE, backend='cpu')))   # host matrix on either backend
 
 

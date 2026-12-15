@@ -20,8 +20,9 @@ CUDSS_DISTRIBUTIONS = ('nvidia-cudss-cu13', 'nvidia-cudss-cu12')   # cuDSS wheel
 # the batch, single matrices 'matrix_inverse[_single]' over the block size (line_block inverts per matrix above 128)
 BLOCK_INVERSE_SIZES = (32, 64, 128)
 MATRIX_INVERSE_SIZES = (128, 256, 512)
-CUDSS_AXES = (64, 128, 256, 512)   # cells per axis of the 2D 5-point cuDSS benchmarks (quick: the first three; larger
-                                   # sizes extrapolate along the 256 -> 512 slope, at least linear)
+# cells per axis of the 2D 5-point cuDSS benchmarks (quick: all but the last); 16 and 32 hold the library's latency floor,
+# which systems of a few hundred unknowns sit on; larger sizes extrapolate along the last slope, at least linear
+CUDSS_AXES = (16, 32, 64, 128, 256, 512)
 # host direct curves (SuperLU, PARDISO): host work, the same under either backend, so measured by the cpu profile only;
 # the gpu profile takes them from the stored cpu file when loaded (with_host_curves)
 HOST_DIRECT_CURVE_PREFIXES = ('host_lu_', 'host_solve_', 'pardiso_')
@@ -29,7 +30,12 @@ HOST_DIRECT_CURVE_PREFIXES = ('host_lu_', 'host_solve_', 'pardiso_')
 # last size): the SuperLU grids, complex 2D up to 512^2 (the 'auto' PARDISO threshold, 1e5 unknowns, is above 256^2)
 # and 3D up to 40^3
 PARDISO_GRIDS = ((2, (64, 128, 256, 512), 'float64', ''), (2, (64, 128, 256, 512), 'complex128', '_complex'),
-                 (3, (10, 15, 22, 30, 40), 'float64', ''))
+                 (3, (10, 15, 22, 30, 40), 'float64', ''), (3, (10, 15, 22, 30), 'complex128', '_complex'))
+# (dimensions, cells per axis, dtype, curve suffix) of the host SuperLU curves (quick: all but the last size): from 16^2 /
+# 6^3, where small factors (a few hundred unknowns) sit on the call overhead, and complex 3D in place of a fixed
+# complex / real ratio (2D measures 1.3-1.4, core.time_estimate.COMPLEX_LU_FACTOR is 4)
+SUPERLU_GRIDS = ((2, (16, 32, 64, 128, 256, 512), 'float64', ''), (2, (16, 32, 64, 128, 256), 'complex128', '_complex'),
+                 (3, (6, 10, 15, 22, 30), 'float64', ''), (3, (6, 10, 15, 22), 'complex128', '_complex'))
 
 
 @dataclass(frozen=True)
@@ -540,12 +546,14 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
             del matrix
         curves[f'matrix_inverse{suffix}'] = tuple(points)
 
+    # a numpy expression into a fresh result, as host numpy code runs (a copy into a warm array ran ~14x faster than
+    # what HostStream prices: temporaries pay allocation and first-touch page faults)
     report('host stream')
     points = []
     for elements in _sizes(1e3, int(2e7 * scale)):
-        source, target = np.ones(elements), np.empty(elements)
-        points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))   # noqa: F821 (called before the del)
-        del source, target
+        source = np.ones(elements)
+        points.append((16.0 * elements, _best_seconds(lambda: np.multiply(source, 2.0), lambda: None)))   # noqa: F821 (called before the del)
+        del source
     curves['host_stream'] = tuple(points)
 
     # host LAPACK QR / SVD at n ~ N / 3 runs well above the 64 x 64 host_gemm rate: the fit itself is timed (~2 s)
@@ -582,9 +590,7 @@ def _superlu_curves(quick, report) -> dict:
     import numpy as np
     from ..solvers.sparse_direct import _host_superlu, superlu_solve
     curves = {}
-    for dimensions, axes, dtype, suffix in ((2, (64, 128, 256, 512), np.float64, ''),
-                                            (2, (64, 128, 256), np.complex128, '_complex'),
-                                            (3, (10, 15, 22, 30), np.float64, '')):
+    for dimensions, axes, dtype, suffix in SUPERLU_GRIDS:
         report(f'host SuperLU {dimensions}D{suffix.replace("_", " ")}')
         lu_points, solve_points = [], []
         for n_per_axis in axes[:-1] if quick else axes:
@@ -665,7 +671,7 @@ def _cudss_curves(quick, report) -> dict:
             report(f"cuDSS 2D{' mixed' if suffix else ''}")
             plan_points, factor_points, device_points, solve_points = [], [], [], []
             pencil_solver = SparseDirectSolver(back_end, backend='gpu')
-            for n_per_axis in CUDSS_AXES[:3] if quick else CUDSS_AXES:
+            for n_per_axis in CUDSS_AXES[:-1] if quick else CUDSS_AXES:
                 host = _laplacian(n_per_axis, 2, np.complex128)
                 host.sum_duplicates()   # canonical: the kept plan's pattern is the pencil's
                 unknowns = float(host.shape[0])

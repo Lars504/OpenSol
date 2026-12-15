@@ -6,24 +6,27 @@ import math
 from ...core import time_estimate as te
 from ...core.constants import FREE_MESH_KINDS, TETRAHEDRON_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import numpy_calls, validate_points_inside
+from ...model.definition_helpers import validate_points_inside
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from .definition_rays import bounce_counts, ray_state_ops, scatters
 from .ray_trace3d import CHUNK_VALUES, GRID_TARGET_PER_WALL
 from .solver_rays import FIELD_INFOS, STATE_NAMES
 
 TYPE_NAME = 'ray_acoustics_3d'   # = selftests_rays3d.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'ray_acoustics_3d'
 _GRIDS = (TETRAHEDRON_MESH,)
-# run-time recipe (uncalibrated), priced per bounce of all rays (priced per ray, each would pay a launch latency):
-# per ray and grid cell visited the candidate walls' plane tests (ray_trace3d.traverse_kernel: ~20 flops, most stop at
-# the distance test; one 12-float64 wall_planes row) and the cell step; per ray and receiver the chord (~35 flops); per
-# ray the passes over its state (decay, ledger, reflection, compaction); cells visited per bounce ~ the mean free path /
-# cell size + 1
+# run-time recipe, priced per loop round of ray_trace3d.trace_3d: per ray and grid cell visited the candidate walls' plane
+# tests (traverse_kernel: ~20 flops, most stop at the distance test; one 12-float64 wall_planes row) and the cell step
+# (cells visited ~ the mean free path / cell size + 1); the rest is unfused array code, each operation with its own
+# arrays (counted from the code: float64 values moved, launches): per ray and receiver _receive, per ray the state
+# passes (decay, ledger, reflection, compaction) and those of a diffuse reflection
 _WALL_FLOPS, _WALL_ARRAYS = 20.0, 12
 _CELL_FLOPS = 20.0
-_RECEIVER_FLOPS, _RECEIVER_ARRAYS = 35.0, 8
+_RECEIVER_FLOPS, _RECEIVER_ARRAYS, _RECEIVER_LAUNCHES = 35.0, 49, 50
 _RAY_ARRAYS = 14             # float64 of the ray state held at once
-_RAY_PASSES = 60             # float64 per ray and bounce read or written by the state passes
+_RAY_PASSES, _RAY_LAUNCHES = 200, 85
+_DIFFUSE_PASSES, _DIFFUSE_LAUNCHES = 140, 45
+_RAY_SYNCS = 12              # mask selections, nonzero and count_nonzero of one round (their sizes are read back)
 _CHUNK_ARRAYS = 12           # float64 (plus as many bool) per (ray, receiver) value of a chunk at once
 _CANDIDATES_PER_CELL = 12.0
 _ENTRIES_PER_WALL = 4.0      # grid cells a wall is listed in (cell >= the median wall edge)
@@ -163,8 +166,8 @@ def _validate_obstacle(vctx, physics_spec, feature_spec, values):
 
 # ---- estimates ----
 def _counts(settings_values, mesh, context):
-    """(sources, receivers, rays, wall triangles bound, bounce guess, cells per bounce guess, map samples bound,
-    map voxels) of the model."""
+    """(receivers, rays, wall triangles bound, path segments per ray guess, trace loop rounds guess, cells per segment
+    guess, map samples bound, map voxels) of the model."""
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     sources = sum(1 for feature in features if feature.type == 'impulse_source')
     receivers = sum(1 for feature in features if feature.type == 'receiver')
@@ -178,22 +181,20 @@ def _counts(settings_values, mesh, context):
     # walls: the window faces at the element size plus an obstacle surface bounded by the window surface each
     walls = ((1 + obstacles) * 4.0 ** settings_values['surface_refinement'] * area / (_FACE_AREA * spacing * spacing)
              if spacing > 0.0 else 12.0)
-    # bounces: the duration over the 3D mean free path 4 V / S of the window, capped by max_reflections and by the
-    # energy cutoff at the wall absorption
+    # reflections: a ray's mean is the path over the 3D mean free path 4 V / S of the window; the loop runs until the
+    # last ray stops, the direction of most wall hits (path x |(1 / Lx, 1 / Ly, 1 / Lz)|, up to one more per axis)
     free_path = 4.0 * volume / area if area > 0.0 else 1.0
-    bounces = settings_values['sound_speed'] * settings_values['duration'] / max(free_path, 1e-30)
-    absorption = settings_values['wall_absorption']
-    if 0.0 < absorption < 1.0 and settings_values['energy_cutoff'] > 0.0:
-        bounces = min(bounces, math.log(settings_values['energy_cutoff']) / math.log(1.0 - absorption))
-    bounces = max(1.0, min(bounces, float(settings_values['max_reflections']) + 1.0))
+    path = settings_values['sound_speed'] * settings_values['duration']
+    segments, rounds = bounce_counts(settings_values, path / max(free_path, 1e-30),
+                                     path * math.hypot(*(1.0 / max(size, 1e-30) for size in sizes)) + 2.0)
     cell = max((volume / max(GRID_TARGET_PER_WALL * walls, 1.0)) ** (1.0 / 3.0), spacing) if volume > 0.0 else 1.0
-    cells_per_bounce = free_path / cell + 1.0
+    cells_per_segment = free_path / cell + 1.0
     map_rays = float(max(sources, 1) * min(settings_values['field_rays'], settings_values['rays_per_source']))
     voxel = max(sizes) / settings_values['field_cells'] if max(sizes) > 0.0 else 1.0
-    samples = map_rays * settings_values['sound_speed'] * settings_values['duration'] / (0.5 * voxel)
+    samples = map_rays * path / (0.5 * voxel)
     voxels = (math.prod(max(1, math.ceil(size / voxel)) for size in sizes) if settings_values['field_rays'] and
               max(sizes) > 0.0 else 0)
-    return sources, receivers, rays, walls, bounces, cells_per_bounce, samples, voxels
+    return receivers, rays, walls, segments, rounds, cells_per_segment, samples, voxels
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -201,7 +202,7 @@ def _memory_estimate(settings_values, mesh, context):
     receiver tests, the histograms, room energy and the exposure voxels on the run backend (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
-    _, receivers, rays, walls, _, _, _, voxels = _counts(settings_values, mesh, context)
+    receivers, rays, walls, _, _, _, samples, voxels = _counts(settings_values, mesh, context)
     bins = math.ceil(settings_values['duration'] / settings_values['time_bin'])
     grid = int((GRID_TARGET_PER_WALL + _ENTRIES_PER_WALL) * walls * 4)   # int32 cell starts and wall lists
     return MemoryEstimate.from_items(
@@ -212,25 +213,28 @@ def _memory_estimate(settings_values, mesh, context):
         transient_items=(('trace', 'ray state', int(_RAY_ARRAYS * FLOAT64_BYTES * rays)),
                          ('trace', 'receiver chunk temporaries',
                           int(_CHUNK_ARRAYS * (FLOAT64_BYTES + BOOL_BYTES) * min(CHUNK_VALUES, rays * receivers))),
-                         ('trace', 'map samples', int(6 * (FLOAT64_BYTES + INT64_BYTES) * CHUNK_VALUES))))
+                         ('trace', 'map samples', int(6 * (FLOAT64_BYTES + INT64_BYTES) * min(CHUNK_VALUES, samples)))))
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One trace: per bounce of all rays the grid traversal (cells visited x candidate walls), the receiver chords and
-    the passes over the ray state; the map samples (bounded by the duration) (uncalibrated; bounce and cell counts are
-    mean-free-path guesses)."""
+    """One trace: per loop round the grid traversal (cells visited x candidate walls), receiver chords and state passes
+    of the rays still travelling (path segments / rounds of them on average); the map samples (bounded by the
+    duration) (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('ray_acoustics_3d on a rectangular-cell or triangle mesh',))
-    _, receivers, rays, _, bounces, cells, samples, _ = _counts(settings_values, mesh, context)
+    receivers, rays, _, segments, rounds, cells, samples, _ = _counts(settings_values, mesh, context)
     seconds = ('solvers', context.name, 'counters', 'trace_seconds')
-    candidates = rays * cells * _CANDIDATES_PER_CELL
-    chords = rays * receivers
-    per_bounce = (te.Elementwise(_WALL_ARRAYS * FLOAT64_BYTES * candidates, 2 * FLOAT64_BYTES * rays, numba=True,
-                                 flops=_WALL_FLOPS * candidates + _CELL_FLOPS * rays * cells, flop_bytes=8),
-                  te.Elementwise(_RECEIVER_ARRAYS * FLOAT64_BYTES * chords, 0.0, flops=_RECEIVER_FLOPS * chords,
-                                 flop_bytes=8),
-                  te.Elementwise(_RAY_PASSES * FLOAT64_BYTES * rays, 0.0), numpy_calls(140))
-    items = [te.TimeItem('bounces of all rays (grid traversal, receiver chords, ray state)', 'bounce', bounces, 'guess',
+    travelling = rays * segments / rounds
+    candidates = travelling * cells * _CANDIDATES_PER_CELL
+    chords = travelling * receivers
+    per_bounce = (te.Elementwise(_WALL_ARRAYS * FLOAT64_BYTES * candidates, 2 * FLOAT64_BYTES * travelling, numba=True,
+                                 flops=_WALL_FLOPS * candidates + _CELL_FLOPS * travelling * cells, flop_bytes=8),
+                  te.Elementwise(_RECEIVER_ARRAYS * FLOAT64_BYTES * chords, 0.0,
+                                 launches=_RECEIVER_LAUNCHES * max(1, math.ceil(chords / CHUNK_VALUES)),
+                                 flops=_RECEIVER_FLOPS * chords, flop_bytes=8),
+                  ray_state_ops(travelling, (_RAY_PASSES, _RAY_LAUNCHES), (_DIFFUSE_PASSES, _DIFFUSE_LAUNCHES),
+                                scatters(settings_values, context.physics_spec)), te.Sync(_RAY_SYNCS))
+    items = [te.TimeItem('bounces of all rays (grid traversal, receiver chords, ray state)', 'bounce', rounds, 'guess',
                          per_bounce, limit=settings_values['max_reflections'] + 1.0,
                          counter=('solvers', context.name, 'counters', 'iterations'), seconds_counter=seconds)]
     if settings_values['field_rays']:

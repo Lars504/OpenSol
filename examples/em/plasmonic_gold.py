@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from open_sol import Simulation, C0, GOLD, dft_result
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'plasmonic_gold_out')
 
 # Layout of the validated em_hz_mie_drude_cylinder selftest: 2.5 nm cells, window cell k spans [2.5 k, 2.5 (k + 1)] nm.
 DOMAIN_SIZE = 1.2e-6
@@ -141,9 +142,11 @@ def run_plasmonic():
 
     plt.suptitle('Gold Nanoparticle LSPR (H_z polarisation)', fontsize=14)
     plt.tight_layout()
-    plt.savefig('plasmonic_gold.png', dpi=150)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    figure_path = os.path.join(OUT_DIR, 'plasmonic_gold.png')
+    plt.savefig(figure_path, dpi=150)
     plt.close()
-    print("Saved plasmonic_gold.png")
+    print(f"Saved {figure_path}")
 
     return sim
 

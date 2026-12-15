@@ -24,7 +24,8 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   smatrix_power, unit_cell) must keep broadcasting leading batch axes (the stretch factors are stacked there).
 - The memory and time estimators assume the CascadeBuilder footprint (8 N^2 complex per section, half a star per
   interface and pass): a change of what the builder keeps changes `definition._memory_estimate`,
-  `definition3d._memory_estimate` and `shared_time_estimate`.
+  `definition3d._memory_estimate` and `shared_time_estimate`. An optimization solves the design region's slices as
+  sections of their own (`definition._design_slices`): the section count of the time recipe includes them.
 - Discrete propagation (`EMEPhysics(discrete_spacing=)`, self-tests only): a complete basis reproduces the em_fdfd_ez
   / _hz lattices (interfaces header); a change of the FDFD hz face averaging (arithmetic face_average, subpixel off)
   breaks eme_vs_fdfd_step_hz.

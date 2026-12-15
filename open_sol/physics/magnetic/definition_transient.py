@@ -698,11 +698,15 @@ _GMRES_NUMPY_CALLS = 40             # scipy gmres per iteration
 _STEP_BYTES_PER_ELEMENT = 1500      # _finish_step: the element fields, q_eddy, J, w_hyst, the loss window
 _STEP_BYTES_PER_POINT = 200         # _finish_step: the step flux, the trapezoid work, the axisymmetric q_eddy rule
 _STEP_NUMPY_CALLS = 250
-_JA_BYTES_PER_ELEMENT = 2600        # per sub-increment of JilesAtherton.evaluate, both components
-_JA_NUMPY_CALLS = 64
-_VECTOR_JA_FACTOR = 9.0             # VectorJilesAtherton work per sub-increment / the component model's (its 2 x 2
-                                    # slopes, inverse and products, ~3; x 3 paths: the tangent's central differences
-                                    # across the path; uncalibrated)
+_JA_BYTES_PER_VALUE = 400           # per field component of JilesAtherton.evaluate around its sub-increments
+_JA_FLOPS_PER_INCREMENT = 200       # per component and sub-increment: sinh and tanh (~40 each), 6 divisions, ~25 others
+_JA_NUMPY_CALLS = 50
+# VectorJilesAtherton (numpy passes per sub-increment, no host twin): bytes and numpy calls per sub-increment of the
+# component model's numpy form, times _VECTOR_JA_FACTOR (its 2 x 2 slopes, inverse and products, ~3; x 3 paths: the
+# tangent's central differences across the path; uncalibrated)
+_JA_NUMPY_BYTES_PER_ELEMENT = 2600  # per sub-increment, both components
+_JA_NUMPY_PASS_CALLS = 64
+_VECTOR_JA_FACTOR = 9.0
 _HARMONIC_BYTES_PER_VALUE = 200     # RunningHarmonics.add per element and order: the segment integrals, the sum
 _HARMONIC_CALLS_PER_ORDER = 12      # numpy calls per order and signal of one add
 _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
@@ -769,6 +773,15 @@ def _harmonic_signals(context) -> float:
     """Scalar series of the harmonic analysis: 3 per coil, 2 per solid conductor, a band's torque, 1 per probe."""
     return float(3 * len(_enabled(context, 'coil')) + 2 * len(_enabled(context, 'solid_conductor'))
                  + len(_moving_bands(context)) + len(_enabled(context, 'probe')))
+
+
+def jiles_atherton_ops(evaluations, rows, components, increments) -> tuple:
+    """Ops of `evaluations` JilesAtherton.evaluate calls on `rows` rows: the sub-increments of its host twin (each value
+    its own count: `increments` along one driven component, one on the others) and the numpy passes around it."""
+    sub_increments = rows * (increments + components - 1.0)
+    return ((evaluations, te.DenseFlops(_JA_FLOPS_PER_INCREMENT * sub_increments, host=True)),
+            (evaluations, te.HostStream(_JA_BYTES_PER_VALUE * components * rows)),
+            numpy_calls(_JA_NUMPY_CALLS * evaluations))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -857,10 +870,14 @@ def _time_estimate(settings_values, mesh, context):
                                   numpy_calls(_RESIDUAL_NUMPY_CALLS)), per_step=True))
     if hysteretic:
         increments = _ja_increments(context, time_step)
-        factor = _VECTOR_JA_FACTOR if settings_values.get('hysteresis_model') == 'vector' else 1.0
-        items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess',
-                                 ((increments, te.HostStream(factor * _JA_BYTES_PER_ELEMENT * hysteretic_elements)),
-                                  numpy_calls(factor * _JA_NUMPY_CALLS * increments)), per_step=True))
+        if settings_values.get('hysteresis_model') == 'vector':   # numpy passes per sub-increment
+            ja_bytes = _VECTOR_JA_FACTOR * _JA_NUMPY_BYTES_PER_ELEMENT * hysteretic_elements
+            ja_ops = ((increments, te.HostStream(ja_bytes)),
+                      numpy_calls(_VECTOR_JA_FACTOR * _JA_NUMPY_PASS_CALLS * increments))
+        else:
+            ja_ops = jiles_atherton_ops(1.0, hysteretic_elements, 2, increments)
+        items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
+                                 per_step=True))
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)

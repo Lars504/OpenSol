@@ -11,8 +11,9 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
-from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
-                                   combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
+from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, PythonCalls, Sync, TimeEstimate,
+                                   TimeItem, Transfer, combine as combine_time, diffusion_probe_count,
+                                   diffusion_time_estimate, elementwise)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
                               diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
@@ -32,7 +33,7 @@ from ...model.definition_helpers import (
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path)
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
@@ -48,7 +49,7 @@ from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_
 from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
-from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES
+from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
                             WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
@@ -65,12 +66,22 @@ _HELD_FEATURES = frozenset({'temperature', 'fixed_temperature_domain'})   # pin 
 _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # act on object perimeter cells, ignored
 # where held
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
-_RADIATING_FEATURES = frozenset({'radiation', 'surface_to_surface_radiation'})   # T^4 losses: re-linearised per solve
+_S2S_FEATURE = 'surface_to_surface_radiation'
+_RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
 # transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
 # ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
 _PHASE_SOLVES_GUESS = 6.0
+# small device calls of one enthalpy Newton iterate on a tensor window beside its assembly and solve (HeatPhysics.
+# _solve_phase_change: enthalpy, capacity, two residuals, one line-search trial) and of one step of the per-cell
+# enthalpy inversion (solver.invert_phase_enthalpy), each group with its host reads; inversion steps: a guess
+_PHASE_ITERATE_CALLS, _PHASE_ITERATE_READS = 110, 3
+_PHASE_INVERSION_CALLS, _PHASE_INVERSION_READS = 33, 1
+_PHASE_INVERSION_STEPS_GUESS = 6
+# solves of a steady radiating loop (time estimate): about one per decade down to RADIATION_TOLERANCE, the cold first
+# solve and the one whose change shows the convergence
+_RADIATION_SOLVES_GUESS = 2.0 - math.log10(RADIATION_TOLERANCE)
 MIN_EM_STEPS_PER_SOLVE = 100     # EM steps per heat solve below which the CG solves dominate the run time
 # a heat boundary feature on an EM mirror plane (definition_helpers.mirror_face_issues; error in thermal_noise, whose
 # x 2 per mirror assumes the even, insulated mirror)
@@ -1051,14 +1062,37 @@ def _phase_change_memory(values, n_selected_cells, mesh):
 
 def _surface_to_surface_memory(values, n_selected_cells, mesh):
     """Host: the dense view factor, radiosity system and response matrices (three n x n float64 at the reduction) of
-    the patch count n, guessed as the surface of a compact selection (2D: 4 sqrt(cells), 3D: 6 cells^(2/3)) capped at
-    the enclosure limit. Shared by every feature of the enclosure, so each one prices the whole guess (conservative)."""
-    selected = max(int(n_selected_cells), 1)
-    three_d = mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
-    guess = 6.0 * selected ** (2.0 / 3.0) if three_d else 4.0 * math.sqrt(selected)
-    patches = min(int(math.ceil(guess)), S2S_MAX_PATCHES)
+    the selection's patch count n (_s2s_patches). Shared by every feature of the enclosure, so each one prices the
+    whole guess (conservative)."""
+    patches = min(_s2s_patches(n_selected_cells, mesh), S2S_MAX_PATCHES)
     return MemoryEstimate.from_items(host_items=(
         ('surface-to-surface view factors and radiosity (host)', 3 * patches * patches * FLOAT64_BYTES),))
+
+
+def _on_3d_mesh(mesh) -> bool:
+    return mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
+
+
+def _s2s_patches(n_selected_cells, mesh) -> int:
+    """Radiating patches of a selection, guessed as the surface of a compact one (2D: 4 sqrt(cells), 3D:
+    6 cells^(2/3))."""
+    selected = max(int(n_selected_cells), 1)
+    return int(math.ceil(6.0 * selected ** (2.0 / 3.0) if _on_3d_mesh(mesh) else 4.0 * math.sqrt(selected)))
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """The surface-to-surface enclosure built at finalize (view factors, obstruction rays, radiosity solve:
+    surface_radiation.enclosure_build_ops) on the patches of every such feature together."""
+    features = [feature for feature in context.physics_spec.features
+                if feature.enabled and feature.type == _S2S_FEATURE]
+    if not features:
+        return TimeEstimate()
+    patches = sum(_s2s_patches(context.selection_cells(feature.selection, shapes), mesh) for feature in features)
+    values = resolve_values(HEAT_PHYSICS.feature_type(_S2S_FEATURE).params, features[0].params, context.parameters)
+    dimensions = 3 if _on_3d_mesh(mesh) else 2
+    ops = enclosure_build_ops(min(patches, S2S_MAX_PATCHES), dimensions, values['side'], values['shadowing'],
+                              primitives_per_patch=2 if dimensions == 3 and mesh.kind == TENSOR_MESH else 1)
+    return TimeEstimate((TimeItem('surface-to-surface view factors and radiosity', 'enclosure', 1.0, 'guess', ops),))
 
 
 def _triangle_issues(vctx, settings_values, path):
@@ -1149,11 +1183,15 @@ def _steps_in_time(settings_values):
     return settings_values['time_mode'] == 'transient'
 
 
+def _radiates(physics_spec) -> bool:
+    return any(feature.enabled and feature.type in _RADIATING_FEATURES for feature in physics_spec.features)
+
+
 def _operator_follows_state(context, transient) -> bool:
     """Whether the run re-assembles or refactorises the heat operator: k (transient: rho, cp) follows a state or t, or a
     radiation feature re-linearises its loss (transient: per step; steady: per re-linearisation), which refreshes the
     diagonal and sets the linear solver up again (multigrid re-setup / direct refactorisation) inside the run."""
-    if any(feature.enabled and feature.type in _RADIATING_FEATURES for feature in context.physics_spec.features):
+    if _radiates(context.physics_spec):
         return True
     return material_follows_state(context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
 
@@ -1231,8 +1269,9 @@ def _memory_estimate(settings_values, mesh, context):
         noise = _line_block_noise_estimate(mesh, context)
         method = _noise_method(mesh, context, estimate, noise, window_cells, row_entries)
         return replace(combine((estimate, noise)), methods=(method,))
+    phase_work = (PHASE_NEWTON_ITEM,) if phase else ()
     return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state, window_cells,
-                             _CELL_UNKNOWNS_TEXT, row_entries, swept=swept, phase=phase)
+                             _CELL_UNKNOWNS_TEXT, row_entries, sources_work=phase_work, swept=swept, phase=phase)
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -1240,6 +1279,8 @@ _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
 # run-time item label of the FEM host work per solve (_time_estimate)
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
+# ... of the enthalpy Newton beside its assembly and solve on a tensor window (_phase_newton_item)
+PHASE_NEWTON_ITEM = 'phase change: enthalpy Newton iterate (per-cell inversion, line search)'
 # the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
 # lines are the conditions the features set
 _HEAT_BOUNDARIES = (r' \\ -k \frac{\partial T}{\partial n} &= h \left( T - T_{\infty} \right) + '
@@ -1542,7 +1583,7 @@ _HELD_TEMPERATURE = HeldValues(feature_types=frozenset({'temperature', 'fixed_te
 
 def _time_estimate(settings_values, mesh, context):
     """The DiffusionSystem recipe on the window (transient: time_step per step); triangles / tetrahedra: the 2D / 3D
-    recipe at the Lagrange unknowns with their CSR entries per row (fem.diffusion.fem_time_system, uncalibrated) plus
+    recipe at the active elements' Lagrange unknowns with their CSR entries per row (fem.diffusion.fem_time_system) plus
     the host work per solve (fem_solve_host_ops); a thermal_noise study: _noise_time_estimate."""
     if context.study.type == THERMAL_NOISE_STUDY:
         return _noise_time_estimate(mesh, context)
@@ -1550,16 +1591,23 @@ def _time_estimate(settings_values, mesh, context):
     held = None if transient else _HELD_TEMPERATURE   # implicit steps: the capacity term is not in the estimate
     # the operator is re-assembled only when k changes (a coupling writing Q leaves the build's factorisation)
     operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
-    phase = transient and _has_phase_change(context.physics_spec)
+    iterations = None
+    if transient and _has_phase_change(context.physics_spec):
+        # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
+        iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
+    elif _radiates(context.physics_spec):
+        # each solve on a re-linearised T^4 loss (diagonal refresh, refactorisation): a steady loop, once per step
+        iterations = (1.0, 1) if transient else (_RADIATION_SOLVES_GUESS, RADIATION_MAX_ITERATIONS)
+        operator_changes = True
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
-        dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-        # phase change: enthalpy Newton per step, ~_PHASE_SOLVES_GUESS solves, each re-assembled and refactorised
-        estimate = diffusion_time_estimate(context, unknowns, dimensions,
+        fraction = _active_fraction(context, mesh, transient)
+        estimate = diffusion_time_estimate(context, active_dofs(unknowns, fraction),
+                                           3 if mesh.kind == TETRAHEDRON_MESH else 2,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
                                            operator_changes=operator_changes, entries_per_row=entries,
-                                           iterations=(_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS) if phase else None)
+                                           iterations=iterations)
         # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
         rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
@@ -1567,20 +1615,32 @@ def _time_estimate(settings_values, mesh, context):
                         counter=rhs.counter)
         return combine_time((estimate, TimeEstimate((host,))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
-    iterations = optimization
-    if phase:
-        # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
-        iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
+    if optimization is not None:   # refuses radiation and transient runs
+        iterations = optimization
     diffusivity = _largest_diffusivity(context) if transient else None
     if diffusivity is not None:
         held = _HELD_TEMPERATURE   # steps long against the diffusion time are conditioned as the steady operator
-    return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
-                                   cross_term=context.material_sets('k_xy'), transient=transient,
-                                   time_step=settings_values['time_step'], held=held,
-                                   operator_changes=operator_changes or optimization is not None,
-                                   iterations=iterations,
-                                   face_value_updates=time_following_values(context.physics_spec),
-                                   diffusivity=diffusivity)
+    estimate = diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
+                                       cross_term=context.material_sets('k_xy'), transient=transient,
+                                       time_step=settings_values['time_step'], held=held,
+                                       operator_changes=operator_changes or optimization is not None,
+                                       iterations=iterations,
+                                       face_value_updates=time_following_values(context.physics_spec),
+                                       diffusivity=diffusivity)
+    if transient and _has_phase_change(context.physics_spec):
+        return combine_time((estimate, TimeEstimate((_phase_newton_item(estimate, context.window_cells()),))))
+    return estimate
+
+
+def _phase_newton_item(estimate, window_cells):
+    """Run-time item of the enthalpy Newton iterates beside their solves: many small float64 calls on the phase cells
+    (at most the window) with blocking host reads, counted as the diffusion recipe's right-hand sides."""
+    rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
+    calls = _PHASE_ITERATE_CALLS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_CALLS
+    reads = _PHASE_ITERATE_READS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_READS
+    ops = (elementwise(window_cells, 2 * calls, calls, FLOAT64_BYTES, launches=calls), PythonCalls(calls), Sync(reads))
+    return TimeItem(PHASE_NEWTON_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit, per_step=rhs.per_step,
+                    counter=rhs.counter)
 
 
 def _largest_diffusivity(context):
@@ -2237,6 +2297,7 @@ HEAT_PHYSICS = PhysicsType(
     validate=_validate_heat,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
 )
 
 

@@ -10,7 +10,7 @@ Each script prepends the repo root to `sys.path` (redundant after `pip install -
 the other folders hold model files only). The scripts run on the GPU (cupy), except
 `multiphysics/quantum_lumped_modes.py` (CPU, numpy and scipy only, no field solve) and
 `mechanics/phononic_stub_resonator_ports.py` (3D tetrahedra, host sparse direct, needs scipy), and write their PNG
-figures to the current working directory.
+figures to `<name>_out/` next to the script (git-ignored), whatever the working directory.
 `thin_film.py`, `plasmonic_gold.py` and `tfln_ring_resonator.py` run a second, empty-domain or bus-only reference simulation. `ring_thermo_optic_sharkfin.py`
 steps the coupled FDTD + heat model at every wavelength of an up and a down sweep, and `tfln_ring_thermo_optic.py` needs scipy and runs
 the longest: several FDFD + heat solves per wavelength at each input power (the log gives each wavelength's iteration

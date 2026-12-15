@@ -320,7 +320,11 @@ A new accepted sync joins this list.
   ops, not launches. A kernel bound by arithmetic also counts `flops` (gpu 'arith_float<bits>'; ignored on the cpu);
   scipy Bessel functions are a `BesselFunctions` op ('bessel', both backends), never flops; complex64
   DenseFlops count 8 n^3 real flops. A new op needs its curve in run_profile (or prices from an existing one); a
-  profile lacking a curve moves the item to not_estimated.
+  profile lacking a curve moves the item to not_estimated. Work bound by one of two limits (PARDISO: rows or flops)
+  is one `Slowest` op of both pricings, never their sum.
+- 'host_stream' times a numpy expression into a fresh array (allocation and page faults included, ~6 GB/s above a few
+  MB), the rate of host numpy code; a copy into a warm array ran ~14x faster, so a HostStream constant fitted before
+  this curve changed was divided by that ratio (the mesher's in model.time_estimate).
 - Each benchmark times the kind of call the engines make (gpu 'dot' = pcg's multi-block `device_vector_dot`; the study
   max-abs checks and harmonic FDTD energies reduce axis-first, ~1.5x that curve at 1e6 values; 'fused' = an
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an

@@ -14,7 +14,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   hand-off") build the same launch list in the same order: a new launch goes into both, a new eager one also stops
   `_quiet_steps`. A source's table values are its eager `inject_*` values: change both together.
 - Mirrors that change in the same edit: each CUDA kernel and its `_*_host` numpy twin (the numba twins read their args
-  through `_velocity_arguments` / `_stress_arguments`); the kernel's coefficient precedence and
+  through `_velocity_arguments` / `_stress_arguments`; velocity, stress and the c16 / c26 `monoclinic_stress` have one,
+  and the time recipe prices numba launches: a per-step kernel without one is several times slower than its price); the kernel's coefficient precedence and
   `definition._material_moduli`; `kernels.stability_stiffness` and `definition.stability_stiffness` /
   `piezo_stiffening`; the axisymmetric dt factor and `definition._cell_weights`.
 - Coefficient storage (`AcousticPhysics._set_storage`, mirrored by the memory estimate through `material_sets`): va_x /
@@ -106,10 +107,14 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   scattered-field form) and restricted to the system numbering on one aligned pattern (values combined per frequency).
   It is rebuilt with the system (`_build_system` after `assemble`: it reads `global_ids`).
 - Members are grouped per distinct (rho, c) of their fluid elements (the coefficients depend on rho nonlinearly): a
-  region spanning n materials costs n terms.
+  region spanning n materials costs n terms. Boundary-layer wall pieces with no active element on either side (an
+  obstacle standing on the floor) are dropped in `loss_terms`; pieces inside a PML raise.
 - Every loss feature counts in `definition_harmonic._loss_term_count`: the memory items, the run-time recipe and the
   solve method (the sum g_k(omega) L_k in the system, the effective rho_e / K_e and the boundary-layer row in the
   governing equations) all read it.
+- Mode damping of a plate in gas: vibrating_boundary (normal velocity psi) + thermoviscous_boundary_layer on the same
+  outline, resistance = Re of the psi-weighted surface_pressure, top - bottom (experiments/basiri2019 e9). Thin rims
+  (thickness < delta_v) are outside the boundary-layer assumption.
 - Reduced sweeps refuse losses (validation and `plan_frequency_response`): the coefficients are not polynomial in
   omega. The displayed v_* of a narrow region is the cross-section mean j grad p / (omega rho_eff).
 - The boundary layer's tangential Laplacian is the physics hook `_wall_stiffness` / `_wall_mass` (the base raises):
@@ -200,6 +205,9 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   n_panels^3: the estimates count the bodies' outline edges on the built mesh (TriangleMeshEstimate.outline_edges; edges
   between touching bodies twice), before it their bounding-box perimeters / dx_min (no bound: the mesher's outline edges
   are shorter than dx).
+- The kernels are unfused array operations (no CUDA / numba twin): the estimates count the complex arrays each
+  operation reads and writes and the arrays a chunk holds at once (`_KERNEL_ARRAYS`), with CHUNK_VALUES capped by the
+  matrix itself.
 - Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
@@ -237,6 +245,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   it. A ray still in the grid after sum(shape) + 3 steps comes back as wall -2 and raises (a traversal bug, not
   physics); LAUNCH_TESTS bounds one launch's worst-case tests (display timeout).
 - Time estimate items (2D and 3D) are per bounce of ALL rays: an op priced for one ray pays a launch latency per ray.
+  Two counts (`definition_rays.bounce_counts`): the loop rounds follow the direction with the most wall hits (the
+  loop ends with its last ray), the work summed over the rounds the mean free path.
   Window sizes in the estimates come from model.geometry.domain_size(_z): the spec's own may be parameter names.
 - Receiver accuracy: the chord-weighted Fibonacci directions integrate a ball far better than hit counting: ~100 rays
   through a receiver (N R^2 / (4 d^2)) give ~1 % (measured over random directions), 800 give ~0.1 %; size image-source

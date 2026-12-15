@@ -105,27 +105,30 @@ def small_signal_issues(vctx, physics_spec, path, held_features):
 
 
 # ---- estimates ----
-def small_signal_memory_items(context, unknowns, csr_entries, superlu_bytes):
-    """{'host_items', 'external_items'} of the frequency_response small-signal analysis (empty in other studies): the
-    complex LU (host: superlu_bytes, the complex SuperLU heuristic; cuDSS: a complex general LU on the device) and the
-    host arrays. The real Newton factor is freed before it, so the sum over-counts by that factor. 'linearise' /
-    'assemble' / 'factor': the labels small_signal_steps' steps create."""
+def small_signal_memory_items(context, unknowns, csr_entries, superlu_bytes, newton_factor_bytes):
+    """{'host_items', 'external_items', 'external_extra'} of the frequency_response small-signal analysis (empty in
+    other studies): the host arrays and the complex LU (host SuperLU: superlu_bytes; cuDSS: on the device) beyond the
+    Newton factor (newton_factor_bytes, its own item) that is freed before it. 'linearise' / 'assemble' / 'factor':
+    the labels small_signal_steps' steps create."""
     if context.spec.study.type != FREQUENCY_RESPONSE_STUDY:
-        return {'host_items': [], 'external_items': [], 'linearise': [], 'assemble': [], 'factor': []}
+        return {'host_items': [], 'external_items': [], 'external_extra': 0, 'linearise': [], 'assemble': [],
+                'factor': []}
     host = [('small-signal Jacobian, reaction rows and complex copy', _HOST_BYTES_PER_ENTRY * csr_entries)]
     if linear_solver_cudss(context.solvers):
-        permanent, _ = factor_device_bytes(unknowns, csr_entries, COMPLEX128_BYTES, 3 if context.spec.is_3d else 2,
-                                           False, symmetric=False)
+        permanent, extra = factor_device_bytes(unknowns, csr_entries, COMPLEX128_BYTES,
+                                               3 if context.spec.is_3d else 2, False, symmetric=False)
         csr = ('small-signal host CSR (complex128)', COMPLEX128_CSR_ENTRY_BYTES * csr_entries)
-        factor = ('cuDSS small-signal complex LU (outside the cupy pool)', permanent)
-        return {'host_items': host + [csr], 'external_items': [factor],
+        factor = ('cuDSS small-signal complex LU beyond the Newton LU freed before it (outside the cupy pool)',
+                  max(int(permanent - newton_factor_bytes), 0))
+        return {'host_items': host + [csr], 'external_items': [factor], 'external_extra': extra,
                 'linearise': [host[0][0]], 'assemble': [csr[0]], 'factor': [factor[0]]}
-    factor = ('small-signal complex LU (SuperLU heuristic)', int(superlu_bytes))
-    return {'host_items': host + [factor], 'external_items': [],
+    factor = ('small-signal complex LU beyond the Newton LU freed before it (SuperLU heuristic)',
+              max(int(superlu_bytes - newton_factor_bytes), 0))
+    return {'host_items': host + [factor], 'external_items': [], 'external_extra': 0,
             'linearise': [host[0][0]], 'assemble': [], 'factor': [factor[0]]}
 
 
-def small_signal_time(context, unknowns, csr_entries):
+def small_signal_time(context, unknowns, csr_entries, fill_scale=1.0, plan_share=1.0):
     """TimeEstimate (labelled SMALL_SIGNAL_PART) of the frequency_response small-signal solves: one complex
     factorisation and solve of the 'linear' role per frequency plus the host assembly; empty in other studies."""
     if context.study.type != FREQUENCY_RESPONSE_STUDY:
@@ -136,7 +139,13 @@ def small_signal_time(context, unknowns, csr_entries):
                                  value_bytes=COMPLEX128_BYTES, rhs=1.0, dimensions=3 if context.spec.is_3d else 2,
                                  solves=points,
                                  solves_kind='exact', factorizations=points, factorizations_kind='exact',
+                                 factor_scale=fill_scale, solve_scale=fill_scale,
                                  **({'device_values': True} if cudss else {'backend': 'cpu'}))
+    # the role's counters add up the Newton factors too: no measured count of the (exact) frequency points, plan_share
+    # of the plans
+    linear = replace(linear, items=tuple(
+        replace(item, counter_scale=plan_share) if item.unit == 'plan' else replace(item, counter=())
+        for item in linear.items))
     assembly = te.TimeItem('complex assembly', 'frequency', points, 'exact',
                            (te.HostStream(_ASSEMBLY_BYTES_PER_ENTRY * csr_entries),
                             te.HostStream(FLOAT64_BYTES * 8 * unknowns)))

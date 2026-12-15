@@ -10,6 +10,9 @@ Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the couple
 ## Layout
 - Solvers are host numpy (scipy in fem), the state arrays on the Domain's xp. The package imports no other physics
   package.
+- Both factor roles resolve 'auto' to cuDSS on triangles (gpu backend): 'linear' cudss_mixed, 'eigen' cudss. Host
+  SuperLU of a 2D P2 film fills far beyond the FEM_FILL_FACTOR x 5-point recipe (5e5 dofs: 5.3 GiB, 309 s, ~99x the
+  estimate); thin strips (1D-like separators) hide it, so a SuperLU estimate validated on strips says nothing of areas.
 
 ## Model
 - Plate switch = PRESENCE of the bending_stiffness array (any material sets it, 0 included), tested in three places
@@ -19,6 +22,11 @@ Coupling: coupling/definitions_membrane.py (solid_membrane_tension -> the couple
   != 0), so fem.harmonic factors a real pencil and harmonic_resonances runs eigsh. The estimates mirror it from the
   settings (`_complex_pencil` eigen, `_response_term_bytes` / `_complex_response` frequency_response: loss, PML, ports;
   an expression loss counts as complex: an overestimate only); a new complex term updates both.
+- The plate-port time item counts each port's dense companion pencil (2 n) from its own face length
+  (`definition._plate_port_pencils`): the cost grows with n^3, so one shared size is wrong for unequal ports.
+- Estimated unknowns on triangles are the film's share of the mesh (`definition._film_fraction`, the hole rule of the
+  solver: no tension, areal density or bending stiffness): wall objects inside the window are meshed but not solved, and
+  the count decides which library 'auto' is priced as.
 - System lifetime: a new solver method adding a condition / load / port (as clamp_face, add_pressure) calls
   `_discard_system` (the next solve rebuilds through `_ready_system`); a coefficient change (materials_changed,
   inject_source, restore_solution) only sets `_coefficients_dirty`, so the next solve re-applies the coefficients on

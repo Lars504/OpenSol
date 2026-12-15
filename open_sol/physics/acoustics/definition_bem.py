@@ -23,10 +23,11 @@ _DRIVE_FEATURES = ('incident_plane_wave', 'line_source', 'vibrating_body', 'soun
 _MIN_PANELS_PER_WAVELENGTH = 8.0   # resolution warning (constant panels: ~1 % at 8, error ~ h^2)
 # run-time recipe (uncalibrated): real flops of one kernel evaluation around its Bessel functions (te.BesselFunctions),
 # counted from bem2d._kernels (a division or square root te.DIVISION_FLOPS): the distance, the two Hankel functions and
-# the S, D sums of a field point; + the K', H sums of a boundary matrix; the complex arrays of a chunk; a dense complex
-# LU is 8/3 n^3 real flops
-_FIELD_KERNEL_FLOPS = 75.0
-_MATRIX_KERNEL_FLOPS = 230.0
+# the S, D sums of a field point; + the K', H sums of a boundary matrix; the complex values its unfused array operations
+# read and write (launches: the operations); the complex arrays of a chunk held at once; a dense complex LU is 8/3 n^3
+# real flops
+_FIELD_KERNEL_FLOPS, _FIELD_KERNEL_VALUES, _FIELD_KERNEL_LAUNCHES = 75.0, 30, 27
+_MATRIX_KERNEL_FLOPS, _MATRIX_KERNEL_VALUES, _MATRIX_KERNEL_LAUNCHES = 230.0, 71, 55
 _NEAR_PER_PANEL = 2.0 * NEAR_FACTOR   # panels closer than NEAR_FACTOR lengths on a smooth outline, both sides
 _KERNEL_ARRAYS = 12
 _LU_FLOPS = 8.0 / 3.0
@@ -179,7 +180,10 @@ def _memory_estimate(settings_values, mesh, context):
         return MemoryEstimate()
     panels = _panel_count(settings_values, mesh, context)
     dense = int((_DENSE_COPIES + 1) * COMPLEX128_BYTES * panels * panels)
-    chunk = int(_KERNEL_ARRAYS * COMPLEX128_BYTES * CHUNK_VALUES)
+    values = panels * panels * FAR_POINTS
+    if settings_values['field_output']:
+        values = max(values, float(mesh.n_elements) * panels * FAR_POINTS)
+    chunk = int(_KERNEL_ARRAYS * COMPLEX128_BYTES * min(CHUNK_VALUES, values))
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * int(mesh.n_elements)),),
         transient_items=(('frequency solve', 'dense boundary matrices and LU', dense),
@@ -198,10 +202,12 @@ def _time_estimate(settings_values, mesh, context):
         return te.TimeEstimate(not_estimated=('pressure_acoustics_bem panels (no body outline or element size)',))
     seconds = ('solvers', context.name, 'counters', 'solve_seconds')
     pairs = panels * (panels * FAR_POINTS + _NEAR_PER_PANEL * NEAR_SUBPANELS * NEAR_POINTS)
-    kernel_bytes = float(_KERNEL_ARRAYS * COMPLEX128_BYTES)
+    far_chunks = math.ceil(panels * panels * FAR_POINTS / CHUNK_VALUES)
     assemble = te.TimeItem('boundary matrices (kernel sums) and dense solve', 'solve', sweep['solves'],
                            sweep['solves_kind'],
-                           (te.Elementwise(kernel_bytes * pairs, COMPLEX128_BYTES * 3.0 * panels * panels,
+                           (te.Elementwise(_MATRIX_KERNEL_VALUES * COMPLEX128_BYTES * pairs,
+                                           COMPLEX128_BYTES * 3.0 * panels * panels,
+                                           launches=2 * _MATRIX_KERNEL_LAUNCHES * far_chunks,   # far and near pairs
                                            flops=_MATRIX_KERNEL_FLOPS * pairs, flop_bytes=8),
                             _hankel_evaluations(pairs), te.DenseFlops(_LU_FLOPS * panels ** 3), numpy_calls(60)),
                            counter=('solvers', context.name, 'counters', 'frequency_solves'), seconds_counter=seconds)
@@ -209,7 +215,10 @@ def _time_estimate(settings_values, mesh, context):
     if settings_values['field_output']:
         field_pairs = float(mesh.n_elements) * panels * FAR_POINTS
         items.append(te.TimeItem('field at the element centroids', 'solve', sweep['field_points'], 'bounded',
-                                 (te.Elementwise(kernel_bytes * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements),
+                                 (te.Elementwise(_FIELD_KERNEL_VALUES * COMPLEX128_BYTES * field_pairs,
+                                                 COMPLEX128_BYTES * float(mesh.n_elements),
+                                                 launches=_FIELD_KERNEL_LAUNCHES * math.ceil(
+                                                     field_pairs / CHUNK_VALUES),
                                                  flops=_FIELD_KERNEL_FLOPS * field_pairs, flop_bytes=8),
                                   _hankel_evaluations(field_pairs), numpy_calls(40)),
                                  counter=('solvers', context.name, 'counters', 'field_evaluations'),

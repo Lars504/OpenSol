@@ -148,7 +148,7 @@ def _sod_specs():
                 'velocity_x': 0.0, 'velocity_y': 0.0, 'velocity_z': 0.0,
                 'pressure': f'where(x < {0.5 * _SOD_LENGTH!r}, {left[2]!r}, {right[2]!r})'}),
             FeatureSpec('sides', 'slip_wall', ['y_lo', 'y_hi'])],
-        _SOD_DURATION)}
+        _SOD_DURATION, backend='cpu')}   # ~470 steps of 200 cells: launch-bound on the gpu (compressible_cpu_gpu: both)
 
 
 def _check_sod(results_by_name):
@@ -293,7 +293,8 @@ def _atmosphere_specs():
                 'pressure': pressure}),
             FeatureSpec('ends', 'wall', ['y_lo', 'y_hi']),
             FeatureSpec('sides', 'slip_wall', ['x_lo', 'x_hi'])],
-        _ATMOSPHERE_DURATION, settings={'gravity_y': _ATMOSPHERE_GRAVITY})}
+        _ATMOSPHERE_DURATION, settings={'gravity_y': _ATMOSPHERE_GRAVITY},
+        backend='cpu')}                # ~800 steps of 50 cells: launch-bound on the gpu
 
 
 def _check_atmosphere(results_by_name):
@@ -365,7 +366,7 @@ def _check_couette(results_by_name):
 COMPRESSIBLE_CASES = (
     SelfTestCase(
         name='compressible_sod_shock_tube', label='Compressible flow: Sod shock tube',
-        description=(f'compressible_flow (MUSCL-minmod, HLLC, SSP-RK2, cfl 0.4) on {_SOD_CELLS} x 1 cells of a '
+        description=(f'compressible_flow (cpu backend; MUSCL-minmod, HLLC, SSP-RK2, cfl 0.4) on {_SOD_CELLS} x 1 cells of a '
                      f'{_SOD_LENGTH:g} m tube (slip faces on y, walls on x), gamma {GAMMA:g}, left (rho, u, p) = '
                      f'{_SOD_LEFT}, right {_SOD_RIGHT}, run to t = {_SOD_DURATION:g} s. Reference: the exact Riemann '
                      'solution at the final step time (Toro: rarefaction, contact, shock); error = max over density, '
@@ -391,7 +392,7 @@ COMPRESSIBLE_CASES = (
         specs=_shear_specs, check=_check_shear),
     SelfTestCase(
         name='compressible_hydrostatic_atmosphere', label='Compressible flow: isothermal atmosphere at rest',
-        description=(f'compressible_flow (Euler) on a 1 x {_ATMOSPHERE_CELLS} column {_ATMOSPHERE_HEIGHT:g} m high, '
+        description=(f'compressible_flow (cpu backend, Euler) on a 1 x {_ATMOSPHERE_CELLS} column {_ATMOSPHERE_HEIGHT:g} m high, '
                      f'gravity_y = {_ATMOSPHERE_GRAVITY:g} m/s^2, walls at both ends, started at the isothermal '
                      f'hydrostatic state p = {_ATMOSPHERE_PRESSURE:g} exp(g y / (R T)), rho = p / (R T), T = '
                      f'{_ATMOSPHERE_TEMPERATURE:g} K, run to t = {_ATMOSPHERE_DURATION:g} s. The well-balanced source '

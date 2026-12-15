@@ -53,7 +53,7 @@ _CHORD_CONTRACTION = 0.25
 # side being the face's lower site, its upper site or every site; face blocks hold one value per face, site blocks one
 # per site, concatenated in layout order (_PinnedPattern expands the scalar site graph from it). A new Jacobian term is
 # a block here plus its values at the same position in _coupled_system / _poisson_system, and changes the entry counts
-# the estimates price (definition._COO_ENTRIES_PER_FACE / _base_csr_entries / _POISSON_COO_ENTRIES_PER_CELL)
+# the estimates price (definition._COO_ENTRIES_PER_FACE / _base_csr_entries / _newton_system)
 _LO, _HI, _SITE = 0, 1, 2
 _POISSON_LAYOUT = ((_LO, 0, _LO, 0), (_LO, 0, _HI, 0), (_HI, 0, _HI, 0), (_HI, 0, _LO, 0), (_SITE, 0, _SITE, 0))
 _COUPLED_LAYOUT = (

@@ -8,7 +8,7 @@ from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, c
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
-from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
+from ...core.time_estimate import HostStream, TimeEstimate, TimeItem, explicit_step_estimate, explicit_step_label
 from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts,
                                          mirror_feature_issues, optional_material_param, own_mirror_face_conflicts,
                                          plain_number, point_cells, reports_model_checks, resolved_stepper_precision,
@@ -555,6 +555,26 @@ def _march_plan(settings_values, mesh, context):
                                                 max_steps)}
 
 
+# numpy calls of one step of the 2D numpy twins (cells < ~10000: their count sets the cost, not the bytes), counted from
+# the code with views, gathers and reductions as one call each: lattice_models._model_step_host and
+# lattice_phase._phase_step_host gather per direction (~20), the wall links of 6 directions (~60 each), the moments and
+# the four direction pairs (~55 each); rans3d._ke_update_host; phase_field._phase_extend / _derivatives / _advance_host
+_MODEL_STEP_NUMPY_CALLS = 920
+_PHASE_STEP_NUMPY_CALLS = 960
+_PHASE_FIELD_NUMPY_CALLS = 400
+KE_UPDATE_NUMPY_CALLS = 560
+_TWIN_BYTES_PER_CALL = 8   # per window cell: ~12 of a float32 binary operation, 0 of the views and wall-link gathers
+
+
+def numpy_twin_step(context, label, dt_limit, calls, bytes_per_cell, cells, counter):
+    """explicit_step_estimate's per-step item for a cpu step made of numpy twins: `calls` numpy calls streaming
+    bytes_per_cell of every window cell in all (each at least the host_stream latency)."""
+    per_call = HostStream(max(float(bytes_per_cell) * float(cells) / float(calls), 1.0))
+    return TimeEstimate((TimeItem(explicit_step_label(label), 'step', 1.0, 'exact', ((float(calls), per_call),),
+                                  per_step=True, counter=counter),),
+                        dt_limit=float(dt_limit) if dt_limit else math.inf)
+
+
 def _time_estimate(settings_values, mesh, context):
     """Lattice steps streaming the populations: transient = one per runner step of dt_lbm (the most viscous fluid's
     relaxation time); steady = a march per solve: tau ln(1 / tolerance) of the slowest shear mode (_slowest_shear_rate,
@@ -565,21 +585,27 @@ def _time_estimate(settings_values, mesh, context):
         return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density',))
     counter = ('solvers', context.name, 'counters', 'lattice_steps')
     transient = context.time_dependent and settings_values['time_mode'] == 'transient'
-    # the model step (solver_models) has no numba twin: the cpu runs its numpy twin
-    numba = not uses_models(settings_values, context.physics_spec)
+    phase_field = uses_phase_field(settings_values)
+    k_epsilon = settings_values.get('turbulence_model', 'none') == 'k_epsilon'
+
+    def step(dt_limit, launches):
+        # the model and phase-field steps (solver_models, solver_phase) have no numba twin
+        if context.backend == 'cpu' and (phase_field or uses_models(settings_values, context.physics_spec)):
+            calls = (_PHASE_STEP_NUMPY_CALLS + _PHASE_FIELD_NUMPY_CALLS if phase_field else
+                     _MODEL_STEP_NUMPY_CALLS + (KE_UPDATE_NUMPY_CALLS if k_epsilon else 0))
+            return numpy_twin_step(context, _LATTICE, dt_limit, calls, _TWIN_BYTES_PER_CALL * calls,
+                                   math.prod(plan['window_shape']), counter)
+        return explicit_step_estimate(context, _LATTICE, dt_limit, launches=launches, counter=counter)
     if transient:
         # per runner step: the lattice step (lattice_to_physical fused into it), ring copies, probe samples
-        if uses_phase_field(settings_values):   # + the three phase-field launches; numpy twins on the cpu
-            return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=3 + PHASE_FIELD_LAUNCHES,
-                                          numba=False, counter=counter)
-        return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=3, counter=counter,
-                                      numba=numba)
+        return step(plan['dt_lattice'], 3 + (PHASE_FIELD_LAUNCHES if phase_field else 0) + int(k_epsilon))
     solves, kind, limit = context.static_solves()
-    # a march step is one kernel launch (on the gpu fewer: solver.GRAPH_STEPS steps per CUDA graph replay);
-    # k_epsilon: two marches (mixing-length start, k-epsilon) of two launches per step, booked as four launches
-    launches = 4 if settings_values.get('turbulence_model', 'none') == 'k_epsilon' else 1
-    return explicit_step_estimate(context, _LATTICE, None, launches=launches, counter=counter, numba=numba).with_steps(
-        solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'], measured_by_ticks=False)
+    # a march step is one kernel launch (on the gpu fewer: solver.GRAPH_STEPS steps per CUDA graph replay), with
+    # k_epsilon two; k_epsilon marches twice (mixing-length start, k-epsilon) and lattice_steps counts both
+    marches = solves * (2 if k_epsilon else 1)
+    return step(None, 2 if k_epsilon else 1).with_steps(
+        marches * float(plan['march_steps']), 'guess', steps_limit=marches * plan['max_steps'],
+        measured_by_ticks=False)
 
 
 def has_porous_medium(physics_spec) -> bool:

@@ -1215,6 +1215,39 @@ def _to_physical_3d_host(lattice_x, lattice_y, lattice_z, deviation, fluid, mass
 
 to_physical_3d = twin('fluid.lattice3d_to_physical', _to_physical_3d_gpu, _to_physical_3d_host)
 
+# to_physical_3d of a two-phase lattice (published every time step): the mass density rho1 (c + (1 - c) ratio) of the
+# clipped phase c in the same kernel
+_to_physical_two_phase_3d_gpu = cp.ElementwiseKernel(
+    'float32 lattice_x, float32 lattice_y, float32 lattice_z, float32 deviation, bool fluid, float32 phase, '
+    'float32 first_density, float32 density_ratio, float32 velocity_scale, float32 pressure_scale',
+    'float32 velocity_x, float32 velocity_y, float32 velocity_z, float32 speed, float32 pressure',
+    '''
+    if (fluid) {
+        const float clipped = fminf(fmaxf(phase, 0.0f), 1.0f);
+        velocity_x = lattice_x * velocity_scale;
+        velocity_y = lattice_y * velocity_scale;
+        velocity_z = lattice_z * velocity_scale;
+        speed = sqrtf(velocity_x * velocity_x + velocity_y * velocity_y + velocity_z * velocity_z);
+        pressure = deviation * pressure_scale * (first_density * (clipped + (1.0f - clipped) * density_ratio));
+    } else {
+        velocity_x = 0.0f; velocity_y = 0.0f; velocity_z = 0.0f; speed = 0.0f; pressure = 0.0f;
+    }
+    ''',
+    'fluid3d_two_phase_to_physical')
+
+
+def _to_physical_two_phase_3d_host(lattice_x, lattice_y, lattice_z, deviation, fluid, phase, first_density,
+                                   density_ratio, velocity_scale, pressure_scale, velocity_x, velocity_y, velocity_z,
+                                   speed, pressure):
+    clipped = np.minimum(np.maximum(phase, _ZERO), _ONE)
+    density = first_density * (clipped + (_ONE - clipped) * density_ratio)
+    _to_physical_3d_host(lattice_x, lattice_y, lattice_z, deviation, fluid, density, velocity_scale, pressure_scale,
+                         velocity_x, velocity_y, velocity_z, speed, pressure)
+
+
+to_physical_two_phase_3d = twin('fluid.lattice3d_two_phase_to_physical', _to_physical_two_phase_3d_gpu,
+                                _to_physical_two_phase_3d_host)
+
 # Steady / health check of FluidPhysics3D in one pass: maxima (uint32 bits of non-negative float32: their order is the
 # float order, NaN above inf) = (max |u_c - saved_c| over the three components, max u^2), then saved = velocity
 # (velocity, saved: (3, n_cells) contiguous; saved may be the velocity itself: change 0); maxima zero before the launch.

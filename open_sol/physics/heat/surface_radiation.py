@@ -493,6 +493,36 @@ class Enclosure:
         return slope, loss
 
 
+# host bytes of one Enclosure build, counted from _view_factors_2d / _3d and Blockers (reads + writes, float64), by the
+# dimensions: the facing test of every pair; the exact exchange of a facing pair (2D the clipped crossed strings, 3D
+# the contour integral at 4 Gauss points x 4 edges); a ray's slab test per leaf box and its test per primitive
+_PAIR_TEST_BYTES = {2: 740.0, 3: 440.0}
+_FACING_PAIR_BYTES = {2: 1500.0, 3: 6000.0}
+_LEAF_TEST_BYTES = {2: 296.0, 3: 424.0}
+_PRIMITIVE_TEST_BYTES = {2: 620.0, 3: 1200.0}
+_RAYS_PER_PAIR = {2: 5, 3: 4}
+_LEAVES_HIT_GUESS = 4.0     # leaf boxes a ray enters: those of its two ends and the ones it crosses
+# facing share of all pairs: inside a box the five other faces; outside, pairs of different objects (half) whose ends
+# each face the other about one time in three
+_FACING_SHARE_GUESS = {'inside': 5.0 / 6.0, 'outside': 1.0 / 18.0}
+
+
+def enclosure_build_ops(n_patches, dimensions, side, shadowing, primitives_per_patch=1) -> tuple:
+    """Time ops of one Enclosure build on n_patches: pair tests, facing pairs, their rays (shadowing; the sub-pairs of
+    partly obstructed 2D pairs are not counted) and the dense radiosity solve with n right-hand sides."""
+    from ...core.time_estimate import DenseFlops, HostStream   # lazy: only the estimates price this
+    pairs = 0.5 * float(n_patches) ** 2
+    facing_pairs = _FACING_SHARE_GUESS[side] * pairs
+    stream = pairs * _PAIR_TEST_BYTES[dimensions] + facing_pairs * _FACING_PAIR_BYTES[dimensions]
+    if shadowing:
+        leaves = math.ceil(primitives_per_patch * n_patches / _LEAF_SIZE)
+        tested_leaves = min(_LEAVES_HIT_GUESS, leaves)
+        stream += facing_pairs * _RAYS_PER_PAIR[dimensions] * (
+            leaves * _LEAF_TEST_BYTES[dimensions]
+            + tested_leaves * _LEAF_SIZE * _PRIMITIVE_TEST_BYTES[dimensions])
+    return HostStream(stream), DenseFlops(8.0 / 3.0 * float(n_patches) ** 3, host=True)
+
+
 def _sinkhorn(exchange, areas, label) -> np.ndarray:
     """d_i A_i F_ij d_j with every row summing to A_i (a closed enclosure: sum_j F_ij = 1), symmetric scaling."""
     rows = exchange.sum(axis=1)

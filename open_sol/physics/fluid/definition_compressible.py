@@ -2,18 +2,22 @@
 features, validation, estimates and the selftest loader; registered by definition.register."""
 import math
 
+import numpy as np
+
 from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
-from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
+from ...core.time_estimate import (Elementwise, HostStream, PythonCalls, Sync, TimeEstimate, TimeItem,
+                                   explicit_step_label)
 from ...model.definition_helpers import (evaluates_to, face_conflicts, optional_material_param, plain_number,
                                          point_cells, selected_material_data, validate_points_inside)
+from ...model.expressions import Expression, compile_expression
 from ...model.geometry import expand_entities
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
-                             feature_path)
-from .compressible import (DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS, PROBE_QUANTITIES, CompressibleFlow,
-                           GasRenderer)
+                             feature_path, resolve_values)
+from .compressible import (DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS, PROBE_QUANTITIES, SUBSTEP_SLACK,
+                           VISCOUS_DT_FACTOR, CompressibleFlow, GasRenderer)
 from .definition import FLUID_MATERIAL_PROPERTIES
 
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = selftests_compressible.COMPRESSIBLE_TYPE_NAME
@@ -26,7 +30,6 @@ _AXES = 'xyz'
 # gas masks; transient per axis sweep: slopes, face states, mirrors, fluxes and viscous gradients (~10 n_vars + 20)
 _TRANSIENT_FLOATS_PER_VAR = 10
 _TRANSIENT_FLOATS_EXTRA = 20
-_LAUNCHES_PER_AXIS = 60        # array operations of one axis sweep (reconstruction, HLLC kernel, divergence)
 
 _SETTINGS = (
     Param('cfl', 'float', DEFAULT_CFL, label='CFL number', unit='1', min=0.0, min_exclusive=True, max=MAX_CFL,
@@ -271,8 +274,17 @@ def _steps_in_time(settings_values):
 
 
 # ---- estimates ----
-_LABEL = 'finite volume'
-COMPRESSIBLE_STEP_ITEM = explicit_step_label(_LABEL)
+COMPRESSIBLE_STEP_ITEM = explicit_step_label('finite volume')
+COMPRESSIBLE_OUTPUT_ITEM = 'step limit and output fields'
+# (device array operations, numpy calls with the views and the HLLC twin's ~130 operations) counted from compressible.py
+_AXIS_WORK = (60, 250)        # _axis_update: reconstruction, masks, HLLC flux, divergence
+_GRAVITY_WORK = (31, 50)      # per gravity axis: hydrostatic reconstruction and ghosts, the source
+_VISCOUS_WORK = (58, 100)     # _subtract_viscous of one axis
+_RESIDUAL_WORK = (34, 80)     # _residual without the sweeps: primitives, ghost layers
+_STAGE_WORK = 7               # _rk2 around the two residuals
+_OUTPUT_WORK = (66, 110)      # _stable_dt and _publish of a runner step
+_BYTES_PER_OPERATION = 16     # per window cell: 12 of a float32 binary operation, 12 n_vars on the state arrays
+_STATE_SAMPLES = {2: 256, 3: 48}   # samples per axis of a position-dependent initial state
 
 
 def _window_cells(mesh):
@@ -306,7 +318,8 @@ def _memory_estimate(settings_values, mesh, context):
                     + (', with gravity as a source balanced against the hydrostatic pressure' if gravity else '')
                     + '.', work=(COMPRESSIBLE_STEP_ITEM,)),
          MethodStep('fields', 'Write the fields back to the mesh',
-                    'Density, velocity, pressure, temperature and Mach number in SI units.')),
+                    'Density, velocity, pressure, temperature and Mach number in SI units; the largest wave speed sets '
+                    'the next step.', work=(COMPRESSIBLE_OUTPUT_ITEM,))),
         set_up=f'The gas lives on the {cells:,} uniform cells of the window, {n_vars} conserved values per cell; no '
                'matrix is built.')
     return MemoryEstimate.from_items(
@@ -319,35 +332,117 @@ def _memory_estimate(settings_values, mesh, context):
         methods=(method,))
 
 
-def _swept_axes(spec, physics_spec, axis_cells):
-    """Axes the solver sweeps: all but one-cell periodic ones (= CompressibleFlow._trivial_axes)."""
+def _swept_axes(spec, physics_spec, axis_cells) -> list:
+    """Indices of the axes the solver sweeps: all but one-cell periodic ones (= CompressibleFlow._trivial_axes)."""
     periodic = set()
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'periodic':
             faces = set(expand_entities(spec, feature.selection))
             periodic.update(axis for axis in _AXES if {f'{axis}_lo', f'{axis}_hi'} <= faces)
-    return sum(1 for axis, cells in zip(_AXES, axis_cells) if not (int(cells) == 1 and axis in periodic))
+    return [index for index, (axis, cells) in enumerate(zip(_AXES, axis_cells))
+            if not (int(cells) == 1 and axis in periodic)]
+
+
+def _sampled_states(context, mesh) -> list:
+    """[(density, u_x, u_y, u_z, pressure)] of the enabled initial_state and inflow features, float64 arrays over the
+    window cell centres (strided to _STATE_SAMPLES per axis; a feature's region is ignored)."""
+    axes = _AXES[:len(mesh.window_axis_cells)]
+    centres = []
+    for axis in axes:
+        edges = np.asarray(mesh.window_edges(axis), dtype=np.float64)
+        middle = 0.5 * (edges[:-1] + edges[1:])
+        centres.append(middle[::math.ceil(middle.size / _STATE_SAMPLES[len(axes)])])
+    namespace = {**context.parameters, **dict(zip(axes, np.meshgrid(*centres, indexing='ij')))}
+    shape = tuple(middle.size for middle in centres)
+
+    def sampled(value):
+        if isinstance(value, (str, Expression)):
+            value = compile_expression(value).evaluate(namespace)
+        return np.broadcast_to(np.asarray(value, dtype=np.float64), shape)
+    states = []
+    for feature in context.physics_spec.features:
+        if feature.enabled and feature.type in ('initial_state', 'inflow'):
+            values = resolve_values(COMPRESSIBLE_FLOW.feature_type(feature.type).params, feature.params,
+                                    context.parameters)
+            states.append(tuple(sampled(values[name]) for name in ('density', 'velocity_x', 'velocity_y', 'velocity_z',
+                                                                   'pressure')))
+    return states
+
+
+def _wave_rates(state, gamma, axes) -> tuple:
+    """(start, peak) largest sum_a |u_a| + c [m/s] over the axes: of the state, and of the star states its jumps between
+    neighbouring samples open (two-rarefaction pressure, Toro; density by the isentrope or the shock relation)."""
+    density, *velocity, pressure = state
+    sound = np.sqrt(gamma * pressure / density)
+    start = peak = float((sum(np.abs(velocity[axis]) for axis in axes) + len(axes) * sound).max())
+    exponent, shock = (gamma - 1.0) / (2.0 * gamma), (gamma - 1.0) / (gamma + 1.0)
+    for axis in axes:
+        if density.shape[axis] < 2:
+            continue
+        left, right = (tuple(np.take(values, np.arange(first, density.shape[axis] - 1 + first), axis=axis)
+                             for values in (density, velocity[axis], pressure, sound)) for first in (0, 1))
+        spread = np.maximum(left[3] + right[3] - 0.5 * (gamma - 1.0) * (right[1] - left[1]), 0.0)
+        star_pressure = (spread / (left[3] / left[2] ** exponent + right[3] / right[2] ** exponent)) ** (1.0 / exponent)
+        star_velocity = left[1] - 2.0 * left[3] / (gamma - 1.0) * ((star_pressure / left[2]) ** exponent - 1.0)
+        for side_density, _, side_pressure, _ in (left, right):
+            ratio = star_pressure / side_pressure
+            star_density = side_density * np.where(ratio > 1.0, (ratio + shock) / (shock * ratio + 1.0),
+                                                   np.maximum(ratio, 1e-12) ** (1.0 / gamma))
+            star_sound = np.sqrt(gamma * star_pressure / star_density)
+            peak = max(peak, float((np.abs(star_velocity) + len(axes) * star_sound).max()))
+    return start, peak
+
+
+def _viscous_dt(settings_values, context, gamma, lowest_density, dx, n_axes) -> float:
+    """The explicit viscous step limit [s] (CompressibleFlow._stable_dt); inf without a plain viscosity."""
+    viscosity = max((plain_number(properties.get('viscosity'), context.parameters) or 0.0
+                     for _, properties in gas_materials(context)), default=0.0)
+    if viscosity <= 0.0:
+        return math.inf
+    diffusivity = max(4.0 / 3.0, gamma / settings_values['prandtl']) * viscosity / lowest_density
+    return settings_values['cfl'] / MAX_CFL * VISCOUS_DT_FACTOR * dx ** 2 / (2.0 * n_axes * diffusivity)
+
+
+def _array_ops(context, launches, numpy_calls, cells) -> tuple:
+    """Ops of `launches` device array operations / their `numpy_calls` host calls on the window cells."""
+    if context.backend == 'cpu':
+        return ((float(numpy_calls), HostStream(_BYTES_PER_OPERATION * cells)),)
+    traffic = float(launches) * _BYTES_PER_OPERATION * cells
+    return PythonCalls(launches), Elementwise(traffic * 2.0 / 3.0, traffic / 3.0, int(launches))
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Steps of dt = cfl dx / (|u| + c) of the plain-number initial / inflow states (worst sum over the swept axes);
-    not estimated when they are not plain numbers."""
+    """Runner steps of the initial / inflow states' CFL and viscous step, each split where the jumps of the initial
+    state open faster waves (_wave_rates): two residuals per finite-volume step; then the new step limit and fields."""
     if mesh.kind != TENSOR_MESH:
         return TimeEstimate(not_estimated=('compressible_flow runs on a tensor mesh only',))
     gamma = _gas_gamma(context)
-    states = _plain_states(context, context.physics_spec)
-    if gamma is None or not states:
-        return TimeEstimate(not_estimated=('no plain-number initial state and heat_capacity_ratio to estimate the '
+    states = _sampled_states(context, mesh)
+    if gamma is None or not states or any((state[0] <= 0.0).any() or (state[-1] <= 0.0).any() for state in states):
+        return TimeEstimate(not_estimated=('no positive initial state and plain heat_capacity_ratio to estimate the '
                                            'sound speed from',))
+    cells = _window_cells(mesh)
     swept = _swept_axes(context.spec, context.physics_spec, mesh.window_axis_cells)
-    limiting = swept or len(mesh.window_axis_cells)   # no swept axis at all: the solver counts every axis
-    rate = max(limiting * (speed / math.sqrt(limiting) + math.sqrt(gamma * pressure / density))
-               for density, speed, pressure in states if density > 0.0 and pressure > 0.0)
+    limiting = swept or list(range(len(mesh.window_axis_cells)))   # no swept axis: the solver counts every axis
+    rates = [_wave_rates(state, gamma, limiting) for state in states]
+    start, peak = max(rate for rate, _ in rates), max(rate for _, rate in rates)
     dx = float(mesh.dx_cells[mesh.npml_sides['x_lo']])
-    dt = settings_values['cfl'] * dx / rate
-    counter = ('solvers', context.name, 'counters', 'fv_steps')
-    return explicit_step_estimate(context, _LABEL, dt, launches=2 * swept * _LAUNCHES_PER_AXIS + 30, numba=False,
-                                  counter=counter)
+    viscous_dt = _viscous_dt(settings_values, context, gamma, min(float(state[0].min()) for state in states), dx,
+                             len(limiting))
+    dt = min(settings_values['cfl'] * dx / start, viscous_dt)
+    peak_dt = min(settings_values['cfl'] * dx / peak, viscous_dt)
+    substeps = float(max(1, math.ceil(dt / (peak_dt * (1.0 + SUBSTEP_SLACK)))))
+    parts = [_RESIDUAL_WORK] + len(swept) * [_AXIS_WORK]
+    parts += [_GRAVITY_WORK for axis in swept if settings_values[f'gravity_{_AXES[axis]}']]
+    parts += [_VISCOUS_WORK for _ in swept if math.isfinite(viscous_dt)]
+    launches, numpy_calls = (2 * sum(work) + _STAGE_WORK for work in zip(*parts))
+    counters = ('solvers', context.name, 'counters')
+    items = (TimeItem(COMPRESSIBLE_STEP_ITEM, 'step', substeps, 'guess' if substeps > 1.0 else 'exact',
+                      _array_ops(context, launches, numpy_calls, cells), per_step=True, counter=(*counters, 'fv_steps')),
+             TimeItem(COMPRESSIBLE_OUTPUT_ITEM, 'step', 1.0, 'exact',
+                      (*_array_ops(context, *_OUTPUT_WORK, cells), Sync()), per_step=True,
+                      counter=(*counters, 'runner_steps')))
+    return TimeEstimate(items, dt_limit=dt)
 
 
 # ---- type ----
