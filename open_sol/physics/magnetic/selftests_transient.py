@@ -470,20 +470,20 @@ def _check_slab(results_by_name):
 _MIR_HALF = 10e-3                      # m: the full window is 20 x 20 mm, mirror-symmetric about x = y = 10 mm
 _MIR_COIL = 2e-3                       # m: half side of the centred coil square
 _MIR_BAR = (6e-3, 4e-3, 6e-3)          # m: bar half length along x, inner and outer distance from y = 10 mm
-_MIR_FREQUENCY, _MIR_TURNS, _MIR_CURRENT = 1e3, 10, 1.0   # Hz, turns, A
+_MIR_FREQUENCY, _MIR_TURNS, _MIR_CURRENT = 1e3, 20, 1.0   # Hz, turns of the full coil, A
 _MIR_VOLTAGE, _MIR_SIGMA, _MIR_THICKNESS = 1e-3, 5.8e7, 0.1   # V on each copper bar, S/m, m
 _MIR_STEPS_PER_PERIOD, _MIR_DURATION_PERIODS = 50, 1.2
 _MIR_ELEMENT = 0.5e-3                  # m
-# Independent P1 meshes of one element size (the full one mirror_x / mirror_y, the half one mirror_y, so all are
-# symmetric): the models differ by their meshes' discretisation errors only; a wrong image factor is off by 2
-_MIR_TOLERANCE = 1e-2
+# The full mesh is mirror_x / mirror_y, the half one mirror_y: the half and quarter meshes are its exact pieces, so
+# the models agree to round-off (a wrong image factor is off by 2, a mesh that is no exact piece by ~1e-3)
+_MIR_TOLERANCE = 1e-8
 _MIR_BALANCE_TOLERANCE = 1e-8          # energy_balance_error / eddy_energy (a linear solve per step)
 _MIR_VALUES = {'V_coil': 'coil_voltage', 'lambda_coil': 'coil_flux_linkage', 'I_bottom': 'bottom_current',
                'P_eddy': 'eddy_loss', 'W_magnetic': 'magnetic_energy', 'E_in': 'input_energy'}
 
 
 def _mirror_spec(model):
-    """'full': a centred 10-turn coil square between two voltage-driven copper bars (solid conductors) in a 20 mm box;
+    """'full': a centred 20-turn coil square (the half model draws 10 turns, the quarter 5) between two voltage-driven copper bars (solid conductors) in a 20 mm box;
     'half': x < 10 mm with symmetry on x_hi; 'quarter': x, y < 10 mm with symmetry on x_hi and y_hi."""
     centre = _MIR_HALF
     x_end = 2.0 * centre if model == 'full' else centre
@@ -498,7 +498,9 @@ def _mirror_spec(model):
         geometry.append(rectangle('top', centre - length, centre + length, centre + inner, centre + outer))
     bars = [shape.name for shape in geometry[1:]]
     drive = {'waveform': 'sine', 'frequency': _MIR_FREQUENCY}
-    features = [FeatureSpec('coil', 'coil', ['coil'], {'current': _MIR_CURRENT, 'turns': _MIR_TURNS, **drive})]
+    # turns are the drawn cross-section's (its images join in series): the full coil's split over the planes it reaches
+    turns = _MIR_TURNS // {'full': 1, 'half': 2, 'quarter': 4}[model]
+    features = [FeatureSpec('coil', 'coil', ['coil'], {'current': _MIR_CURRENT, 'turns': turns, **drive})]
     features += [FeatureSpec(bar, 'solid_conductor', [bar], {'drive': 'voltage', 'voltage': _MIR_VOLTAGE, **drive})
                  for bar in bars]
     faces = {'full': [], 'half': ['x_hi'], 'quarter': ['x_hi', 'y_hi']}[model]
@@ -768,10 +770,11 @@ TRANSIENT_SELFTEST_CASES = (
                      f'{_MIR_CURRENT:g} A sine at {_MIR_FREQUENCY:g} Hz) centred in a {2 * _MIR_HALF * 1e3:g} mm box '
                      f'between two copper bars (solid conductors, {_MIR_VOLTAGE:g} V sine), backward Euler with '
                      f'{_MIR_STEPS_PER_PERIOD} steps per period for {_MIR_DURATION_PERIODS:g} periods. The half model '
-                     '(symmetry on x_hi) and the quarter model (symmetry on x_hi and y_hi) against the full one at '
+                     '(symmetry on x_hi, half the turns drawn) and the quarter model (symmetry on x_hi and y_hi, a '
+                     'quarter of the turns) against the full one at '
                      'the last step: the coil voltage and flux linkage (its images in series), the bottom bar current '
                      '(its image in parallel), eddy_loss, magnetic_energy and input_energy (x 2 per plane), tolerance '
-                     f'{_MIR_TOLERANCE:g} (independent symmetric meshes of one element size); energy_balance_error '
+                     f'{_MIR_TOLERANCE:g} (the smaller meshes are exact pieces of the full one); energy_balance_error '
                      f'below {_MIR_BALANCE_TOLERANCE:g} of eddy_energy in every model.'),
         specs=lambda: {model: _mirror_spec(model) for model in ('full', 'half', 'quarter')}, check=_check_mirror),
     SelfTestCase(
