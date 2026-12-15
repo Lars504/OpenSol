@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from open_sol import Simulation, C0
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'thin_film_out')
+
 
 def analytic_transmission(wavelengths, n_film, thickness):
     k = 2 * np.pi * n_film / wavelengths
@@ -134,9 +136,11 @@ def run_thin_film():
     ax2.set_title('Ez as the pulse reaches the film')
 
     plt.tight_layout()
-    plt.savefig('thin_film_validation.png', dpi=150)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    figure_path = os.path.join(OUT_DIR, 'thin_film_validation.png')
+    plt.savefig(figure_path, dpi=150)
     plt.close()
-    print("Saved thin_film_validation.png")
+    print(f"Saved {figure_path}")
 
     return sim
 

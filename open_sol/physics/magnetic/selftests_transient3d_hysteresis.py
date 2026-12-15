@@ -12,8 +12,8 @@ import numpy as np
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import MaterialSpec
-from .selftests_transient3d import (_QUIET_GAUGE, _SLAB_CELL, _SLAB_RANGE, _SLAB_SIZE, _derived, _scalar_value,
-                                    _series, _slab_features, _slab_geometry, _spec)
+from .selftests_transient3d import (_SLAB_CELL, _SLAB_RANGE, _SLAB_SIZE, _derived, _scalar_value, _series,
+                                    _slab_features, _slab_geometry, _spec)
 
 # Jiles-Atherton set of a soft steel (alpha Ms / 3 = 853 A/m < a)
 _JA = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 400.0, 'ja_c': 0.2, 'ja_alpha': 1.6e-3}
@@ -24,6 +24,10 @@ _JA_FLUX_TOLERANCE = 1e-5                  # probe B (float32) against the scala
 _JA_LOOP_TOLERANCE = 1e-5                  # second-period hysteresis_energy against loop area x volume
 _JA_BALANCE_TOLERANCE = 1e-6               # |energy_balance_error| / hysteresis_energy (Newton to 1e-10)
 _JA_SOLVE_TOLERANCE = 1e-13                # T: the scalar reference's Newton on H(B) = H(t)
+# The JA gauge is divided by the initial JA mu_r (~2170): at the slab tests' 1e-9 the quadratic step operator's
+# condition (solver _gauge_condition) reaches ~1e16, its round-off ~2 x eps, and Newton stalled near 2e-8; here ~1e-2.
+# The gauge moves B by ~this relative (<< _JA_FLUX_TOLERANCE); the energy balance carries the gauge work exactly.
+_JA_GAUGE = 2e-7
 _HYSTERESIS_VALUE, _BALANCE_VALUE = 'W_hyst', 'balance_error'
 
 
@@ -36,7 +40,7 @@ def _ja_spec(order, periods):
                  'period(s))', _SLAB_SIZE, features, _SLAB_CELL,
                  [MaterialSpec('steel', properties=dict(_JA), selection=['slab'])], _slab_geometry(),
                  {'time_step': step, 'time_scheme': _JA_RUNS[order], 'discretization': order,
-                  'nonlinear_tolerance': 1e-10, 'gauge_regularization': _QUIET_GAUGE},
+                  'nonlinear_tolerance': 1e-10, 'gauge_regularization': _JA_GAUGE},
                  step * _JA_STEPS_PER_PERIOD * periods,
                  derived_values=[_scalar_value(_HYSTERESIS_VALUE, 'hysteresis_energy'),
                                  _scalar_value(_BALANCE_VALUE, 'energy_balance_error')])
@@ -108,7 +112,7 @@ TRANSIENT_3D_HYSTERESIS_CASES = (
         label='Magnetic fields transient 3D: Jiles-Atherton loop of a layer in a uniform sine field',
         description=(f'The magnetic_transient_3d_saturation layout with a non-conducting Jiles-Atherton layer ({_JA}) '
                      f'in H_x = {_JA_FIELD:g} sin(2 pi {_JA_FREQUENCY:g} t) A/m on z_lo / z_hi, '
-                     f'{_JA_STEPS_PER_PERIOD} steps per period, Newton tolerance 1e-10, gauge {_QUIET_GAUGE:g}; linear '
+                     f'{_JA_STEPS_PER_PERIOD} steps per period, Newton tolerance 1e-10, gauge {_JA_GAUGE:g}; linear '
                      'elements with backward Euler (state per element) and quadratic with BDF2 (state per rule '
                      'point), runs of one and two periods. Centre B_x per step against the scalar inverse JA model '
                      f'solved for H(t) ({_JA_FLUX_TOLERANCE:g} of max |B|), the second-period hysteresis_energy '

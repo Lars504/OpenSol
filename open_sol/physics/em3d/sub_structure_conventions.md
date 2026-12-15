@@ -135,6 +135,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   port border rows carry other units, and unscaled its 0.1 pivot threshold silently returned garbage (SHG guide on a
   mirror-symmetric mesh: residual 3e12, scipy spsolve 1e-12). Every direct solve's column residual is checked
   (`DIRECT_RESIDUAL_RTOL`, RuntimeError), so an unstable pivot sequence fails loudly.
+- Run time of a direct Nedelec factor (driven and eigen): `definition_fdfd3d._nedelec_factor_work`, at the matrix's own
+  rows (cuDSS) or the counted fill of the built mesh (host); the Yee-equivalent unknowns serve only without a built
+  mesh and for nedelec_krylov. `nedelec_unknowns` counts before the PEC and conductor-wall dofs leave: an upper bound.
 - Contract for ports / impedances: `fem_driven_terms3d.DrivenBoundaryTerm3D` (system, call order, power waves, S
   convention: its module header). A term works on the FULL Nedelec numbering of `fem.dofs`; the core alone restricts
   (pinned rows dropped, Bloch P^H B P / P^H f), so a term never pins dofs nor sees the free numbering. Its prepare reads

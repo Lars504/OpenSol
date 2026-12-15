@@ -46,6 +46,9 @@ and docstrings; settings: their help texts.
 - Solve method (`definition._flow_method`): built from `_march_plan`, which the time estimate shares (check intervals,
   step limit, expected march steps, lattice dt), and named by `LATTICE_STEP_ITEM`: a change to the march or the
   transient step changes the plan, never a copy in either place.
+- Time estimate on the cpu: only the plain Newtonian 2D step has a numba twin; every other step is priced by
+  `definition.numpy_twin_step` from counted numpy calls (`_MODEL_STEP_NUMPY_CALLS`, ...; in 3D `_STEP_TWIN`, ... with
+  bytes per cell). Changing a twin changes its count. k_epsilon marches twice: the count doubles, not the launches.
 
 ## laminar_flow two fluids (multiphase 'phase_field': `definition_phase.py`, `solver_phase.py`, `phase_field.py`, `lattice_phase.py`)
 - The 2D port of the 3D phase field (same model, constants and rules; see the fluid_flow_3d bullet below), built
@@ -75,7 +78,7 @@ and docstrings; settings: their help texts.
   global, and the numpy twin duplicates the base bulk gather (`_gather_host`) and reuses lattice3d's
   `_local_rates_host`. A change of the bulk gather / collision of `lbm_trt_step` must be mirrored here by hand (as in
   `lattice_phase`); a change of lattice3d's rate or porous arithmetic must be mirrored in both twins here.
-- Single precision only, no numba twin (cpu = numpy twin; the time estimate books numba=False). Not combinable with
+- Single precision only, no numba twin (cpu = numpy twin, ~900 numpy calls per step). Not combinable with
   multiphase 'phase_field' (validation error), nor a closure / viscosity model with porous_medium (kernel factory,
   solver and validation refuse).
 - The step reads the base arguments unchanged; the extras follow (`_step_arguments`). `_counters` (4 uint32) holds the
@@ -112,7 +115,8 @@ and docstrings; settings: their help texts.
   to the block.
 - Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
   the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
-  store modes); publishing is a separate `to_physical_3d` launch.
+  store modes); publishing is a separate `to_physical_3d` launch (`to_physical_two_phase_3d` with a phase field: it
+  runs every transient step, so the phase's density is computed in the kernel, not by `_phase_density()`).
 - Interpolated walls (conformal_boundaries, `BOUZIDI` kernel macro, twin name suffix `_b1`; any closure / porous /
   phase-field variant): `bouzidi.wall_links_3d` builds per wall cell (a fluid cell with an in-window solid source on
   some link) a row of 18 fractions at each lattice refresh (cached on the host mask + periodic spans; host bisection,
@@ -213,6 +217,9 @@ and docstrings; settings: their help texts.
   periodic axis is not swept (`_trivial_axes`: both faces see one state pair, the sweep adds exactly 0) but keeps its
   ghosts (the other sweeps' transverse viscous gradients read them); the time estimate skips it too (`_swept_axes`).
   Small grids (self-tests of ~100 cells) are launch-bound on the gpu: run them on the cpu backend.
+- Time estimate: the initial state is sampled at the cell centres (expressions of the position included); the star
+  states of its jumps (`_wave_rates`) give the sub-steps per runner step. `_AXIS_WORK`, ... hold the array operations
+  (gpu) and numpy calls (cpu) counted from `compressible.py`: an edit of a sweep changes them.
 - Ghost layers: two per side, nearest layer on both sides first (a one-cell axis, e.g. a 1D tube, mirrors through the
   other side's ghost), axis by axis over the full extent (corners). Interior solids: first-order states (mirror of the
   gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,

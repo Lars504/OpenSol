@@ -24,7 +24,8 @@ from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE,
                       MAGIC_LAMBDA, force_to_lattice)
 from .bouzidi import HALFWAY, N_LINKS_3D, wall_links_3d
 from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
-                        equilibrium_directions_3d, step_kernel_3d, to_physical_3d, velocity_check_3d, wall_force_3d)
+                        equilibrium_directions_3d, step_kernel_3d, to_physical_3d, to_physical_two_phase_3d,
+                        velocity_check_3d, wall_force_3d)
 from .rans3d import (C_MU, K_FLOOR, EPS_FLOOR, KE_CFL, KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT,
                      KE_MODE_URANS, N_KE_PARAMS, NU_T_MAX, SIGMA_K, ke_params, ke_update)
 from .phase_field3d import (MAX_MOBILITY, MIN_INTERFACE_WIDTH, N_PHASE_DERIVATIVES, phase_advance, phase_derivatives,
@@ -1456,10 +1457,13 @@ class FluidPhysics3D(PhysicsSolver):
     def _publish(self):
         """SI velocity, its magnitude and pressure on the window from the lattice state (the PML ring stays 0)."""
         velocity_scale = self.dx / self._lattice_dt
-        velocity = self._velocities[0]
-        density = self._phase_density() if self._multiphase else self._mass_density
-        to_physical_3d(velocity[0], velocity[1], velocity[2], self._deviation, self._fluid, density,
-                       DTYPE(velocity_scale), DTYPE(velocity_scale ** 2 / 3.0), *self._field_windows)
+        lattice = (*self._velocities[0], self._deviation, self._fluid)
+        scales = (DTYPE(velocity_scale), DTYPE(velocity_scale ** 2 / 3.0))
+        if self._multiphase:
+            to_physical_two_phase_3d(*lattice, self._phase, DTYPE(self._fluid_density), DTYPE(self._density_ratio),
+                                     *scales, *self._field_windows)
+        else:
+            to_physical_3d(*lattice, self._mass_density, *scales, *self._field_windows)
 
     def _record_probes(self, t):
         for probe in self.probes:

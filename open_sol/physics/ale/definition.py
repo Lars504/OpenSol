@@ -5,6 +5,7 @@ memory estimate and the selftest loader (the cases live in coupling/selftests_al
 mesh). Loaded lazily by the registry (physics/ale/__init__.py must not import it)."""
 import numpy as np
 
+from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
                                      host_real_lu_bytes, solver_item)
@@ -12,8 +13,9 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...fem.mesh3d import window_faces
-from ...model.definition_helpers import validate_points_inside
+from ...model.definition_helpers import coupling_target, linear_solver_cudss, numpy_calls, validate_points_inside
 from ...model.expressions import ExpressionError, compile_expression, error_message
+from ...model.geometry import resolve_geometry
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
@@ -176,6 +178,60 @@ def _memory_estimate(settings_values, mesh, context):
     return MemoryEstimate.from_items(items, host_items=host_items)
 
 
+# ---- run-time estimate ----
+MESH_STATE_ITEM = 'displacement update, inverted-element check and element state'
+# float64 values moved per element of one solve, counted from solver.py: _measure_ratio (node ids, moved corners, spans,
+# determinants) and _publish (corner gathers, means, the float32 copies) on triangles / tetrahedra; per node the fixed
+# values, the coupling product, the scatters and the displacement norm
+_VALUES_PER_ELEMENT = {2: 90, 3: 160}
+_VALUES_PER_NODE = {2: 40, 3: 60}
+_SOLVE_NUMPY_CALLS = 60
+
+
+def _free_unknowns(mesh, context, dimensions) -> float:
+    """Smoothing unknowns: the nodes off the held outline (2E - 3T edges, or half of the 2F - 4T faces) and outside the
+    prescribed_deformation domains (the tangential unknowns of a mesh_slip face are not added back)."""
+    elements = int(mesh.n_elements)
+    outline = (2 * int(mesh.n_edges) - 3 * elements if dimensions == 2
+               else 0.5 * (2 * int(mesh.n_faces) - 4 * elements))
+    selected = [entity for feature in context.physics_spec.features
+                if feature.enabled and feature.type == 'prescribed_deformation' for entity in feature.selection]
+    moved = 0.0
+    if selected:
+        shapes = resolve_geometry(context.spec, context.parameters, errors={})
+        moved = min(context.selection_cells(selected, shapes) / max(elements, 1), 1.0)
+    return max(dimensions * (int(mesh.n_nodes) - max(outline, 0)) * (1.0 - moved), 1.0)
+
+
+def _time_estimate(settings_values, mesh, context):
+    """One factorisation of the smoothing operator (at build), then per change of the coupled displacement or of t a back
+    substitution and the displacement update."""
+    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    unknowns = _free_unknowns(mesh, context, dimensions)
+    texts = [feature.params.get(name) for feature in context.physics_spec.features if feature.enabled
+             for name in ('dx', 'dy', 'dz') if feature.params.get(name) not in (None, '')]
+    driven = coupling_target(context)
+    if context.time_dependent and (driven or any('t' in compile_expression(str(text)).names for text in texts)):
+        solves, kind, limit, per_step = 1.0, 'bounded', None, True
+    else:
+        solves, kind, limit = context.static_solves() if driven else (1.0, 'exact', None)
+        per_step = False
+    n_fields = dimensions + 2
+    update_ops = (te.HostStream(FLOAT64_BYTES * (_VALUES_PER_ELEMENT[dimensions] * float(mesh.n_elements)
+                                                 + _VALUES_PER_NODE[dimensions] * float(mesh.n_nodes))),
+                  te.Transfer(n_fields * FLOAT32_BYTES * float(mesh.n_elements)), numpy_calls(_SOLVE_NUMPY_CALLS))
+    fill = FEM_FILL_FACTOR_3D[1] if dimensions == 3 else FEM_FILL_FACTOR
+    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    return te.combine((
+        te.TimeEstimate((te.TimeItem(MESH_STATE_ITEM, 'solve', solves, kind, update_ops, limit=limit, per_step=per_step,
+                                     counter=('solvers', context.name, 'counters', 'linear_solves')),)),
+        context.solver_work('linear', unknowns=unknowns,
+                            nnz=lagrange_entries_per_dof(mesh, 1) * unknowns * dimensions, value_bytes=FLOAT64_BYTES,
+                            dimensions=dimensions, solves=solves, solves_kind=kind, per_step=per_step,
+                            factorizations=1.0, factorizations_per_step=False, factor_scale=fill, solve_scale=fill,
+                            **host)))
+
+
 def _create(ctx, physics_spec, values):
     if ctx.domain.grid_kind not in _GRIDS:
         raise ValueError(f"{TYPE_NAME} '{physics_spec.name}' needs a triangle or tetrahedron mesh")
@@ -251,6 +307,7 @@ MOVING_MESH = PhysicsType(
     create=_create,
     validate=_validate,
     memory_estimate=_memory_estimate,
+    time_estimate=_time_estimate,
     steps_in_time=lambda settings_values: False,
     dimensions=(2, 3),
     solver_roles={'linear': MESH_LINEAR_ROLE},

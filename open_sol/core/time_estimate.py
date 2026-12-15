@@ -172,6 +172,13 @@ class PythonCalls:
 
 
 @dataclass(frozen=True)
+class Slowest:
+    """Work bound by whichever limit is reached first: alternatives are ops tuples (ops or (multiplicity, op) pairs)
+    pricing the same work under each limit (rows, flops); the dearest one holds."""
+    alternatives: tuple
+
+
+@dataclass(frozen=True)
 class SolverWork:
     """What a physics asks of one solver role (SolverType.time_estimate): the system (unknowns, stored entries, value
     bytes, grid dimensions for the host factor curves, matrix-free product / callback preconditioner ops per
@@ -490,6 +497,11 @@ def price(op, profile, backend) -> float:
         return profile.seconds('host_stream', op.bytes) if op.bytes > 0 else 0.0
     if isinstance(op, PythonCalls):
         return op.count * profile.scalar('python_call')
+    if isinstance(op, Slowest):
+        if not op.alternatives:
+            raise ValueError('Slowest op without alternatives')
+        return max(sum(multiplicity * price(inner, profile, backend) for multiplicity, inner in _op_pairs(ops))
+                   for ops in op.alternatives)
     raise TypeError(f'unknown time op {type(op).__name__}')
 
 

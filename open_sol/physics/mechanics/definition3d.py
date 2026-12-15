@@ -28,7 +28,8 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          spec_merged_materials, validate_points_inside, validated_linear_precision)
 from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
-from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
+                                            LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
@@ -102,15 +103,12 @@ _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on obj
 # unknowns: fem.diffusion3d.FEM_FILL_FACTOR_3D x ~2.1 (9 block entries vs 3^(4/3)); nodal display outputs kept on the
 # host. Uncalibrated: compare summary.json solvers <physics>.roles.linear.counters.host_factor_bytes.
 _TET_FILL_FACTOR = {1: 4.0, 2: 6.0}
-# Host SuperLU seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns. P2 from
-# solid_fem3d_roller_box_modes (cpu profile 2026-10-22, 24k free dofs: factor 2.07 s vs 0.66 s, solve 0.018 s vs 0.006
-# s); P1 a guess (smaller element blocks), uncalibrated. Pricing at stored entries / 7 instead overestimated ~60x.
-_TET_LU_TIME_SCALE = {1: 1.5, 2: 3.1}
-_TET_SOLVE_TIME_SCALE = {1: 1.5, 2: 3.0}
-# Bloch cells (theory, George nested dissection on a cube: level l holds 2^-l of the flops ~ s^3 and 2^(-l/3) of the
-# fill ~ s^2; the top levels cut x, y, z in turn): the first cut across a periodic axis must close its ring with two
-# planes, so p periodic axes double the separators of the first p levels (flops x 8, fill x 4 there)
-_PERIODIC_SEPARATOR_WIDTH = 2.0
+# Host factor / solve seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns
+# without a built mesh (else counted: _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
+# (n / 3)^(4/3) / n^(4/3) = 3^(2/3) the fill (solves), its ^1.5 the flops (solid_fem3d_roller_box_modes, 24k dofs:
+# factor 3.1, solve 3.0)
+_TET_SOLVE_TIME_SCALE = {1: 3.0 ** (2.0 / 3.0), 2: 3.0 ** (2.0 / 3.0)}
+_TET_LU_TIME_SCALE = {1: 3.0, 2: 3.0}
 # solver_fem3d output groups: host float64 nodal arrays u_x, u_y, u_z, u_abs, the mechanical point outputs (strains,
 # elastic strains, stresses, von Mises, pressure, pressure_im: computed in every study) and the two energy densities
 # (the Im u fields are read from the complex solution, no arrays); while the mechanical pass runs its (m, q) values at
@@ -739,15 +737,23 @@ def _trivial_bloch_phase(settings_values) -> bool:
     return all(_bloch_wavenumber(settings_values, axis) == 0.0 for axis in _periodic_axes(settings_values))
 
 
-def _periodic_separator_scales(settings_values) -> tuple:
-    """(factor time, fill) multipliers of a host / cuDSS factor of a cell with p periodic axes over the open cell
-    (_PERIODIC_SEPARATOR_WIDTH on the first p dissection levels); (1, 1) without periodic axes."""
-    count = len(_periodic_axes(settings_values))
-
-    def multiplier(level_ratio, power):
-        doubled, total = (1.0 - level_ratio ** count) / (1.0 - level_ratio), 1.0 / (1.0 - level_ratio)
-        return (_PERIODIC_SEPARATOR_WIDTH ** power * doubled + total - doubled) / total
-    return multiplier(0.5, 3), multiplier(2.0 ** (-1.0 / 3.0), 2)
+def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
+    """(factor, solve) scales of a host factor of the tetrahedra operator on the 7-point 3D curves: from its counted fill
+    on a built mesh (the memory estimate's count, direct_estimates.factor_time_scales), else _TET_LU_TIME_SCALE /
+    _TET_SOLVE_TIME_SCALE; periodic axes (Bloch cells) by periodic_fill_ratio."""
+    from ...solvers.direct_estimates import factor_time_scales, periodic_fill_ratio
+    order = element_order(settings_values)
+    unknowns = _tetrahedra_unknowns(settings_values, mesh, context.spec)
+    viscoelastic = _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters)
+    fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
+                                   4 if settings_values.get('piezoelectric') else 3, 3), viscoelastic)
+    entries = getattr(fill, 'entries', None)
+    factor, solve = ((_TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]) if entries is None
+                     else factor_time_scales(entries, unknowns))
+    periodic_axes = _periodic_axes(settings_values)
+    ring = periodic_fill_ratio(mesh.extent, _tetrahedra_scalar_dofs(settings_values, mesh),
+                               tuple(axis in periodic_axes for axis in _AXES))
+    return factor * ring ** 1.5, solve * ring
 
 
 def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
@@ -1353,24 +1359,24 @@ def _static_state_solved(settings_values, context, with_loads) -> bool:
 
 
 def _tetrahedra_time_estimate(settings_values, mesh, context):
-    """Tetrahedra: the host factor recipes at the vector unknowns on the 7-point 3D curves times _TET_LU_TIME_SCALE /
-    _TET_SOLVE_TIME_SCALE: static = 'linear' factorisations (one per assembly; per solve when the stiffness follows a
+    """Tetrahedra: the host factor recipes at the vector unknowns on the 7-point 3D curves times
+    _tetrahedra_factor_scales: static = 'linear' factorisations (one per assembly; per solve when the stiffness follows a
     state field) and back substitutions; eigenfrequency = one 'eigen' shift factorisation (SuperLU, or the cuDSS 3D
-    recipe fitted to curl-curl systems, uncalibrated here) and its Lanczos applications; frequency_response = one
+    recipe fitted to curl-curl systems, uncalibrated here) and its Lanczos applications (one pass of the basis for a real
+    or Hermitian pencil); frequency_response = one
     complex 'linear' factorisation and solve per frequency (value_bytes 16: the roles price complex operators; a Bloch
     cell with bloch_k != 0 prices its eigen factor so too, an elastic PML its eigen and response factors). Geometric
     nonlinearity:
     each static solve (once for the pencil of the modal / response studies) is _newton_time. Piezoelectric: every
-    recipe at the coupled unknowns (the scales of the vector stiffness, uncalibrated for it); a resistive_load
+    recipe at the coupled unknowns; a resistive_load
     electrode: the complex 'loaded' pencil of three terms (SolverWork.pencil_terms); losses make only a non-piezo pencil
     complex. A cuDSS eigen factor is priced on the run backend (real LDL^T unless the pencil is complex), SuperLU on the
-    host. Periodic axes (Bloch cells) scale the host factor and solves by _periodic_separator_scales."""
+    host."""
     order = element_order(settings_values)
     unknowns = float(_tetrahedra_unknowns(settings_values, mesh, context.spec))
-    periodic_factor, periodic_fill = _periodic_separator_scales(settings_values)
+    factor_scale, solve_scale = _tetrahedra_factor_scales(settings_values, mesh, context)
     scales = dict(nnz=float(_tetrahedra_entries(settings_values, mesh, context.spec)), dimensions=3,
-                  factor_scale=_TET_LU_TIME_SCALE[order] * periodic_factor,
-                  solve_scale=_TET_SOLVE_TIME_SCALE[order] * periodic_fill)
+                  factor_scale=factor_scale, solve_scale=solve_scale)
     complex_scales = dict(scales, value_bytes=_COMPLEX_BYTES)
     nonlinear = bool(settings_values.get('geometric_nonlinearity'))
     if nonlinear and context.study.type in (*MODAL_STUDIES, FREQUENCY_RESPONSE_STUDY):
@@ -1389,6 +1395,10 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         factor = complex_scales if complex_pencil else scales
         if eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS:   # SuperLU / MUMPS / PARDISO: host
             factor = dict(factor, backend='cpu')
+        # eigsh on a real or Hermitian (Bloch phase alone) pencil converges on its first pass; a PML, a loss or a loaded
+        # electrode makes it non-Hermitian (eigs, the restart guess)
+        if not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)):
+            factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor)]
@@ -1400,9 +1410,7 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         films = _squeeze_film_time(mesh, context)
         # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
         band_kerr = band_kerr_time(context, unknowns, eigen_search_counts(context)[1],
-                                   bool(_periodic_axes(settings_values)),
-                                   _TET_LU_TIME_SCALE[order] * periodic_factor,
-                                   _TET_SOLVE_TIME_SCALE[order] * periodic_fill)
+                                   bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
         return te.combine(parts + [item for item in (films, band_kerr) if item is not None])
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items

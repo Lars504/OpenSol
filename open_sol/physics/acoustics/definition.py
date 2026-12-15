@@ -1056,6 +1056,10 @@ _TABLED_SOURCES = ('force_source', 'volume_source', 'traction_line_source')   # 
 # recipe label of explicit_step_estimate and the run-time item it names by it, priced by the solve method's step
 _STEP_RECIPE = 'velocity-stress'
 TIME_STEP_ITEM = explicit_step_label(_STEP_RECIPE)
+# Python calls of a cpu step: AcousticPhysics.advance (runner tick, launch cache, table clock and its key, argument
+# regrouping of both updates, probe stamp), and per feature (amplitude, scatter twin or recorded probe value)
+_STEP_PYTHON_CALLS = 20
+_FEATURE_PYTHON_CALLS = 10
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1074,9 +1078,12 @@ def _time_estimate(settings_values, mesh, context):
             feature.type in _GRAPHED_TRACES
             or (feature.type in _TABLED_SOURCES and feature.params.get('waveform', 'ricker') != 'cw'))]
     field_launches = 1 if step_graphs else 6
-    # cpu: the velocity / stress kernels (CPML fused in) have numba twins (kernels._FIELD_NUMBA_TWINS), the rest numpy
+    # cpu: the velocity, stress and c16 / c26 kernels (CPML fused in) have numba twins (kernels._FIELD_NUMBA_TWINS),
+    # the rest numpy; the host loop of advance and of the probe record
+    numba_launches = 2 + int(any(context.material_sets(name) for name in MONOCLINIC_ARRAYS))
+    python_calls = 0 if context.backend == 'gpu' else _STEP_PYTHON_CALLS + _FEATURE_PYTHON_CALLS * len(features)
     return explicit_step_estimate(context, _STEP_RECIPE, dt, launches=field_launches + 2 * len(features),
-                                  numba_items=_numba_stepped, numba_launches=2)
+                                  numba_items=_numba_stepped, numba_launches=numba_launches, python_calls=python_calls)
 
 
 def _numba_stepped(item_label):

@@ -12,7 +12,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
-                                     host_real_lu_bytes)
+                                     host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
 from ...coupling.coupling_term import CouplingTerm
@@ -1181,9 +1181,11 @@ def _create_solid(ctx, physics_spec, values):
 
 _INT64_BYTES = 8
 _STENCIL_ENTRIES_PER_DOF = 18   # 3 x 3 neighbour nodes x 2 components (system.ElasticPattern; boundary rows hold fewer)
-# direct factor of A_solve: fill and work of its 18-entry rows over the 5-point factor curves (the entries_per_row rule
-# of core.time_estimate.diffusion_time_estimate; uncalibrated: compare summary.json linear counters factor_seconds)
+# host direct factor of A_solve: fill and work of its 18-entry rows over the 5-point factor curves (the entries_per_row
+# rule of core.time_estimate.diffusion_time_estimate; uncalibrated: compare summary.json linear counters
+# factor_seconds); a cuDSS factor is priced from the entries (direct_estimates.cudss_2d_ops)
 _Q1_FILL_SCALE = _STENCIL_ENTRIES_PER_DOF / 5.0
+_CUDSS_PLAN_PHASE = 'cuDSS plan'   # transient phase of ElasticSystem's first solve
 _GUIDED_ENTRIES_PER_DOF = 27    # 3 x 3 neighbour nodes x 3 components (guided_modes)
 # guided host assembly per CSR entry: pattern (layout bool, column int64, position int64, index / row int32), one live
 # stencil (float64), the K and M data (float64)
@@ -1706,6 +1708,13 @@ def _memory_estimate(settings_values, mesh, context):
         # vouched symmetric (ElasticSystem._bind_if_stale: no transpose map, no int64 key peak)
         cudss_part = cudss_diffusion_estimate(dofs, entries, 2, cudss, input_copy=False,
                                               refactorizes=stiffness_follows_state(context), symmetric_known=True)
+        # planned at the first solve (_bind_if_stale), not by the build: copies are run items, the plan's peak a phase
+        cudss_part = MemoryEstimate.from_items(
+            run_items=cudss_part.items, external_items=cudss_part.external_items,
+            external_extra=cudss_part.external_extra, transient_items=(
+                *cudss_part.transient_items,
+                (_CUDSS_PLAN_PHASE, solver_item('linear', 'cuDSS plan temporaries (equilibration)'),
+                 cudss_part.build_extra)))
         estimate_parts.append(cudss_part)
     method = _tensor_method(settings_values, context, parts, dofs=dofs, pencil_dofs=pencil_dofs,
                             pencil_entries=pencil_entries, guided=guided, cudss_part=cudss_part,
@@ -1789,7 +1798,9 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
     elif cudss_part is not None:   # the cuDSS DiffusionDirectSolver part (solver_item labels of the 'linear' job)
         solve_steps = direct_static_steps(
             cudss_back_end(context.solvers), refactorised=follows,
-            factor=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_REFACTOR_PHASE],
+            factor=item_labels(cudss_part.run_items,
+                               [item for item in cudss_part.transient_items
+                                if item[0] in (_CUDSS_PLAN_PHASE, CUDSS_REFACTOR_PHASE)],
                                cudss_part.external_items),
             solve=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_SOLVE_PHASE]))
     elif host_back_end:
@@ -2294,8 +2305,10 @@ def _time_estimate(settings_values, mesh, context):
     # 2 x 2 node-block Jacobi: 2 residual + 3 inverse entries read, 2 written per node (mixed: in the float32 inner CG)
     precondition = (te.elementwise(nodes, 5, 2, FLOAT32_BYTES if linear_solver_mixed(context) else value_bytes),)
     # sparse_direct: one factor per assembly (cuDSS: of the device CSR A_solve, factorize_device_csr), exact solves
-    direct = {'device_values': cudss_back_end(context.solvers) is not None, 'factor_scale': _Q1_FILL_SCALE,
-              'solve_scale': _Q1_FILL_SCALE} if _linear_type(context) == 'sparse_direct' else {}
+    direct = {}
+    if _linear_type(context) == 'sparse_direct':
+        direct = {'device_values': cudss_back_end(context.solvers) is not None, 'factor_scale': _Q1_FILL_SCALE,
+                  'solve_scale': _Q1_FILL_SCALE}
     return te.combine((te.TimeEstimate(items), context.solver_work(
         'linear', unknowns=float(dofs), nnz=float(entries), value_bytes=value_bytes, dimensions=2, solves=solves,
         solves_kind=kind, factorizations=assemblies, factorizations_kind=assemblies_kind, per_step=per_step,

@@ -847,7 +847,11 @@ def _print_case(record, stream):
     tag = {'passed': 'PASS', 'failed': 'FAIL'}.get(status, 'ERROR')
     comparison = ''
     if tag != 'ERROR':
-        relation = '<=' if status == 'passed' else '>'
+        error, tolerance = record['error'], record['tolerance']
+        if error is not None and tolerance is not None:   # a failure for another reason (recipe, deviation) passes here
+            relation = '<=' if error <= tolerance else '>'
+        else:
+            relation = '<=' if status == 'passed' else '>'
         comparison = f" error {_number(record['error'])} {relation} tolerance {_two_digits(record['tolerance'])}"
     status_text = _red(f'{tag:5}{comparison}', stream) if tag != 'PASS' else f'{tag:5}{comparison}'
     print(f"{_RESULT_INDENT}{status_text}  ({_time_split_text(record)}){_deviations_text(record)}",

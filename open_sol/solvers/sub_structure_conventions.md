@@ -164,7 +164,9 @@ Root rules: structure_conventions.md "Solver roles".
   the capturable CSR row kernels gather without atomics.
 - Measured: 3D iterations to 1e-8 (20-35 at 40^3-60^3) exceed the ~12 of MULTIGRID_RESIDUAL_REDUCTION (3D run-time
   estimates run low: level-1 aggregates hold ~3 rows, most level-1 P rows unsmoothed). Rejected: threshold 0 below the
-  finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level.
+  finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level. 2D is not mesh
+  independent either: the strip heater (adaptation_tensor_strip_heater, to 1e-12) takes 32 / 42 / 64 / 98 iterations
+  at 4e4 / 1.6e5 / 6.4e5 / 2.56e6 cells (not tried: W- or K-cycles). The guess stays a priori, the gap is the solver's.
 
 ## line_block (`LineBlockSolver`; SolverType 'line_block', roles 'shifted' and opt-in 'linear')
 - One runtime serves several consumers: each passes `owner=` to set_operator / factorize_operators and re-binds only
@@ -297,13 +299,25 @@ PARDISO: section "host_direct". Rules across files:
   store (OPEN_SOL_CUDSS_ORDERING_CACHE) is the GUI worker's only.
 - Measure-first switches (REFACTORIZATION_PHASE, RAW_SOLVE, REORDERING_ALGORITHM; off) are turned on only after
   `tools_profilers/time_profilers/cudss_phase_profile.py` shows a gain.
-- Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
-  the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
-  on a kept ordering, `plans` (`plans_per_step`) where the sparsity pattern changes during the run. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
-  (`core.time_profile._TIMED_SOURCES`): an edit there outdates them; the recipe itself lives in `direct_estimates`
+- Time recipe: a caller gives its matrix rows, its stored entries (`nnz`; a cuDSS recipe without them raises) and the
+  flops / fill of its SuperLU factor over the grid operator's as `SolverWork.factor_scale` / `solve_scale`, whatever the
+  back end: the recipe decides what applies. `device_values` for device refreshes, `ordering_kept` for a plan on a kept
+  ordering, `plans` (`plans_per_step`) where the sparsity pattern changes during the run. Stored profiles hash
+  sparse_direct.py, cudss_factor.py and host_direct.py (`core.time_profile._TIMED_SOURCES`): an edit there outdates
+  them; the recipe itself lives in `direct_estimates`
   (section "Layout and imports"). Double PARDISO (an explicit node, or 'auto' that `expected_back_end(...,
   n_unknowns=work.unknowns)` resolves to it) prices on the profile's pardiso curves, one analysis per role's
   factorisations (HostLU.analysis_share); MUMPS and the *_mixed host back ends still as SuperLU x HOST_DIRECT_*.
+- What the host scale does per back end: SuperLU multiplies its curve by it (on tetrahedra `factor_time_scales` of the
+  counted fill: `box_dissection_entries`, `periodic=` for wrapped axes: overlaps `periodic_fill_ratio`). PARDISO
+  (`pardiso_factor_ops`) is bound by its rows at 1e4 - 1e6 2D unknowns, so its curve stays unscaled and only the extra
+  flops are added, at the rate of its 3D curve; multiplying the curve read 5 - 7x long. cuDSS ignores it: 2D takes
+  `cudss_2d_scale` of the entries per row (plan, factor and solve), 3D the fit. cuDSS unknowns are the matrix rows, not a
+  Yee equivalent.
+- The 3D cuDSS fit holds from `CUDSS_FIT_MIN_UNKNOWNS`; below, the launches, host preparation and index work bind a
+  factor (~10 ms at 4k unknowns, 1 ms of flops), taken from the 2D curves at equal factor entries (`cudss_3d_small_ops`).
+- `factor_device_bytes` without a FactorFill books the per-row bytes (CUDSS_ROW_BYTES) of a general LU once, outside
+  the LU / LDL^T ratio. Entries per row are the stored ones (a value that rounds to zero is dropped at assembly).
 - Self-tests: `selftests.py` (synthetic operators vs scipy; cuDSS cases gpu only, host direct cases skipped without
   the wrappers). `cudss_factor.gmres_refine` is checked on the GPU by solver_arpack_cudss, solver_sparse_direct_cudss
   and fem_harmonic_cudss_device_pencil, on the host by solver_host_direct_cpu_gpu.

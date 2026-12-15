@@ -20,9 +20,11 @@ from .contact import CONTACT_METHODS
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
 from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
                                 union_masks)
-from .definition_estimates import factor_fill, host_factor_items, linear_factor_items
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
+                                   linear_factor_items)
 from .definition_methods import linear_back_end
-from .definition_nonlinear_solid import _RHO_PARAM, _SETTINGS, _linear_elastic, _time_function
+from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
+                                         _contact_features, _contact_rounds, _linear_elastic, _time_function)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import FIELD_INFOS_3D, NonlinearSolid3DPhysics
@@ -34,7 +36,10 @@ _AXES = ('x', 'y', 'z')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {1: 1, 2: 4}    # fem.finite_strain3d rules (one point, the 4-point degree-2 rule)
 _NODES_PER_ELEMENT = {1: 4, 2: 10}
-_POINT_BYTES = 2500                   # host bytes per quadrature point and Newton iteration (G, P, A, history; guess)
+_POINT_BYTES = 2500                   # host bytes held per quadrature point of a Newton iteration (G, P, A, history; guess)
+# host stream per point of one iteration's F, material model and force, counted from constitutive._j2_return: ~50 reads /
+# writes of 3 x 3 tensors, ~12 of the 9 x 9 moduli, ~2 residual evaluations per tangent
+_MATERIAL_STREAM_BYTES = 20_000
 _POINT_CALLS = 200                    # numpy calls per Newton iteration and element chunk (guess)
 _CHUNK_ELEMENTS = 1000                # fem.assembly3d.CHUNK_ELEMENTS (the assembler's chunks)
 _LOCKING_RATIO = 1e3                  # bulk / shear modulus above which P2 tetrahedra lock noticeably (guess)
@@ -380,29 +385,56 @@ def _memory_estimate(settings_values, mesh, context):
                                      transient_items=tuple(transient_items), **cudss_external(factors))
 
 
+def _tangent_ops(order, entries, elements, points) -> tuple:
+    """Host ops of one element tangent with its material evaluation, summed on the pattern, in element chunks."""
+    width = 3 * _NODES_PER_ELEMENT[order]
+    chunks = max(math.ceil(elements / _CHUNK_ELEMENTS), 1)
+    # per point the products A G (81 w) and the lower half of G^T (A G) (9 w^2 / 2), two operands per multiply-add
+    point_bytes = 2 * FLOAT64_BYTES * (81 * width + 4.5 * width * width) + _MATERIAL_STREAM_BYTES
+    return (te.HostStream(point_bytes * points + FLOAT64_BYTES * width * width * elements
+                          + 2 * FLOAT64_BYTES * entries), te.PythonCalls(_POINT_CALLS * chunks))
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """The build's _assemble: the tangent pattern (one host COO assembly; the system's K is deferred, never built) and,
+    linear_elastic, the kept K's one tangent."""
+    order = element_order(settings_values)
+    _, entries, elements, points = _counts(settings_values, mesh, context.spec)
+    ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * (3 * _NODES_PER_ELEMENT[order]) ** 2 * elements),
+           te.PythonCalls(FEM_ASSEMBLY_CALLS))
+    if _linear_elastic(settings_values):
+        ops += _tangent_ops(order, entries, elements, points)
+    return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
+
+
 def _time_estimate(settings_values, mesh, context):
-    """Per increment _NEWTON_ITERATIONS_GUESS host assemblies (operator G, material model, tangent scatter) and
-    'linear' tangent factorisations with one solve each (not modelled: linear_elastic assembles K once, and without
-    contact factorises once per run, the rest back substitutions); stationary: load_steps increments, time_dependent: one per time_step
-    (per_step). Step halvings and contact rounds are not counted."""
+    """Per increment _NEWTON_ITERATIONS_GUESS host assemblies and 'linear' tangent factorisations with one solve each, x
+    _CONTACT_ROUNDS_GUESS when a contact runs rounds; linear_elastic: products of the kept K, without contact one solve
+    per increment on the run's one factor. Stationary: load_steps increments, time_dependent: one per time_step
+    (per_step). Step halvings are not counted."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
-    iterations = increments * _NEWTON_ITERATIONS_GUESS
-    width = 3 * _NODES_PER_ELEMENT[order]
-    chunks = max(math.ceil(elements / _CHUNK_ELEMENTS), 1)
+    elastic = _linear_elastic(settings_values)
+    linear = elastic and not _contact_features(context)   # NonlinearSolid3DPhysics._newton: the reuse key of one factor
+    solves = increments * (1 if linear else _NEWTON_ITERATIONS_GUESS
+                           * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1))
+    iterations = 2.0 * increments if linear else solves   # linear: the residual before and after its solve
+    if elastic:
+        iteration_ops = (te.HostStream(_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries),
+                         te.PythonCalls(_POINT_CALLS))
+    else:
+        iteration_ops = _tangent_ops(order, entries, elements, points)
     items = (te.TimeItem('nonlinear solid 3D: Newton assembly (material model, internal force, tangent)', 'iteration',
-                         iterations, 'guess',
-                         (te.HostStream(_POINT_BYTES * points + FLOAT64_BYTES * width * width * elements
-                                        + 2 * FLOAT64_BYTES * entries),
-                          te.PythonCalls(_POINT_CALLS * chunks)), per_step=stepping),)
+                         iterations, 'guess', iteration_ops, per_step=stepping,
+                         counter=('solvers', context.name, 'counters', 'newton_iterations')),)
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.combine((te.TimeEstimate(items, dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
-        solves=iterations, solves_kind='guess', factorizations=iterations, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping, factor_scale=_TET_LU_TIME_SCALE[order],
+        solves=solves, solves_kind='guess', factorizations=1.0 if linear else solves, factorizations_kind='guess',
+        per_step=stepping, factorizations_per_step=stepping and not linear, factor_scale=_TET_LU_TIME_SCALE[order],
         solve_scale=_TET_LU_TIME_SCALE[order])))
 
 
@@ -445,6 +477,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
     grids=(TETRAHEDRON_MESH,),
 )

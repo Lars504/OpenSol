@@ -153,6 +153,7 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
                             'B, H, the eddy currents and the losses become the fields on the mesh; the coil currents, '
                             'voltages and impedances are summed.',
                             creates=tuple(labels['fields']), work=() if triangles else (FIELD_UPDATE_ITEM,),
+                            also_work=(FIELD_UPDATE_ITEM,) if triangles else (),   # priced on triangles only
                             **teaching.get('fields', {})))
     if triangles:
         set_up = (f'The vector potential is one complex unknown on each of the {int(count):,} {where}{circuit}. '

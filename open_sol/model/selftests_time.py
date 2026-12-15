@@ -20,6 +20,7 @@ _PRICE_RTOL = 1e-9
 _SECONDS_PER_BESSEL_ARGUMENT = 1e-7       # synthetic 'bessel' curve: J0, J1, Y0 and Y1 at one argument
 _EXPECTED_CURVES = ('fused', 'bessel', 'dot', 'spmv', 'gemm', 'host_gemm', 'gemm_single', 'host_stream', 'host_lu_2d',
                     'host_solve_2d', 'host_lu_2d_complex', 'host_solve_2d_complex', 'host_lu_3d', 'host_solve_3d',
+                    'host_lu_3d_complex', 'host_solve_3d_complex',
                     'block_inverse_32', 'block_inverse_128', 'block_inverse_single_32', 'block_inverse_single_128',
                     'matrix_inverse', 'matrix_inverse_single', 'resonance_fit')
 _BANDWIDTH_RANGE = (0.1e9, 1e12)          # B/s: a fused-kernel bandwidth outside it is a broken benchmark

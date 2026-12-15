@@ -639,7 +639,8 @@ templates, describe. Current state, no changelog.
   priced on the profile's measured 'resonance_fit' curve), which the summary measures as `results_seconds` ("CLI time split"). Its build part is one generic item per owner of the memory
   items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
   host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
-  seconds of that step disagree). Counter-timed study work done at build (a factorisation in
+  seconds of that step disagree). Heavy physics work at build that no counter times (dense view factors, ray tests) is
+  priced by `PhysicsType.build_time_estimate`. Counter-timed study work done at build (a factorisation in
   finalize) reaches time_check as `seconds_at_build` (counters at `solvers_at_study_start`); api
   `_study_work_at_build` moves it out of the build seconds, else the 'study' rest group is short by that work.
 - Build estimate of meshes (`mesh_build_items`, `build_time_text`): its labels keep the "mesh '<name>': " prefix,

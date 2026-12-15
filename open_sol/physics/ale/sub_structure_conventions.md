@@ -31,6 +31,8 @@ tetrahedra): features and settings in `definition.py`, numerics in the `solver.p
   fixed values (`_fixed_values`) and back-substitutes. A feature that changes the constraint set after finalize is
   refused. Stiffening weights are element measure ratios: on a non-uniform mesh even a linear stretch is no longer
   reproduced exactly (the self-tests switch stiffening off).
+- Estimates: one factorisation at the build, per solve only the fixed values and a back-substitution
+  (`definition._time_estimate`), priced on `_free_unknowns` (the default outer hold taken out).
 - Constraint owners per unknown, later wins: default outer boundary (window outline / faces, ring nodes, unused
   nodes) < features in spec order. mesh_slip holds only the normal component and only on outer faces; its facets also
   drop out of the default hold for the tangential components (built in finalize, before the owners), else a slip face

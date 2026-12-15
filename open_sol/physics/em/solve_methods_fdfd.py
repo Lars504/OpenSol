@@ -13,6 +13,7 @@ from .definition_common import FREQUENCY_DOMAIN_STUDY
 # run-time item labels of the recipes the steps name (definition_fdfd, definition_bor, definition_sphere)
 HELMHOLTZ_ASSEMBLY_ITEM = 'Helmholtz assembly'
 FEM_HELMHOLTZ_ASSEMBLY_ITEM = 'FEM Helmholtz assembly'
+RECYCLED_ITERATIONS_ITEM = 'GMRES iterations on the kept factor'
 FEM_BOR_ASSEMBLY_ITEM = 'FEM BOR assembly'   # definition_bor._triangle_time_estimate's label
 BOR_ASSEMBLY_ITEM = 'BOR assembly'
 BOR_PORT_MODES_ITEM = 'port line mode solves (per port and assembly)'
@@ -373,6 +374,7 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
         solution=solve_text or f'The sources together give one right-hand side: one solve gives the {field} in every '
                                'cell.',
         factor=factor, solve=solve, factorised=factorised)
+    solved = replace(solved, also_work=(*solved.also_work, RECYCLED_ITERATIONS_ITEM))   # em_fdfd_ez / hz designs, steps
     steps += [symmetrized_factorise(factorise, symmetrizer), solved]
     steps.append(MethodStep('fields', 'Write the fields back to the mesh',
                             fields_text or f'The solution becomes the {field} on the mesh, with the fields between the '

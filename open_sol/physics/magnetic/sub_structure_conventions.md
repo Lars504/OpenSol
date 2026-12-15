@@ -65,8 +65,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   its texts and item lists). Both book the cuDSS factor on the 3D fill law (`cudss_ldlt_items(dimensions=3)`) with
   the bordered conductor rows in the unknowns (`bordered_conductor_rows`), the transient one an LU
   (`symmetric=False`, as RecycledFactor) with moving conductors; the conductor's terminal-potential Cholesky is the
-  solid_conductor feature's build extra (`conductor_memory_3d`). The planar magnetic_fields_transient declares no
+  solid_conductor feature's host item (`conductor_memory_3d`; nothing on cuDSS, where it leaves the device before the
+  field factor exists). The planar magnetic_fields_transient declares no
   solve method yet (the flow shows its plain item tables).
+- Estimates of both 3D A types: coils3d and the post-processing are numpy / scipy, so their arrays are host items, never
+  device build extra. Factor time is priced on the unknowns that are solved for (`free_unknowns`: outer faces with held
+  dofs taken out), the memory on all dofs. Each solid conductor's terminal potential adds one factorisation to the
+  role's `factorizations` counter beside the field factors.
 
 ## MagneticPhysics (2D tensor)
 - Axisymmetric unknown psi = r A_phi on the PLANAR DiffusionSystem (`axisymmetric=False`, c = nu / r_c): never the
@@ -145,9 +150,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   lattice (coils3d, numpy / scipy: a host item at its cap, never device build extra). `_assemble` first drops the stale drive
   terms and calls the kept wrapper's `release_operator` (the system's release skips it, and a non-loop assembly gets
   no `offer_state`); face flow / B reads between an assembly and its solve raise (`_assembled_unsolved`).
-- Memory: magnet3d_*_sphere coarse (149k cells, pcg multigrid) estimated build peak ~1.5x measured (from
-  `solvers.multigrid.setup_extra_bytes`), the fine one (593k) ~10 % low; both predate setup_extra_bytes taking the
-  largest setup step: re-measure.
+- Memory: the pcg multigrid build peak runs over its estimate (magnet3d_* self-tests: +8 to +13 % at 149k cells, +32 to
+  +41 % from 590k up) by about one sparse-product workspace (`solvers.multigrid.PRODUCT_WORKSPACE_BYTES`); the peak is
+  the pool's reserved size, free blocks included. Kept bytes agree within 3 %, so do not scale the items here.
 
 ## magnetostatics_3d on tetrahedra (MagneticFEMPhysics3D)
 - Automatic 'linear' = sparse_direct (pcg does not declare tetrahedra): double cuDSS Cholesky on the gpu with
@@ -210,6 +215,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `host_direct.factor_label`); cusolver_qr is a validation error.
 - Memory (`harmonic_direct.cudss_ldlt_items`, `host_ldlt_factor_items`): uncalibrated; circuit border entries, assembly,
   post-processing and GMRES are left out.
+- Run-time estimate on triangles: `_FEM_*` in `definition_ac.py` count the numpy passes and calls of
+  `MagneticACFEMPhysics._solve` / `_publish` (post-processing costs as much as the factor at P2): change them with that
+  code. The curl and eddy-mass assembly is build work (`_build_time_estimate`).
 - Couplings across meshes: induction heat / Lorentz force read per-element `fields` on the same mesh; the transforms'
   `magnetic.fields` reads across meshes are not covered (mesh_transfer 'value' passes the source field only).
 
@@ -369,6 +377,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
   better (the default 1e-6 shifts the energy at that level). The backward-Euler slab loss tolerance is 5e-2
   (numerical damping, about 3.5 %).
+- Gauge vs round-off: alpha_e divides by mu_r, so the step operator's condition is ~mu_r,max (order L / h_min)^2 /
+  gauge (`_gauge_condition`). Its product with eps is each solve's relative round-off (mostly in A's gradient part,
+  which the residual's C A and B then carry): near 1 a tight Newton tolerance is unreachable (the JA slab at gauge 1e-9:
+  ~2 on quadratic elements stalled at 2e-8, so that case runs 2e-7). Finalize warns above GAUGE_ROUNDING_WARNING
+  (nonlinear models), a Newton failure names the gauge above GAUGE_ROUNDING_HINT. A smaller gauge for a cleaner
+  identity is only safe while this stays well below 1.
 - Hysteresis (Jiles-Atherton where ja_ms > 0; `hysteresis.JilesAtherton` with components=3, explicit sub-increments):
   one state row per element at degree 1 (constant curl), per point of tetrahedron_rule(2 x order) at degree 2
   (`HysteresisPoints3D`, parameters repeated per point). Every `_nonlinear_terms` pass is a trial (`begin`,
@@ -376,7 +390,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   covered. `JilesAtherton.accept_rows` builds new arrays, never in place: solution_state holds the state by
   reference. Sub-increments are full size plus one remainder per row, so the integrated H(B) is continuous; never split
   a change evenly over a count (H(B) then jumps where the count changes and a step whose solution falls in the jump has
-  no root). Tangent: the diagonal slope at the START of the last sub-increment, the exact derivative of that map (the
+  no root). The sub-increment loop exists twice, numpy and the numba twin 'magnetic.jiles_atherton' (both types use it):
+  change both together. Tangent: the diagonal slope at the START of the last sub-increment, the exact derivative of that map (the
   slope after it is not), floored at MIN_TANGENT_FRACTION / mu0 (solver_transient_fem). H(B) has a kink at the accepted B (rising and falling slopes
   differ ~6x near saturation), so the first pass of a step takes `reversible_slope`, the stiffer side: the old
   direction's soft slope overshoots a reversal and the points of a degree 2 element end up on both sides. Newton
@@ -394,6 +409,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   and the post-processing share tetrahedron_rule(2 x order) (the motion term is assembled on it for that reason); a
   new energy term must enter the dotted step equation and one named total. `_energies` hold the drawn window;
   `scalars()` multiplies them by `window_mirror_factor`.
+- Step post-processing runs every step on every element: its rule-point kernels are `transient_points3d.step_kernels`
+  (numba, with a numpy twin: change both together). Run-time estimate: `_STEP_*`, `_FIELD_*`, `_LAW_*`, `_NEWTON_*`,
+  `_TANGENT_*`, `_OPERATOR_PASSES` in `definition_transient3d.py` count the passes and numpy calls of those kernels,
+  Newton and the tangent operator: change them with that code.
 - Lorentz: `lorentz_force_density()` (`model.solver_hooks.LorentzForceSolver`, the magnetic_solid_lorentz_force_3d
   source hook) = element means of rule-point J x B, J = coil + sigma E (+ sigma v x B on moving conductors).
   `lorentz_scalars`: totals per coil, conductor and moving region and of the window (`lorentz_*`) about the model

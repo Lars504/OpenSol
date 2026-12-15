@@ -4,7 +4,6 @@ table), validation and the memory / run-time estimates (eigenfrequency, and the 
 tetrahedra); registered by definition.register after em_fdtd_3d."""
 import math
 from dataclasses import replace
-from functools import lru_cache
 
 import numpy as np
 
@@ -725,9 +724,8 @@ def live_unknowns_estimate(mesh, config) -> int:
                          for axis, count in enumerate(shape)) for component in range(3))
 
 
-@lru_cache(maxsize=16)
 def _box_fill(shape, unknowns_per_cell, yee_faces=False):
-    """direct_estimates.box_dissection_entries of a grid shape (cached: a Python loop over the dissection boxes)."""
+    """direct_estimates.box_dissection_entries of a grid shape."""
     from ...solvers.direct_estimates import box_dissection_entries
     return box_dissection_entries(shape, unknowns_per_cell, yee_faces=yee_faces)
 
@@ -1079,13 +1077,38 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                      external_items=external_items, external_extra=external_extra, methods=(method,))
 
 
+def _curl_curl_factor_scale(unknowns):
+    """HostLU scale of the Yee curl-curl operator at `unknowns` (3 per cell), growing with the grid as fitted above."""
+    return CURL_CURL_LU_SCALE * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT
+
+
+def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
+    """SolverWork sizes of a direct factor of the Nedelec operator: its own rows and entries (cuDSS: the 3D recipe holds
+    at them; host: the 'auto' back end decides on them), a host factor with the scales of its counted fill
+    (factor_time_scales, periodic_fill_ratio); {} for a host factor without a built mesh (the Yee-equivalent recipe)."""
+    from ...solvers.direct_estimates import factor_time_scales, periodic_fill_ratio
+    order = element_order(settings_values)
+    rows = nedelec_unknowns(mesh, settings_values)
+    if cudss:   # em3d_fem_driven_dipole, 78,494 rows: plan 0.81 s, factor 0.25 s predicted, 0.51-0.77 / 0.24 s measured
+        return dict(unknowns=float(rows), nnz=float(_NEDELEC_ROW_ENTRIES[order] * rows))
+    counted = nedelec_factor_entries(mesh, order, rows)
+    if counted is None:
+        return {}
+    config = _boundary_config(settings_values)
+    ring = periodic_fill_ratio(mesh.extent, rows, tuple(bool(config.periodic(name)) for name in AXES))
+    factor_scale, solve_scale = factor_time_scales(counted * ring, rows)
+    return dict(unknowns=float(rows), nnz=float(_NEDELEC_ROW_ENTRIES[order] * rows), factor_scale=factor_scale,
+                solve_scale=solve_scale)
+
+
 def _time_estimate(settings_values, mesh, context):
     """One host assembly and one 'eigen' shift-invert (2 n_resonances + 10 eigenpairs, a factorisation) on 3 E unknowns
     per cell; the squared Cayley map does two triangular solves per application (rhs 2), basis as fdfd3d, the factor
     growing with the grid as fitted above. Applications: the polished search counted from its restarts
     (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as fitted above.
-    Tetrahedra: the same recipe at the Yee-equivalent unknowns of the Nedelec unknowns (uncalibrated; the per-axis
-    PML growth taken at the cube root of the elements); a frequency_domain study: _driven_time_estimate."""
+    Tetrahedra: the factor by _nedelec_factor_work, else the same recipe at the Yee-equivalent unknowns of the Nedelec
+    unknowns (uncalibrated); the per-axis PML growth taken at the cube root of the elements; a frequency_domain study:
+    _driven_time_estimate."""
     if mesh.kind == TETRAHEDRON_MESH and context.study.type == FREQUENCY_DOMAIN_STUDY:
         return _driven_time_estimate(settings_values, mesh, context)
     config = _boundary_config(settings_values)
@@ -1098,9 +1121,10 @@ def _time_estimate(settings_values, mesh, context):
         unknowns = 3.0 * float(mesh.n_cells)
     nnz = _ROW_ENTRIES * unknowns
     eigenpairs = resonance_eigenpairs(context)
-    factor_scale = (CURL_CURL_LU_SCALE
-                    * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     factorization = eigen_factorization(context.solvers)
+    size = dict(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))
+    if mesh.kind == TETRAHEDRON_MESH:
+        size.update(_nedelec_factor_work(settings_values, mesh, factorization in CUDSS_FACTORIZATIONS))
     # the polished path (ARPACK floor 1e-6; complex64 basis rows: _single_basis): a mixed factor (small operators
     # factor in double, S5c) or, with cpml (a complex A, floored), any LDL^T of D A (solve_resonances polishes a double
     # one there too); the mixed-size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads operator_rows
@@ -1117,21 +1141,22 @@ def _time_estimate(settings_values, mesh, context):
     # S9: the resonance filter per eigenpair of a pass (eigenfrequency._ResonanceFilter: A, and on tetrahedra the
     # sparse M and W, applied once per column block; was the "rest of the study": 628 ms against 16 ms on the Mie example)
     candidate_filter = resonance_filter_time_item(   # tetrahedra without a Bloch phase: a symmetric search
-        context.backend, unknowns, 3.0 * nnz if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
+        context.backend, float(operator_rows) if mesh.kind == TETRAHEDRON_MESH else unknowns,
+        3.0 * size['nnz'] if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
         symmetric=mesh.kind == TETRAHEDRON_MESH and not config.has_bloch_phase, single_basis=_single_basis(polished))
     return te.combine((te.TimeEstimate((assembly, candidate_filter)),
-                       context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
+                       context.solver_work('eigen', value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=1.0, factorizations=1.0, eigenpairs=eigenpairs,
                                            rhs=2.0, default_basis=ARNOLDI_BASIS_PER_WANTED * eigenpairs,
-                                           factor_scale=factor_scale, operator_rows=float(operator_rows),
+                                           operator_rows=float(operator_rows),
                                            device_arnoldi=factorization in CUDSS_FACTORIZATIONS,
-                                           single_basis=_single_basis(polished), **search_count)))
+                                           single_basis=_single_basis(polished), **size, **search_count)))
 
 
 def _driven_time_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
-    role with one solve per right-hand side (_driven_columns), at the Yee-equivalent unknowns with the curl-curl factor
-    scale of the eigen recipe (uncalibrated: compare the summary's assembly / factor / solve seconds). Every
+    role with one solve per right-hand side (_driven_columns): a direct factor by _nedelec_factor_work, else
+    (nedelec_krylov, no built mesh) the Yee-equivalent unknowns with the curl-curl scale of the eigen recipe. Every
     harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d), every
     nonlinear_mixing one per further channel and its guessed channel solves (mixing_time_counts: the nlfd guesses,
     kind 'guess'; its polarisation evaluations are not priced); a beam envelope adds its element blocks to the
@@ -1142,8 +1167,6 @@ def _driven_time_estimate(settings_values, mesh, context):
     generations = float(_enabled_count(context, HARMONIC_GENERATION))
     mixing_factorizations, mixing_solves, _ = mixing_time_counts(context)
     columns = float(_driven_columns(context))
-    factor_scale = (CURL_CURL_LU_SCALE
-                    * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
     assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
@@ -1158,16 +1181,19 @@ def _driven_time_estimate(settings_values, mesh, context):
     reduced = context.study.values.get('sweep_method') == 'reduced'
     mixing = mixing_factorizations > 0.0 or mixing_solves > 0.0
     work = {'device_values': True} if cudss else {} if krylov else {'backend': 'cpu'}
+    work.update(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))
+    if not krylov:
+        work.update(_nedelec_factor_work(settings_values, mesh, cudss))
     return te.combine((te.TimeEstimate((assembly,), not_estimated=(
                            ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
                             'the reduced tries, O(unknowns x basis^2) each, are not priced',) if reduced else ())
                        + (('nonlinear mixing: the polarisation evaluations (quadrature over the nonlinear media per '
                            'channel solve) are not priced',) if mixing else ())),
-                       context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
+                       context.solver_work('linear', value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=points * (columns + generations + mixing_solves),
                                            solves_kind='guess' if mixing else 'exact',
                                            factorizations=points * (1.0 + generations + mixing_factorizations),
-                                           factor_scale=factor_scale, **work)))
+                                           **work)))
 
 
 # ---- type ----

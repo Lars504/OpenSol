@@ -14,6 +14,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .coefficients import COUPLED_SLOTS, MAX_VARIABLES, VARIABLE_NAMES, time_derivative_names
 from .definition import (_EQUATION_PARAM, _FEATURES, _GRIDS, _SETTINGS, PDE_LINEAR_ROLE, _boundary_entities,
                          _dimension, _equation_issues, _memory_estimate, _settings)
+from .definition_time import pde_time_estimate
 from .form_solver import FormPDEPhysics
 from .forms import (BOUNDARY_NAMES_TEXT, DOMAIN_NAMES_TEXT, GENERAL_TEXTS, TEST_PREFIX, VALUE_NAMES_TEXT,
                     boundary_names, check_names, compile_constraint, compile_general, compile_weak, domain_names,
@@ -430,6 +431,7 @@ GENERAL_FORM_PDE = PhysicsType(
     create=_make_create(GENERAL_TYPE_NAME),
     validate=_make_validate(GENERAL_TYPE_NAME),
     memory_estimate=_memory_estimate,
+    time_estimate=pde_time_estimate,
     steps_in_time=lambda settings_values: settings_values.get('time_mode') == 'transient',
     dimensions=(2, 3),
     solver_roles={'linear': PDE_LINEAR_ROLE, 'eigen': eigen_role((EIGENFREQUENCY_STUDY,))},
@@ -460,6 +462,7 @@ WEAK_FORM_PDE = PhysicsType(
     create=_make_create(WEAK_TYPE_NAME),
     validate=_make_validate(WEAK_TYPE_NAME),
     memory_estimate=_memory_estimate,
+    time_estimate=pde_time_estimate,
     steps_in_time=lambda settings_values: settings_values.get('time_mode') == 'transient',
     dimensions=(2, 3),
     solver_roles={'linear': PDE_LINEAR_ROLE, 'eigen': eigen_role((EIGENFREQUENCY_STUDY,))},

@@ -11,9 +11,11 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
+from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          element_order, evaluates_to, face_conflicts, linear_solver_cudss,
-                                         reports_model_checks, selected_material_data, validate_points_inside)
+                                         numpy_calls, possible_material_names, reports_model_checks,
+                                         selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -23,8 +25,9 @@ from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, ext
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, bordered_conductor_rows,
-                              coil_memory_3d, conductor_memory_3d, conductor_potential_step, mirror_feature_types,
-                              nedelec_mirror_issues, validate_solid_conductor)
+                              coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
+                              mirror_feature_types, nedelec_mirror_issues, validate_solid_conductor)
+from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .lorentz3d import FORCE_SUFFIXES
@@ -68,7 +71,10 @@ _SETTINGS = (
           help='A in non-conducting regions is fixed only up to a gradient: the operator adds alpha int A . W dV, '
                'alpha = this x nu0 / (mu_r L^2) per element (mu_r its initial relative permeability, L the window '
                'diagonal), a relative change of the curl part of order this value. Every load is orthogonal to '
-               'gradients, so A is the discretely divergence-free one.',
+               'gradients, so A is the discretely divergence-free one. Too small a value leaves the step operator '
+               'a condition of ~mu_r,max (order L / h_min)^2 / this: near 1 / eps (2e-16) each solve keeps no digits '
+               'in the gradient part of A and a saturating or hysteretic Newton loop stalls above a tight '
+               'nonlinear_tolerance (a finalize warning names the value to use; Jiles-Atherton mu_r is ~1e3).',
           tip='Small number that makes the vector potential unique in insulators. Keep the default.'),
     Param('nonlinear_tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           max=1e-2,
@@ -397,6 +403,35 @@ _RULE_POINTS = {1: 4, 2: 11}            # tetrahedron_rule(2 x degree) points (u
 _JA_ROWS = {1: 1, 2: 11}                # Jiles-Atherton rows per hysteretic element (degree 1: one per element)
 _JA_ARRAYS = 50        # float64 (rows, 3) arrays per JA row: state, trial pieces, sub-increment temporaries
                        # (uncalibrated)
+# Host work of the step loop (solver_transient_fem3d, transient_points3d), counted from the code: bytes read + written by
+# the numpy passes, flops of the host twins, numpy calls (they bound small meshes); never fitted to seconds
+_STEP_ITEM = 'element fields and energy balance'
+_NEWTON_ITEM = 'Newton passes over the nonlinear elements'
+_TANGENT_ITEM = 'Newton tangent operator'
+_JA_ITEM = 'Jiles-Atherton evaluation'
+_PRODUCT_BYTES = 16              # per multiply-add of a numpy einsum: its two float64 operands
+_STEP_FLOPS_PER_POINT = 220      # step_fields' maps and step_integrals beside the 9 sums over the local dofs
+_STEP_BYTES_PER_POINT = 300      # the rule-point arrays written by step_fields, read by step_integrals
+_STEP_BYTES_PER_ELEMENT = 1500   # gathers, the table of integrals, the element results and the loss window
+_STEP_BYTES_PER_DOF = 400        # loads, history, right-hand side, rate, change and the bookkeeping's dots
+_STEP_MATRIX_PRODUCTS = 3        # M_sigma @ history, M_sigma @ rate, M_alpha @ A
+_STEP_NUMPY_CALLS = 250
+_FIELD_BYTES_PER_POINT = 770     # rule_values_3d per rule point beside its sums over the local dofs: two mapped vectors
+_FIELD_BYTES_PER_ELEMENT = 900   # tetrahedron_geometry
+_LAW_BYTES_PER_POINT = 1500      # constitutive_points (H, the six tangent components, w), the pull-back of H, |B|
+_NEWTON_BYTES_PER_DOF = 500      # states, residuals, direction, norms
+_NEWTON_MATRIX_PRODUCTS = 5      # constant operator @ state (2), @ direction, @ trial, the tangent @ state
+_NEWTON_NUMPY_CALLS = 400
+_TANGENT_BYTES_PER_POINT = 2300  # the full tensors and the congruence P^T D P (81 three-operand products)
+_TANGENT_BYTES_PER_ENTRY = 40    # per block entry: the block and its sum into the pattern data
+_OPERATOR_PASSES = 4             # the constant data's copy, the free block's take and CSR, the factor's copy
+_TANGENT_NUMPY_CALLS = 120
+
+
+def _nonlinear_material(properties) -> bool:
+    """Whether merged material properties give a saturating or hysteretic H(B)."""
+    return _sets_ja(properties) or any(properties.get(name) not in (None, 0, 0.0)
+                                       for name in (SATURATION_ARRAY, BH_CURVE_PROPERTY))
 
 
 def _transient_method(settings_values, context, dofs, rows, labels, moving, saturating, conductors) -> SolveMethod:
@@ -452,6 +487,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                                        if bdf2 else '.') + nonlinear_text,
         terms=('implicit_euler',) + (('newton',) if saturating else ()),
         creates=tuple(labels['nonlinear']),
+        work=(((_NEWTON_ITEM, _TANGENT_ITEM) + ((_JA_ITEM,) if _hysteretic(context) else ())) if saturating else ()),
         equation=(r'\mathbf{K}\left( \mathbf{a}_{n+1} \right) + \frac{c_{0}}{\Delta t} \mathbf{M} \mathbf{a}_{n+1}'
                   + (r' - \mathbf{C} \mathbf{a}_{n+1}' if moving else '')
                   + r' = \mathbf{f}_{n+1} + \frac{1}{\Delta t} \mathbf{M} \left( c_{1} \mathbf{a}_{n} + c_{2} '
@@ -480,7 +516,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
         'conductor currents, voltages and flux linkages, the force and torque totals'
         + (', the drag power of the moving conductors' if moving else '')
         + ' and the energy balance (input = stored + losses + numerical dissipation) are summed after every step.',
-        creates=tuple(labels['fields']),
+        creates=tuple(labels['fields']), work=(_STEP_ITEM,),
         equation=(r'\mathbf{J} = \mathbf{J}_{c} - \sigma \frac{\partial \mathbf{A}}{\partial t}' + applied + motion
                   + r', \quad p = \frac{\left| \mathbf{J}_{e} \right|^{2}}{\sigma}, \quad \mathbf{f} = \mathbf{J} '
                     r'\times \mathbf{B}'),
@@ -572,10 +608,11 @@ def _memory_estimate(settings_values, mesh, context):
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
-    factorised once per c0 / dt: twice per run with BDF2); assembly, the Newton tangents, Jiles-Atherton and
-    post-processing are not estimated."""
+    factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
+    Jiles-Atherton rows and the post-processing of the accepted step (the constants above)."""
     order = element_order(settings_values)
-    unknowns = float(_unknowns(mesh, settings_values) + bordered_conductor_rows(context.physics_spec))
+    elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
+    unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
     saturating = _saturates(context)
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES) + sum(
@@ -591,14 +628,44 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if saturating else 'exact',
                                  factorizations_per_step=saturating, **host)
-    not_estimated = ('tetrahedron Nedelec assembly, Newton tangents, Jiles-Atherton and post-processing',)
+    time_step = float(settings_values['time_step'])
+    matrix_bytes = FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES[order] * unknowns
+    element_points = elements * points
+    items = [te.TimeItem(
+        _STEP_ITEM, 'step', 1.0, 'exact',
+        (te.DenseFlops((18.0 * local + _STEP_FLOPS_PER_POINT) * element_points, host=True),
+         te.HostStream(_STEP_BYTES_PER_POINT * element_points + _STEP_BYTES_PER_ELEMENT * elements
+                       + _STEP_MATRIX_PRODUCTS * matrix_bytes + _STEP_BYTES_PER_DOF * unknowns),
+         numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
+    if saturating:
+        newton = dict(per_step=True, counter=('solvers', context.name, 'counters', 'newton_iterations'))
+        nonlinear = elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
+        # per iteration the tangent pass and the accepted line-search trial, per step one more pass at convergence
+        passes = 2.0 + 1.0 / iterations
+        field_bytes = (_PRODUCT_BYTES * 6 * local + _FIELD_BYTES_PER_POINT) * points + _FIELD_BYTES_PER_ELEMENT
+        law_bytes = (_PRODUCT_BYTES * (3 * local + 9) + _LAW_BYTES_PER_POINT) * points
+        items += [
+            te.TimeItem(_NEWTON_ITEM, 'iteration', iterations, 'guess',
+                        (te.HostStream(((passes + 1.0) * field_bytes + passes * law_bytes) * nonlinear
+                                       + _NEWTON_MATRIX_PRODUCTS * matrix_bytes + _NEWTON_BYTES_PER_DOF * unknowns),
+                         numpy_calls(_NEWTON_NUMPY_CALLS)), **newton),
+            te.TimeItem(_TANGENT_ITEM, 'iteration', iterations, 'guess',
+                        (te.HostStream((_TANGENT_BYTES_PER_POINT * points + _TANGENT_BYTES_PER_ENTRY * local * local
+                                        + _FIELD_BYTES_PER_ELEMENT) * nonlinear + _OPERATOR_PASSES * matrix_bytes),
+                         te.DenseFlops(12.0 * points * local * local * nonlinear, host=True),
+                         numpy_calls(_TANGENT_NUMPY_CALLS)), **newton)]
+        if _hysteretic(context):
+            rows = _JA_ROWS[order] * elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
+            items.append(te.TimeItem(_JA_ITEM, 'iteration', iterations, 'guess',
+                                     jiles_atherton_ops(passes, rows, 3, _ja_increments(context, time_step)),
+                                     **newton))
+    not_estimated = ()
     if _enabled(context.physics_spec, 'solid_conductor'):
-        not_estimated += ('solid-conductor terminal potentials (one Cholesky solve each in the build)',)
+        not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
     if moving and on_cudss:
         not_estimated += ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the 3D '
                           'cuDSS fit prices an LDL^T; host SuperLU is an LU either way)',)
-    return te.combine((te.TimeEstimate(not_estimated=not_estimated,
-                                       dt_limit=float(settings_values['time_step'])), linear))
+    return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
 
 
 def _steps_in_time(settings_values):

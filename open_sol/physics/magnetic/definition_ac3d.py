@@ -4,6 +4,8 @@ solid conductors, material vocabulary, validation, estimates, scalars) and its s
 definition.py. The create builds MagneticACFEMPhysics3D (solver_ac_fem3d.py). Also the pieces magnetic_fields_
 transient_3d shares (the symmetry / antisymmetry feature types, the mirror and solid-conductor validation). Imports no
 cupy at module level."""
+import numpy as np
+
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
@@ -272,26 +274,31 @@ _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per locate
 
 
 def coil_memory_3d(values, n_selected_cells, mesh):
-    """Host: T per ampere (float64 edge dofs), its load on the solve map (float64 dofs) and the winding mask; build
-    extra: the winding lattice at its cap."""
+    """Host only (coils3d: numpy / scipy): T per ampere (float64 edge dofs), its load on the solve map (float64 dofs),
+    the winding mask and the winding lattice at its cap with one point-location chunk."""
     from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
     return MemoryEstimate.from_items(
-        build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
         host_items=(('coil T per ampere and its load (float64 edge / solve dofs, host)',
                      FLOAT64_BYTES * (int(mesh.n_edges) + _unknowns(mesh, None, order=2))),
-                    ('coil winding mask (host)', int(mesh.n_elements))))
+                    ('coil winding mask (host)', int(mesh.n_elements)),
+                    ('coil winding lattice and point location (host, transient; the lattice at its cap)',
+                     LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES)))
 
 
 _NODES_PER_ELEMENT = {1: 0.2, 2: 1.4}   # Lagrange nodes per tetrahedron of a conductor (vertices; + edge midpoints)
 
 
 def conductor_memory_3d(values, n_selected_cells, mesh, context):
-    """Build extra of a solid conductor of the 3D A types: its terminal potential phi0 is solved once in finalize on
-    the conductor's Lagrange nodes (degree of the physics' discretization) by a real Cholesky factor of the role's
-    host solver, freed after (the 3D SuperLU real heuristic, an upper figure; uncalibrated)."""
+    """Host factor of a solid conductor of the 3D A types: its terminal potential phi0 is solved once on the conductor's
+    Lagrange nodes (degree of the physics' discretization) by a real Cholesky factor of the role's solver, freed
+    before the field factor (the 3D SuperLU real heuristic, an upper figure; uncalibrated). On cuDSS nothing: the
+    factor leaves the device before the much larger one of the field system (its external item) exists."""
+    if linear_solver_cudss(context.solvers):
+        return MemoryEstimate()
     order = element_order(context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {})
     nodes = max(int(_NODES_PER_ELEMENT[order] * int(n_selected_cells)), 2)
-    return MemoryEstimate.from_items(build_extra=host_real_lu_bytes(nodes, dimensions=3))
+    return MemoryEstimate.from_items(host_items=(('terminal potential factor (float64, host, transient)',
+                                                  host_real_lu_bytes(nodes, dimensions=3)),))
 
 
 def conductor_potential_step(conductors, creates=()) -> MethodStep:
@@ -360,6 +367,21 @@ def _unknowns(mesh, settings_values, order=None) -> int:
         return edges
     faces = int(getattr(mesh, 'n_faces', 0)) or edges + int(mesh.n_elements) - int(mesh.n_nodes) + 1
     return 2 * (edges + faces)
+
+
+def free_unknowns(mesh, settings_values, context) -> int:
+    """_unknowns without the dofs the n x A = 0 outer faces hold: 4 elements = 2 faces - outer faces and 3/2 edges per
+    outer face, shared over the window sides by area (0 for a gmsh estimate, whose counts carry no outer faces)."""
+    unknowns, order = _unknowns(mesh, settings_values), element_order(settings_values)
+    faces = int(getattr(mesh, 'n_faces', 0))
+    outer_faces = max(2 * faces - 4 * int(mesh.n_elements), 0)
+    sides = np.diff(np.asarray(mesh.extent, dtype=np.float64).reshape(3, 2), axis=1).ravel()
+    areas = {face: float(np.prod(sides) / sides['xyz'.index(face[0])]) for face in FACES_3D}
+    held_area = sum(areas[face] for face, kind in _face_kinds(context, context.physics_spec).items()
+                    if kind in _ELECTRODE_FEATURES)
+    held_faces = outer_faces * held_area / sum(areas.values())
+    held = 1.5 * held_faces if order == 1 else 2.0 * (1.5 + 1.0) * held_faces
+    return max(int(round(unknowns - held)), 1)
 
 
 def bordered_conductor_rows(physics_spec) -> int:
@@ -475,7 +497,7 @@ def _time_estimate(settings_values, mesh, context):
     refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here); assembly and post-processing are
     not estimated."""
     order = element_order(settings_values)
-    unknowns = float(_unknowns(mesh, settings_values) + bordered_conductor_rows(context.physics_spec))
+    unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
@@ -491,7 +513,8 @@ def _time_estimate(settings_values, mesh, context):
                                  **host)
     conductors = any(feature.enabled and feature.type == 'solid_conductor' for feature in context.physics_spec.features)
     not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
-        ('solid-conductor terminal potentials (one Cholesky solve each in the build)',) if conductors else ())
+        ('solid-conductor terminal potentials (one more factorisation each, at the first solve)',)
+        if conductors else ())
     return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear))
 
 

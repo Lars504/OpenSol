@@ -10,6 +10,9 @@ types (equation-based modelling): the equation, features and studies are in the 
   coupled_1..3; coefficient names per dimension) shared by the solver and the definition's validation: a new
   coefficient or name goes there, then into `solver._equation_terms` / `_slope_terms` (its factor in F_k / S_k) and
   `definition._COEFFICIENT_HELP`.
+- `definition_time.py` is the run-time recipe of all three types: it counts the assembled terms and rule-point arrays
+  of `CoefficientSpace`, so a new term class or an array per rule point joins its counts (`_equations`,
+  `_POINT_ARRAYS`, `_GEOMETRY_VALUES`).
 - Host numpy assembly and factor; the published state (element means of u, its gradient and ut) on the Domain's xp
   as float32. Triangles and tetrahedra only: a tensor mesh is refused by validate and create (not implemented).
 

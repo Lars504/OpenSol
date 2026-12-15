@@ -603,6 +603,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   contact), and a bisection line search on the potential's slope R . du (curvature condition LINE_SEARCH_CURVATURE,
   at most LINE_SEARCH_BISECTIONS points, not counted as iterations, work counter line_search_steps) breaks the
   two-cycles of frozen-bound friction and of a contact set flipping between iterations.
+- Estimates (2D and 3D `_counts`): unknowns, elements and points are the stiff materials' share of the mesh
+  (`definition3d._solid_fraction`), since contact models surround the body with void; `_build_time_estimate` prices the
+  assemblies of `_assemble` (2D: the linear K and the tangent pattern, 3D: the pattern only, K is deferred).
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
 - 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
@@ -858,6 +861,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   a real M float64 in a complex pencil (`mass_bytes`: 16 only with a PML stretch or a Bloch phase), its device M is
   `device_matrix_bytes`; a frequency-response pencil and its factor are real or complex by the rule of section
   "Frequency response" ("Real stays real").
+- Factor time: tetrahedra take the counted fill (`definition3d._tetrahedra_factor_scales`, periodic cells included); the
+  2D tensor solid its Q1 scale (a host factor's; cuDSS prices from the stored entries). Hermitian 3D pencils are priced at
+  LANCZOS_APPLICATIONS_PER_BASIS (one pass).
+- The 2D ElasticSystem binds its cuDSS solver at the first solve: the index maps and value copies are run items, not
+  memory kept by the build.
 - Viscoelastic group terms and mixed u-p blocks: `definition_viscoelastic` (`viscoelastic_counts`,
   `viscoelastic_memory_items`, `viscoelastic_time_items`), shared by both estimators. The factorised pencil of mixed is
   the saddle point: every frequency-response item takes `ViscoelasticCounts.unknowns` / `entries`, the factor fill is

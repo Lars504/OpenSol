@@ -6,7 +6,7 @@ import math
 from ...core import time_estimate as te
 from ...core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import numpy_calls, validate_points_inside
+from ...model.definition_helpers import validate_points_inside
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from .ray_trace import CHUNK_VALUES
 from .solver_rays import FIELD_INFOS, STATE_NAMES
@@ -14,13 +14,15 @@ from .solver_rays import FIELD_INFOS, STATE_NAMES
 TYPE_NAME = 'ray_acoustics'   # = selftests_rays.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'ray_acoustics'
 _GRIDS = (TRIANGLE_MESH,)
-# run-time recipe (uncalibrated), priced per bounce of all rays (priced per ray, each would pay a launch latency): per
-# ray and wall the intersection (~25 flops, ~6 float64 arrays of a chunk), per ray and receiver the chord (~30 flops),
-# per ray the passes over its state (ledger, reflection, compaction)
-_WALL_FLOPS, _WALL_ARRAYS = 25.0, 6
-_RECEIVER_FLOPS, _RECEIVER_ARRAYS = 30.0, 8
+# run-time recipe, priced per loop round of ray_trace.trace; the array code is not fused, so each operation reads and
+# writes its own arrays (counted from the code: float64 values moved, launches): per ray and wall _nearest_wall, per ray
+# and receiver _receive, per ray the state passes (ledger, reflection, compaction) and those of a diffuse reflection
+_WALL_FLOPS, _WALL_ARRAYS, _WALL_LAUNCHES = 25.0, 40, 30
+_RECEIVER_FLOPS, _RECEIVER_ARRAYS, _RECEIVER_LAUNCHES = 30.0, 41, 40
 _RAY_ARRAYS = 12    # float64 / int64 of the ray state held at once
-_RAY_PASSES = 45    # float64 per ray and bounce read or written by the state passes
+_RAY_PASSES, _RAY_LAUNCHES = 140, 60
+_DIFFUSE_PASSES, _DIFFUSE_LAUNCHES = 55, 20
+_RAY_SYNCS = 11     # mask selections, nonzero and count_nonzero of one round (their sizes are read back)
 _CHUNK_ARRAYS = 8
 
 _SETTINGS = (
@@ -145,8 +147,32 @@ def _validate_obstacle(vctx, physics_spec, feature_spec, values):
 
 
 # ---- estimates ----
+def bounce_counts(settings_values, mean_reflections, most_reflections) -> tuple:
+    """(path segments of the mean ray, rounds of the trace loop) of both ray types: reflections + 1, capped by the
+    energy cutoff at the wall absorption and by max_reflections."""
+    cap = float(settings_values['max_reflections'])
+    absorption = settings_values['wall_absorption']
+    if 0.0 < absorption < 1.0 and settings_values['energy_cutoff'] > 0.0:
+        cap = min(cap, math.log(settings_values['energy_cutoff']) / math.log(1.0 - absorption))
+    return min(mean_reflections, cap) + 1.0, min(max(most_reflections, mean_reflections), cap) + 1.0
+
+
+def scatters(settings_values, physics_spec) -> bool:
+    """True when a wall may reflect diffusely (the setting, or a feature's scattering that is not a plain 0)."""
+    return settings_values['wall_scattering'] > 0.0 or any(
+        feature.enabled and feature.params.get('scattering') not in (None, 0, 0.0) for feature in physics_spec.features)
+
+
+def ray_state_ops(travelling, passes, diffuse_passes, diffuse) -> te.Elementwise:
+    """Array passes over the state of `travelling` rays in one loop round; passes / diffuse_passes: (float64 values per
+    ray, launches) of every round and of the diffuse reflections."""
+    values, launches = (first + (second if diffuse else 0) for first, second in zip(passes, diffuse_passes))
+    return te.Elementwise(values * FLOAT64_BYTES * travelling, 0.0, launches=launches)
+
+
 def _counts(settings_values, mesh, context):
-    """(sources, receivers, rays, wall segments bound, bounce guess, map samples bound) of the model."""
+    """(sources, receivers, rays, wall segments bound, path segments per ray guess, trace loop rounds guess, map samples
+    bound) of the model."""
     from ...model.geometry import domain_size
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     sources = sum(1 for feature in features if feature.type == 'impulse_source')
@@ -159,18 +185,15 @@ def _counts(settings_values, mesh, context):
     # per obstacle feature, curved chords included)
     obstacles = sum(1 for feature in features if feature.type == 'obstacle')
     walls = 4.0 + (obstacles * settings_values['curve_segments'] * perimeter / spacing if spacing > 0.0 else 0.0)
-    # bounces: the duration over the 2D mean free path pi A / U of the window, capped by max_reflections and by the
-    # energy cutoff at the wall absorption
-    free_path = math.pi * size_x * size_y / perimeter if perimeter > 0.0 else 1.0
-    bounces = settings_values['sound_speed'] * settings_values['duration'] / max(free_path, 1e-30)
-    absorption = settings_values['wall_absorption']
-    if 0.0 < absorption < 1.0 and settings_values['energy_cutoff'] > 0.0:
-        bounces = min(bounces, math.log(settings_values['energy_cutoff']) / math.log(1.0 - absorption))
-    bounces = max(1.0, min(bounces, float(settings_values['max_reflections']) + 1.0))
+    # reflections: a ray's mean is the path over the 2D mean free path pi A / U of the window; the loop runs until the
+    # last ray stops, the direction of most wall hits (path x |(1 / Lx, 1 / Ly)|, up to one more per axis)
+    path = settings_values['sound_speed'] * settings_values['duration']
+    segments, rounds = bounce_counts(settings_values, path * perimeter / max(math.pi * size_x * size_y, 1e-30),
+                                     path * math.hypot(1.0 / max(size_x, 1e-30), 1.0 / max(size_y, 1e-30)) + 1.0)
     map_rays = float(max(sources, 1) * min(settings_values['field_rays'], settings_values['rays_per_source']))
     cell = max(size_x, size_y) / settings_values['field_cells'] if max(size_x, size_y) > 0.0 else 1.0
-    samples = map_rays * settings_values['sound_speed'] * settings_values['duration'] / (0.5 * cell)
-    return sources, receivers, rays, walls, bounces, samples
+    samples = map_rays * path / (0.5 * cell)
+    return sources, receivers, rays, walls, segments, rounds, samples
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -178,7 +201,7 @@ def _memory_estimate(settings_values, mesh, context):
     exposure grid on the run backend (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
-    _, receivers, rays, _, _, _ = _counts(settings_values, mesh, context)
+    _, receivers, rays, walls, _, _, samples = _counts(settings_values, mesh, context)
     bins = math.ceil(settings_values['duration'] / settings_values['time_bin'])
     cells = settings_values['field_cells'] ** 2 if settings_values['field_rays'] else 0
     return MemoryEstimate.from_items(
@@ -187,23 +210,29 @@ def _memory_estimate(settings_values, mesh, context):
          ('exposure grid', FLOAT64_BYTES * cells)),
         transient_items=(('trace', 'ray state', int(_RAY_ARRAYS * FLOAT64_BYTES * rays)),
                          ('trace', 'wall / receiver chunk temporaries',
-                          int(_CHUNK_ARRAYS * (FLOAT64_BYTES + BOOL_BYTES) * CHUNK_VALUES)),
-                         ('trace', 'map samples', int(4 * (FLOAT64_BYTES + INT64_BYTES) * CHUNK_VALUES))))
+                          int(_CHUNK_ARRAYS * (FLOAT64_BYTES + BOOL_BYTES)
+                              * min(CHUNK_VALUES, rays * max(walls, receivers)))),
+                         ('trace', 'map samples', int(4 * (FLOAT64_BYTES + INT64_BYTES) * min(CHUNK_VALUES, samples)))))
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One trace: per bounce of all rays the wall intersections, the receiver chords and the passes over the ray state;
-    the map samples (bounded by the duration) (uncalibrated; the bounce count is a mean-free-path guess)."""
+    """One trace: per loop round the wall intersections, receiver chords and state passes of the rays still travelling
+    (path segments / rounds of them on average); the map samples (bounded by the duration) (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('ray_acoustics on a rectangular-cell or tetrahedron mesh',))
-    _, receivers, rays, walls, bounces, samples = _counts(settings_values, mesh, context)
+    _, receivers, rays, walls, segments, rounds, samples = _counts(settings_values, mesh, context)
     seconds = ('solvers', context.name, 'counters', 'trace_seconds')
-    tests, chords = rays * walls, rays * receivers
-    per_bounce = (te.Elementwise(FLOAT64_BYTES * (_WALL_ARRAYS * tests + _RECEIVER_ARRAYS * chords), 0.0,
-                                 launches=max(1, math.ceil(tests / CHUNK_VALUES)),
-                                 flops=_WALL_FLOPS * tests + _RECEIVER_FLOPS * chords, flop_bytes=8),
-                  te.Elementwise(_RAY_PASSES * FLOAT64_BYTES * rays, 0.0), numpy_calls(80))
-    items = [te.TimeItem('bounces of all rays (wall intersections, receiver chords, ray state)', 'bounce', bounces,
+    travelling = rays * segments / rounds
+    tests, chords = travelling * walls, travelling * receivers
+    per_bounce = (te.Elementwise(FLOAT64_BYTES * _WALL_ARRAYS * tests, 0.0,
+                                 launches=_WALL_LAUNCHES * max(1, math.ceil(tests / CHUNK_VALUES)),
+                                 flops=_WALL_FLOPS * tests, flop_bytes=8),
+                  te.Elementwise(FLOAT64_BYTES * _RECEIVER_ARRAYS * chords, 0.0,
+                                 launches=_RECEIVER_LAUNCHES * max(1, math.ceil(chords / CHUNK_VALUES)),
+                                 flops=_RECEIVER_FLOPS * chords, flop_bytes=8),
+                  ray_state_ops(travelling, (_RAY_PASSES, _RAY_LAUNCHES), (_DIFFUSE_PASSES, _DIFFUSE_LAUNCHES),
+                                scatters(settings_values, context.physics_spec)), te.Sync(_RAY_SYNCS))
+    items = [te.TimeItem('bounces of all rays (wall intersections, receiver chords, ray state)', 'bounce', rounds,
                          'guess', per_bounce, limit=settings_values['max_reflections'] + 1.0,
                          counter=('solvers', context.name, 'counters', 'iterations'), seconds_counter=seconds)]
     if settings_values['field_rays']:

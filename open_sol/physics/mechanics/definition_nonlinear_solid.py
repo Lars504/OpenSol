@@ -10,7 +10,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                      host_real_lu_bytes)
 from ...core.monitors import probe_result
-from ...fem.diffusion import lagrange_entries_per_dof
+from ...fem.diffusion import active_dofs, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
                                          merged_materials, uses_time, validate_points_inside)
@@ -39,6 +39,7 @@ _POINT_BYTES = 1500                   # host bytes per quadrature point and Newt
 _POINT_STREAM_BYTES = 60_000
 _ELASTIC_ENTRY_PASSES = 5             # linear_elastic: CSR passes per iteration (2 K u, K + blocks copy, free-dof copy)
 _POINT_CALLS = 120                    # numpy calls per Newton iteration (assembly + material model; guess)
+_BUILD_ASSEMBLIES = 2                 # host COO assemblies of a build: the system's linear K, the tangent pattern
 _FILL_FACTOR = 3.0                    # direct factor fill / work scale of the P1 / P2 vector operator (as the solid)
 _CONTACT_ROUNDS_GUESS = 3             # Newton solves per increment when contacts run rounds (augmented, friction)
 _PAIR_ROW_GUESS = 4                   # slave nodes of a contact pair ~ this x sqrt(mesh elements) (guess)
@@ -362,14 +363,17 @@ def _create(ctx, physics_spec, values):
 
 
 # ---- estimates ----
-def _counts(settings_values, mesh) -> tuple:
-    """(vector unknowns, vector entries, quadrature points) of the solid on the mesh estimate (every element solid)."""
+def _counts(settings_values, mesh, spec) -> tuple:
+    """(vector unknowns, vector entries, solid elements, quadrature points) of the stiff materials' share of the mesh
+    estimate (definition3d._solid_fraction; the void around a body carries no dofs)."""
+    from .definition3d import _solid_fraction
     order = element_order(settings_values)
+    share = _solid_fraction(spec, mesh, settings_values)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-    unknowns = 2 * scalar_dofs
+    unknowns = 2 * active_dofs(scalar_dofs, share)
     entries = int(round(2 * lagrange_entries_per_dof(mesh, order) * unknowns))
-    points = _POINTS_PER_ELEMENT[(order, is_axisymmetric(settings_values))] * int(mesh.n_elements)
-    return unknowns, entries, points
+    elements = active_dofs(mesh.n_elements, share)
+    return unknowns, entries, elements, _POINTS_PER_ELEMENT[(order, is_axisymmetric(settings_values))] * elements
 
 
 def _stepping(context, settings_values) -> bool:
@@ -401,7 +405,7 @@ def _memory_estimate(settings_values, mesh, context):
     the device."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
-    unknowns, entries, points = _counts(settings_values, mesh)
+    unknowns, entries, _, points = _counts(settings_values, mesh, context.spec)
     dynamic = (_stepping(context, settings_values)
                and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS)
     host_items = [('nonlinear solid: tangent pattern, data and free-dof copy (host CSR)',
@@ -438,7 +442,7 @@ def _time_estimate(settings_values, mesh, context):
     time_step (per_step). Step halvings and the contact kinematics are not counted."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
-    unknowns, entries, points = _counts(settings_values, mesh)
+    unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
     iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
@@ -447,10 +451,10 @@ def _time_estimate(settings_values, mesh, context):
                        else _POINT_STREAM_BYTES * points + 2 * FLOAT64_BYTES * entries)
     items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
                          iterations, 'guess', (te.HostStream(iteration_bytes), te.PythonCalls(_POINT_CALLS)),
-                         per_step=stepping)]
+                         per_step=stepping, counter=('solvers', context.name, 'counters', 'newton_iterations'))]
     pairs = any(feature.type == 'contact_pair' for feature in _contact_features(context))
     if pairs:   # changed candidates at the start of an increment (the first pattern is built with the model)
-        block_entries = (6 * order) ** 2 * int(mesh.n_elements)
+        block_entries = (6 * order) ** 2 * elements
         rebuild_bytes = (FEM_ASSEMBLY_BYTES_PER_COO * block_entries
                          + (_POINT_STREAM_BYTES * points if elastic else 0))
         items.append(te.TimeItem('nonlinear solid: tangent pattern of changed contact candidates', 'setup', increments,
@@ -462,6 +466,17 @@ def _time_estimate(settings_values, mesh, context):
         solves=iterations, solves_kind='guess', factorizations=iterations, factorizations_kind='guess',
         per_step=stepping, factorizations_per_step=stepping, plans=increments if pairs else 1.0,
         plans_per_step=stepping and pairs, factor_scale=_FILL_FACTOR, solve_scale=_FILL_FACTOR)))
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """The build's _assemble: _BUILD_ASSEMBLIES host COO assemblies and, linear_elastic, the kept K's one tangent."""
+    _, _, elements, points = _counts(settings_values, mesh, context.spec)
+    block_entries = (6 * element_order(settings_values)) ** 2 * elements
+    stream_bytes = _BUILD_ASSEMBLIES * FEM_ASSEMBLY_BYTES_PER_COO * block_entries
+    if _linear_elastic(settings_values):
+        stream_bytes += _POINT_STREAM_BYTES * points
+    ops = (te.HostStream(stream_bytes), te.PythonCalls(_BUILD_ASSEMBLIES * FEM_ASSEMBLY_CALLS + _POINT_CALLS))
+    return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
 
 
 def _steps_in_time(settings_values):
@@ -503,6 +518,7 @@ NONLINEAR_SOLID = PhysicsType(
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
     grids=(TRIANGLE_MESH,),
 )

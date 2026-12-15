@@ -382,8 +382,9 @@ _TURNED_BYTES_PER_ENTRY = 56        # _turned_operator: the kept values' copy, t
 _GMRES_NUMPY_CALLS = 40             # scipy gmres per iteration
 _STEP_BYTES_PER_ELEMENT = 1500      # the accepted step's _constitutive and _finish_step: energies, the element fields
 _STEP_NUMPY_CALLS = 250
-_JA_BYTES_PER_ELEMENT = 2600        # per sub-increment of JilesAtherton.evaluate, both components
-_JA_NUMPY_CALLS = 64
+_JA_BYTES_PER_VALUE = 400           # per field component of JilesAtherton.evaluate around its sub-increments
+_JA_FLOPS_PER_INCREMENT = 200       # per component and sub-increment: sinh and tanh (~40 each), 6 divisions, ~25 others
+_JA_NUMPY_CALLS = 50
 _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning part and its scatter into kept values
 _BAND_FIELD_BYTES = 32              # MovingBand.flux per element and harmonic: the two complex basis matrices
 
@@ -425,6 +426,15 @@ def _ja_increments(context, time_step) -> float:
     fastest = max(frequencies, default=0.0)
     steps_per_period = 1.0 / (fastest * time_step) if fastest > 0.0 else JA_STEPS_PER_PERIOD_GUESS
     return max(4.0 / (max(steps_per_period, 2.0) * MAX_SUBSTEP_FRACTION), 1.0)
+
+
+def jiles_atherton_ops(evaluations, rows, components, increments) -> tuple:
+    """Ops of `evaluations` JilesAtherton.evaluate calls on `rows` rows: the sub-increments of its host twin (each value
+    its own count: `increments` along one driven component, one on the others) and the numpy passes around it."""
+    sub_increments = rows * (increments + components - 1.0)
+    return ((evaluations, te.DenseFlops(_JA_FLOPS_PER_INCREMENT * sub_increments, host=True)),
+            (evaluations, te.HostStream(_JA_BYTES_PER_VALUE * components * rows)),
+            numpy_calls(_JA_NUMPY_CALLS * evaluations))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -491,10 +501,10 @@ def _time_estimate(settings_values, mesh, context):
     if hysteretic:
         hysteretic_elements = elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
         # the accepted step evaluates once more than its field solves
-        increments = _ja_increments(context, time_step) * (iterations + 1.0) / iterations
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'solve', iterations, 'guess',
-                                 ((increments, te.HostStream(_JA_BYTES_PER_ELEMENT * hysteretic_elements)),
-                                  numpy_calls(_JA_NUMPY_CALLS * increments)), per_step=True, counter=field_solves))
+                                 jiles_atherton_ops((iterations + 1.0) / iterations, hysteretic_elements, 2,
+                                                    _ja_increments(context, time_step)),
+                                 per_step=True, counter=field_solves))
 
     on_cudss = linear_solver_cudss(context.solvers)
     recycled = changing and not on_cudss

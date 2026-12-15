@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...fem.assembly import pattern_sum
+from ...fem.mesh import side_members
 
 DUCT_SHAPES = ('slit', 'circular', 'rectangular')
 RECTANGLE_MODES = 400      # odd slit modes summed in the rectangular-duct series (error ~ terms^-3)
@@ -286,13 +287,18 @@ def loss_terms(physics, regions, layers, attenuations, rho, speed, active, windo
                           -omega * omega * (complex(attenuation_inverse_modulus(omega, r, c, fluid)) - 1.0 / (r * c * c)),
                           f'fluid attenuation {index + 1}'))
     for index, layer in enumerate(layers):
-        adjacent = physics._wall_elements(layer.entities)
+        # pieces with a rigid obstacle or nothing on both sides (an obstacle standing on the floor or on another one)
+        # are no wall of the fluid: dropped; pieces inside a PML still raise
+        walls = layer.entities[np.logical_or(*side_members(physics._entity_pairs(layer.entities), active))]
+        if not walls.size:
+            raise ValueError(f'{physics._label()}: thermoviscous boundary layer {index + 1} touches no fluid element')
+        adjacent = physics._wall_elements(walls)
         if np.any(adjacent < 0):
             raise ValueError(f'{physics._label()}: thermoviscous boundary layer {index + 1}: '
                              f'{int(np.sum(adjacent < 0))} wall entities touch no fluid window element')
         entity_rho, entity_speed = rho[adjacent], speed[adjacent]
         for mask, group_rho, group_speed in _groups(entity_rho, entity_speed, np.ones(adjacent.size, dtype=bool)):
-            entities = layer.entities[mask]
+            entities = walls[mask]
             terms.append((physics._wall_stiffness(entities),
                           lambda omega, r=group_rho, c=group_speed, fluid=layer.fluid:
                           complex(boundary_layer_coefficients(omega, r, c, fluid)[0]),

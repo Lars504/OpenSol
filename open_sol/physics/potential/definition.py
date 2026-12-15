@@ -1153,25 +1153,28 @@ _HELD_POTENTIAL = te.HeldValues(feature_types=frozenset({'voltage', 'terminal', 
 
 def _make_time_estimate(kind):
     """time_estimate: the DiffusionSystem recipe on the window, re-solved in a time-dependent study only when
-    something changed (coupled); triangles / tetrahedra: at the Lagrange unknowns with their CSR entries per row
-    (fem.diffusion.fem_time_system, uncalibrated); driven-terminal bases and nonlinear electrolyte Newton loops are listed as not estimated."""
+    something changed (coupled); triangles / tetrahedra: at the active elements' Lagrange unknowns with their CSR entries
+    per row (fem.diffusion.fem_time_system); driven-terminal bases and nonlinear electrolyte Newton loops are listed as
+    not estimated."""
     spec = KINDS[kind]
 
     def estimate(settings_values, mesh, context):
         operator_changes = _operator_changes(context, spec)
         if mesh.kind in FREE_MESH_KINDS:
             unknowns, entries = fem_time_system(mesh, element_order(settings_values))
-            return diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
-                                           every_step=False, held=_HELD_POTENTIAL, operator_changes=operator_changes,
-                                           entries_per_row=entries)
-        if context.spec.is_3d:   # a 3D tensor mesh: refused by validate
+            linear = diffusion_time_estimate(context, active_dofs(unknowns, _active_fraction(context, mesh, kind)),
+                                             3 if mesh.kind == TETRAHEDRON_MESH else 2,
+                                             every_step=False, held=_HELD_POTENTIAL,
+                                             operator_changes=operator_changes, entries_per_row=entries)
+        elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
-        optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
-        linear = diffusion_time_estimate(context, context.window_cells(),
-                                         cross_term=context.material_sets(spec.coefficient_arrays[2]),
-                                         every_step=False, held=_HELD_POTENTIAL,
-                                         operator_changes=operator_changes or optimization is not None,
-                                         iterations=optimization)
+        else:
+            optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
+            linear = diffusion_time_estimate(context, context.window_cells(),
+                                             cross_term=context.material_sets(spec.coefficient_arrays[2]),
+                                             every_step=False, held=_HELD_POTENTIAL,
+                                             operator_changes=operator_changes or optimization is not None,
+                                             iterations=optimization)
         missing = []
         if spec.with_ions and _driven_waveform_count(context.physics_spec):
             missing.append('driven terminal basis solves (one per waveform after each operator change)')

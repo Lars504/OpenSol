@@ -15,7 +15,7 @@ from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
                                      MemoryEstimate, host_lu_bytes, solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.harmonic_resonances import PML_RESONANCE_FRACTION, resonance_table
 from ...fem.mesher import window_inset
 from ...fem.pml import DEFAULT_PML_REFLECTION
@@ -24,7 +24,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          KEPT_SOLUTION_BYTES_PER_DOF, SQUEEZE_FILM_GAS_PARAMS, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
-                                         merged_materials, on_triangles,
+                                         merged_materials, on_triangles, possible_material_names,
                                          scalar_harmonic_build_items, optional_material_param,
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
                                          selected_material_data, squeeze_film_gas_issues, study_frequencies,
@@ -1109,21 +1109,18 @@ _PLATE_EDGE_POINTS = EDGE_DEGREE // 2 + 1   # Gauss points per edge (exact to ED
 PENCIL_BYTES_PER_ENTRY = 500          # line: pattern_sum of the terms, HarmonicPencil free / held blocks per stored entry
 PORT_SETUP_BYTES_PER_EDGE = 200       # per port / mode projection: port_edges scan of the mesh edges, strip modes
 PORT_SETUP_CALLS = 500
-# cuDSS fill of the membrane operator over the complex 5-point curve at equal unknowns, per Lagrange order (x
-# BENDING_ENTRY_FACTOR with the plate's edge couplings); UNCALIBRATED (calibrate from a membrane example at a few 100k
-# P2 dofs; romero2019 e2c cross-check: plan + factor 5.6 s per frequency at ~600k P2 plate dofs)
-CUDSS_FILL_SCALE = {1: 1.5, 2: 3.0}
-BENDING_ENTRY_FACTOR = 2.0    # interior penalty edge terms couple both elements of an edge (uncalibrated)
+# interior penalty edge terms couple both elements of an edge (uncalibrated); these entries also scale a cuDSS factor
+# (direct_estimates.cudss_2d_ops; cross-check: romero2019 e2c, plan + factor 5.6 s per frequency at ~600k P2 plate dofs)
+BENDING_ENTRY_FACTOR = 2.0
 # host SuperLU of a plate (theory): the edge terms reach one element further, so nested-dissection separators are two
 # element layers wide: fill x width^2 (solves), flops x width^3 (factor) over the membrane operator of equal unknowns
-# (selftest plates: L + U ~4.3 x the membrane's per dof, factor 5-9 x the membrane recipe). cuDSS keeps
-# BENDING_ENTRY_FACTOR (its host plan scales with the entries; romero2019 e2c is already below that recipe)
+# (selftest plates: L + U ~4.3 x the membrane's per dof, factor 5-9 x the membrane recipe)
 BENDING_SEPARATOR_WIDTH = 2.0
 HERMITE_ENTRIES_PER_DOF = 6   # w / w' rows of a Hermite line couple both neighbours' two dofs
 PORT_ENTRIES_PER_NODE = 4     # dense DtN block per port ~ (2 sqrt(n_nodes))^2 (uncalibrated)
 # plate ports (plate_ports.py): the block holds every P2 dof of the port elements (~2 x the edge dofs, so 4 x the
-# entries), and each frequency solves the dense companion pencil of the Hermite strip (2 n ~ 4 x port nodes ~ 4
-# sqrt(n_nodes)) plus an LU of the trace matrix; uncalibrated
+# entries), and each frequency solves the dense companion pencil of the Hermite strip (2 n ~ 4 x port nodes:
+# _plate_port_pencils) plus an LU of the trace matrix; uncalibrated
 PLATE_PORT_ENTRY_FACTOR = 4.0
 # dense work per port and frequency / (2 n)^3 in real flops: the complex128 companion pencil goes through zggev
 # (Hessenberg-triangular reduction + QZ with the transforms accumulated ~66 N^3 complex operations, Golub & Van Loan
@@ -1147,12 +1144,28 @@ def _feature_count(context, *types) -> int:
     return len(_enabled_features(physics_spec, *types)) if physics_spec is not None else 0
 
 
+_FILM_PROPERTIES = ('tension', 'tension_xx', 'tension_yy', 'areal_density', 'bending_stiffness')
+
+
+def _film_fraction(mesh, context) -> float:
+    """Share of a triangle mesh's elements that carry film: an element with none of _FILM_PROPERTIES is a hole, without
+    unknowns (a wall object inside the window, the clamped notches of a guide)."""
+    return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: any(
+        properties.get(name) not in (None, 0) for name in _FILM_PROPERTIES)))
+
+
+def _triangle_dofs(settings_values, mesh, context) -> int:
+    """Displacement unknowns on triangles: the Lagrange dofs of the film's share of the mesh."""
+    dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(settings_values) == 2 else 0)
+    return max(int(round(dofs * _film_fraction(mesh, context))), 1)
+
+
 def _discretisation(settings_values, mesh, context):
     """(unknowns, elements, stored entries, host complex factor bytes, triangles) of the membrane on its mesh."""
     order = element_order(settings_values)
     plate = _plate(context)
     if mesh.kind == TRIANGLE_MESH:
-        dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+        dofs = _triangle_dofs(settings_values, mesh, context)
         entries = lagrange_entries_per_dof(mesh, order) * dofs * (BENDING_ENTRY_FACTOR if plate else 1.0)
         entries += (PORT_ENTRIES_PER_NODE * (PLATE_PORT_ENTRY_FACTOR if plate else 1.0) * int(mesh.n_nodes)
                     * _feature_count(context, 'port'))
@@ -1679,18 +1692,19 @@ def _build_items(settings_values, mesh, context, nnz) -> tuple:
                 te.TimeItem('membrane pencil', 'assembly', 1.0, 'exact',
                             (te.HostStream(PENCIL_BYTES_PER_ENTRY * float(nnz)), te.PythonCalls(50)),
                             seconds_counter=seconds))
-    dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    film = _film_fraction(mesh, context)
     items = list(scalar_harmonic_build_items(
-        mesh, order, elements=int(mesh.n_elements), dofs=dofs, stored_entries=nnz,
+        mesh, order, elements=film * int(mesh.n_elements), dofs=_triangle_dofs(settings_values, mesh, context),
+        stored_entries=nnz,
         pml=bool(_pml_faces(settings_values)), complex_stiffness=bool(context.material_sets(LOSS_ARRAY)),
         extra_stiffness_parts=int(plate) + int(bool(_feature_count(context, 'port'))), counter=assemblies,
         seconds_counter=seconds))
     if plate:   # bending_fem element blocks; interior edges <= mesh edges, 12 x 12 blocks of both sides' P2 dofs
-        edges = float(mesh.n_edges)
+        edges = film * float(mesh.n_edges)
         block_entries = edges * 144.0
         items.append(te.TimeItem('plate bending elements and interior-penalty edges', 'assembly', 1.0, 'exact', (
             te.HostStream(PLATE_EDGE_BYTES_PER_POINT_ENTRY * _PLATE_EDGE_POINTS * block_entries
-                          + ASSEMBLY_BYTES_PER_COO_ENTRY * (block_entries + 36.0 * float(mesh.n_elements))),
+                          + ASSEMBLY_BYTES_PER_COO_ENTRY * (block_entries + 36.0 * film * float(mesh.n_elements))),
             te.PythonCalls(PLATE_EDGE_CALLS_PER_CHUNK * math.ceil(edges / CHUNK_ITEMS))), seconds_counter=seconds))
     guides = _feature_count(context, 'port', 'mode_projection')
     if guides:
@@ -1700,26 +1714,36 @@ def _build_items(settings_values, mesh, context, nnz) -> tuple:
     return tuple(items)
 
 
+def _plate_port_pencils(mesh, context) -> list:
+    """Companion pencil size (2 n, n = w and w' per port node) of each enabled plate port: nodes = its outer face's
+    length over the mean node spacing (any other selection: the square domain's sqrt(n_nodes))."""
+    x_lo, x_hi, y_lo, y_hi = (float(value) for value in mesh.extent)
+    spacing = math.sqrt((x_hi - x_lo) * (y_hi - y_lo) / max(int(mesh.n_nodes), 1))
+    face_lengths = {'x_lo': y_hi - y_lo, 'x_hi': y_hi - y_lo, 'y_lo': x_hi - x_lo, 'y_hi': x_hi - x_lo}
+    pencils = []
+    for port in _enabled_features(context.physics_spec, 'port'):
+        lengths = [face_lengths.get(entity) for entity in port.selection or ()]
+        known = bool(lengths) and None not in lengths
+        pencils.append(4.0 * (sum(lengths) / spacing + 1.0 if known else math.sqrt(float(mesh.n_nodes))))
+    return pencils
+
+
 def _time_estimate(settings_values, mesh, context):
     """The system build (_build_items); eigenfrequency: one shift-invert of the 'eigen' role; frequency_response: the
     study's harmonic_factorizations of the 'linear' role with the host work around them (harmonic_frequency_items:
     solve bookkeeping, the host reduced operator or the DevicePencil set-up; a reduced sweep: its back
-    substitutions, basis items and the modal shift-invert; frequency_sweep_counts). Factor scales on
-    triangles: SuperLU FEM_FILL_FACTOR (a plate x BENDING_SEPARATOR_WIDTH^3, its solves x ^2), cuDSS CUDSS_FILL_SCALE
-    (x BENDING_ENTRY_FACTOR for a plate); other studies only the build (refused by validation)."""
+    substitutions, basis items and the modal shift-invert; frequency_sweep_counts). Host factor scales on triangles:
+    FEM_FILL_FACTOR (a plate x BENDING_SEPARATOR_WIDTH^3, its solves x ^2); other studies only the build (refused by
+    validation)."""
     dofs, _, entries, _, triangles = _discretisation(settings_values, mesh, context)
     unknowns, nnz = float(dofs), float(entries)
     build = te.TimeEstimate(_build_items(settings_values, mesh, context, nnz))
     plate = triangles and _plate(context)
-    cudss_scale = (CUDSS_FILL_SCALE[element_order(settings_values)] * (BENDING_ENTRY_FACTOR if plate else 1.0)
-                   if triangles else 1.0)
     host_fill = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 2 if plate else 1.0)
     host_factor = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 3 if plate else 1.0)
 
     def scales(cudss):
-        if cudss:
-            return {'factor_scale': cudss_scale, 'solve_scale': cudss_scale}
-        return {'factor_scale': host_factor, 'solve_scale': host_fill, 'backend': 'cpu'}
+        return {'factor_scale': host_factor, 'solve_scale': host_fill, **({} if cudss else {'backend': 'cpu'})}
     study = context.study.type
     if study == EIGENFREQUENCY_STUDY:
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
@@ -1745,10 +1769,10 @@ def _time_estimate(settings_values, mesh, context):
             frequency_terms=bool(ports))
         port_items = ()
         if triangles and _plate(context) and ports:   # dense strip pencil per port and frequency
-            strip = 4.0 * math.sqrt(float(mesh.n_nodes))
+            cubed = sum(pencil ** 3 for pencil in _plate_port_pencils(mesh, context)) / ports   # mean per port
             port_items = (te.TimeItem(_PLATE_PORT_ITEM, 'solve',
                                       ports * sweep['factorizations'], sweep['factorizations_kind'],
-                                      (te.DenseFlops((PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * strip ** 3,
+                                      (te.DenseFlops((PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * cubed,
                                                      host=True), te.PythonCalls(60))),)
         # a DevicePencil / HostPencil of real terms without ports factors real, the complex rhs as two real solves
         # (_complex_response); host SuperLU factors the complex copy
@@ -2210,7 +2234,8 @@ _DESCRIPTION = (
     'holding dw/dn = 0 weakly); 1D models on line elements over the cells (Hermite cubic with D): a string / plate '
     'strip, or the cross-section of a guide along y with axial_wavenumber. An element with no tension, areal_density or '
     'bending_stiffness is a hole (its outline a free edge); edges are free unless held. eigenfrequency: resonances by '
-    'shift-invert on the host; complex omega, Im > 0 decays, Q = Re omega / (2 Im omega) from the loss factor and the '
+    "shift-invert (role 'eigen'; factorization 'auto': cudss on the gpu backend on triangles with nvmath-python, "
+    'superlu if cuDSS refuses the pencil, else host superlu); complex omega, Im > 0 decays, Q = Re omega / (2 Im omega) from the loss factor and the '
     'PML; one snapshot per resonance labelled "resonance k: f = <Hz> Hz[, Q = ...]", scaled to 1 m real at its peak '
     'dof. frequency_response: one complex sparse factorisation per frequency by the linear role (cuDSS on the gpu '
     "backend, triangles only, its plan kept over the sweep; back_end 'auto': cudss_mixed there with nvmath-python, "
@@ -2245,9 +2270,12 @@ MEMBRANE = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     dimensions=(1, 2),
-    # 'eigen' also in frequency_response: the modes of sweep_method 'modal'
+    # 'eigen' also in frequency_response: the modes of sweep_method 'modal'; 'auto' = cudss on triangles (gpu): host
+    # SuperLU of a 2D P2 film is far denser than its tensor heuristic (e6 segment: 5.3 GiB, 309 s at 5e5 dofs vs 2 s
+    # cuDSS at 2e5 in e7)
     solver_roles={'linear': MEMBRANE_LINEAR_ROLE,
-                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY))},
+                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY),
+                                      auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     backends=('gpu', 'cpu'),   # host scipy solves either way; state arrays on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,

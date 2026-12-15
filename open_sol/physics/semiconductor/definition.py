@@ -4,6 +4,7 @@ registry (physics/semiconductor/__init__.py must not import it); its EM coupling
 coupling/definitions_semiconductor.py."""
 import math
 from dataclasses import replace
+from typing import NamedTuple
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -11,6 +12,8 @@ from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, host_lu_bytes, phase_before_items, solver_items)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
+from ...fem.diffusion import FEM_FILL_FACTOR
+from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
@@ -543,8 +546,43 @@ def _base_csr_entries(dimensions) -> int:
 
 
 def _dimensions(context) -> int:
-    """2, or 3 in a 3D model (tensor voxels)."""
+    """2, or 3 in a 3D model (tensor voxels, tetrahedra)."""
     return 3 if context.spec.is_3d else 2
+
+
+class _NewtonSystem(NamedTuple):
+    """Counts of the Newton systems on one mesh, read by the memory and the run-time estimate: potential sites (3
+    unknowns each when coupled), Jacobian entries, host bytes of the element-based generation terms per iteration."""
+    sites: int
+    coupled_coo: int
+    coupled_csr: int
+    poisson_coo: int
+    poisson_csr: int
+    fill_scale: float = 1.0          # factor work over the 5- / 7-point curves at equal unknowns (FEM node graph)
+    element_field: bool = False
+    element_field_bytes: float = 0.0
+
+
+def _newton_system(mesh, context) -> _NewtonSystem:
+    """_NewtonSystem of the window cells (tensor) or the mesh nodes (triangles, tetrahedra)."""
+    if mesh.kind == TENSOR_MESH:
+        dimensions, cells = _dimensions(context), math.prod(mesh.window_axis_cells)
+        coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec, dimensions)
+        return _NewtonSystem(cells, coo_per_cell * cells, csr_per_cell * cells,
+                             (4 * dimensions + 1) * cells,   # 4 per face, d faces per cell, the cell charge term
+                             (2 * dimensions + 1) * cells)
+    nodes, edges = int(mesh.n_nodes), int(mesh.n_edges)
+    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
+    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})   # _ELEMENT_FIELD_BLOCKS
+    coo = ((_COO_ENTRIES_PER_EDGE + element_field * _ELEMENT_FIELD_COO_PER_EDGE) * edges
+           + (_COO_ENTRIES_PER_NODE + element_field * _ELEMENT_FIELD_COO_PER_NODE) * nodes)
+    csr = ((_CSR_ENTRIES_PER_EDGE + element_field * _ELEMENT_FIELD_CSR_PER_EDGE) * edges
+           + _CSR_ENTRIES_PER_NODE * nodes)
+    tetrahedra = mesh.kind == TETRAHEDRON_MESH
+    element_field_bytes = (element_field * (2 if tetrahedra else 1) * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT * FLOAT64_BYTES
+                           * float(mesh.n_elements))
+    return _NewtonSystem(nodes, coo, csr, 4 * edges + nodes, 2 * edges + nodes,
+                         FEM_FILL_FACTOR_3D[1] if tetrahedra else FEM_FILL_FACTOR, element_field, element_field_bytes)
 
 
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
@@ -552,9 +590,13 @@ def _dimensions(context) -> int:
 # scalar 5-point heuristic (fem.diffusion FEM_FILL_FACTOR 2 x the tensor's 3): uncalibrated
 _COO_ENTRIES_PER_EDGE = 20
 _COO_ENTRIES_PER_NODE = 7
+# CSR entries (duplicates summed) with s = 2 edges + nodes stored entries of the node graph: Poisson row s V + n + p,
+# continuity rows s carrier + s V + the other carrier: 5 s + 4 nodes (the tensor _base_csr_entries on any site graph)
+_CSR_ENTRIES_PER_EDGE, _CSR_ENTRIES_PER_NODE = 10, 9
 # element-based impact ionisation / band-to-band tunnelling: 12 face blocks + 2 site blocks (the neighbour n / p columns
-# of both continuity rows: new CSR entries within these COO counts, which bound the CSR)
+# of both continuity rows: 4 new CSR entries per edge)
 _ELEMENT_FIELD_COO_PER_EDGE, _ELEMENT_FIELD_COO_PER_NODE = 12, 2
+_ELEMENT_FIELD_CSR_PER_EDGE = 4
 _ELEMENT_FIELD_ARRAYS_PER_ELEMENT = 100   # float64 element data + the per-call 3 x 3 x 3 local derivatives (rough)
 _TRIANGLE_LU_FILL = 6.0
 _TRIANGLE_HOST_ARRAYS_PER_NODE = 42      # float64 nodal state, inputs and outputs
@@ -626,22 +668,26 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         labels['assembled'] += [label for label, _ in csr_items]
         labels.update((key, cudss.pop(key)) for key in ('poisson', 'factor', 'solve'))
         groups.update(cudss)
+        newton_factor_bytes = sum(size for _, size in groups['external_items'])
     elif back_end == 'cusolver_qr':   # QR on the device: its operator a device item, not estimated in run time
         items = list(items) + [('cusolver_qr operator (float64 CSR)',
                                 2 * FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])]
         priced = False
+        newton_factor_bytes = 0
     else:
-        factor_items = _host_factor_items(context, sizes['superlu_label'], sizes['superlu_bytes'], sizes['unknowns'],
+        factor_items =_host_factor_items(context, sizes['superlu_label'], sizes['superlu_bytes'], sizes['unknowns'],
                                           sizes['factor_entries'])
         matrix_item = ('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])
         host_items += factor_items + [matrix_item]
         labels['factor'] = [label for label, _ in factor_items]
         labels['assembled'].append(matrix_item[0])
+        newton_factor_bytes = sum(size for _, size in factor_items)
     # frequency_response: the complex small-signal LU (the SuperLU heuristic priced complex) and its host arrays
     small_signal = small_signal_memory_items(context, sizes['unknowns'], sizes['csr_entries'],
-                                             sizes['superlu_bytes'] / _REAL_LU_SCALE)
+                                             sizes['superlu_bytes'] / _REAL_LU_SCALE, newton_factor_bytes)
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
+    groups['external_extra'] = max(groups['external_extra'], small_signal['external_extra'])
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
     return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
 
@@ -649,7 +695,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
 def _newton_method(settings_values, context, sites, back_end, labels, priced) -> SolveMethod:
     """SolveMethod of DriftDiffusionCore.solve in the model's study: the equilibrium Poisson Newton (cold start), the
     voltage ramp of coupled Newton steps (assembly, a factorisation unless a chord step, a solve) and the outputs; the
-    run-time items of _time_estimate when priced (not on triangles). labels: memory item labels by step."""
+    run-time items of _time_estimate when priced (not for cusolver_qr). labels: memory item labels by step."""
     count, where = sites
     unknowns = COMPONENTS * int(count)
     ramp = _ramp_steps(settings_values, context) or 1
@@ -793,31 +839,26 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     """FEMDriftDiffusionPhysics: float32 per-element fields on the run backend; host Newton COO arrays, float64
     matrix and SuperLU factor of 3 unknowns per P1 node (cuDSS: _cudss_items), nodal and element float64 arrays
     (uncalibrated)."""
-    nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
-    entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
-    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
-    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})
-    if element_field:   # element-based: _ELEMENT_FIELD_BLOCKS
-        entries += _ELEMENT_FIELD_COO_PER_EDGE * edges + _ELEMENT_FIELD_COO_PER_NODE * nodes
+    system, elements = _newton_system(mesh, context), int(mesh.n_elements)
+    nodes = system.sites
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
-    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
-    per_element = _TRIANGLE_HOST_ARRAYS_PER_ELEMENT + element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
+    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
+    per_element = _TRIANGLE_HOST_ARRAYS_PER_ELEMENT + system.element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
     inputs_item = ('nodal and element arrays (float64)',
                    FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
-    # COO entries bound the coupled CSR; cuDSS Poisson: the P1 node graph; run time not estimated on triangles
-    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
-                            {'unknowns': COMPONENTS * nodes, 'coo_entries': entries, 'csr_entries': entries,
-                             'poisson_unknowns': nodes, 'poisson_entries': 2 * edges + nodes,
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), True,
+                            {'unknowns': COMPONENTS * nodes, 'coo_entries': system.coupled_coo,
+                             'csr_entries': system.coupled_csr,
+                             'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
                              'superlu_label': 'SuperLU L + U factors (heuristic, uncalibrated on triangles)',
                              'superlu_bytes': _TRIANGLE_LU_FILL * _REAL_LU_SCALE * host_lu_bytes(COMPONENTS * nodes),
-                             'factor_entries': entries})
+                             'factor_entries': system.coupled_csr})
 
 
-# Tetrahedron meshes (TetDriftDiffusionSystem): the triangle COO counts per mesh edge and node (~7 edges per node, the
+# Tetrahedron meshes (TetDriftDiffusionSystem): the triangle entry counts per mesh edge and node (~7 edges per node, the
 # 3D Kuhn split: 7 exactly); host LU the 3D n^(4/3) heuristic x the coupled block system (as the voxel rule, scaled by
-# the COO entries per node over the voxel CSR entries); element arrays ~2x the triangle ones (6 edges, 4 corners):
-# uncalibrated
+# the CSR entries per node over the voxel ones); element arrays ~2x the triangle ones (6 edges, 4 corners): uncalibrated
 _TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT = 84
 
 
@@ -825,28 +866,25 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
     """TetDriftDiffusionPhysics: float32 per-element fields (with the z components) on the run backend; host Newton COO
     arrays, float64 matrix and the 3D SuperLU heuristic of 3 unknowns per P1 node (cuDSS: _cudss_items, 3D), nodal and
     element float64 arrays (uncalibrated)."""
-    nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
-    entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
-    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
-    element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})
-    if element_field:   # element-based: _ELEMENT_FIELD_BLOCKS
-        entries += _ELEMENT_FIELD_COO_PER_EDGE * edges + _ELEMENT_FIELD_COO_PER_NODE * nodes
+    system, elements = _newton_system(mesh, context), int(mesh.n_elements)
+    nodes = system.sites
     field_count = len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_3D_FIELD_INFOS)
     items = [(f'element fields ({field_count} x float32)', field_count * FLOAT32_BYTES * elements)]
-    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
     per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT
-                   + element_field * 2 * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT)   # 4 x 4 x 3 local derivatives
+                   + system.element_field * 2 * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT)   # 4 x 4 x 3 local derivatives
     inputs_item = ('nodal and element arrays (float64)',
                    FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes + per_element * elements))
     unknowns = COMPONENTS * nodes
-    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
-                            {'unknowns': unknowns, 'coo_entries': entries, 'csr_entries': entries,
-                             'poisson_unknowns': nodes, 'poisson_entries': 2 * edges + nodes,
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), True,
+                            {'unknowns': unknowns, 'coo_entries': system.coupled_coo,
+                             'csr_entries': system.coupled_csr,
+                             'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
                              'superlu_label': 'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated on '
                                               'tetrahedra)',
-                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, 3) * entries
+                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, 3) * system.coupled_csr
                                                / (max(nodes, 1) * _base_csr_entries(3))),
-                             'factor_entries': entries})
+                             'factor_entries': system.coupled_csr})
 
 
 def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries) -> list:
@@ -913,7 +951,6 @@ EQUILIBRIUM_CHORD_STEPS_GUESS = 2
 # drift_diffusion._PinnedPattern (pinned rows into a dummy slot: no kept-entry take, 24 B less), L1 equilibration, the
 # CSC conversion of SuperLU; calibrate against solve_seconds minus the factor_seconds)
 NEWTON_ASSEMBLY_BYTES_PER_ENTRY = 126
-_POISSON_COO_ENTRIES_PER_CELL = 9   # 4 per interior face (2 faces per cell) + the cell charge term
 # numpy calls (definition_helpers.numpy_calls: host_stream latency each) of one Newton iteration, counted from
 # drift_diffusion: coupled = _coupled_system ~212 (B(delta), B(-delta) + 2 derivatives ~47, recombination ~27, 27
 # block broadcasts + 1 concatenation; one n_i: varying n_i adds two more B) + the _newton update ~58 + _linear_solve ~15
@@ -952,8 +989,10 @@ def _ramp_steps(settings_values, context):
 
 
 # Newton systems that plan a cuDSS factor per cold solve (equilibrium Poisson n, coupled 3 n: the role's cudss_plans
-# counts both; re-solves refactorise the kept coupled plan)
-_PLANNED_SYSTEMS = 2
+# counts both; re-solves refactorise the kept coupled plan); a frequency_response study adds the small-signal one
+def _planned_systems(context) -> int:
+    """Systems that plan a cuDSS factor in one cold run: what the role's cudss_plans counter adds up."""
+    return 2 + (context.study.type == FREQUENCY_RESPONSE_STUDY)
 
 
 def _counted(estimate, counter, plan_share, factorized_share=1.0):
@@ -977,35 +1016,37 @@ def _model_numpy_calls(settings_values) -> int:
     return calls + (_IONIZATION_NUMPY_CALLS if settings_values['incomplete_ionization'] else 0)
 
 
-def _newton_part(context, label, cells, components, iterations, chord_steps, limit, per_step, counter, plans=True,
+def _newton_part(context, label, system, components, iterations, chord_steps, limit, per_step, counter, plans=True,
                  extra_calls=0):
-    """Newton iterations (items labelled '<label>: ...') on the system of `components` unknowns per window cell: one
+    """Newton iterations (items labelled '<label>: ...') on the _NewtonSystem with `components` unknowns per site: one
     solve of the 'linear' role each, the host Jacobian assembly and one factorisation for all but the chord steps (a
     real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
     extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
     coupled = components == COMPONENTS
     dimensions = _dimensions(context)
-    poisson_entries = _POISSON_COO_ENTRIES_PER_CELL + 4 * (dimensions - 2)   # 4 per face, d faces per cell
-    coo_entries = (_coupled_entries(context.physics_spec, dimensions)[0] if coupled else poisson_entries) * cells
+    coo_entries = float(system.coupled_coo if coupled else system.poisson_coo)
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
     assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
-                           (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries),
+                           (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries
+                                          + coupled * system.element_field_bytes),
                             numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS + extra_calls if coupled
                                         else _POISSON_NEWTON_NUMPY_CALLS)),
                            limit=limit, per_step=per_step, counter=counter, counter_scale=factorized_share)
     # priced on the scalar 5-point host LU curve at 3 n unknowns: the 3 x 3 cell blocks fill ~b^1.5 = 5x more (no
     # block size in te.HostLU yet); cuDSS likewise on its 5-point curves
     value_bytes = FLOAT64_BYTES   # real LU on every back end (cuDSS and SuperLU)
-    solver = context.solver_work('linear', unknowns=components * cells, nnz=coo_entries, value_bytes=value_bytes,
-                                 dimensions=dimensions,
+    solver = context.solver_work('linear', unknowns=float(components * system.sites),
+                                 nnz=float(system.coupled_csr if coupled else system.poisson_csr),
+                                 value_bytes=value_bytes, dimensions=dimensions,
+                                 factor_scale=system.fill_scale, solve_scale=system.fill_scale,
                                  solves=iterations, solves_kind='guess', factorizations=factorizations,
                                  factorizations_kind='guess', per_step=per_step,
                                  # cuDSS: factorize_values refreshes device values (the device curve) and defers each
                                  # refreshed factor's check to its Newton solve (R3 check items, no probe solve)
                                  device_values=True,
                                  backend='cpu')   # factorize_host on either backend
-    plan_share = 1.0 / _PLANNED_SYSTEMS if plans else 0.0
+    plan_share = 1.0 / _planned_systems(context) if plans else 0.0
     return te.combine((te.TimeEstimate((assembly,)),
                        _counted(solver, counter, plan_share, factorized_share))).labelled(label)
 
@@ -1032,13 +1073,10 @@ def _doping_follows_live(context) -> bool:
 def _time_estimate(settings_values, mesh, context):
     """Host Newton: per iteration the Jacobian assembly and one factorisation + solve of the 'linear' role. Cold solve =
     the equilibrium Poisson Newton + the voltage ramp (continuation steps of max_bias_step); a re-solve (coupled
-    generation, state-dependent material) = one warm continuation step, per step of a time_dependent study. Triangle
-    meshes: not estimated yet."""
-    if mesh.kind == TRIANGLE_MESH:
-        return te.TimeEstimate(not_estimated=('drift_diffusion on a triangle mesh',))
-    if mesh.kind == TETRAHEDRON_MESH:
-        return te.TimeEstimate(not_estimated=('drift_diffusion on a tetrahedron mesh',))
-    cells = float(context.window_cells())
+    generation, state-dependent material) = one warm continuation step, per step of a time_dependent study. One recipe
+    on every mesh kind (_newton_system)."""
+    system = _newton_system(mesh, context)
+    cells = float(context.window_cells())   # device field entries (triangles, tetrahedra: elements)
     newton_limit = int(settings_values['max_iterations'])
     # a later sweep value continuing the previous value's converged state (TimeContext.continues_previous: a warm_start
     # study on the same mesh, seed_warm_start, or a reuse_build sweep's kept session, whose reset_records keeps it): no
@@ -1057,25 +1095,30 @@ def _time_estimate(settings_values, mesh, context):
     cold = (ramp + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
     cold_chord = (ramp + lagged) * CHORD_STEPS_PER_STEP_GUESS
     ramp_limit = ramp + lagged
-    io_ops = (te.HostStream(2 * _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * cells),
+    host_values = _SOLVE_HOST_ARRAYS * cells
+    if mesh.kind != TENSOR_MESH:   # nodal + element arrays (the memory estimate's)
+        per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT if mesh.kind == TETRAHEDRON_MESH
+                       else _TRIANGLE_HOST_ARRAYS_PER_ELEMENT)
+        host_values = _TRIANGLE_HOST_ARRAYS_PER_NODE * system.sites + per_element * cells
+    io_ops = (te.HostStream(2 * FLOAT64_BYTES * host_values),
               te.Transfer((len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_SCHEMA)) * FLOAT32_BYTES * cells),
               te.PythonCalls(150))
     parts = [] if continued else [
-        _newton_part(context, _EQUILIBRIUM_NEWTON, cells, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
+        _newton_part(context, _EQUILIBRIUM_NEWTON, system, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
     extra_calls = _model_numpy_calls(settings_values)
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
-        parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
+        parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
-                  _newton_part(context, NEWTON_TRANSIENT, cells, COMPONENTS, iterations, chord_steps,
+                  _newton_part(context, NEWTON_TRANSIENT, system, COMPONENTS, iterations, chord_steps,
                                stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),)),
                   transient_dt_limit(settings_values)]
     elif per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
-        parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
+        parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
-                  _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS,
+                  _newton_part(context, _NEWTON_RE_SOLVE, system, COMPONENTS,
                                float((1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS),
                                float((1 + lagged) * CHORD_STEPS_PER_STEP_GUESS), (1 + lagged) * newton_limit, True,
                                (), plans=False, extra_calls=extra_calls),
@@ -1083,13 +1126,13 @@ def _time_estimate(settings_values, mesh, context):
     else:
         iterations = cold + re_solves * (1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
         chord_steps = cold_chord + re_solves * (1 + lagged) * CHORD_STEPS_PER_STEP_GUESS
-        parts += [_newton_part(context, _NEWTON, cells, COMPONENTS, float(iterations), float(chord_steps),
+        parts += [_newton_part(context, _NEWTON, system, COMPONENTS, float(iterations), float(chord_steps),
                                (ramp_limit + re_solves * (1 + lagged)) * newton_limit, False, newton_counter,
                                extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
-    parts.append(small_signal_time(context, COMPONENTS * cells,   # frequency_response
-                                   _coupled_entries(context.physics_spec, _dimensions(context))[1] * cells))
+    parts.append(small_signal_time(context, COMPONENTS * system.sites, system.coupled_csr,   # frequency_response
+                                   system.fill_scale, 1.0 / _planned_systems(context)))
     return te.combine(parts)
 
 

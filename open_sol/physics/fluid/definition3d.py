@@ -6,14 +6,15 @@ from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
-from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
+from ...core.time_estimate import (TimeEstimate, diffusion_probe_count, explicit_step_estimate,
+                                   explicit_step_label)
 from ...model.definition_helpers import (evaluates_to, face_conflicts, plain_number, point_cells,
                                          reports_model_checks, uses_time, validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
-from .definition import FLUID_MATERIAL_PROPERTIES, fluid_materials
-from .lattice3d import N_DIRECTIONS_3D
+from .definition import FLUID_MATERIAL_PROPERTIES, KE_UPDATE_NUMPY_CALLS, fluid_materials, numpy_twin_step
+from .lattice3d import HOST_CELL_BLOCK, N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
 from .phase_field3d import N_PHASE_DERIVATIVES, PHASE_FIELD_LAUNCHES
@@ -724,20 +725,57 @@ _LATTICE = 'lattice 3D'
 LATTICE_3D_STEP_ITEM = explicit_step_label(_LATTICE)
 
 
-def time_estimate_3d(settings_values, mesh, context, plan=None, launches_per_step=1):
-    """Lattice steps: transient = one per runner step of dt_lbm (+ the publish and probe launches); steady = a march
-    per solve (march_plan_3d). Counted by the physics' lattice_steps; the cpu twins are numpy (no numba)."""
+# (numpy calls per block of lattice3d.HOST_CELL_BLOCK cells, bytes per cell) of one step of the 3D numpy twins, counted
+# from the code (views as calls): lattice3d._pull_host + _macros_host + _collide_host (most passes on (9, m) pairs);
+# strain_norm_host + _local_rates_host; porous_macros_host (four Newton passes on (3, m)); multiphase_macros_host +
+# phase_field3d (extend, derivatives, advance); rans3d._ke_update_host; _to_physical_3d_host (transient, every step)
+_STEP_TWIN = (95, 3600)
+_LOCAL_RELAXATION_TWIN = (50, 1200)
+_POROUS_TWIN = (70, 1800)
+_PHASE_FIELD_TWIN = (150, 2700)
+_KE_TWIN = (KE_UPDATE_NUMPY_CALLS, 7000)
+_PUBLISH_TWIN = (25, 200)
+
+
+def _twin_parts(settings_values, physics_spec) -> list:
+    """The numpy twins of one lattice step of the settings and features."""
+    closure = settings_values.get('turbulence_model', 'none')
+    parts = [_STEP_TWIN]
+    if closure != 'none' or settings_values.get('viscosity_model', 'newtonian') != 'newtonian':
+        parts.append(_LOCAL_RELAXATION_TWIN)
+    if any(feature.enabled and feature.type == 'porous_medium' for feature in physics_spec.features):
+        parts.append(_POROUS_TWIN)
+    if settings_values.get('multiphase', 'none') == 'phase_field':
+        parts.append(_PHASE_FIELD_TWIN)
+    if closure == 'k_epsilon':
+        parts.append(_KE_TWIN)
+    return parts
+
+
+def time_estimate_3d(settings_values, mesh, context, plan=None, launches_per_step=1, marches=1):
+    """Lattice steps: transient = one per runner step of dt_lbm (+ the publish launch and one per probe); steady =
+    `marches` marches per solve (march_plan_3d). Counted by the physics' lattice_steps; the cpu runs numpy twins."""
     plan = march_plan_3d(settings_values, mesh, context) if plan is None else plan
     if plan is None:
         return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density on a 3D tensor mesh',))
     counter = ('solvers', context.name, 'counters', 'lattice_steps')
-    if context.time_dependent and settings_values['time_mode'] == 'transient':
-        return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=launches_per_step + 2,
-                                      numba=False, counter=counter)
-    solves, _, _ = context.static_solves()
-    return explicit_step_estimate(context, _LATTICE, None, launches=launches_per_step, numba=False,
-                                  counter=counter).with_steps(
-        solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'], measured_by_ticks=False)
+    transient = context.time_dependent and settings_values['time_mode'] == 'transient'
+    dt_limit = plan['dt_lattice'] if transient else None
+    if context.backend == 'cpu':
+        parts = _twin_parts(settings_values, context.physics_spec) + ([_PUBLISH_TWIN] if transient else [])
+        cells = math.prod(plan['window_shape'])
+        step = numpy_twin_step(context, _LATTICE, dt_limit,
+                               math.ceil(cells / HOST_CELL_BLOCK) * sum(calls for calls, _ in parts),
+                               sum(cell_bytes for _, cell_bytes in parts), cells, counter)
+    else:
+        outputs = 1 + diffusion_probe_count(context.physics_spec) if transient else 0
+        step = explicit_step_estimate(context, _LATTICE, dt_limit, launches=launches_per_step + outputs,
+                                      counter=counter)
+    if transient:
+        return step
+    solves = marches * context.static_solves()[0]
+    return step.with_steps(solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'],
+                           measured_by_ticks=False)
 
 
 def flow_method_3d(settings_values, context, plan, extra_text='') -> SolveMethod:
@@ -828,8 +866,8 @@ def _time_estimate(settings_values, mesh, context):
         if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
             # URANS: the step plus ke_update sub-steps (booked as two; more with a large eddy diffusivity)
             return time_estimate_3d(settings_values, mesh, context, launches_per_step=3)
-        # two marches (mixing-length start, k-epsilon) of two launches per lattice step: booked as four launches
-        return time_estimate_3d(settings_values, mesh, context, launches_per_step=4)
+        # two marches (mixing-length start, k-epsilon; lattice_steps counts both) of two launches per lattice step
+        return time_estimate_3d(settings_values, mesh, context, launches_per_step=2, marches=2)
     if settings_values.get('multiphase', 'none') != 'phase_field':
         return time_estimate_3d(settings_values, mesh, context)
     kinematic = multiphase_kinematic(settings_values, context,

@@ -311,6 +311,10 @@ class PhysicsType:
     # = model.time_estimate.TimeContext): the work per step / solve / wavelength as ops and solver roles' work, never
     # seconds; None = 'not estimated'
     time_estimate: Callable | None = None
+    # build_time_estimate(settings_values, mesh_estimate, context, shapes) -> core.time_estimate.TimeEstimate (CPU,
+    # unpriced; context = meshing.MemoryContext without material_regions, shapes the resolved geometry): work of the
+    # build beyond the generic stages of estimate_overheads; None = none
+    build_time_estimate: Callable | None = None
     # scalar_outputs(settings_values, physics_spec) -> tuple of names the solver's scalars() reports (derived values:
     # <physics>_<name>; physics_spec for names that follow its features, CPU only); scalar_outputs_help (units,
     # meaning; describe) is required with it

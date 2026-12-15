@@ -4,6 +4,7 @@ count and the sparse_direct run-time recipe. numpy only at module level."""
 # Apart from the runtimes they size (sparse_direct, cudss_factor) because core.time_profile hashes those two files: a
 # rule refitted here never outdates the stored machine profiles.
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -54,6 +55,8 @@ HOST_DIRECT_MIXED_FULL_SOLVES = 4.0
 CUDSS_REAL_BYTES = 0.5
 CUDSS_REAL_FLOPS = 0.25
 CUDSS_MIXED_FULL_SOLVES = 4.0
+CUDSS_FIT_MIN_UNKNOWNS = 1.4e5        # smallest factor of the 3D fit (arpack_shift_invert CUDSS_* note)
+PARDISO_FLOP_CUBE = 64_000.0          # 40^3, the largest cube of the profile's pardiso 3D curves (PARDISO_GRIDS)
 # A plan that finds a kept ordering (cudss_factor "Ordering reuse": no host reordering, symbolic phase and upload only)
 # over a fresh plan: romero2019 E2a 0.26 / 4.79 s, hirsch2025 E5 (R1a, upload included) 1.05 / 4.5 s; the larger share
 # kept (uncalibrated: two cases)
@@ -337,7 +340,8 @@ def factor_device_bytes(n_unknowns, entries, value_bytes=16, dimensions=2, mixed
     `entries` stored operator entries (full pattern), value_bytes of the operator values (mixed: half-size values, the
     CUDSS_INDEX_BYTES unchanged); dimensions 2 (n log2 n fill: tensor 2D, triangles, BOR) or 3 (n^(4/3): 3D grids,
     tetrahedra), or a FactorFill: its counted entries x the factor value bytes + the kept matrix copy + CUDSS_ROW_BYTES
-    per row (no growth law, no fitted fill); symmetric False: a general LU (CUDSS_LU_OVER_LDLT). Fit: module notes."""
+    per row (no growth law, no fitted fill); symmetric False: a general LU (CUDSS_LU_OVER_LDLT x the fit's entries, its
+    per-row part once). Fit: module notes."""
     if isinstance(dimensions, FactorFill):
         n_unknowns, entries = max(int(n_unknowns), 2), int(entries)
         factor_value_bytes = int(value_bytes) // 2 if mixed else int(value_bytes)
@@ -352,59 +356,167 @@ def factor_device_bytes(n_unknowns, entries, value_bytes=16, dimensions=2, mixed
     growth = n_unknowns ** (4.0 / 3.0) if dimensions == 3 else n_unknowns * math.log2(n_unknowns)
     fill = (CUDSS_FILL_3D if dimensions == 3 else CUDSS_FILL_2D) * math.sqrt(rows / CUDSS_REFERENCE_ROWS[dimensions])
     stored_value_bytes = int(value_bytes) / 2 if mixed else int(value_bytes)
-    precision = (stored_value_bytes + CUDSS_INDEX_BYTES) / (int(value_bytes) + CUDSS_INDEX_BYTES)
-    scale = precision * (1.0 if symmetric else CUDSS_LU_OVER_LDLT)
-    permanent = int(CUDSS_FIXED_BYTES + fill * growth * int(value_bytes) * scale)
+    if symmetric:
+        precision = (stored_value_bytes + CUDSS_INDEX_BYTES) / (int(value_bytes) + CUDSS_INDEX_BYTES)
+        permanent = int(CUDSS_FIXED_BYTES + fill * growth * int(value_bytes) * precision)
+    else:   # L and U double the factor entries, not the per-row part lumped into the complex128 fit
+        triangle_entries = max(fill * growth - CUDSS_ROW_BYTES * n_unknowns / 16.0, 0.5 * float(entries))
+        permanent = int(CUDSS_FIXED_BYTES + CUDSS_LU_OVER_LDLT * triangle_entries * stored_value_bytes
+                        + CUDSS_ROW_BYTES * n_unknowns)
     return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
 
 
-def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELLS, yee_faces=False) -> float:
+def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELLS, yee_faces=False,
+                           periodic=()) -> float:
     """Counted factor entries of one triangle (diagonal included, in unknowns) of a structured-grid operator of
     +-1 cell coupling eliminated in grid_nested_dissection order (A5: FactorFill for 3D tensor cuDSS
     factors in place of CUDSS_FILL_3D's growth law): a box's separator plane S (or a leaf box) holds a dense
     triangle plus a full coupling to the ancestor-separator cells on the box's faces, s (s + 1) / 2 + s b with
     s = |S| and b = those face cells, each cell unknowns_per_cell unknowns (e.g. live Yee unknowns / cells).
     yee_faces (3D Yee curl-curl, a solver ordering the unknowns itself: cuDSS): a plane's separator is its two
-    tangential E components only (module note below), the normal one joins the hi half."""
+    tangential E components only (module note below), the normal one joins the hi half. periodic (one bool per axis):
+    the axis closes on itself, so its first cut only opens the ring and a second one halves it."""
     # yee_faces: E_a of cell i (on its +a face) couples to the tangential components of planes i and i + 1 and to no
     # E_a along a, so the tangential components of plane m alone separate the grid and E_a of plane m belongs to the
     # hi half. A box of cells [start, stop) per axis therefore holds component c on [start_c - 1, stop_c) along c when
     # its lo c-face is a separator (every 3 N component-cell is eliminated once); a plane normal to a holds, per
     # tangential component c, (extent_c + lo_c) x extent_d sites (d the third axis). Sites carry unknowns_per_cell / 3.
     shape = tuple(int(count) for count in shape)
+    periodic = tuple(bool(wraps) for wraps in periodic) or (False,) * len(shape)
     if yee_faces and len(shape) != 3:
         raise ValueError(f'box_dissection_entries: yee_faces needs a 3D grid shape, got {shape}')
+    if len(periodic) != len(shape) or (yee_faces and any(periodic)):
+        raise ValueError(f'box_dissection_entries: periodic {periodic} needs one flag per axis of {shape} and no '
+                         'yee_faces')
     per_cell = float(unknowns_per_cell) / 3.0 if yee_faces else float(unknowns_per_cell)
-    total = 0.0
-    boxes = [tuple((0, count) for count in shape)]   # (start, stop) per axis; same splits as grid_nested_dissection
-    while boxes:
-        box = boxes.pop()
-        extents = [stop - start for start, stop in box]
-        if yee_faces:
-            component_extents = [extent + (start > 0) for extent, (start, _stop) in zip(extents, box)]
+    box = tuple((count, False, False, wraps) for count, wraps in zip(shape, periodic))
+    return _box_counts(box, per_cell, int(leaf_cells), bool(yee_faces))[0]
 
-            def plane_sites(normal):   # tangential component sites of a plane normal to this axis, across the box
-                return sum(component_extents[component] * extents[3 - normal - component]
-                           for component in range(3) if component != normal)
-        else:
-            def plane_sites(normal):
-                return math.prod(extents[:normal] + extents[normal + 1:])
-        boundary = 0   # sites just outside the box's faces (ancestor separators; none on the grid boundary)
-        for axis, (start, stop) in enumerate(box):
-            boundary += plane_sites(axis) * ((start > 0) + (stop < shape[axis]))
-        axis = int(np.argmax(extents))
-        if math.prod(extents) <= leaf_cells or extents[axis] < 3:
-            eliminated = (sum(component_extents[component] * math.prod(extents) // extents[component]
-                              for component in range(3)) if yee_faces else math.prod(extents))
-        else:
-            eliminated = plane_sites(axis)   # the middle plane
-            start, stop = box[axis]
-            middle = start + extents[axis] // 2
-            for half in ((start, middle), (middle + 1, stop)):
-                boxes.append(box[:axis] + (half,) + box[axis + 1:])
-        unknowns = per_cell * eliminated
-        total += 0.5 * unknowns * (unknowns + 1.0) + unknowns * per_cell * boundary
-    return total
+
+def grid_factor_flops(n_unknowns, dimensions) -> float:
+    """Flops (real, LDL^T) of the factor of the host curves' operator, one unknown per cell of a square / cube, counted
+    on box_dissection_entries' elimination order: a column of c entries updates c^2 / 2 entries, 2 flops each."""
+    side = max(int(round(max(float(n_unknowns), 1.0) ** (1.0 / dimensions))), 2)
+    counted = _box_counts(((side, False, False, False),) * dimensions, 1.0, ND_LEAF_CELLS, False)[1]
+    # the rounding of the side, by the growth of the flops: n^(3/2) in 2D, n^2 in 3D
+    return counted * (float(n_unknowns) / side ** dimensions) ** (2.0 if dimensions == 3 else 1.5)
+
+
+@lru_cache(maxsize=65536)
+def _box_counts(box, per_cell, leaf_cells, yee_faces) -> tuple:
+    """(factor entries, flops) of one box and everything inside it: per axis (cells, its lo / hi face is an ancestor
+    separator, an uncut periodic axis); cached, since a level has only a few distinct boxes."""
+    extents = [extent for extent, *_ in box]
+    if yee_faces:
+        component_extents = [extent + lo for extent, lo, _hi, _wraps in box]
+
+        def plane_sites(normal):   # tangential component sites of a plane normal to this axis, across the box
+            return sum(component_extents[component] * extents[3 - normal - component]
+                       for component in range(3) if component != normal)
+    else:
+        def plane_sites(normal):
+            return math.prod(extents[:normal] + extents[normal + 1:])
+    # sites just outside the box's faces (ancestor separators; none on the grid boundary)
+    boundary = sum(plane_sites(axis) * (lo + hi) for axis, (_extent, lo, hi, _wraps) in enumerate(box))
+    # an uncut periodic axis needs two planes to halve it: it is cut only when twice as long as the others
+    axis = int(np.argmax([extent / (2 if wraps else 1) for extent, _lo, _hi, wraps in box]))
+    entries = flops = 0.0
+    if math.prod(extents) <= leaf_cells or extents[axis] < 3:
+        eliminated = (sum(component_extents[component] * math.prod(extents) // extents[component]
+                          for component in range(3)) if yee_faces else math.prod(extents))
+    else:
+        eliminated = plane_sites(axis)
+        extent, lo, hi, wraps = box[axis]
+        if wraps:   # the ring opened by one plane: both ends of what is left border it
+            parts = ((extent - 1, True, True, False),)
+        else:       # the middle plane
+            middle = extent // 2
+            parts = ((middle, lo, True, False), (extent - middle - 1, True, hi, False))
+        for part in parts:
+            if part[0] > 0:
+                part_entries, part_flops = _box_counts(box[:axis] + (part,) + box[axis + 1:], per_cell, leaf_cells,
+                                                       yee_faces)
+                entries, flops = entries + part_entries, flops + part_flops
+    unknowns, coupled = per_cell * eliminated, per_cell * boundary
+    # the separator's columns hold c = coupled + 1 .. coupled + unknowns entries: the sums of c and of c^2
+    entries += 0.5 * unknowns * (unknowns + 1.0) + unknowns * coupled
+    flops += unknowns ** 3 / 3.0 + unknowns ** 2 * coupled + unknowns * coupled ** 2
+    return entries, flops
+
+
+def factor_time_scales(entries, n_unknowns, dimensions=3) -> tuple:
+    """(factor, solve) scales of the host factor curves for a factor of `entries` counted entries of one triangle at
+    n_unknowns rows: r = entries over those of the curves' operator (one unknown per cell of a square / cube) at equal
+    unknowns; a solve streams the factor (r), separators r^1/2 wider take r^3/2 the flops."""
+    n_unknowns = max(float(n_unknowns), 1.0)
+    side = max(int(round(n_unknowns ** (1.0 / dimensions))), 2)
+    # the rounding of the side, by the growth of the fill: n log n in 2D, n^(4/3) in 3D
+    rounding = (n_unknowns / side ** dimensions) ** (4.0 / 3.0 if dimensions == 3 else 1.0)
+    ratio = float(entries) / (box_dissection_entries((side,) * dimensions) * rounding)
+    return ratio ** 1.5, ratio
+
+
+def pardiso_factor_ops(n_unknowns, dimensions, complex_values, factor_scale, analysis_share=1.0) -> tuple:
+    """HostLU ops of one PARDISO factorisation whose flops are factor_scale x the curve operator's, the slower of two
+    bounds (te.Slowest): its rows (the pardiso curve at equal unknowns, unscaled: PARDISO is row-bound up to ~1e6
+    unknowns in 2D) or its flops (all of them on the 3D refactorisation curve, the flop-bound one, at the cube that
+    takes as many, + the analysis share at equal unknowns)."""
+    from ..core import time_estimate as te
+    n_unknowns, factor_scale = float(n_unknowns), float(factor_scale)
+    curve = te.HostLU(n_unknowns, dimensions, complex_values, scale=min(factor_scale, 1.0), library='pardiso',
+                      analysis_share=analysis_share)
+    if factor_scale <= 1.0:
+        return (curve,)
+    flops = factor_scale * grid_factor_flops(n_unknowns, dimensions) * (4.0 if complex_values else 1.0)
+    cube = PARDISO_FLOP_CUBE * math.sqrt(flops / grid_factor_flops(PARDISO_FLOP_CUBE, 3))   # flops ~ n^2
+    flop_bound = (te.HostLU(cube, 3, library='pardiso', analysis_share=0.0),)
+    if analysis_share > 0.0:   # analysis_share x the analysis curve
+        flop_bound += (te.HostLU(n_unknowns, dimensions, complex_values, scale=float(analysis_share),
+                                 library='pardiso', analysis_share=1.0),)
+    return (te.Slowest(((curve,), flop_bound)),)
+
+
+def cudss_2d_scale(entries_per_row) -> float:
+    """Factor and solve scale of a 2D cuDSS factor with this many stored operator entries per row on the 5-point
+    cudss curves: the fill law of factor_device_bytes (cuDSS orders the unknowns of a grid point apart, so the b^1.5
+    flops of a host factor with b unknowns per point do not apply)."""
+    return math.sqrt(max(float(entries_per_row), 1.0) / CUDSS_REFERENCE_ROWS[2])
+
+
+def _entries_per_row(work) -> float:
+    """Stored operator entries per row of a cuDSS SolverWork; ValueError without them (the fill follows from them)."""
+    if not work.nnz > 0.0:
+        raise ValueError(f"cuDSS time recipe of physics '{work.physics}', role '{work.role}': SolverWork.nnz is missing")
+    return float(work.nnz) / max(float(work.unknowns), 1.0)
+
+
+def cudss_3d_small_ops(mixed, work) -> tuple:
+    """(share, factorisation op, solve op) of a 3D cuDSS factor below the sizes the 3D recipe was fitted on: the 2D
+    curves at equal factor entries (factor_device_bytes' growth laws), which hold the launches, host preparation and
+    index work that bound a small factor. share falls from 1 to 0 at CUDSS_FIT_MIN_UNKNOWNS, where the fit holds them:
+    share x the factorisation adds to the fit's flops, share x the solve replaces that share of the fit's."""
+    from ..core import time_estimate as te
+    n_unknowns = max(float(work.unknowns), 2.0)
+    share = max(1.0 - n_unknowns / CUDSS_FIT_MIN_UNKNOWNS, 0.0)
+    fill = (CUDSS_FILL_3D * math.sqrt(_entries_per_row(work) / CUDSS_REFERENCE_ROWS[3]) * n_unknowns ** (4.0 / 3.0)
+            / CUDSS_FILL_2D)
+    equal_fill = max(fill, 4.0)   # n of n log2 n = fill: a contracting fixed point
+    for _ in range(20):
+        equal_fill = max(fill / math.log2(equal_fill), 4.0)
+    return (share, te.DeviceFactor(equal_fill, 2, mixed, device_values=work.device_values),
+            te.DeviceSolve(equal_fill, 2, mixed))
+
+
+def periodic_fill_ratio(extent, n_nodes, periodic) -> float:
+    """Factor entries of a periodic cell over those of the open one, counted on the grid of n_nodes equal cells filling
+    extent (lo, hi per axis [m]): an element mesh's own count (fem.dissection) is of the open mesh; 1 without periodic
+    axes."""
+    if not any(periodic):
+        return 1.0
+    lengths = [float(high) - float(low) for low, high in zip(extent[0::2], extent[1::2])]
+    spacing = (math.prod(lengths) / max(float(n_nodes), 1.0)) ** (1.0 / len(lengths))
+    shape = tuple(max(int(round(length / spacing)), 1) for length in lengths)
+    return box_dissection_entries(shape, periodic=tuple(periodic)) / box_dissection_entries(shape)
 
 
 CUDSS_PLANS_ITEM = 'cuDSS plans'
@@ -423,10 +535,10 @@ def time_item_labels(back_end) -> dict:
 def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
-    work.factor_scale / solve_scale; cuDSS by _cudss_time_items (2D: the profile's cudss curves, 3D: the fit); 'auto'
+    work.factor_scale (flops) / solve_scale (fill); cuDSS by _cudss_time_items from work.nnz, without those two; 'auto'
     as the runtime decides it (expected_back_end with work.unknowns: PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on the cpu);
-    PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors; the
-    SuperLU curves when the profile has none); the other host direct back ends by the SuperLU items x
+    PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors;
+    factor_scale by pardiso_factor_ops); the other host direct back ends by the SuperLU items x
     HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated);
     cusolver_qr is not estimated."""
     from ..core import time_estimate as te
@@ -447,11 +559,12 @@ def time_estimate(values, work):
     solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale,
                           library=library),) + (
         (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
-    factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library,
-                       analysis_share=1.0 / max(float(work.factorizations), 1.0))
+    factor = (pardiso_factor_ops(work.unknowns, work.dimensions, work.complex, factor_scale,
+                                 analysis_share=1.0 / max(float(work.factorizations), 1.0)) if pardiso_curves
+              else (te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),))
     labels = time_item_labels(back_end)
     items = [te.TimeItem(labels['factorisations'], 'factorisation', float(work.factorizations),
-                         work.factorizations_kind, (factor,),
+                         work.factorizations_kind, factor,
                          per_step=work.factor_per_step, counter=work.counter('factorizations'),
                          seconds_counter=work.counter('factor_seconds')),   # timed around the factorisation only
              te.TimeItem(labels['solves'], 'solve', float(work.solves), work.solves_kind, solve,
@@ -472,24 +585,25 @@ def cudss_plan_fraction(work) -> float:
 
 def cudss_2d_ops(mixed, work) -> tuple:
     """(plan, factorisation, solve) ops of a 2D cuDSS factor on the profile's 5-point cudss curves (the device
-    refactorisation curve with work.device_values), scaled by work.factor_scale / solve_scale (FEM fill) and, for a real
-    operator, CUDSS_REAL_FLOPS / CUDSS_REAL_BYTES; the plan by cudss_plan_fraction too."""
+    refactorisation curve with work.device_values), scaled by cudss_2d_scale of the stored entries per row (never by
+    work.factor_scale / solve_scale, a host factor's) and, for a real operator, CUDSS_REAL_FLOPS / CUDSS_REAL_BYTES; the
+    plan by cudss_plan_fraction too."""
     from ..core import time_estimate as te
-    n_unknowns = float(work.unknowns)
+    n_unknowns, fill_scale = float(work.unknowns), cudss_2d_scale(_entries_per_row(work))
     real_flops, real_bytes = (1.0, 1.0) if work.complex else (CUDSS_REAL_FLOPS, CUDSS_REAL_BYTES)
-    return (te.DevicePlan(n_unknowns, 2, scale=work.factor_scale * cudss_plan_fraction(work)),
-            te.DeviceFactor(n_unknowns, 2, mixed, scale=work.factor_scale * real_flops,
-                            device_values=work.device_values),
-            te.DeviceSolve(n_unknowns, 2, mixed, scale=work.solve_scale * real_bytes))
+    return (te.DevicePlan(n_unknowns, 2, scale=fill_scale * cudss_plan_fraction(work)),
+            te.DeviceFactor(n_unknowns, 2, mixed, scale=fill_scale * real_flops, device_values=work.device_values),
+            te.DeviceSolve(n_unknowns, 2, mixed, scale=fill_scale * real_bytes))
 
 
 def _cudss_time_items(back_end, work):
     """TimeItems of a cuDSS back end: work.plans host plans, one by default (later factorisations reuse it while the
-    pattern holds: previous=; on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's deferred check of each refreshed
-    double factor from device values: one product and two norms); 2D on the profile curves (cudss_2d_ops: the
-    refactorisation curve holds the host route's preparation, or the device one with work.device_values; the mixed
-    solve curve its refinement), 3D on the arpack_shift_invert fit scaled by CUDSS_REAL_* for real operators and
-    CUDSS_MIXED_FULL_SOLVES (module constants), the values moved per refactorisation by its route."""
+    pattern holds: previous=; on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's
+    deferred check of each refreshed double factor from device values: one product and two norms); 2D on the profile
+    curves (cudss_2d_ops: the refactorisation curve holds the host route's preparation, or the device one with
+    work.device_values; the mixed solve curve its refinement), 3D on the arpack_shift_invert fit scaled by CUDSS_REAL_*
+    for real operators and CUDSS_MIXED_FULL_SOLVES (module constants), the values moved per refactorisation by its
+    route, with cudss_3d_small_ops below the fitted sizes; work.factor_scale / solve_scale are a host factor's: unused."""
     from ..core import time_estimate as te
     from . import arpack_shift_invert as fit
     n_unknowns = float(work.unknowns)
@@ -516,10 +630,13 @@ def _cudss_time_items(back_end, work):
                     ** fit.CUDSS_BYTES_GROWTH * (1.0 if mixed else fit.CUDSS_DOUBLE_BYTES) * real_bytes)
     flops = (fit.CUDSS_FACTOR_FLOPS * (n_unknowns / fit.CUDSS_REFERENCE_UNKNOWNS) ** fit.CUDSS_FACTOR_GROWTH
              * (1.0 if mixed else fit.CUDSS_DOUBLE_FACTOR_TIME) * real_flops)
+    small_share, small_factor, small_solve = cudss_3d_small_ops(mixed, work)
+    fitted = 1.0 - small_share
     single_solve = te.Elementwise(fit.CUDSS_SOLVE_READS * device_bytes, work.value_bytes * n_unknowns)
-    solve = (((CUDSS_MIXED_FULL_SOLVES, single_solve),
-              (CUDSS_MIXED_FULL_SOLVES - 1.0, te.Spmv(n_unknowns, work.nnz, work.value_bytes))) if mixed
-             else (single_solve,))
+    solve = ((small_share, small_solve),) + (
+        ((fitted * CUDSS_MIXED_FULL_SOLVES, single_solve),
+         (fitted * (CUDSS_MIXED_FULL_SOLVES - 1.0), te.Spmv(n_unknowns, work.nnz, work.value_bytes))) if mixed
+        else ((fitted, single_solve),))
     # a refactorisation moves the values only: none from device values (DevicePencil, device CSR), one upload on the
     # host route's planned pattern (H1); the plan's full upload is in the plan item
     upload = () if work.device_values else (te.Transfer(work.nnz * work.value_bytes),)
@@ -529,7 +646,7 @@ def _cudss_time_items(back_end, work):
                         counter=work.counter('cudss_plans'),
                         seconds_counter=work.counter('factor_seconds')),   # factor_seconds includes the plans
             te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
-                        (te.DenseFlops(flops), *upload), per_step=work.factor_per_step,
+                        (te.DenseFlops(flops), (small_share, small_factor), *upload), per_step=work.factor_per_step,
                         counter=work.counter('factorizations'), seconds_counter=work.counter('factor_seconds')),
             te.TimeItem('cuDSS solves', 'solve', float(work.solves) * float(work.rhs), work.solves_kind, solve,
                         per_step=work.per_step)) + checks

@@ -38,8 +38,7 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   Anisotropic eps: t . diag(eps) . t per edge, refused when an element with unequal components has a weighted
   off-axis edge. Not on tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and
   nonlocal_band_to_band_tunneling (tensor face / grid-line geometry; feature grids), transient_probe (no point node on
-  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`), the run-time estimate
-  (not_estimated); no GPU twin, host float64 only. The transient (time_term, carrier_storage, `site_generation`,
+  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient (time_term, carrier_storage, `site_generation`,
   `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
   transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
@@ -159,8 +158,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   `DriftDiffusionCore.solve` (equilibrium Poisson Newton, voltage ramp, coupled assemble / factorise / solve with chord
   steps, outputs); the run-time labels are `_time_estimate`'s part prefixes (`_EQUILIBRIUM_NEWTON`, `_NEWTON`,
   `_NEWTON_RAMP`, `_NEWTON_RE_SOLVE`) and item constants: a renamed or new Newton part changes both. The equilibrium
-  work is `also_work` (a continued sweep value skips it); triangles and cusolver_qr name no run-time items (not
-  estimated).
+  work is `also_work` (a continued sweep value skips it); cusolver_qr names no run-time items (not estimated).
+- Estimates on every mesh kind read the system's counts from `definition._newton_system` (COO = assembly traffic, CSR =
+  the factorised operator: never one for the other). The role's counters add up the Newton and the small-signal
+  factors: a new factor on the `linear` role changes `_planned_systems` and may not claim the role's count alone.
 
 ## Memory and precision
 - The Newton state, Jacobian and SG / Bernoulli terms stay float64 on the host (scaled carriers span the 1e-150

@@ -423,6 +423,8 @@ type's vocabulary and refusals are in its help texts and validation.
   name the description and the library's factor bytes; an own eigen host factor logs `_host_direct_factor_text`.
   Estimates: `memory_estimates.host_factor_items` at every place a SuperLU factor item was booked (2D FDFD, triangles,
   BOR, conical, em_modes, em3d, eme); the hz eps_xy extra fill stays at SuperLU size. Self-test em_fdfd_host_direct.
+  Time: a recyclable factor at an unchanged omega (optimization steps, material states) is one factorisation plus
+  `RECYCLED_ITERATIONS_ITEM` (solve_methods_fdfd), not one factorisation per solve.
 - line_block 'linear' node (opt-in; solvers sub file line_block): one host operator copy (`set_operator(owner=)`, block
   axis = the periodic one) and one kept factor, no GMRES recycling. An adjoint solve runs on the kept factor as
   x = D solve(g / D) when D A is complex symmetric (`_adjoint_symmetrizer`, measured once per system); a rejected solve
@@ -622,7 +624,12 @@ type's vocabulary and refusals are in its help texts and validation.
   own beta, k = its modes, PML modes kept, one pass) where `group_targeted` says they cost fewer applications than the
   main solve, else, or for a mode a targeted shift lost, the full search (pass the solve's n_eff_guess). The time recipe
   (`definition_modes._time_estimate`) and the memory estimate's reshifted operator follow `group_targeted`; a
-  line-block batch always takes the full search (its operators are the batched ones).
+  line-block batch always takes the full search (its operators are the batched ones). The full search is sized by the
+  main solve's n_modes and returns `n_extra` more modes: a larger basis cannot reuse the freed block of the main search,
+  so the cupy pool would hold both.
+- Entries per row of the operator: `memory_estimates.cross_section_row_entries`, 5 where h_x and h_y decouple
+  (isotropic, no bend: the coupling rounds to zero and is dropped), else 9; em_modes and em_eme_3d read it for factor
+  time, factor bytes and CSR bytes. Assembly forms all 9, so its price stays at 9.
 - A CPML solve that widens (narrow -> 2 n + 10) resumes the narrow Krylov decomposition (`eigs_resumable`, device
   Krylov-Schur; host ARPACK restarts). Off the device route `eigs_resumable` calls `self.eigs`, so an eigen solver
   overriding `eigs` only (eme selftests_adjoint DenseEigenSolver) keeps working.

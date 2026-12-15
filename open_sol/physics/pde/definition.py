@@ -19,6 +19,7 @@ from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
 from .coefficients import (ALL_COEFFICIENTS, COUPLED_SLOTS, MAX_VARIABLES, VARIABLE_NAMES, coefficient_names,
                            is_unset, solution_names)
+from .definition_time import pde_time_estimate
 from .renderer import ALL_FIELD_INFOS
 from .selftests import POISSON_TEMPLATE_DESCRIPTION, POISSON_TEMPLATE_LABEL, poisson_template_spec
 from .solver import NONLINEAR_METHODS, TIME_MODES, TIME_SCHEMES, CoefficientFormPDEPhysics
@@ -431,6 +432,7 @@ COEFFICIENT_FORM_PDE = PhysicsType(
     create=_create,
     validate=_validate,
     memory_estimate=_memory_estimate,
+    time_estimate=pde_time_estimate,
     steps_in_time=lambda settings_values: settings_values.get('time_mode') == 'transient',
     dimensions=(2, 3),
     solver_roles={'linear': PDE_LINEAR_ROLE, 'eigen': eigen_role((EIGENFREQUENCY_STUDY,))},

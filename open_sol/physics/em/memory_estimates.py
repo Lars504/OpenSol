@@ -203,6 +203,13 @@ def real_cross_section_operator(settings_values, context):
     return not any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
+def cross_section_row_entries(context, bent) -> int:
+    """Stored entries per [h_x; h_y] row of the Yee cross-section operator (estimators): 5, h_x and h_y couple only at
+    interfaces (assemble_cross_section); 9 with a bend map or a tensor eps (coupled in every such cell)."""
+    coupled = bent or any(context.material_sets(name) for name in ('eps_xx', 'eps_yy', 'eps_zz'))
+    return 9 if coupled else 5
+
+
 def resonance_search_items(backend, unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block=None,
                            sparse_mass_entries=0, symmetric_mass=True, single_basis=False, symmetric_operator=None,
                            real_values=False):
@@ -1307,7 +1314,8 @@ def modes_memory_estimate(settings_values, mesh, context):
                                          mode_default_basis(n_eigen, cpml_cross_section(settings_values)))
     factorization = eigen_factorization(context.solvers)
     on_device = factorization in CUDSS_FACTORIZATIONS
-    operator_bytes = 2 * 9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns
+    row_entries = cross_section_row_entries(context, settings_values['bend_radius'] != 0.0)
+    operator_bytes = 2 * row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns
     operators_item = ('operators A, B (sparse complex128)', operator_bytes)
     modes_item = (f'mode fields ({n_modes} modes x 6 components)', 6 * n_modes * COMPLEX128_BYTES * n_cells)
     # ModePhysics._cross_section_materials: built on the host per solve (no device temporaries)
@@ -1322,7 +1330,7 @@ def modes_memory_estimate(settings_values, mesh, context):
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
     if settings_values.get('group_index') and not line_block:   # mode_group_indices: reshifted_problem beside its step's
         host_items.append(('group-index operator reshifted to a tracked mode (sparse complex128)',
-                           9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
+                           row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
     real = not line_block and real_cross_section_operator(settings_values, context)
     n_transient = len(transient_items)
@@ -1339,14 +1347,14 @@ def modes_memory_estimate(settings_values, mesh, context):
         value_type = 'float64' if real else 'complex128'
         own_items = solver_items(EIGEN_ROLE, [
             (EIGEN_PHASE, f'cuDSS operator copy ({value_type}), rhs buffer, row scale and solve vectors',
-             cudss_kept_bytes(unknowns, 9 * unknowns, mixed, symmetric=False, value_bytes=value_bytes)
+             cudss_kept_bytes(unknowns, row_entries * unknowns, mixed, symmetric=False, value_bytes=value_bytes)
              + solve_peak_bytes(unknowns, COMPLEX128_BYTES, mixed)),
             (EIGEN_PHASE, f'device mass diagonal B ({value_type} vector) and B x (complex128)',
              (value_bytes + COMPLEX128_BYTES) * unknowns)])
         transient_items += own_items
-        external_items, external_extra = cudss_factor_items('the shifted mode operator', unknowns, 9 * unknowns,
-                                                            mixed=mixed, general=True, value_bytes=value_bytes,
-                                                            role=EIGEN_ROLE)
+        external_items, external_extra = cudss_factor_items('the shifted mode operator', unknowns,
+                                                            row_entries * unknowns, mixed=mixed, general=True,
+                                                            value_bytes=value_bytes, role=EIGEN_ROLE)
         factor_labels += [label for _, label, _ in own_items] + [label for label, _ in external_items]
     if line_block:   # ModePhysics line-block batches
         from .cross_section_modes import line_block_bytes
@@ -1370,7 +1378,8 @@ def modes_memory_estimate(settings_values, mesh, context):
         factor_items = host_factor_items(factorization, 'SuperLU L + U factors (float64, heuristic)' if real_superlu
                                          else 'SuperLU L + U factors (heuristic)',
                                          host_real_lu_bytes(unknowns) if real_superlu else host_lu_bytes(unknowns),
-                                         unknowns, 9 * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE)
+                                         unknowns, row_entries * unknowns, symmetric=False, eigen=True,
+                                         role=EIGEN_ROLE)
         host_items[:0] = factor_items
         factor_labels += [label for label, _ in factor_items]
     from .cross_section_modes import GROUP_RELATIVE_STEP, MODE_ARPACK_TOLERANCE_FLOOR
@@ -1379,7 +1388,7 @@ def modes_memory_estimate(settings_values, mesh, context):
                    for feature in context.physics_spec.features)
     method = cross_section_mode_method(
         unknowns=unknowns, unknowns_text='two numbers per cell (the magnetic field across the guide, H_x and H_y)',
-        row_entries=9, wavelengths=study_wavelengths(settings_values, context), n_modes=n_modes,
+        row_entries=row_entries, wavelengths=study_wavelengths(settings_values, context), n_modes=n_modes,
         mode_index=settings_values.get('mode_index', 1), n_wanted=n_eigen, n_basis=arnoldi_vectors,
         basis_setting=eigen_subspace_size(context.solvers),
         tolerance=max(0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
