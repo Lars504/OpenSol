@@ -288,10 +288,23 @@ def _memory_estimate(settings_values, mesh, context):
     n_vars = _n_vars(mesh)
     padded = math.prod(count + 4 for count in mesh.window_axis_cells)
     transient = (_TRANSIENT_FLOATS_PER_VAR * n_vars + _TRANSIENT_FLOATS_EXTRA) * FLOAT32_BYTES * cells
+    # CompressibleFlow.step / _rk2 / _residual: equal sub-steps at the current CFL limit, two stages each; viscous and
+    # conductive fluxes with a gas viscosity (may be > 0: not a plain zero), the well-balanced gravity source
+    gases = gas_materials(context)
+    viscous = bool(gases) and all(evaluates_to(properties.get('viscosity'), context.parameters,
+                                               lambda value: value > 0.0) for _, properties in gases)
+    gravity = any(settings_values.get(f'gravity_{axis}', 0.0) for axis in _AXES)
+    fluxes = ('the face fluxes from a Riemann solver plus the viscous and heat-conduction fluxes of the face gradients'
+              if viscous else 'the face fluxes from a Riemann solver')
     method = SolveMethod(
         (MethodStep('step', 'Advance the gas in time (finite volume, MUSCL-HLLC, SSP-RK2)',
-                    'Each study time step runs two stages; each stage reconstructs the gas state at every cell face, '
-                    'computes the face fluxes from a Riemann solver and updates the cells.', work=(COMPRESSIBLE_STEP_ITEM,)),
+                    'Each study time step is split into equal steps no longer than the current stable step (the '
+                    'fastest wave crossing the CFL fraction of a cell'
+                    + ('; with a viscosity also the diffusion limit' if viscous else '') + '), taken anew after each '
+                    'study step. Each step runs two stages; each stage reconstructs the gas state at every cell face, '
+                    f'computes {fluxes} and updates the cells'
+                    + (', with gravity as a source balanced against the hydrostatic pressure' if gravity else '')
+                    + '.', work=(COMPRESSIBLE_STEP_ITEM,)),
          MethodStep('fields', 'Write the fields back to the mesh',
                     'Density, velocity, pressure, temperature and Mach number in SI units.')),
         set_up=f'The gas lives on the {cells:,} uniform cells of the window, {n_vars} conserved values per cell; no '

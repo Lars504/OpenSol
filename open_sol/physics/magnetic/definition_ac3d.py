@@ -313,15 +313,25 @@ def conductor_memory_3d(values, n_selected_cells, mesh, context):
     return MemoryEstimate.from_items(build_extra=host_real_lu_bytes(nodes, dimensions=3))
 
 
-def conductor_potential_step(conductors, creates=()) -> MethodStep:
+def conductor_potential_step(conductors, back_end, creates=()) -> MethodStep:
     """The MethodStep of the solid conductors' terminal potentials (both 3D A types, finalize): one real Lagrange
-    solve per conductor between its terminal faces, whose gradient is the conductor's applied-field shape."""
+    solve per conductor between its terminal faces, whose gradient is the conductor's applied-field shape, factorised
+    by the 'linear' runtime's factorize_host (positive_definite) on its resolved `back_end`: a Cholesky on cuDSS /
+    PARDISO, LDL^T on cudss_mixed / MUMPS, host SuperLU LU on any other back end (sparse_direct.factorize_host)."""
+    from ...solvers.host_direct import factor_label
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_DIRECT_BACK_ENDS
+    if back_end in ('cudss', 'pardiso'):
+        kind, term, library = 'Cholesky', 'cholesky', factor_label(back_end)
+    elif back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS:
+        kind, term, library = 'LDL^T', 'ldlt', factor_label(back_end)
+    else:
+        kind, term, library = 'LU', 'lu', 'SuperLU'
     return MethodStep(
-        'terminals', 'Find the current path of each solid conductor (Cholesky)',
+        'terminals', f'Find the current path of each solid conductor ({kind}, {library})',
         f'For each of the {conductors} solid conductor(s), a static potential is solved once between its two terminal '
         'faces: 1 on the plus face, 0 on the minus face. Its gradient is the shape of the applied electric field, so a '
-        'terminal voltage or current needs no further unknown per element.',
-        terms=('cholesky', 'galerkin_elements'), creates=tuple(creates),
+        'terminal voltage or current needs no further unknown per element. Each factor is freed after its solve.',
+        terms=(term, 'galerkin_elements'), creates=tuple(creates),
         equation=(r'\nabla \cdot \left( \sigma \nabla \phi_{0} \right) = 0, \quad \phi_{0} = 1 \text{ on the plus '
                   r'face}, \quad \phi_{0} = 0 \text{ on the minus face} \\ G = \int \sigma \left| \nabla \phi_{0} '
                   r'\right|^{2} dV'),
@@ -491,7 +501,16 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('small-signal tensor curl blocks of one chunk (float64)',
                          (local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)),)
     cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3)
-    before = (conductor_potential_step(conductors, [label for label, _ in conductor_items]),) if conductors else ()
+    if conductors:
+        from ...model.schema import solver_backend
+        from ...solvers.sparse_direct import expected_back_end
+        linear = context.solvers.get('linear')
+        back_end = ('scipy_splu' if linear is None else
+                    expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                                      n_unknowns=dofs))
+        before = (conductor_potential_step(conductors, back_end, [label for label, _ in conductor_items]),)
+    else:
+        before = ()
     method = harmonic_direct_method(settings_values, context,
                                     (dofs - rows, 'mesh edges' + (' and faces (two each)' if order == 2 else '')), rows,
                                     {'assembled': [label for label, _ in built_items],

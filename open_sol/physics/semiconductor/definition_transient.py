@@ -299,22 +299,50 @@ def transient_dt_limit(settings_values) -> te.TimeEstimate:
 
 
 def transient_method_step(settings_values) -> MethodStep:
-    """SolveMethod step of the time integration (between the ramp to the start state and the Newton steps)."""
+    """SolveMethod step of the time integration (between the ramp to the start state and the Newton steps): the
+    equation of the setting time_scheme (transient.py header: BDF1, variable-step BDF2, TR-BDF2); BDF2 and TR-BDF2 take
+    a backward Euler step at the start and after every switching time of the waveforms."""
     scheme = settings_values.get('time_scheme', 'bdf2')
     names = {'bdf2': 'variable-step BDF2', 'bdf1': 'backward Euler', 'tr_bdf2': 'TR-BDF2'}
+    if scheme not in names:
+        raise ValueError(f"semiconductor transient: time_scheme {scheme!r} has no solve-method step "
+                         f"({', '.join(names)})")
+    align = '&' if scheme == 'tr_bdf2' else ''   # TR-BDF2: three lines aligned at '='
+    storage = (r'\frac{\mathrm{d} S}{\mathrm{d} t} + \mathbf{F}(\mathbf{x}) ' + align + r'= 0, \quad S = \left( n - '
+               r'N_{D}^{+}, p - N_{A}^{-} \right) V \\ ')
+    symbols = (('S', 'stored electrons and holes of a cell (with the charge of ionised dopants)'),
+               ('V', 'cell volume'),
+               (r'\mathbf{F}', 'the steady residual (net outflow plus recombination minus generation); Poisson has no '
+                               'time term'),
+               (r'S_{k}, S_{k+1}', 'the stored carriers at the start and the end of the step'),
+               (r'\Delta t', 'the time step'))
+    restart = ''
+    if scheme == 'bdf1':
+        stepped = r'\frac{\mathrm{d} S}{\mathrm{d} t} \approx \frac{S_{k+1} - S_{k}}{\Delta t}'
+        terms = ('implicit_euler', 'newton')
+    elif scheme == 'bdf2':
+        stepped = (r'\frac{\mathrm{d} S}{\mathrm{d} t} \approx \frac{1 + 2\omega}{1 + \omega} \frac{S_{k+1}}{\Delta '
+                   r't} - \left( 1 + \omega \right) \frac{S_{k}}{\Delta t} + \frac{\omega^{2}}{1 + \omega} '
+                   r'\frac{S_{k-1}}{\Delta t}')
+        symbols += ((r'S_{k-1}', 'the stored carriers one step earlier'),
+                    (r'\omega', 'ratio of this step to the previous one'))
+        terms = ('bdf2', 'newton')
+        restart = ' The first step, and the first after a switching time, is a backward Euler step.'
+    else:
+        stepped = (r'S_{g} - S_{k} &= \frac{\gamma \Delta t}{2} \left( \dot{S}_{k} + \dot{S}_{g} \right) \\ '
+                   r'\dot{S}_{k+1} &\approx \frac{1}{\Delta t} \left( \frac{2 - \gamma}{1 - \gamma} S_{k+1} - '
+                   r'\frac{S_{g}}{\gamma \left( 1 - \gamma \right)} + \frac{1 - \gamma}{\gamma} S_{k} \right), '
+                   r'\quad \gamma = 2 - \sqrt{2}')
+        symbols += ((r'S_{g}', 'the stored carriers at the inner time t_k + gamma dt (trapezoidal stage)'),
+                    (r'\dot{S}', 'rate of change of the stored carriers'),
+                    (r'\gamma', 'fraction of the step taken by the trapezoidal stage'))
+        terms = ('bdf2', 'newton')
+        restart = (' Each step is two Newton solves: a trapezoidal stage to the inner time, then a BDF2 stage to the '
+                   'end. The first step, and the first after a switching time, is a backward Euler step.')
     return MethodStep(
         'time_steps', f'Step the carriers in time ({names[scheme]})',
         'From the steady state at the start, each time step solves the same Newton system with the stored carriers '
         f"added, at most {float(settings_values['time_step']):g} s; a step whose estimated carrier error exceeds "
         f"{float(settings_values['time_tolerance']):g} is repeated smaller, and the steps land on every switching "
-        'time of the waveforms.',
-        terms=('implicit_euler', 'newton'),
-        equation=(r'\frac{\mathrm{d} S}{\mathrm{d} t} + \mathbf{F}(\mathbf{x}) = 0, \quad S = \left( n - N_{D}^{+}, '
-                  r'p - N_{A}^{-} \right) V \\ \frac{\mathrm{d} S}{\mathrm{d} t} \approx \frac{1 + 2\omega}{1 + '
-                  r'\omega} \frac{S_{k+1}}{\Delta t} - \left( 1 + \omega \right) \frac{S_{k}}{\Delta t} + '
-                  r'\frac{\omega^{2}}{1 + \omega} \frac{S_{k-1}}{\Delta t}'),
-        symbols=(('S', 'stored electrons and holes of a cell (with the charge of ionised dopants)'),
-                 ('V', 'cell volume'),
-                 (r'\mathbf{F}', 'the steady residual (net outflow plus recombination minus generation); Poisson '
-                                 'has no time term'),
-                 (r'\omega', r'ratio of this step to the previous one (BDF2; backward Euler: S_{k+1} - S_{k})')))
+        'time of the waveforms.' + restart,
+        terms=terms, equation=storage + stepped, symbols=symbols)

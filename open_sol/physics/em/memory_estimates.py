@@ -34,7 +34,7 @@ from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _st
                                 brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays)
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
 from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE,
-                             PML_RESONANCE_FRACTION, SHIFT_RELATIVE_OFFSET, single_basis_search)
+                             MIXED_EIGS_REFINEMENTS, PML_RESONANCE_FRACTION, SHIFT_RELATIVE_OFFSET, single_basis_search)
 from .fdtd_solve_methods import YEE_2D_STEP_ITEM, fdtd_solve_method
 from .focused_beam import wave_count
 from .materials import GYRATION_Z
@@ -46,7 +46,7 @@ from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
                                  CELL_AREAS, FEM_BOR_ASSEMBLY_ITEM, SHIFT_OFFSET_EXPONENT, bor_formulation,
-                                 symmetrized_text, symmetrizer_symbol)
+                                 rebuild_occasion, recycles, symmetrized_text, symmetrizer_symbol)
 
 # FDFD kept Helmholtz term plan (operators._HelmholtzPlan): per cell 9 terms (4 per x / y product + the cell term) into
 # 5 operator entries; int32: 3 per product term, the first term of each entry, (entry, term) of the other terms (the
@@ -355,7 +355,10 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    f'The matrix is split into triangular factors {where}, so that every later solve is quick. The '
                    'factors are the largest object of the solve. It is taken a tiny step off the target, so a target '
                    'exactly on a resonance cannot make it singular.'
-                   + (symmetrized_text(symmetrizer) if symmetric and symmetrizer else ''),
+                   + (symmetrized_text(symmetrizer) if symmetric and symmetrizer else '')
+                   # a polished mixed search: MIXED_EIGS_REFINEMENTS correction per solve, then Rayleigh quotients
+                   + (' Each solve is corrected only once, not to double accuracy: the frequencies are recomputed '
+                      'in double precision from their fields instead.' if mixed and polished else ''),
                    role=EIGEN_ROLE,
                    terms=('ldlt' if symmetric else 'lu',) + (('nested_dissection',) if on_device else ())
                    + (('mixed_precision',) if mixed else ()),
@@ -402,6 +405,9 @@ for _offset in (SHIFT_RELATIVE_OFFSET, EIGSH_SHIFT_RELATIVE_OFFSET):
     if not math.isclose(10.0 ** _SHIFT_EXPONENT, _offset):
         raise ValueError(f'the resonance-search equations write the shift offset as 1e{_SHIFT_EXPONENT}, the solver '
                          f'uses {_offset}')
+if MIXED_EIGS_REFINEMENTS != 1:   # resonance_search_method, solve_steps.shift_invert_steps(refined_once=True)
+    raise ValueError(f'the eigen factor texts say a polished mixed solve is corrected once, the solver takes '
+                     f'{MIXED_EIGS_REFINEMENTS} steps')
 
 
 def _shifted_factor_teaching(symmetric, symmetrizer) -> dict:
@@ -958,11 +964,20 @@ def fdfd_memory_estimate(polarization):
             factor_labels += [label for label, _ in host_items]
         else:
             run_items += line_block_items
+        reduced = _reduced_sweep_bytes(context, n_cells)
         if not eigen:   # fdfd_2d._solve builds the rhs after the factorisation: alive with the solve only
             rhs_item = (CUDSS_SOLVE_PHASE if back_end in CUDSS_BACK_ENDS else SOLVE_PHASE,
                         'driven rhs (complex128, built after the factorisation)', COMPLEX128_BYTES * n_cells)
             transient_items.append(rhs_item)
             solve_labels = solve_labels + [HeldObject(rhs_item[1], until='solve')]
+            if reduced is not None and back_end in CUDSS_BACK_ENDS:
+                # except in a reduced sweep: it factorises lazily (_solve_linear) where the basis misses, beside the
+                # rhs, so the cuDSS refactorisation peak holds it too (a host factor's peak is on the host; a line
+                # block is room-sized at run time)
+                lazy_rhs_item = (REFACTOR_PHASE, 'driven rhs beside the lazy factorisation of the reduced sweep '
+                                                 '(complex128)', COMPLEX128_BYTES * n_cells)
+                transient_items.append(lazy_rhs_item)
+                factor_labels = factor_labels + [HeldObject(lazy_rhs_item[1], until='factorise')]
         if parked:   # all but the physics' own eps_xy change array live on the system
             system_items += [item for item in off_diagonal_run if not item[0].startswith('eps_xy coupled change')]
             run_items += [item for item in off_diagonal_run if item[0].startswith('eps_xy coupled change')]
@@ -1000,7 +1015,6 @@ def fdfd_memory_estimate(polarization):
                          + (' before the solution and factor exist' if single_solve else ''),
                          phase_before_items(assembly_bytes, later_bytes if single_solve else 0))
         transient_items.append(assembly_item)
-        reduced = _reduced_sweep_bytes(context, n_cells)
         reduced_labels = []
         if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
             basis_item = ('reduced wavelength sweep basis (complex128 columns)', reduced['basis'])
@@ -1066,14 +1080,21 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
         return None
     wavelengths = study_wavelengths(settings_values, context)
     adjoint = labels['adjoint'] if has_adjoint_objective(context) else None
+    # fdfd_2d._refresh_system keeps a SuperLU / MUMPS / PARDISO factor at an unchanged omega: GMRES re-solves on it
+    occasion = rebuild_occasion(context, len(wavelengths))
+    recycled = recycles(back_end, occasion)
     return driven_direct_method(
         field=field, unknowns=n_cells, unknowns_text='one number per cell', row_entries=row_entries,
-        wavelengths=wavelengths, factorised=factorised_when(context, len(wavelengths), bool(labels['reduced'])),
+        wavelengths=wavelengths,
+        factorised=factorised_when(context, len(wavelengths), bool(labels['reduced']), recycled=recycled),
         role='linear', back_end=back_end, symmetric=not general, assembled=assembled, factor=labels['factor'],
         solve=labels['solve'], solution=(labels['solution'],), assembly_work=(HELMHOLTZ_ASSEMBLY_ITEM,),
         reduced=labels['reduced'], reduced_basis=int(_study_values(context).get('rom_max_basis') or 20),
-        adjoint=adjoint, adjoint_factored=bool(labels['adjoint']), scan=labels['scan'],
-        formulation=helmholtz_formulation(polarization), symmetrizer=CELL_AREAS)
+        adjoint=adjoint, adjoint_factored=bool(labels['adjoint']),
+        # fdfd_2d._transposed_solve: a general cuDSS LU without a second (eps_xy) LU is refactorised for A^T in place
+        adjoint_refactored=back_end in CUDSS_BACK_ENDS and general and not labels['adjoint'],
+        scan=labels['scan'], formulation=helmholtz_formulation(polarization), symmetrizer=CELL_AREAS,
+        recycled=occasion if recycled else '')
 
 
 def _reduced_sweep_bytes(context, n_cells):
@@ -1690,8 +1711,10 @@ def conical_memory_estimate(settings_values, mesh, context):
     else:   # the 'linear' recipe's back end (cpu: host matrix on either backend), as definition_conical prices it
         from ...solvers.sparse_direct import expected_back_end
         linear = (context.solvers or {}).get('linear')
+        wavelengths = study_wavelengths(settings_values, context)
         method = conical_driven_method(
-            unknowns=unknowns, row_entries=13, wavelengths=study_wavelengths(settings_values, context),
+            unknowns=unknowns, row_entries=13, wavelengths=wavelengths,
+            occasion=rebuild_occasion(context, len(wavelengths)),
             k_z=settings_values['k_z'], symmetric=not general,
             back_end=expected_back_end(linear.values.get('back_end', 'auto') if linear is not None else 'auto', 'cpu',
                                        n_unknowns=unknowns),
@@ -1935,6 +1958,7 @@ def _bor_driven_method(settings_values, context, unknowns, row_entries, factoriz
     """SolveMethod of em_fdfd_bor's driven solve over bor_memory_estimate's labels: one azimuthal order, or the order
     sum of summed_orders (one factor per order, the +m / -m terms of each source, summed at phi = 0)."""
     wavelengths = study_wavelengths(settings_values, context)
+    occasion, recycled = '', False
     if summed_orders:
         formulation = curl_curl_formulation(azimuthal_order=tuple(int(order) for order in summed_orders))
         orders = ', '.join(str(order) for order in summed_orders)
@@ -1948,7 +1972,9 @@ def _bor_driven_method(settings_values, context, unknowns, row_entries, factoriz
         order = abs(int(settings_values.get('azimuthal_order') or 0))
         formulation = curl_curl_formulation(azimuthal_order=order)
         lead = f"For azimuthal order {order}, Maxwell's equations link"
-        factorised = factorised_when(context, len(wavelengths))
+        occasion = rebuild_occasion(context, len(wavelengths))   # fdfd_bor._refresh_system keeps a recyclable factor
+        recycled = recycles(factorization, occasion)                # at the same omega, order and active set
+        factorised = factorised_when(context, len(wavelengths), recycled=recycled)
         solve_text, fields_text = '', ''
     return driven_direct_method(
         field='electric field', unknowns=unknowns,
@@ -1958,7 +1984,7 @@ def _bor_driven_method(settings_values, context, unknowns, row_entries, factoriz
         assembled=assembled, factor=factor, solve=solve, solution=solution, assembly_work=(BOR_ASSEMBLY_ITEM,),
         assembly_extra=(BOR_PORT_MODES_ITEM, BOR_FOCUSED_BEAM_ITEM), assembly_lead=lead,
         assembly_terms=('azimuthal_order',), scan=scan, solve_text=solve_text, fields_text=fields_text,
-        formulation=formulation)
+        formulation=formulation, recycled=occasion if recycled else '')
 
 
 def _bor_fem_memory_estimate(settings_values, mesh, context):

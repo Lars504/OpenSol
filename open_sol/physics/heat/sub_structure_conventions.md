@@ -87,7 +87,9 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).
 - Solve method (`definition._with_heat_method` over `fem.diffusion.diffusion_solve_method`; thermal_noise:
   `_noise_method`): the repeat step mirrors `HeatPhysics.step` (transient steps on a kept factor, k(T) re-assembly,
-  the steady radiation loop on `refresh_diagonal`, a coupled source on the same matrix). The noise steps name the
+  the steady radiation loop on `refresh_diagonal`, a coupled source on the same matrix). Phase change counts as
+  `refactorizes` (its enthalpy Newton refreshes the capacity every round); time-dependent sources are evaluated at the
+  step start t_n (b^n in the equation); the steady radiation title says Anderson when S2S runs. The noise steps name the
   heat window operator's run-time items through `_noise_operator_label`, so a new noise operator key (particle_noise:
   its selection's box) has no label the memory side can form: those items stay outside the steps.
 - Unbounded quasi-static heat = outer grading (`MeshSpec.outer_dx` / `outer_ratio`: a held far face ~1e3 x the

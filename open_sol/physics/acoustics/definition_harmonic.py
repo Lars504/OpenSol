@@ -989,8 +989,36 @@ _PRESSURE_SYSTEM = r'\left( K + j \omega C - \omega^{2} M \right) \mathbf{p} &= 
 _PRESSURE_SYSTEM_SYMBOLS = (
     (r'\mathbf{p}', 'the pressure at every node (and edge midpoint when quadratic)'),
     (r'\mathbf{f}(\omega)', 'sources, wall motions and the incoming wave at this frequency'))
+# thermoviscous losses (thermoviscous.LossOperators through frequency_terms): the effective density / bulk modulus of
+# narrow regions and attenuating fluid, the boundary-layer wall term, and the per-frequency sum they add to the system
+_HELMHOLTZ_LOSSY = (r'-\nabla \cdot \left( \frac{1}{\rho_{e}(\omega)} \nabla p \right) - '
+                    r'\frac{\omega^{2}}{K_{e}(\omega)} p &= j \omega q, \qquad \mathbf{v} = \frac{j}{\omega \rho_{e}} '
+                    r'\nabla p')
+_HELMHOLTZ_LOSSY_SYMBOLS = (
+    (r'\rho_{e}(\omega), K_{e}(\omega)', 'effective density and bulk modulus: rho and rho c^2 of the fluid, complex '
+                                         'and frequency-dependent in narrow regions (viscous and thermal losses of '
+                                         'slits and ducts) and in fluid with attenuation'),)
+_BOUNDARY_LAYER = (r'v_{n} &= \frac{\nabla_{t}^{2} p}{j \omega \rho \lambda_{v}} + \frac{j \omega \left( \gamma - 1 '
+                   r'\right) p}{\rho c^{2} \lambda_{t}}, \qquad \lambda_{v, t} = \frac{1 + j}{\delta_{v, t}}')
+_BOUNDARY_LAYER_SYMBOLS = (
+    (r'v_{n}', 'velocity into a wall with a thermoviscous boundary layer (rigid, isothermal)'),
+    (r'\nabla_{t}^{2} p', 'second derivative of the pressure along the wall'),
+    (r'\gamma', 'heat capacity ratio of the fluid'),
+    (r'\lambda_{v}, \lambda_{t}', 'viscous and thermal boundary-layer wavenumbers'),
+    (r'\delta_{v, t}', 'viscous and thermal boundary-layer thicknesses, which shrink as one over the square root of '
+                       'the frequency'))
+_PRESSURE_SYSTEM_LOSSY = (r'\left( K + j \omega C - \omega^{2} M + \sum_{k} g_{k}(\omega) L_{k} \right) \mathbf{p} &= '
+                          r'\mathbf{f}(\omega)')
+_LOSS_SUM_SYMBOLS = (
+    (r'L_{k}', 'fixed matrix of loss term k, assembled once: the unit stiffness or mass of the elements of a narrow '
+               'region or of an attenuating fluid, or the stiffness and mass along a boundary-layer wall'),
+    (r'g_{k}(\omega)', 'its complex coefficient, evaluated at each frequency'))
 _VELOCITY = r'\mathbf{v} &= \frac{j}{\omega \rho} \nabla p'
 _VELOCITY_SYMBOLS = ((r'\mathbf{v}', 'particle velocity, from the pressure gradient of each element'),)
+_VELOCITY_LOSSY = r'\mathbf{v} &= \frac{j}{\omega \rho_{e}} \nabla p'
+_VELOCITY_LOSSY_SYMBOLS = _VELOCITY_SYMBOLS + (
+    (r'\rho_{e}', "effective density (rho outside narrow regions): a narrow region shows the mean velocity of the "
+                  "duct's cross-section"),)
 
 
 def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> SolveMethod:
@@ -1008,23 +1036,30 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     frequencies = study_frequencies(study) if study else []
     centre = 0.5 * (min(frequencies) + max(frequencies)) if frequencies else None
     element = f"{'quadratic' if order == 2 else 'linear'} {'tetrahedra' if three_d else 'triangles'}"
+    loss_terms = _loss_term_count(context)
+    losses = ('' if not loss_terms else ' The thermoviscous loss term gets a fixed matrix too.' if loss_terms == 1
+              else f' Each of the {loss_terms} thermoviscous loss terms gets a fixed matrix too.')
     assemble = MethodStep(
         'assemble', 'Turn the equations into matrices',
         f'Once, when the model is built: the {element} link each of the {dofs:,} pressure unknowns to its neighbours '
         f'(about {entries / max(dofs, 1):.0f} entries per row), which gives a stiffness and a mass matrix'
-        + (', complex in the absorbing layers' if pml else '') + '. Each frequency only combines them.',
+        + (', complex in the absorbing layers' if pml else '') + '.' + losses + ' Each frequency only combines them.',
         creates=(HeldObject(labels['assembly'], until='assemble'), *labels['assembled']), work=build,
         equation=_PRESSURE_MATRICES.replace('dA', 'dV') if three_d else _PRESSURE_MATRICES,
         symbols=_PRESSURE_MATRICES_SYMBOLS, diagram='fem_tet' if three_d else f'fem_p{order}')
+    system, system_symbols = _PRESSURE_SYSTEM, _PRESSURE_SYSTEM_SYMBOLS
+    if loss_terms:   # solver_harmonic_fem: LossOperators through frequency_terms, evaluated per frequency
+        system, system_symbols = _PRESSURE_SYSTEM_LOSSY, system_symbols + _LOSS_SUM_SYMBOLS
     combine = MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
          'for its frequency.' if cudss else
          'Each factorisation first combines stiffness and mass into the one matrix of its frequency.')
+        + (' The loss coefficients depend on the frequency in no simple way, so they are evaluated at each frequency '
+           'and their loss matrices, with complex coefficients, added to that matrix.' if loss_terms else '')
         + (' The sources and the incoming wave give the right-hand side of that frequency.'
            if method == 'direct' else ''),
-        creates=tuple(labels['pencil']), work=per_frequency['combine'], equation=_PRESSURE_SYSTEM,
-        symbols=_PRESSURE_SYSTEM_SYMBOLS)
+        creates=tuple(labels['pencil']), work=per_frequency['combine'], equation=system, symbols=system_symbols)
     solver_steps = frequency_sweep_steps(
         'linear', back_end, study=study, symmetric=True, centre=centre,
         solution='One solve gives the complex sound pressure at every unknown for that frequency.',
@@ -1035,13 +1070,22 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
         'fields', 'Write the fields back to the mesh',
         'The pressure of a shown frequency becomes the pressure and velocity on the elements: the result you plot. '
         'The probes and surface results record every frequency.',
-        creates=tuple(labels['shown']), work=per_frequency['fields'], equation=_VELOCITY, symbols=_VELOCITY_SYMBOLS)
+        creates=tuple(labels['shown']), work=per_frequency['fields'],
+        equation=_VELOCITY_LOSSY if loss_terms else _VELOCITY,
+        symbols=_VELOCITY_LOSSY_SYMBOLS if loss_terms else _VELOCITY_SYMBOLS)
     set_up = (f'The sound pressure is solved for at the {dofs:,} nodes and edge midpoints of the {element}'
               if order == 2 else f'The sound pressure is solved for at the {dofs:,} nodes of the {element}')
     set_up += ('. The build already assembles the stiffness and mass matrices once'
                + (' and the source terms of the incoming wave' if background else '') + '.')
-    return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up, equation=_HELMHOLTZ,
-                       symbols=_HELMHOLTZ_SYMBOLS, diagram='fem_tet' if three_d else f'fem_p{order}')
+    equation, symbols = _HELMHOLTZ, _HELMHOLTZ_SYMBOLS
+    if loss_terms:
+        equation = _HELMHOLTZ_LOSSY
+        symbols = (*symbols[:2], *_HELMHOLTZ_LOSSY_SYMBOLS, *symbols[2:])
+        if _enabled(context, 'thermoviscous_boundary_layer'):
+            equation += r' \\ ' + _BOUNDARY_LAYER
+            symbols += _BOUNDARY_LAYER_SYMBOLS
+    return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up, equation=equation,
+                       symbols=symbols, diagram='fem_tet' if three_d else f'fem_p{order}')
 
 
 def _host_item_labels(settings_values, mesh, method, cudss, background, records, losses=False) -> tuple:

@@ -345,7 +345,8 @@ def study_runs(spec, parameters, mesh_estimate=None) -> list:
     """[(label, run spec, run parameters, mesh estimate or None)] of the study runs: ('', spec, parameters,
     mesh_estimate) without a sweep, else one value spec per sweep value ('<parameter> = <value>', its parameters
     re-evaluated and no mesh estimate: a swept size changes the mesh); with the study setting parity_sectors every run
-    splits into its 2^k sector runs ('<sector>' / '<parameter> = <value> [<sector>]', same mesh). Adaptation levels
+    splits into its 2^k sector runs ('<sector>' / '<parameter> = <value>: <sector>', same mesh: the run labels the
+    merged time_check gives, study._run_sweep over run_parity_sectors). Adaptation levels
     not counted; KeyError / ValueError as study.sweep_values_of."""
     if spec.study.sweep is None:
         return _sector_runs([('', spec, parameters, mesh_estimate)])
@@ -389,7 +390,7 @@ def _sector_runs(runs) -> list:
         if not sectors:
             expanded.append((label, run_spec, run_parameters, run_meshes))
         for sector_label, sector_spec in sectors:
-            expanded.append((f'{label} [{sector_label}]' if label else sector_label, sector_spec, run_parameters,
+            expanded.append((f'{label}: {sector_label}' if label else sector_label, sector_spec, run_parameters,
                              run_meshes))
     return expanded
 

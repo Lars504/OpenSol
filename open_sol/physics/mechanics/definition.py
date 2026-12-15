@@ -1486,12 +1486,19 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     back_end = linear_back_end(context, vector_dofs)
     nonlinear = bool(settings_values.get('geometric_nonlinearity'))
     before = ()
-    if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
-        before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
+    prestressed = bool(settings_values.get('stress_stiffening')) or nonlinear
+    if parts['static'] or parts['stiffened'] or (prestressed and not static):   # before the pencils
+        with_loads = study != FREQUENCY_RESPONSE_STUDY
+        before = prestress_steps(back_end, with_loads=with_loads,
                                  static=item_labels(parts['static']),
                                  static_work=(STATIC_UPLOAD_ITEM, STATIC_OUTPUTS_ITEM, TANGENT_ITEM),
                                  stiffened=item_labels(parts['stiffened']),
-                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring)
+                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring,
+                                 refused=_static_refusal(settings_values, context),
+                                 solved=_prestress_solved(settings_values, context, with_loads), nonlinear=nonlinear,
+                                 load_steps=int(settings_values.get('load_steps') or 1),
+                                 iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
+                                 tangent_update=settings_values.get('tangent_update', 'every_iteration'))
     if study == EIGENFREQUENCY_STUDY and eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
@@ -1823,7 +1830,7 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
                                           refactorised=follows)
     else:
         resolved = (context.solvers or {}).get('linear')
-        solve_steps = cg_steps({} if resolved is None else resolved.values, unknowns=dofs)
+        solve_steps = cg_steps({} if resolved is None else resolved.values, unknowns=dofs, refreshed=follows)
     unit_terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
                   if settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN
                   and not is_axisymmetric(settings_values) else 0)
@@ -2220,15 +2227,23 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
     return tuple(items)
 
 
+def _static_refusal(settings_values, context) -> str:
+    """Why solve_static_state has no static solve on triangles (solver_fem._static_refused; '' when it has one): an
+    azimuthal order, or a free body (no enabled support, no PML ring)."""
+    order = _azimuthal_order(settings_values)
+    if order:
+        return f'azimuthal order {order}'
+    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
+    return '' if supported or _pml_faces(settings_values) else 'a free body'
+
+
 def _static_state_solved(settings_values, context, with_loads) -> bool:
     """stress_stiffening: solve_static_state factorises K by the 'linear' role (loads, or an initial stress to relax),
-    unless an azimuthal order or a free body (no enabled support, no PML ring) refuses it."""
+    unless _static_refusal refuses it."""
     if not settings_values.get('stress_stiffening'):
         return False
     initial = any(context.material_sets(name) for name in PRESTRESS_ARRAYS)
-    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    refused = bool(_azimuthal_order(settings_values)) or not (supported or bool(_pml_faces(settings_values)))
-    return (with_loads or initial) and not refused
+    return (with_loads or initial) and not _static_refusal(settings_values, context)
 
 
 def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_ops, io_ops, with_loads) -> tuple:

@@ -863,11 +863,24 @@ def _driven_memory_estimate(settings_values, mesh, context):
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
     krylov_kinds = {}   # nedelec_krylov: tagged label -> its raw label (the solve method sorts them by it)
+    krylov_transient, krylov_external, krylov_extra = (), (), 0
     if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
-        raw_host, raw_run = krylov_memory_items(krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec),
-                                                pml_shell_fraction(mesh))
-        factor_items, krylov_run = tuple(solver_items('linear', raw_host)), tuple(solver_items('linear', raw_run))
-        krylov_kinds = {tagged: raw for (raw, _), (tagged, _) in zip(raw_host + raw_run, factor_items + krylov_run)}
+        # a cuDSS coarse factor outside the pool (external, with its plan's pool and phase items), else host items
+        pieces = krylov_memory_items(krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec),
+                                     pml_shell_fraction(mesh), symmetric=symmetric,
+                                     refactorises=bool(later_factorisations(context)))
+        factor_items = tuple(solver_items('linear', pieces['host_items']))
+        krylov_run = tuple(solver_items('linear', pieces['run_items']))
+        krylov_transient = tuple((phase, solver_item('linear', label), size)
+                                 for phase, label, size in pieces['transient_items'])
+        krylov_external = tuple(solver_items('linear', pieces['external_items']))
+        krylov_extra = pieces['external_extra']
+        raw = (tuple(pieces['host_items']) + tuple(pieces['run_items'])
+               + tuple((label, size) for _phase, label, size in pieces['transient_items'])
+               + tuple(pieces['external_items']))
+        tagged = (factor_items + krylov_run + tuple((label, size) for _phase, label, size in krylov_transient)
+                  + krylov_external)
+        krylov_kinds = {tag: label for (label, _), (tag, _) in zip(raw, tagged)}
         on_device = False
     elif on_device:
         factor_items = ()
@@ -918,6 +931,8 @@ def _driven_memory_estimate(settings_values, mesh, context):
         host_items += reduced_items
     if krylov is not None:
         run_items = list(run_items) + list(krylov_run)
+        transient_items = list(transient_items) + list(krylov_transient)
+        external_items, external_extra = list(krylov_external), krylov_extra
     method = _driven_method(settings_values, context, mesh, unknowns, row_entries, symmetric, krylov, {
         'assembled': [label for label, _ in assembled_items], 'factor': factor_items, 'run': run_items,
         'transient': transient_items, 'external': external_items, 'krylov': krylov_kinds, 'columns': columns_item[0],

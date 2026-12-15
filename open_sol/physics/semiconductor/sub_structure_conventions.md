@@ -160,7 +160,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   steps, outputs); the run-time labels are `_time_estimate`'s part prefixes (`_EQUILIBRIUM_NEWTON`, `_NEWTON`,
   `_NEWTON_RAMP`, `_NEWTON_RE_SOLVE`) and item constants: a renamed or new Newton part changes both. The equilibrium
   work is `also_work` (a continued sweep value skips it); triangles and cusolver_qr name no run-time items (not
-  estimated).
+  estimated). frequency_response appends `definition_small_signal.small_signal_steps` (linearise, complex assembly,
+  factorise / solve per frequency, admittance) with `small_signal_memory_items`' step labels and `small_signal_time`'s
+  labels (back end: `small_signal_back_end`); the Newton factor items end at 'fields' there. `transient_method_step`
+  writes the equation of each time_scheme (a new scheme raises there).
 
 ## Memory and precision
 - The Newton state, Jacobian and SG / Bernoulli terms stay float64 on the host (scaled carriers span the 1e-150

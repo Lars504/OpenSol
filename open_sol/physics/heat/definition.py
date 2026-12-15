@@ -1180,22 +1180,22 @@ def _memory_estimate(settings_values, mesh, context):
     follows_state = _operator_follows_state(context, transient)
     # a reused sweep build repainting k re-assembles and sets the solver up per value, in the run
     swept = material_follows_sweep(context, _CONDUCTIVITY_PROPERTIES)
-    refactorizes = follows_state or swept
+    # a phase change refreshes the capacity and sets the solver up again per enthalpy Newton iterate (its latent
+    # diagonal changes): HeatPhysics._solve_phase_change (refresh_capacity), FEMHeatPhysics._solve_phase_change
+    phase = transient and _has_phase_change(context.physics_spec)
+    refactorizes = follows_state or swept or phase
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
         estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         order = element_order(settings_values)
         fraction = _active_fraction(context, mesh, transient)
-        # a phase change re-assembles and refactorises per enthalpy Newton iterate (its latent diagonal changes)
-        phase = transient and _has_phase_change(context.physics_spec)
         estimate = estimator(mesh, order, element_fields=4, direct=linear_solver_direct(context),
-                             multigrid=linear_solver_multigrid(context), cudss=cudss,
-                             refactorizes=refactorizes or phase,
+                             multigrid=linear_solver_multigrid(context), cudss=cudss, refactorizes=refactorizes,
                              active_fraction=fraction,
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
         n_dofs, entries = fem_time_system(mesh, order)
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
-                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept)
+                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
     fields = MemoryEstimate.from_items((('T, Q, Q_ext (3 x float32)', 3 * FLOAT32_BYTES * int(mesh.n_cells)),))
     precision = linear_solver_precision(context)
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
@@ -1232,7 +1232,7 @@ def _memory_estimate(settings_values, mesh, context):
         method = _noise_method(mesh, context, estimate, noise, window_cells, row_entries)
         return replace(combine((estimate, noise)), methods=(method,))
     return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state, window_cells,
-                             _CELL_UNKNOWNS_TEXT, row_entries, swept=swept)
+                             _CELL_UNKNOWNS_TEXT, row_entries, swept=swept, phase=phase)
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -1299,18 +1299,24 @@ def _with_out_of_plane_loss(words, physics_spec):
 
 
 def _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, unknowns, unknowns_text,
-                      row_entries, sources_work=(), fem_order=0, swept=False):
+                      row_entries, sources_work=(), fem_order=0, swept=False, phase=False):
     """The estimate with heat's solve method (fem.diffusion.diffusion_solve_method) in a stationary / time_dependent
     study or as a background physics: what repeats is the time stepping, a k(T) or radiation fixed point, or a coupled
-    source. fem_order: the Lagrange order on an element mesh (0: the finite-volume cells); swept: a reused sweep build
-    repaints k, so the solver is set up per value. An optimization study (forward and adjoint solves per design)
-    declares none yet."""
+    source. refactorizes: _operator_follows_state (a material of the state, or radiation); fem_order: the Lagrange
+    order on an element mesh (0: the finite-volume cells); swept: a reused sweep build repaints k, so the solver is
+    set up per value; phase: a transient phase change (an enthalpy Newton per step, the solver set up per round). An
+    optimization study (forward and adjoint solves per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
     radiation = any(feature.enabled and feature.type in _RADIATING_FEATURES
                     for feature in context.physics_spec.features)
+    surface_radiation = any(feature.enabled and feature.type == 'surface_to_surface_radiation'
+                            for feature in context.physics_spec.features)
     steady_radiation = radiation and not transient
+    # a material value of the state (radiation alone also makes refactorizes True)
+    materials_follow = refactorizes and material_follows_state(
+        context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
     words = _with_out_of_plane_loss(replace(_HEAT_WORDS, equation=_HEAT_TRANSIENT,
                                             symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS) if transient
                                     else _HEAT_WORDS, context.physics_spec)
@@ -1320,22 +1326,35 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         duration = plain_number(study_settings.get('duration'), context.parameters)
         count = f' ({math.ceil(duration / time_step - 1e-9):,} time steps)' if duration and time_step > 0 else ''
         capacity = r'\mathbf{M}' if fem_order else r'\mathbf{C}'
+        changes = []
+        if materials_follow:
+            changes.append('A material value that follows the temperature rebuilds the matrix and the solver set-up '
+                           'first.')
+        if radiation:
+            changes.append('Radiation is linearised at the temperature of the last step: the diagonal of the matrix '
+                           'changes, so the solver is set up again.')
+        if phase:
+            changes.append('Where a material melts or freezes, each step runs Newton rounds on the heat content '
+                           '(enthalpy), shortened when a round would overshoot, until the phase-change cells settle '
+                           f'(at most {PHASE_MAX_ITERATIONS} rounds): every round refreshes their heat capacity and '
+                           'sets the solver up again (a new factorisation with a direct solver).')
         repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
-                  + ('A material value that follows the temperature rebuilds the matrix and the solver set-up first.'
-                     if refactorizes else 'The matrix and the solver set-up are kept.')
-                  + (' Radiation is linearised at the temperature of the last step.' if radiation else ''),
+                  + (' '.join(changes) if changes else 'The matrix and the solver set-up are kept.'),
                   dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
                                  rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
-                                 r'\mathbf{b}^{n+1}'),
+                                 r'\mathbf{b}^{n}'),
                        symbols=((r'\mathbf{T}^{n}', 'temperatures of every unknown at time step n'),
                                 (capacity, 'the heat capacities: ' + ('the capacity (mass) matrix of the elements'
                                                                       if fem_order else
                                                                       'one per cell, on the diagonal')),
                                 (r'\mathbf{K}', 'the conduction matrix built in the assemble step above'),
-                                (r'\mathbf{b}^{n+1}', 'the sources and boundary values at the end of the step'),
+                                (r'\mathbf{b}^{n}', 'the sources and boundary values of the step: values that change '
+                                                    'with time are taken at its start t_n (coupled sources as last '
+                                                    'written), a first-order lag'),
                                 (r'\Delta t', f'time step, {time_step:.3g} s')),
+                       terms=('implicit_euler',) + (('damped_newton',) if phase else ()),
                        diagram='time_steps:scheme=implicit_euler'))
     elif context.spec.study.type == TIME_DEPENDENT_STUDY:
         repeat = ('Solve again at every step of the study',
@@ -1351,17 +1370,21 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                  'the matrix with the conductivities of those temperatures')),
                        diagram='iteration'))
     elif steady_radiation:
-        repeat = ('Repeat until the radiation settles (Newton linearisation)',
+        anderson = (' Between surfaces the exchanged heat is taken from the last round, and the surface temperatures '
+                    'it is linearised at are extrapolated from the last few rounds (Anderson mixing).'
+                    if surface_radiation else '')
+        repeat = ('Repeat until the radiation settles ('
+                  + ('linearisation, Anderson mixing)' if surface_radiation else 'Newton linearisation)'),
                   'The radiated heat grows with the fourth power of the temperature: it is linearised at the new '
                   'temperature and the steps from the solver set-up on repeat until the radiating cells change by less '
-                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).',
+                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).' + anderson,
                   dict(equation=(r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \approx '
                                  r'\varepsilon \sigma_{SB} \left( T_{m}^{4} - T_{\infty}^{4} \right) + '
                                  r'4 \varepsilon \sigma_{SB} T_{m}^{3} \left( T - T_{m} \right)'),
                        symbols=(('T_{m}', 'temperature of a radiating cell after round m'),
                                 (r'4 \varepsilon \sigma_{SB} T_{m}^{3}',
                                  'the slope: a conductance to the surroundings added to the diagonal of the matrix')),
-                       diagram='newton'))
+                       terms=('newton',) + (('anderson',) if surface_radiation else ()), diagram='newton'))
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "

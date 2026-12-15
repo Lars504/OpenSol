@@ -377,14 +377,17 @@ def linear_back_end(context, unknowns) -> str:
 
 # ---- static solve (stationary, the background of other studies) ----
 
-def cg_steps(values, *, unknowns, matrix_free=False, multigrid_setup=(), dimensions=2,
+def cg_steps(values, *, unknowns, matrix_free=False, multigrid_setup=(), dimensions=2, refreshed=False,
              keys=('prepare', 'iterate')) -> tuple:
     """(prepare, iterate) of the 'linear' pcg solve (solvers.solve_steps.pcg_solve_steps) in the solid's words: the
     node-block Jacobi of the assembled 2D / matrix-free 3D systems; 3D multigrid: the solid's own geometric hierarchy
-    (multigrid3d, set up by the caller: its 'preconditioner' setup item; multigrid_setup: its build memory labels)."""
+    (multigrid3d, set up by the caller: its 'preconditioner' setup item; multigrid_setup: its build memory labels);
+    refreshed: prepared again at every new stiffness (the 2D binding follows each assembly: a state-dependent
+    stiffness)."""
     from ...solvers.pcg import SETUP_BUILT, SETUP_ITEM
     nodes = 'every node' if dimensions == 2 else 'every node (3 x 3 blocks)'
-    prepare, iterate = pcg_solve_steps('linear', values, unknowns=unknowns, keys=keys,
+    prepared = 'for every new stiffness' if refreshed else 'once'
+    prepare, iterate = pcg_solve_steps('linear', values, unknowns=unknowns, keys=keys, prepared=prepared,
                                        solution='The result is the displacement of every node.')
     if values.get('preconditioner') == 'multigrid':
         from .multigrid3d import CHEBYSHEV_DEGREE, COARSEST_DOFS, MAX_LEVELS
@@ -392,7 +395,7 @@ def cg_steps(values, *, unknowns, matrix_free=False, multigrid_setup=(), dimensi
         while coarse > COARSEST_DOFS and levels < MAX_LEVELS:   # 2:1 per axis: about 8 times fewer unknowns per level
             coarse, levels = max(coarse // 8, 1), levels + 1
         prepare = replace(
-            prepare, title='Prepare the solver once (geometric multigrid V-cycle)',
+            prepare, title=f'Prepare the solver {prepared} (geometric multigrid V-cycle)',
             text=f'The mesh of the {int(unknowns):,} unknowns is coarsened by merging neighbouring cells, again and '
                  f'again: about {levels} levels. The slow, smooth part of the error is removed cheaply on the coarse '
                  f'levels; {CHEBYSHEV_DEGREE} smoothing rounds before and after on each level remove the rough part.',
@@ -419,7 +422,7 @@ def cg_steps(values, *, unknowns, matrix_free=False, multigrid_setup=(), dimensi
         iterate = replace(iterate, terms=tuple('geometric_multigrid' if term == 'multigrid' else term
                                                for term in iterate.terms))
     else:
-        prepare = replace(prepare, title='Prepare the solver once (block-Jacobi)',
+        prepare = replace(prepare, title=f'Prepare the solver {prepared} (block-Jacobi)',
                           text=f'The small block of the matrix at {nodes} is inverted: it scales the displacements of '
                                'each node together, so stiff and soft materials weigh alike.'
                                + (' No matrix is stored: each product is computed cell by cell.' if matrix_free
@@ -799,35 +802,89 @@ def block_modes_method(context, *, unknowns, n_resonances, preconditioner, assem
 
 
 def prestress_steps(back_end, *, with_loads, static=(), static_work=(), stiffened=(), stiffened_work=(),
-                    ring=-1) -> tuple:
-    """(static, stiffen) of stress stiffening before the pencils (solve_static_state): the static state of the loads
-    (with_loads) or of the initial stress alone, solved once on the 'linear' direct job (static: its memory labels,
-    released before the pencils; static_work: the physics' items of it), then the geometric stiffness (stiffened;
-    ring: Formulation.ring, its hoop terms)."""
+                    ring=-1, refused='', solved=True, nonlinear=False, load_steps=1, iterations_per_step=0,
+                    tangent_update='every_iteration') -> tuple:
+    """(static, stiffen) of the prestress before the pencils (solve_static_state): the static state of the loads
+    (with_loads) or of the initial stress alone, solved on the 'linear' direct job (static: its memory labels, released
+    before the pencils; static_work: the physics' items of it), then the stress stiffness (stiffened; ring:
+    Formulation.ring, its hoop terms). refused: why no static state exists ('a free body', 'azimuthal order 2', ...: the
+    initial stress alone, unrelaxed, gives K_sigma); solved False: no static solve either (no initial stress while the
+    loads are the drive); nonlinear (geometric_nonlinearity, not refused): the Newton ramp of newton_steps (load_steps,
+    iterations_per_step, tangent_update) and the tangent K_T as the pencil stiffness in place of K + K_sigma."""
     from ...solvers.direct_estimates import time_item_labels
     from ...solvers.host_direct import factor_label
     labels = time_item_labels(back_end)
-    loaded = 'the loads' if with_loads else 'the initial stress'
-    return (MethodStep('static', 'Solve the static state first (stress stiffening)',
-                       f'The solid under {loaded} is solved once with the plain stiffness: one factorisation and one '
-                       'solve. The factor is freed before the next steps.',
-                       role='linear', terms=('lu',) if factor_label(back_end) == 'SuperLU' else ('ldlt',),
-                       creates=_held(static, until='static'),
-                       also_work=tuple(static_work) + (labels['factorisations'], labels['solves'])
-                       + tuple(labels['factor_extras']),
-                       equation=(r'\mathbf{K} \mathbf{u}_{0} = \mathbf{f}_{0}, \quad \sigma_{0} = \mathbf{D} \left( '
-                                 r'\varepsilon\left( \mathbf{u}_{0} \right) - \varepsilon_{\text{th}} \right) + '
-                                 r'\sigma_{\text{init}}'),
-                       symbols=((r'\mathbf{u}_{0}, \sigma_{0}', 'displacement and stress of the static state'),
-                                (r'\mathbf{f}_{0}', 'every static load' if with_loads else
-                                 'the forces of the initial stress and the thermal strain alone, supports at rest '
-                                 '(the drive comes later)'),
-                                (r'\sigma_{\text{init}}', 'initial (built-in) stress of the materials, if set'))),
-            MethodStep('stiffen', 'Add the stiffening of the stress',
-                       'The stress of that state stiffens the solid (a stretched string sounds higher): its geometric '
-                       'stiffness is added to the stiffness matrix.',
-                       terms=('stress_stiffening',), creates=_held(stiffened), also_work=tuple(stiffened_work),
-                       **_geometric_teaching(ring)))
+    loaded = 'the loads' if with_loads else 'the initial stress and thermal strain'
+    factor_term = ('lu',) if factor_label(back_end) == 'SuperLU' else ('ldlt',)
+    static_symbols = ((r'\mathbf{u}_{0}, \sigma_{0}', 'displacement and stress of the static state'),
+                      (r'\mathbf{f}_{0}', 'every static load' if with_loads else
+                       'the forces of the initial stress and the thermal strain alone, supports at rest (the drive '
+                       'comes later)'),
+                      (r'\sigma_{\text{init}}', 'initial (built-in) stress of the materials, if set'),
+                      (r'\mathbf{D}', 'the material stiffness as a matrix (stress column = D times strain column)'),
+                      (r'\varepsilon_{\text{th}}', 'thermal strain: expansion coefficient times the temperature rise'))
+    tangent = nonlinear and not refused and solved
+    if refused:
+        static_step = MethodStep(
+            'static', 'Take the initial stress (no static state)',
+            f'{refused[0].upper()}{refused[1:]} has no static solve: the stress that stiffens the solid is the initial '
+            'stress of the materials alone, as given (not relaxed). Without one nothing stiffens it.',
+            creates=_held(static, until='static'),
+            equation=r'\sigma_{0} = \sigma_{\text{init}}',
+            symbols=((r'\sigma_{0}', 'the stress of the stiffening'),
+                     (r'\sigma_{\text{init}}', 'initial (built-in) stress of the materials, 0 where none is set')))
+    elif not solved:
+        static_step = MethodStep(
+            'static', 'No static state to solve',
+            'The loads are the drive of the response and no initial stress is set: nothing is solved before the '
+            'sweep, so nothing stiffens the solid.', creates=_held(static, until='static'))
+    elif tangent:
+        newton = newton_steps(back_end, load_steps=load_steps, iterations_per_step=iterations_per_step,
+                              tangent_update=tangent_update)[0]
+        modified = tangent_update == 'when_slow'
+        static_step = MethodStep(
+            'static', 'Solve the deformed static state first (' + ('modified Newton)' if modified else 'Newton)'),
+            f'The solid under {loaded} is followed in {int(load_steps)} load step(s), about {int(iterations_per_step)} '
+            'rounds per step: each round assembles the stiffness of the deformed shape (the tangent), factorises it '
+            + ('when the rounds slow down' if modified else 'again') + ' and corrects the displacement, until the '
+            'forces balance. The factor is freed before the next steps.',
+            role='linear', terms=('newton',) + factor_term, creates=_held(static, until='static'),
+            also_work=tuple(static_work) + (labels['factorisations'], labels['solves'])
+            + tuple(labels['factor_extras']),
+            equation=newton.equation, symbols=newton.symbols, diagram=newton.diagram)
+    else:
+        static_step = MethodStep(
+            'static', 'Solve the static state first (stress stiffening)',
+            f'The solid under {loaded} is solved once with the plain stiffness: one factorisation and one solve. The '
+            'factor is freed before the next steps.',
+            role='linear', terms=factor_term, creates=_held(static, until='static'),
+            also_work=tuple(static_work) + (labels['factorisations'], labels['solves'])
+            + tuple(labels['factor_extras']),
+            equation=(r'\mathbf{K} \mathbf{u}_{0} = \mathbf{f}_{0}, \quad \sigma_{0} = \mathbf{D} \left( '
+                      r'\varepsilon\left( \mathbf{u}_{0} \right) - \varepsilon_{\text{th}} \right) + '
+                      r'\sigma_{\text{init}}'),
+            symbols=static_symbols)
+    if tangent:
+        stiffen = MethodStep(
+            'stiffen', 'Take the tangent stiffness of the deformed state',
+            'The last tangent stiffness of that state, with the stiffening of its stress in it, replaces the plain '
+            'stiffness in the next steps: no separate geometric stiffness is added.',
+            terms=('stress_stiffening',), creates=_held(stiffened), also_work=tuple(stiffened_work),
+            equation=r'\mathbf{K} \leftarrow \mathbf{K}_{t}\left( \mathbf{u}_{0} \right)',
+            symbols=((r'\mathbf{K}_{t}', 'tangent stiffness of the deformed state: material and stress parts'),
+                     (r'\mathbf{u}_{0}', 'displacement of the deformed static state')))
+    elif solved or refused:
+        stiffen = MethodStep('stiffen', 'Add the stiffening of the stress',
+                             'The stress of that state stiffens the solid (a stretched string sounds higher): its '
+                             'geometric stiffness is added to the stiffness matrix.',
+                             terms=('stress_stiffening',), creates=_held(stiffened), also_work=tuple(stiffened_work),
+                             **_geometric_teaching(ring))
+    else:
+        stiffen = MethodStep('stiffen', 'Keep the plain stiffness',
+                             'Without a stress the geometric stiffness is zero: the next steps use the plain '
+                             'stiffness.', terms=('stress_stiffening',), creates=_held(stiffened),
+                             also_work=tuple(stiffened_work))
+    return static_step, stiffen
 
 
 def _geometric_teaching(ring) -> dict:
@@ -978,3 +1035,235 @@ _BRILLOUIN_TEACHING = dict(
                                          'sweep) from the thermal motion (fluctuation-dissipation theorem), times '
                                          'the mirror copies, per length for a planar solid'),
              (r'k_{B} T', 'thermal energy')))
+
+
+# ---- structural dynamics and linear buckling (definition_dynamics / definition_buckling wrap the static estimators:
+# their method replaces the static one of the wrapped estimate, whose steps they reuse) ----
+
+def _static_steps(method, what) -> dict:
+    """key -> step of the static SolveMethod a wrapper reuses (static_method with direct_static_steps); ValueError when
+    one of its steps is missing."""
+    steps = {step.key: step for step in method.steps}
+    missing = [key for key in ('assemble', 'loads', 'factorise', 'solve', 'fields') if key not in steps]
+    if missing:
+        raise ValueError(f"{what}: the wrapped static solve method has no step {', '.join(missing)}")
+    return steps
+
+
+def _governing_row(method, first, row, symbols) -> dict:
+    """Governing fields of the static `method` with its first equation `first` rewritten as `row` and `symbols` added
+    (ValueError when the static equation lost `first`)."""
+    if first not in method.equation:
+        raise ValueError(f'solid governing equation lost {first!r}')
+    return dict(equation=method.equation.replace(first, row, 1), symbols=tuple(method.symbols) + tuple(symbols))
+
+
+_STATIC_FIRST = r'-\nabla \cdot \sigma &= \mathbf{b}'
+
+
+def dynamics_method(base, settings_values, context, *, unknowns, copies=(), factor=(), vectors=(),
+                    step_work=()) -> SolveMethod:
+    """SolveMethod of linear structural dynamics (structural_dynamics.LinearDynamics; time_integration newmark /
+    generalized_alpha) in place of the static `base` method of the wrapped estimate (its assemble, loads, factor, solve
+    and fields steps reused): K, M and C (copies: the mass / J_FF / held-row CSR labels), the start (static_equilibrium:
+    one static solve; the start acceleration: vectors), J_FF factorised on the 'linear' job once per step size (factor:
+    labels beside the static factor's; again whenever the stiffness follows a state), and per step the right-hand side
+    (step_work: its run-time labels) and one solve."""
+    from .nonlinear_solid import time_parameters   # lazy: nonlinear_solid imports the fem modules
+    steps = _static_steps(base, 'structural dynamics')
+    scheme = settings_values.get('time_integration')
+    newmark = scheme == 'newmark'
+    rho_infinity = float(settings_values.get('rho_infinity', 0.8))
+    alpha_m, alpha_f, gamma, beta = time_parameters(scheme, rho_infinity)
+    dt = float(settings_values['time_step'])
+    rayleigh_alpha = float(settings_values.get('rayleigh_alpha') or 0.0)
+    rayleigh_beta = float(settings_values.get('rayleigh_beta') or 0.0)
+    back_end = linear_back_end(context, unknowns)
+    refactorised = stiffness_follows_state(context)
+    static_start = settings_values.get('initial_state') == 'static_equilibrium'
+    from ...solvers.direct_estimates import time_item_labels
+    from ...solvers.host_direct import factor_label
+    labels = time_item_labels(back_end)
+    factor_work = (labels['factorisations'], labels['solves']) + tuple(labels['factor_extras'])
+    factor_term = ('lu',) if factor_label(back_end) == 'SuperLU' else ('ldlt',)
+    if rayleigh_alpha or rayleigh_beta:
+        damping = (f'The damping is C = {rayleigh_alpha:g} M + {rayleigh_beta:g} K (Rayleigh), plus the dashpot of any '
+                   'material viscosity.')
+    else:
+        damping = 'The damping C is the dashpot of any material viscosity (no Rayleigh damping is set).'
+    assemble = steps['assemble']
+    assemble = replace(
+        assemble, title='Turn the equations into three matrices',
+        text=(f'The stiffness K, the consistent mass M (from the density) and the damping C over the {int(unknowns):,} '
+              f'displacements: large, mostly empty matrices, supports held. {damping} They are built again only when '
+              'a material changes.'),
+        creates=tuple(assemble.creates) + _held(copies),
+        equation=(_aligned(_STIFFNESS + r', \quad ' + _MASS) + r' \\ \mathbf{C} &= \alpha_{M} \mathbf{M} + \beta_{K} '
+                                                                 r'\mathbf{K} + \mathbf{V}'),
+        symbols=tuple(symbol for symbol in assemble.symbols if symbol[0] != r'\mathbf{f}') + _MASS_SYMBOLS
+        + ((r'\alpha_{M}, \beta_{K}', f'Rayleigh coefficients ({rayleigh_alpha:g} 1/s, {rayleigh_beta:g} s)'),
+           (r'\mathbf{V}', 'dashpot of the material viscosity (Kelvin-Voigt), 0 without one')))
+    loads = replace(steps['loads'], text=steps['loads'].text + ' Loads and prescribed displacements that change with '
+                                                               'time are evaluated at the end of each time step.')
+    start_steps = []
+    if static_start:
+        start_steps.append(MethodStep(
+            'static', 'Solve the static state of the start loads',
+            'The start displacement is the static solve of the loads at the start time: one factorisation of the '
+            'stiffness and one solve on the same solver job. That factor is freed before the time steps.',
+            role='linear', terms=factor_term, also_work=factor_work,
+            equation=r'\mathbf{K}_{FF} \mathbf{u}_{0} = \mathbf{f}_{0}',
+            symbols=((r'\mathbf{u}_{0}', 'the start displacement'),
+                     (r'\mathbf{f}_{0}', 'the loads at the start time, held values moved to the right side'),
+                     (r'\mathbf{K}_{FF}', 'the stiffness between the free displacements'))))
+    start_steps.append(MethodStep(
+        'start', 'Find the start acceleration',
+        'From the start displacement and velocity ' + ('(the static state; velocities from the initial values)'
+                                                       if static_start else '(initial values, at rest unless set)')
+        + ' the acceleration follows from the mass: one more factorisation, of the mass matrix, freed right after. '
+        'It is skipped when nothing pushes the solid at the start.',
+        role='linear', terms=factor_term, creates=_held(vectors), also_work=factor_work,
+        equation=(r'\mathbf{M}_{FF} \mathbf{a}_{0} = \left( \mathbf{f}_{0} - \mathbf{K} \mathbf{u}_{0} - \mathbf{C} '
+                  r'\mathbf{v}_{0} \right)_{F}'),
+        symbols=((r'\mathbf{u}_{0}, \mathbf{v}_{0}, \mathbf{a}_{0}', 'displacement, velocity and acceleration at the '
+                                                                    'start'),
+                 (r'\mathbf{f}_{0}', 'the loads at the start time'),
+                 (r'\mathbf{M}_{FF}, (\ldots)_{F}', 'the mass between the free displacements, and the free rows'))))
+    factorise, solve = direct_solve_steps(
+        'linear', back_end, symmetric=True, factor=tuple(steps['factorise'].creates) + _held(factor),
+        solve=steps['solve'].creates,
+        factorised='once per time step size' + (' and stiffness' if refactorised else ''),
+        solution="Each step's solve gives the correction of every free displacement.")
+    factorise = replace(
+        factorise,
+        text=factorise.text + (' The matrix is J_FF of the time step: mass, damping and stiffness weighted by the '
+                               'scheme. It is kept while the step size stays the same'
+                               + (' and the stiffness does not change (a coupled field changes it here).'
+                                  if refactorised else '; a material change factorises it again.')),
+        equation=(r'\mathbf{A} = \mathbf{J}_{FF} &= \frac{1 - \alpha_{m}}{\beta \Delta t^{2}} \mathbf{M} + '
+                  r'\frac{\left( 1 - \alpha_{f} \right) \gamma}{\beta \Delta t} \mathbf{C} + \left( 1 - \alpha_{f} '
+                  r'\right) \mathbf{K} \\ ' + factorise.equation.replace(' = ', ' &= ', 1)),
+        symbols=tuple(factorise.symbols) + _scheme_symbols(alpha_m, alpha_f, gamma, beta, dt)
+        + ((r'\mathbf{J}_{FF}', 'the matrix of one step, between the free displacements'),))
+    name = 'Newmark, average acceleration' if newmark else 'generalized-alpha'
+    behaviour = ('No numerical damping: an undamped, unloaded solid keeps its energy.' if newmark else
+                 f'The highest frequencies are damped by the scheme (spectral radius {rho_infinity:g} at infinity).')
+    step = MethodStep(
+        'step', f'Step in time ({name})',
+        f'Every step of {dt:.4g} s starts from the old displacement (held values at their new values); products of M, '
+        'C and K with the old state and the loads at the end of the step give the right-hand side. After the solve '
+        f'the new velocity and acceleration follow from the displacement. {behaviour}',
+        work=tuple(step_work), terms=('generalized_alpha',),
+        equation=(r'\mathbf{M} \left[ \left( 1 - \alpha_{m} \right) \mathbf{a}_{1} + \alpha_{m} \mathbf{a}_{0} \right] '
+                  r'+ \mathbf{C} \left[ \left( 1 - \alpha_{f} \right) \mathbf{v}_{1} + \alpha_{f} \mathbf{v}_{0} '
+                  r'\right] + \mathbf{K} \left[ \left( 1 - \alpha_{f} \right) \mathbf{u}_{1} + \alpha_{f} '
+                  r'\mathbf{u}_{0} \right] &= \left( 1 - \alpha_{f} \right) \mathbf{f}_{1} + \alpha_{f} \mathbf{f}_{0} '
+                  r'\\ \mathbf{a}_{1} &= \frac{\mathbf{u}_{1} - \mathbf{u}_{0} - \Delta t \, \mathbf{v}_{0}}{\beta '
+                  r'\Delta t^{2}} - \left( \frac{1}{2 \beta} - 1 \right) \mathbf{a}_{0}, \quad \mathbf{v}_{1} = '
+                  r'\mathbf{v}_{0} + \Delta t \left( \left( 1 - \gamma \right) \mathbf{a}_{0} + \gamma \mathbf{a}_{1} '
+                  r'\right)'),
+        symbols=((r'\mathbf{u}_{0}, \mathbf{v}_{0}, \mathbf{a}_{0}', 'displacement, velocity and acceleration at the '
+                                                                    'start of the step'),
+                 (r'\mathbf{u}_{1}, \mathbf{v}_{1}, \mathbf{a}_{1}', 'the same at its end: u_1 is solved, the others '
+                                                                    'follow'),
+                 (r'\mathbf{f}_{0}, \mathbf{f}_{1}', 'the loads at the start and the end of the step'))
+        + _scheme_symbols(alpha_m, alpha_f, gamma, beta, dt),
+        diagram='time_steps:scheme=implicit_euler')
+    fields = replace(steps['fields'], text='After every step the displacements give the strain, the stress and the von '
+                                           'Mises stress of every cell, the velocities and accelerations their own '
+                                           'fields: the results you plot.')
+    governing = _governing_row(
+        base, _STATIC_FIRST, r'\rho \ddot{\mathbf{u}} - \nabla \cdot \sigma &= \mathbf{b}',
+        ((r'\rho', 'density'), (r'\ddot{\mathbf{u}}', 'acceleration')))
+    governing['equation'] += (r' \\ \mathbf{M} \ddot{\mathbf{u}} + \mathbf{C} \dot{\mathbf{u}} + \mathbf{K} \mathbf{u} '
+                              r'&= \mathbf{f}\left( t \right)')
+    governing['symbols'] += ((r'\mathbf{M}, \mathbf{C}, \mathbf{K}', 'mass, damping and stiffness matrices on the '
+                                                                     'mesh'),
+                             (r'\dot{\mathbf{u}}', 'velocity'))
+    return replace(base, steps=(assemble, loads, *start_steps, factorise, step, solve, fields), resolved=(),
+                   **governing)
+
+
+def _scheme_symbols(alpha_m, alpha_f, gamma, beta, dt) -> tuple:
+    """Symbols of the generalised-alpha constants with this model's values."""
+    return ((r'\alpha_{m}, \alpha_{f}', f'weights of the old step in the balance ({alpha_m:.4g}, {alpha_f:.4g}; 0 for '
+                                        'Newmark)'),
+            (r'\gamma, \beta', f'the scheme constants ({gamma:.4g}, {beta:.4g}; Newmark: 1/2 and 1/4)'),
+            (r'\Delta t', f'the time step, {dt:.4g} s'))
+
+
+def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), stiffened_work=(), factor=(),
+                    basis=(), ring=-1) -> SolveMethod:
+    """SolveMethod of a linear_buckling study (FEMSolidCommon.solve_buckling, buckling.solve_buckling) in place of the
+    static `base` method of the wrapped estimate: its static solve of every load (the 'linear' factor freed after it),
+    K_sigma (stiffened / stiffened_work: its memory and run-time labels; ring: Formulation.ring), the 'eigen' job's one
+    factor of K (factor) and ARPACK's regular inverse Lanczos on -K_sigma x = mu K x (basis: n_basis vectors), then the
+    load factors 1 / mu and the shown mode."""
+    from ...model.definition_helpers import eigen_factorization
+    from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
+                                                LDLT_FACTORIZATIONS, PLAN_ITEM)
+    from ...solvers.host_direct import factor_label
+    steps = _static_steps(base, 'linear buckling')
+    released = {key: replace(steps[key], creates=tuple(replace(held, until='solve') for held in steps[key].creates))
+                for key in ('factorise', 'solve')}
+    static = tuple(released.get(step.key, step) for step in base.steps)
+    factorization = eigen_factorization(context.solvers)
+    ldlt = factorization in LDLT_FACTORIZATIONS
+    kind = 'LDL^T' if ldlt else 'LU'
+    where = 'on the graphics card' if factorization in CUDSS_FACTORIZATIONS else 'on the processor'
+    geometric = _geometric_teaching(ring)
+    first = r'\mathbf{K} &\leftarrow \mathbf{K} + \mathbf{K}_{\sigma}, \quad \left( \mathbf{K}_{\sigma} \right)_{ij} = '
+    if first not in geometric['equation']:
+        raise ValueError('linear buckling: the geometric stiffness equation changed')
+    tolerance = _eigen_tolerance(context)
+    stops = f'at the relative tolerance {tolerance:.3g}' if tolerance > 0.0 else 'at machine precision'
+    n_modes = int(n_modes)
+    buckling = (
+        MethodStep('stiffen', 'Assemble the stress stiffness of the static state',
+                   'The stress of the static state gives the geometric stiffness K_sigma, in proportion to the loads. '
+                   'K and K_sigma are cut to the free displacements.',
+                   terms=('stress_stiffening',), creates=_held(stiffened), work=tuple(stiffened_work),
+                   equation=geometric['equation'].replace(first, r'\left( \mathbf{K}_{\sigma} \right)_{ij} &= ', 1),
+                   symbols=tuple(geometric['symbols'])
+                   + ((r'\sigma_{0}', 'stress of the static state of every load'),)),
+        MethodStep('buckling_factorise', f'Factorise the stiffness once ({kind}, {factor_label(factorization)})',
+                   f'The elastic stiffness K of the {int(unknowns):,} free displacements is split into triangular '
+                   f'factors {where}: every round of the iteration solves with them. No shift is needed.',
+                   role='eigen', terms=('ldlt' if ldlt else 'lu',), creates=_held(factor, until='buckling_iterate'),
+                   work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM,),
+                   equation=r'\mathbf{K} = ' + (r'\mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
+                                                else r'\mathbf{L}\,\mathbf{U}'),
+                   symbols=((r'\mathbf{K}', 'the elastic stiffness between the free displacements'),
+                            (r'\mathbf{L}, \mathbf{D}' if ldlt else r'\mathbf{L}, \mathbf{U}',
+                             'its triangular (and diagonal) factors')),
+                   diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}"),
+        MethodStep('buckling_iterate', 'Iterate towards the smallest load factors (Lanczos, ARPACK)',
+                   'Start from a random field; each round multiplies it by the stress stiffness and solves with the '
+                   'factors of K, so the shapes with the smallest positive load factors come out first. Up to '
+                   f'{int(n_basis)} fields are kept on the processor as the basis; it stops when the {n_modes} '
+                   f'candidates pass the residual test {stops}.',
+                   role='eigen', terms=('eigenvector', 'lanczos'), creates=_held(basis, until='buckling_iterate'),
+                   work=(APPLICATIONS_ITEM,),
+                   equation=(r'\left( \mathbf{K} + \lambda \mathbf{K}_{\sigma} \right) \phi &= \mathbf{0} \quad '
+                             r'\Rightarrow \quad -\mathbf{K}_{\sigma} \phi = \mu \mathbf{K} \phi, \quad \mu = '
+                             r'\frac{1}{\lambda} \\ \mathbf{v}_{k+1} &= \mathbf{K}^{-1} \left( -\mathbf{K}_{\sigma} '
+                             r'\right) \mathbf{v}_{k}'),
+                   symbols=((r'\lambda', 'load factor: the loads times it buckle the structure'),
+                            (r'\phi', 'buckling mode: the shape it buckles in'),
+                            (r'\mu', 'the eigenvalue the iteration finds: largest for the smallest load factor'),
+                            (r'\mathbf{v}_{k}, \mathbf{v}_{k+1}', 'the latest field of the basis and the next one')),
+                   diagram=f'eigen_spectrum:count={n_modes},axis=load_factor,target=lowest'),
+        MethodStep('buckling_modes', 'Sort the load factors and show a mode',
+                   f'The positive candidates become load factors 1 / mu, smallest first, and the {n_modes} asked for '
+                   'are kept (negative ones belong to the reversed load and are dropped). The chosen mode shape, '
+                   'scaled to 1 m at its peak, becomes the displacement on the mesh; choosing another repeats only '
+                   'this step.',
+                   equation=r'\lambda_{k} = \frac{1}{\mu_{k}}',
+                   symbols=((r'\lambda_{k}', 'load factor of mode k'), (r'\mu_{k}', 'its eigenvalue')),
+                   diagram='mode_shapes'))
+    governing = _governing_row(base, _STATIC_FIRST, _STATIC_FIRST, ())
+    governing['equation'] += r' \\ \left( \mathbf{K} + \lambda \mathbf{K}_{\sigma} \right) \phi &= \mathbf{0}'
+    governing['symbols'] += ((r'\lambda, \phi', 'load factor and buckling mode'),
+                             (r'\mathbf{K}, \mathbf{K}_{\sigma}', 'elastic and geometric (stress) stiffness on the '
+                                                                 'mesh'))
+    return replace(base, steps=static + buckling, resolved=(), diagram='mode_shapes', **governing)

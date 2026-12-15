@@ -221,12 +221,16 @@ def _flow_errors(errors, name, flow, stage_names):
         running = told['running']
         for label, entry in [('build', running['build']), ('study', running['study']),
                              *running['stages'].items()]:
-            if (not entry['keys'] or not set(entry['keys']) <= keys or not entry['cards']
+            # a stage no box works in (FlowStage.at_work empty: quantum noise algebra, snapshots) has the banner only
+            boxless = label not in ('build', 'study') and not entry['keys']
+            if ((not entry['keys'] and not boxless) or not set(entry['keys']) <= keys
+                    or (entry['keys'] and not entry['cards'])
                     or not set(entry['cards']) <= set(told['numbers']) or not entry['text']):
                 errors.at(f'{name} · reading path running map {label!r}', entry)
     except Exception as error:   # noqa: BLE001
         errors.at(f'{name} · reading path (flow_story.story)', error)
-    titles = {flow_stage.title for flow_stage in flow.stages if flow_stage.boxes}
+    titles = {flow_stage.title for flow_stage in flow.stages}
+    boxless = {flow_stage.title for flow_stage in flow.stages if not flow_stage.at_work and not flow_stage.boxes}
     for stage in ['Building', *stage_names]:
         try:   # an unknown stage: counted here (and by _stage_checks), not an error of the whole selftest
             targets = set(stage_targets(stage))
@@ -237,7 +241,7 @@ def _flow_errors(errors, name, flow, stage_names):
             continue   # a stage this flow does not run
         try:
             running, text = running_boxes(flow, 'build' if BUILD in targets else 'study', stage)
-            if not running or not set(running) <= keys or not text:
+            if (not running and not targets & boxless) or not set(running) <= keys or not text:
                 raise ValueError(f'running boxes {running} / text {text!r}')
         except Exception as error:   # noqa: BLE001
             errors.at(f'{name} · running stage {stage!r}', error)

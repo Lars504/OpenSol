@@ -7,7 +7,8 @@ from dataclasses import dataclass, replace
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import reused_sweep
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY
-from ...solvers.solve_steps import direct_solve_steps
+from ...solvers.solve_steps import direct_solve_steps, recycled_gmres_step
+from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS
 from .definition_common import FREQUENCY_DOMAIN_STUDY
 
 # run-time item labels of the recipes the steps name (definition_fdfd, definition_bor, definition_sphere)
@@ -257,12 +258,6 @@ def bor_formulation(orders, *, eigen=False, element_order=0) -> Formulation:
                    diagram=diagram)
 
 
-def with_teaching(step, **fields) -> MethodStep:
-    """`step` with the teaching fields given (equation, symbols, diagram), each only where the step has none (a shared
-    solver step may already carry its own)."""
-    return replace(step, **{name: value for name, value in fields.items() if value and not getattr(step, name)})
-
-
 # A diagonal D_s with D_s A complex symmetric (fdfd_2d._symmetrizer: stretched cell areas; fdfd3d: stretched dual
 # volumes; conical._symmetrizer): an LDL^T back end factorises D_s A (D_s A x = D_s b, the same solution); SuperLU
 # factorises A itself (LU)
@@ -322,19 +317,42 @@ def wavelength_text(wavelengths) -> str:
     return f'each of the {len(values)} wavelengths ({values[0] * 1e9:.6g} to {values[-1] * 1e9:.6g} nm)'
 
 
-def factorised_when(context, n_wavelengths, reduced=False) -> str:
-    """How often a driven solve factorises in the model's study, completing 'Factorise the matrix ...' (the cases of
-    memory_estimates.later_factorisations)."""
+def rebuild_occasion(context, n_wavelengths) -> str:
+    """When the model's study changes a driven matrix while its wavelength stays (the cases of
+    memory_estimates.later_factorisations at one wavelength), completing 'the matrix changes ...'; '' = never (one
+    solve, or a new wavelength at every solve). A kept SuperLU / MUMPS / PARDISO factor then preconditions GMRES
+    (fdfd_2d, host_fdfd: recyclable at an unchanged omega), a cuDSS factor is refactorised."""
     study = context.spec.study
     if study.type == FREQUENCY_DOMAIN_STUDY and int(n_wavelengths) > 1:
-        return 'where the reduced sweep falls short' if reduced else 'at every wavelength'
+        return ''
     if study.type == TIME_DEPENDENT_STUDY:
-        return 'again whenever the coupled materials change'
+        return 'whenever the coupled materials change'
     if study.type == OPTIMIZATION_STUDY:
         return 'at every design iteration'
     if reused_sweep(context.spec) is not None:
         return 'at every sweep value'
-    return 'once'
+    return ''
+
+
+def recycles(back_end, occasion) -> bool:
+    """Whether a driven solve on `back_end` re-solves the changed matrices of `occasion` (rebuild_occasion) by GMRES on
+    its kept factor (sparse_direct.HOST_FACTOR_BACK_ENDS: SuperLU, MUMPS, PARDISO) instead of refactorising."""
+    return bool(occasion) and back_end in HOST_FACTOR_BACK_ENDS
+
+
+def factorised_when(context, n_wavelengths, reduced=False, recycled=False) -> str:
+    """How often a driven solve factorises in the model's study, completing 'Factorise the matrix ...' (the cases of
+    memory_estimates.later_factorisations); recycled: later matrices at the same wavelength are re-solved by GMRES on
+    the kept factor (recycles), which is refactorised only where that falls short."""
+    study = context.spec.study
+    if study.type == FREQUENCY_DOMAIN_STUDY and int(n_wavelengths) > 1:
+        return 'where the reduced sweep falls short' if reduced else 'at every wavelength'
+    occasion = rebuild_occasion(context, n_wavelengths)
+    if occasion and recycled:
+        return 'once, later only where GMRES on it falls short'
+    if study.type == TIME_DEPENDENT_STUDY:
+        return f'again {occasion}'
+    return occasion or 'once'
 
 
 def _assemble_text(unknowns, row_entries, wavelengths, lead="Maxwell's equations link"):
@@ -346,16 +364,19 @@ def _assemble_text(unknowns, row_entries, wavelengths, lead="Maxwell's equations
 def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelengths, factorised, role, back_end,
                          symmetric, assembled, factor, solve=(), solution=(), assembly_work=(), assembly_extra=(),
                          assembly_lead="Maxwell's equations link", assembly_terms=(), set_up_extra='', reduced=(),
-                         reduced_basis=0, adjoint=None, adjoint_factored=False, scan=(), fields_text='',
-                         solve_text='', formulation=NO_FORMULATION, symmetrizer='') -> SolveMethod:
+                         reduced_basis=0, adjoint=None, adjoint_factored=False, adjoint_refactored=False, scan=(),
+                         fields_text='', solve_text='', formulation=NO_FORMULATION, symmetrizer='',
+                         recycled='') -> SolveMethod:
     """SolveMethod of a driven frequency-domain solve on one sparse direct factor of the solver job `role` (the FDFD
     and BOR physics): field = what the unknowns are ('electric field E_z'), unknowns_text = where their numbers sit,
     wavelengths [m] solved, factorised = factorised_when; the labels (or HeldObjects) of the memory items the assembly,
     the factorisation, one solve and the shown fields create; reduced (labels): a reduced wavelength sweep of at most
     reduced_basis solutions; adjoint (labels, None = no adjoint objective; adjoint_factored: the transpose has a factor
-    of its own); scan: a Brillouin scan's labels; assembly_work / assembly_extra: the run-time labels of the assembly
-    (always / in some runs); formulation: the teaching fields (Formulation); symmetrizer: what the diagonal D_s of an
-    LDL^T of D_s A holds ('' = the matrix itself is factorised)."""
+    of its own; adjoint_refactored: the one cuDSS LU is refactorised in place for the transpose and back, fdfd_2d.
+    _transposed_solve); scan: a Brillouin scan's labels; assembly_work / assembly_extra: the run-time labels of the
+    assembly (always / in some runs); formulation: the teaching fields (Formulation); symmetrizer: what the diagonal
+    D_s of an LDL^T of D_s A holds ('' = the matrix itself is factorised); recycled: the rebuild_occasion whose
+    changed matrices GMRES re-solves on the kept factor (recycles; '' = none: pass factorised_when(recycled=) alike)."""
     steps = [MethodStep('assemble', 'Turn the equations into one matrix',
                         _assemble_text(unknowns, row_entries, wavelengths, assembly_lead), terms=tuple(assembly_terms),
                         creates=tuple(assembled), work=tuple(assembly_work), also_work=tuple(assembly_extra),
@@ -374,6 +395,8 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
                                'cell.',
         factor=factor, solve=solve, factorised=factorised)
     steps += [symmetrized_factorise(factorise, symmetrizer), solved]
+    if recycled:
+        steps.append(recycled_gmres_step(role, occasion=recycled))
     steps.append(MethodStep('fields', 'Write the fields back to the mesh',
                             fields_text or f'The solution becomes the {field} on the mesh, with the fields between the '
                                            'cells and the absorbed power: the result you plot.',
@@ -383,8 +406,12 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
         steps.append(MethodStep(
             'adjoint', 'Solve the adjoint problem (adjoint method)',
             ('For the gradient of the objective, the transposed matrix is factorised as well and solved once.'
-             if adjoint_factored else 'For the gradient of the objective, one more solve with the same factors, '
-                                      'transposed.') + ' It gives the change of the objective with every cell at once.',
+             if adjoint_factored else
+             'For the gradient of the objective, the factors are refactorised in place for the transposed matrix '
+             '(the graphics-card library has no transposed solve of an LU; the pattern is the same) and solved once; '
+             'the next solve of the matrix refactorises them back.' if adjoint_refactored else
+             'For the gradient of the objective, one more solve with the same factors, transposed.')
+            + ' It gives the change of the objective with every cell at once.',
             role=role, terms=('adjoint',), creates=tuple(adjoint), equation=_ADJOINT_EQUATION,
             symbols=_ADJOINT_SYMBOLS))
     if scan:
@@ -475,13 +502,17 @@ def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, fa
 def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_resonances, n_wanted, n_basis,
                             radiation, assembled, factor, basis, kept_vectors, shown) -> SolveMethod:
     """SolveMethod of em_fdfd_sphere's eigen solve (fdfd_sphere.solve_eigenfrequencies, solve_term_resonances): per
-    term its matrix, a shift-invert ARPACK search of n_wanted eigenpairs on its own LU factor and, with a radiation
-    end (radiation), the refinement of each candidate with the exact outgoing-wave condition; item labels per step."""
+    term its matrix, a shift-invert ARPACK search of n_wanted eigenpairs on its own LU factor (freed after the search)
+    and, with a radiation end (radiation), the refinement of each candidate with the exact outgoing-wave condition, one
+    LU of T(k) per round (refine_resonance); item labels per step (factor: one tridiagonal LU at a time, the search's
+    and then each round's, so it is held through refine)."""
     wavelength = wavelength_text((target_wavelength,))
     refine = MethodStep('refine', 'Correct each resonance with the exact open boundary',
-                        'Each candidate frequency is corrected in a few solves until the field leaves the outer '
-                        'sphere exactly as an outgoing wave; candidates that do not settle are dropped.',
-                        work=(SPHERE_REFINE_ITEM,),
+                        'Each candidate frequency is corrected in a few rounds until the field leaves the outer '
+                        "sphere exactly as an outgoing wave: each round factorises the term's matrix with that "
+                        'boundary at the latest frequency, solves once and frees the factor again. Candidates that do '
+                        'not settle are dropped.',
+                        role='eigen', terms=('lu',), work=(SPHERE_REFINE_ITEM,),
                         equation=r"\frac{y'(R)}{y(R)} &= k_{e} \, \frac{\xi_{l}'(k_{e} R)}{\xi_{l}(k_{e} R)}, "
                                  r"\qquad k_{e} = n_{e} k",
                         symbols=((r"y'(R) / y(R)", 'how the term changes at the outer radius R'),
@@ -505,7 +536,8 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
                    equation=_SHIFT_INVERT_EQUATION, symbols=_SHIFT_INVERT_SYMBOLS, diagram='eigen_spectrum'),
         MethodStep('iterate', 'Iterate towards the resonances of each term (Arnoldi, ARPACK)',
                    "The term's matrix is factorised once; starting from a random field, solves with the factors "
-                   f'bring the resonances out round by round, with up to {int(n_basis)} fields kept as the basis.',
+                   f'bring the resonances out round by round, with up to {int(n_basis)} fields kept as the basis. The '
+                   'factors are freed when the search ends.',
                    role='eigen', terms=('lu', 'arnoldi'),
                    creates=tuple(HeldObject(label, until='refine' if radiation else 'iterate') for label in factor)
                    + tuple(HeldObject(label, until='iterate') for label in basis),

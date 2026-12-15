@@ -1,6 +1,8 @@
 """The linear_buckling study on the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra):
 validation rules, the buckling_table feature and the memory / time estimate additions (FEMSolidCommon.solve_buckling,
 buckling.py)."""
+from dataclasses import replace
+
 from ...core import time_estimate as te
 from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine, host_real_lu_bytes,
                                      solver_item)
@@ -9,6 +11,7 @@ from ...model.definition_helpers import element_order
 from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue, feature_path
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
 from .definition_common import background_context
+from .definition_methods import buckling_method
 from .viscoelastic import MIXED
 
 # the 'eigen' role's studies beside the modal ones (definition / definition3d solver_roles)
@@ -17,6 +20,11 @@ BUCKLING_STUDIES = (LINEAR_BUCKLING_STUDY,)
 _GEOMETRIC_BYTES_PER_ENTRY = 6 * FLOAT64_CSR_ENTRY_BYTES
 # ARPACK basis of the buckling solve: 2 n + 1 Lanczos vectors (scipy's default ncv, at least 20)
 _MIN_BASIS = 20
+# memory / run-time item labels of the buckling additions, named by the steps of definition_methods.buckling_method
+GEOMETRIC_ITEM = 'linear buckling: K_sigma and the free-dof K, K_sigma (host CSR)'
+FACTOR_ITEM = solver_item('eigen', 'K factor (host estimate)')
+BASIS_ITEM = solver_item('eigen', 'ARPACK basis')
+GEOMETRIC_WORK_ITEM = 'linear buckling: K_sigma assembly and free-dof restrictions'
 
 
 def buckling_issues(vctx, physics_spec, settings_values, path, fem_mesh, mesh_text):
@@ -96,18 +104,28 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` (which prices the static solve of a linear_buckling study as a
     stationary one) + on a fem_kind mesh in that study the buckling items: K_sigma and the free-dof copies of K and
     K_sigma (host CSR), the eigen runtime's K factor (host heuristic; cuDSS keeps it outside the pool instead) and the
-    ARPACK basis."""
+    ARPACK basis; its solve method (definition_methods.buckling_method) replaces the static one of `estimate`, whose
+    steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
         base = estimate(settings_values, mesh, context)
         if mesh.kind != fem_kind or not _is_buckling(context):
             return base
+        if len(base.methods) != 1:
+            raise ValueError(f'linear buckling: the wrapped estimate carries {len(base.methods)} solve methods, '
+                             'expected the static one')
         unknowns, entries = _counts(settings_values, mesh, dimensions)
-        basis = max(2 * int(context.spec.study.settings.get('n_modes', 3) or 3) + 1, _MIN_BASIS)
+        n_modes = int(context.spec.study.settings.get('n_modes', 3) or 3)
+        basis = max(2 * n_modes + 1, _MIN_BASIS)
         extra = MemoryEstimate.from_items(host_items=(
-            ('linear buckling: K_sigma and the free-dof K, K_sigma (host CSR)', 3 * FLOAT64_CSR_ENTRY_BYTES * entries),
-            (solver_item('eigen', 'K factor (host estimate)'), host_real_lu_bytes(unknowns, dimensions)),
-            (solver_item('eigen', 'ARPACK basis'), basis * FLOAT64_BYTES * unknowns)))
-        return combine((base, extra))
+            (GEOMETRIC_ITEM, 3 * FLOAT64_CSR_ENTRY_BYTES * entries),
+            (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
+            (BASIS_ITEM, basis * FLOAT64_BYTES * unknowns)))
+        method = buckling_method(base.methods[0], context, unknowns=unknowns, n_modes=n_modes,
+                                 n_basis=min(basis, unknowns), stiffened=(GEOMETRIC_ITEM,),
+                                 stiffened_work=(GEOMETRIC_WORK_ITEM,), factor=(FACTOR_ITEM,), basis=(BASIS_ITEM,),
+                                 ring=0 if settings_values.get('geometry') == 'axisymmetric' else -1)
+        return replace(combine((base, extra)), methods=()).with_methods(
+            (method,), given=(GEOMETRIC_ITEM, FACTOR_ITEM, BASIS_ITEM) + base.methods[0].labels())
     return memory_estimate
 
 
@@ -122,7 +140,7 @@ def with_buckling_time(estimate, fem_kind, dimensions):
             return base
         unknowns, entries = _counts(settings_values, mesh, dimensions)
         eigenpairs = float(context.count('buckling_modes', 3) or 3)
-        items = (te.TimeItem('linear buckling: K_sigma assembly and free-dof restrictions', 'assembly', 1.0, 'guess',
+        items = (te.TimeItem(GEOMETRIC_WORK_ITEM, 'assembly', 1.0, 'guess',
                              (te.HostStream(_GEOMETRIC_BYTES_PER_ENTRY * entries),)),)
         return te.combine((base, te.TimeEstimate(items),
                            context.solver_work('eigen', unknowns=float(unknowns), nnz=float(entries),

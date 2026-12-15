@@ -749,13 +749,15 @@ def time_check(estimate, summary) -> dict:
                         'predicted_seconds_per_unit': item.seconds_per_unit, 'group': ' / '.join(key) or 'study'})
     counted_seconds, at_build_seconds = 0.0, 0.0
     for key, group in groups.items():
+        group['seconds_at_build'] = 0.0
         if key:
             group['measured_seconds'] = run_value(key)
             counted_seconds += group['measured_seconds'] or 0.0
             if not rerun:   # cumulative timer before the study: build work (a rerun's start is the earlier runs')
-                at_build_seconds += _summary_value(start, key) or 0.0
+                group['seconds_at_build'] = _summary_value(start, key) or 0.0
+                at_build_seconds += group['seconds_at_build']
     study_seconds += at_build_seconds   # the estimate prices that build-time work as study work
-    rest = groups.setdefault((), {'estimated_seconds': 0.0, 'labels': []})
+    rest = groups.setdefault((), {'estimated_seconds': 0.0, 'labels': [], 'seconds_at_build': 0.0})
     rest['measured_seconds'] = max(study_seconds - counted_seconds, 0.0)
     for group in groups.values():
         measured, estimated = group.get('measured_seconds'), group['estimated_seconds']
@@ -768,7 +770,8 @@ def time_check(estimate, summary) -> dict:
                                                and record['predicted_seconds_per_unit'] is not None else None)
     group_records = [{'group': ' / '.join(key) or 'study', 'items': group['labels'],
                       'estimated_seconds': group['estimated_seconds'], 'measured_seconds': group.get('measured_seconds'),
-                      'unit_ratio': group['unit_ratio']} for key, group in groups.items()]
+                      'seconds_at_build': group['seconds_at_build'], 'unit_ratio': group['unit_ratio']}
+                     for key, group in groups.items()]
     predicted = estimate.seconds_guess
     return {'profile': estimate.profile, 'study_seconds': study_seconds, 'seconds_at_build': at_build_seconds,
             'predicted_seconds': predicted, 'total_ratio': study_seconds / predicted if predicted > 0 else None,
@@ -787,9 +790,10 @@ def merge_time_checks(labelled_records):
     for _, record in pairs:
         for group in record['groups']:
             merged = groups.setdefault(group['group'], {'group': group['group'], 'items': [], 'estimated_seconds': 0.0,
-                                                        'measured_seconds': None})
+                                                        'measured_seconds': None, 'seconds_at_build': 0.0})
             merged['items'] += [label for label in group['items'] if label not in merged['items']]
             merged['estimated_seconds'] += group['estimated_seconds']
+            merged['seconds_at_build'] += group.get('seconds_at_build') or 0.0
             if group['measured_seconds'] is not None:
                 merged['measured_seconds'] = (merged['measured_seconds'] or 0.0) + group['measured_seconds']
     for group in groups.values():

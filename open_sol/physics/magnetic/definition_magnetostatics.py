@@ -832,6 +832,9 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
     if iterations is not None:
         guess, limit = iterations
         tolerance = float(settings_values['nonlinear_tolerance'])
+        kept = '' if newton or fem_order else kept_preconditioner_kind(context)
+        if kept:
+            steps = [_kept_step(step, kept, dimensions) for step in steps]
         if newton:
             title = 'Correct the permeabilities and solve again (Newton)'
             text = (f'Each Newton step assembles the matrix of the latest field, with how the permeabilities change '
@@ -856,7 +859,8 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
                      + ('(Anderson mixing)' if anderson else '(damped fixed point)'))
             text = (f'The flux density of the saturating cells gives new permeabilities from their curves; the matrix '
                     f'is assembled and solved again, at most {limit} times (about {guess} expected), until no '
-                    f'permeability changes by more than {tolerance:g}.')
+                    f'permeability changes by more than {tolerance:g}.'
+                    + (' Each round solves on the kept solver set-up while it still serves (above).' if kept else ''))
             terms = ('anderson',) if anderson else ('damped_fixed_point',)
             log = r'\mathrm{ln} \, \mu' if dimensions == 3 else r'\mathrm{ln} \, \nu'
             update = (r'x_{m+1} &= \sum_{i} \alpha_{i} \left[ x_{m-i} + \beta \left( G\left( x_{m-i} \right) - '
@@ -877,6 +881,43 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
                                                          if key == 'saturate'), **teaching)
         steps.insert([step.key for step in steps].index('fields'), saturate)
     return replace(method, steps=tuple(steps))
+
+
+def kept_preconditioner_kind(context) -> str:
+    """'multigrid' / 'direct' when a tensor saturation loop's 'linear' job keeps its set-up across the rounds
+    (kept_preconditioner.kept_preconditioner_solver: a double / single precision multigrid pcg, a host direct factor;
+    a cuDSS factor is never kept), else ''."""
+    if linear_solver_multigrid(context) and not linear_solver_mixed(context):
+        return 'multigrid'
+    return 'direct' if linear_solver_direct(context) else ''
+
+
+def _kept_step(step, kind, dimensions):
+    """The prepare / solve step of a tensor saturation loop on a KeptPreconditionerSolver of `kind` (the hierarchy or
+    factor of an earlier round kept while the coefficients moved by at most KEPT_SPREAD_LIMIT since it was built, each
+    new matrix solved by PCG on it, a missed solve rebuilt and repeated); other steps unchanged."""
+    from .kept_preconditioner import KEPT_DIRECT_MAX_ITERATIONS, KEPT_DIRECT_TOLERANCE, KEPT_SPREAD_LIMIT
+    values = 'permeabilities' if dimensions == 3 else 'reluctivities'
+    limit = KEPT_SPREAD_LIMIT[kind]
+    built = 'hierarchy' if kind == 'multigrid' else 'factorisation'
+    if step.key == 'prepare':
+        title = step.title.replace('for every new matrix', f'once, again only when the {values} move far')
+        if title == step.title:
+            raise ValueError(f'magnetostatics: the prepare step title changed ({step.title!r})')
+        return replace(step, title=title, text=step.text + (
+            f' In the saturation loop the {built} of the first round is kept while no {values[:-3]}y has changed by '
+            f'more than a factor {limit:g} since it was built; a larger change, or a solve that misses its limit, '
+            f'builds it again.'))
+    if step.key != 'solve':
+        return step
+    if kind == 'multigrid':
+        return replace(step, text=step.text + ' On a kept hierarchy each new matrix is solved by the same conjugate '
+                                              'gradients with the multigrid cycle of the older matrix.')
+    return replace(step, title='Solve on the kept factors (conjugate gradients)',
+                   text=('A new matrix is solved by conjugate gradients with the kept factors as the preconditioner, '
+                         f'to {KEPT_DIRECT_TOLERANCE:g} of the sources in at most {KEPT_DIRECT_MAX_ITERATIONS} rounds; '
+                         'the matrix the factors belong to is solved exactly. ' + step.text),
+                   terms=tuple(step.terms) + ('cg',))
 
 
 def kept_preconditioner_bytes(window_cells, entries_per_row, value_bytes, context, saturation) -> int:
