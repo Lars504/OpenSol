@@ -523,18 +523,29 @@ class FixedPatternCsr:
             found = self._row_orders[group] = (order, starts)
         return found
 
-    def add_elements(self, data, element_dofs, blocks, check=True, numba=None) -> None:
+    def add_elements(self, data, element_dofs, blocks, check=True, numba=None, slot_keys=None) -> None:
         """data += element blocks (m, block r, block r) over scalar element dofs (m, r) within the pattern, their slots
         searched per call (no kept slot map: one-off assemblies); complex blocks need complex data. numba None: the
         scatter kernel (always checked) once numba is loaded or from SCATTER_COLD_ENTRIES pattern entries, else one
         bincount over the slot window (check=False there only for element dofs (rows of) those the pattern was built
-        from: a pair outside it would give a wrong slot); True / False force one."""
+        from: a pair outside it would give a wrong slot); True / False force one. slot_keys: `_slot_keys()` of this
+        pattern, computed once by a caller adding many chunks (a block-1 pattern rebuilds them per call otherwise)."""
+        self.add_element_terms([(data, blocks)], element_dofs, check=check, numba=numba, slot_keys=slot_keys)
+
+    def add_element_terms(self, terms, element_dofs, check=True, numba=None, slot_keys=None) -> None:
+        """add_elements of several (data, blocks) pairs over one element-dof array (several matrices of the same
+        elements): the numpy form searches the slots once for every pair, the numba scatter runs per pair."""
         import sys
         element_dofs = np.ascontiguousarray(element_dofs, dtype=np.int64)
-        if not element_dofs.size:
+        if not element_dofs.size or not terms:
             return
-        blocks = np.asarray(blocks)
-        scalar_indptr, keys = self._slot_keys()
+        terms = [(data, np.asarray(blocks)) for data, blocks in terms]
+        width = self.block * element_dofs.shape[1]
+        for _, blocks in terms:   # the numba scatter reads blocks unchecked
+            if blocks.shape != (element_dofs.shape[0], width, width):
+                raise ValueError(f'FixedPatternCsr.add_elements: blocks {blocks.shape} for element dofs '
+                                 f'{element_dofs.shape} of block {self.block}')
+        scalar_indptr, keys = self._slot_keys() if slot_keys is None else slot_keys
         use_kernel = ('numba' in sys.modules or self.nnz >= SCATTER_COLD_ENTRIES) if numba is None else bool(numba)
         if use_kernel:
             from ..core.kernels import host_twin
@@ -546,17 +557,21 @@ class FixedPatternCsr:
         if not use_kernel:
             slots = self._element_slots(element_dofs, keys, check=check)
             low = int(slots.min())
-            _sum_into(data, low, int(slots.max()) - low + 1, slots - low, blocks)
+            slots -= low
+            span = int(slots.max()) + 1
+            for data, blocks in terms:
+                _sum_into(data, low, span, slots, blocks)
             return
-        if np.iscomplexobj(blocks) and not np.iscomplexobj(data):
-            raise TypeError('FixedPatternCsr: complex blocks into real data would drop their imaginary part')
         n_scalar = self.n // self.block
         if int(element_dofs.min()) < 0 or int(element_dofs.max()) >= n_scalar:   # the kernel reads rows unchecked
             raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
-        missing = scatter(data, scalar_indptr, keys, np.int64(n_scalar), np.int64(self.block), element_dofs,
-                          np.ascontiguousarray(blocks))
-        if missing:
-            raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
+        for data, blocks in terms:
+            if np.iscomplexobj(blocks) and not np.iscomplexobj(data):
+                raise TypeError('FixedPatternCsr: complex blocks into real data would drop their imaginary part')
+            missing = scatter(data, scalar_indptr, keys, np.int64(n_scalar), np.int64(self.block), element_dofs,
+                              np.ascontiguousarray(blocks))
+            if missing:
+                raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
 
     def scalar_csr(self, element_dofs, blocks, check=True):
         """Host canonical CSR (n / block, n / block) of scalar element blocks (m, r, r) over scalar element dofs (m, r)
