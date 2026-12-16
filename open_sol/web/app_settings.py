@@ -1,9 +1,9 @@
 """Qt-free settings of the browser GUI: the recent models, the theme and the window registry kept in a JSON file, the
 rest for this process only.
 
-AppSettings: the `saved` keys of SETTINGS (recent_files, theme, web_windows) are one JSON object in the user config directory
-(<config>/<SETTINGS_ORGANIZATION>/<SETTINGS_APPLICATION>.json, <config> = %APPDATA% / ~/Library/Application Support /
-$XDG_CONFIG_HOME or ~/.config). Several processes (one per window, as the Qt GUI) share the file: every write takes an
+AppSettings: the `saved` keys of SETTINGS (recent_files, theme, web_windows) are one JSON object in
+local_data/settings/<SETTINGS_APPLICATION>.json next to the package (core.local_data; OPEN_SOL_WEB_SETTINGS names
+another file). Several processes (one per window, as the Qt GUI) share the file: every write takes an
 inter-process lock (<file>.lock), re-reads the file, changes only its own key and replaces the file atomically (temp
 file + os.replace), so concurrent windows never drop each other's keys. Every other key (layout, front tabs, plot
 styles, file-dialog folders, auto-play) lives in memory for this process (one window) and starts from its
@@ -23,9 +23,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_FOLDER
 from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
 from ..app_state.examples import is_example_file
+from ..core.local_data import local_data_folder
 from ..model.expressions import error_message
 from ..viz.curve_figure import PlotStyle
 
@@ -52,17 +53,11 @@ _REPLACE_RETRY_SECONDS = 0.05
 
 
 def default_settings_path() -> Path:
-    """<user config directory>/<organisation>/<application>.json (SETTINGS_PATH_ENV overrides it)."""
+    """local_data/settings/<application>.json next to the package (SETTINGS_PATH_ENV overrides it)."""
     override = os.environ.get(SETTINGS_PATH_ENV)
     if override:
         return Path(override).expanduser()
-    if sys.platform == 'win32':
-        base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Roaming')
-    elif sys.platform == 'darwin':
-        base = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support')
-    else:
-        base = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
-    return Path(base) / SETTINGS_ORGANIZATION / f'{SETTINGS_APPLICATION}.json'
+    return Path(local_data_folder(SETTINGS_FOLDER)) / f'{SETTINGS_APPLICATION}.json'
 
 
 # ---- value checks: each returns the normalised value or raises ValueError ----

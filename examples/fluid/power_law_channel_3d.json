@@ -1,0 +1,64 @@
+{
+  "title": "Shear-thinning power-law fluid in a channel (3D lattice Boltzmann, analytic)",
+  "description": "A force-driven channel of a power-law fluid (viscosity_model power_law of fluid_flow_3d), checked against the closed-form power-law profile.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann) between no-slip walls on y (`H_c` = 16 cubic cells of `dx_cell`), periodic on x and z.\n- viscosity_model power_law, flow index n = 0.5 (`n_f` repeats it), consistency index `K_f`; the material viscosity `mu_cap` caps the viscosity at low shear and sets the lattice time step with relaxation_time 2 (`tau_l` repeats it).\n- The cap binds only within ~6 % of the half-height around the mid-plane, where the shear rate is ~1e-3 of the wall's: its effect on u is below 1e-3 of the peak.\n- Body force `drive` of density `G_drive` along x; max_steps 100000 (the automatic limit assumes the capped viscosity, ~15 x the wall viscosity).\n\n### Analytic\n- Stress s = G |H/2 - y| = K (du/dy)^n: u(y) = n / (n + 1) (G / K)^(1/n) ((H/2)^(1 + 1/n) - |H/2 - y|^(1 + 1/n))\n- Newtonian fluid of the cap viscosity for comparison: G H^2 / (8 mu_cap) (`u_newtonian`, far below: the fluid thins ~15 x at the walls)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | u_x in the cell next to the mid-plane (probe) | ~1e-2: second order at 16 cells |\n| `u_max` | largest u_x over the channel | ~1e-2 |\n\n### Line profile tab\n`u_profile`: u_x across the channel against u(y).",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_cap", "expression": 1e-3, "description": "material viscosity = the power-law cap [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "fluid density [kg/m^3]"},
+    {"name": "dx_cell", "expression": "1*mm", "description": "uniform cubic cell size [m]"},
+    {"name": "H_c", "expression": "16*dx_cell", "description": "channel height along y [m]"},
+    {"name": "L_c", "expression": "4*dx_cell", "description": "periodic length along x and z [m]"},
+    {"name": "tau_l", "expression": 2.0, "description": "= the relaxation_time setting (tau at the cap viscosity)"},
+    {"name": "n_f", "expression": 0.5, "description": "= the flow_index setting"},
+    {"name": "dt_l", "expression": "(tau_l - 0.5)*dx_cell**2*rho_f/(3*mu_cap)", "description": "lattice time step dt_lbm [s]"},
+    {"name": "K_f", "expression": "3.67e-3*rho_f*dx_cell**2/dt_l**(2 - n_f)", "description": "consistency index [Pa s^n] (3.67e-3 in lattice units); = the consistency_index setting"},
+    {"name": "G_drive", "expression": "5.6e-5*rho_f*dx_cell/dt_l**2", "description": "body force density along x [N/m^3] (5.6e-5 in lattice units)"},
+    {"name": "y_probe", "expression": "H_c/2 - dx_cell/2", "description": "probe cell centre next to the mid-plane [m]"},
+    {"name": "u_centre_ref", "expression": "n_f/(n_f + 1)*(G_drive/K_f)**(1/n_f)*((H_c/2)**(1 + 1/n_f) - (dx_cell/2)**(1 + 1/n_f))", "description": "power-law u_x at the probe [m/s]"},
+    {"name": "u_newtonian", "expression": "G_drive*H_c**2/(8*mu_cap)", "description": "centre speed of a Newtonian fluid of the cap viscosity [m/s], for comparison"}
+  ],
+  "domain": {"size_x": "L_c", "size_y": "H_c", "size_z": "L_c"},
+  "geometry": [
+    {"name": "probe_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "y_probe", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "melt", "library": null, "properties": {"viscosity": "mu_cap", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {"relaxation_time": 2.0, "max_steps": 100000, "viscosity_model": "power_law",
+                   "consistency_index": "K_f", "flow_index": 0.5},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "periodic_z", "type": "periodic", "selection": ["z_lo", "z_hi"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "wall", "selection": ["y_lo", "y_hi"],
+         "params": {"velocity_x": 0.0, "velocity_y": 0.0, "velocity_z": 0.0}, "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"],
+         "params": {"f_x": "G_drive", "f_y": 0.0, "f_z": 0.0}, "enabled": true},
+        {"name": "probe", "type": "flow_probe", "selection": ["probe_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["fluid.u_x", "fluid.effective_viscosity"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "operation": "last", "source": "fluid.probe",
+     "reference": "u_centre_ref", "tolerance": 2e-2},
+    {"name": "u_max", "expression": "fluid_u_x", "selection": [], "operation": "max", "reference": "u_centre_ref",
+     "tolerance": 2e-2}
+  ],
+  "analytic_curves": [
+    {"name": "u_profile", "target": "line",
+     "expression": "n_f/(n_f + 1)*(G_drive/K_f)**(1/n_f)*((H_c/2)**(1 + 1/n_f) - abs(H_c/2 - y)**(1 + 1/n_f))",
+     "tolerance": 3e-2, "line": ["dx_cell/2", 0.0, "dx_cell/2", "H_c"], "field": "fluid.u_x", "plane": "dx_cell/2"}
+  ]
+}

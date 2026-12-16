@@ -12,8 +12,11 @@ functions."""
 # a binary search in its row and adds the block x block entries there (no slot arrays, cost ~ the block entries); the
 # numpy form sums one bincount over the chunk's slot window, which spans most of the matrix when a chunk's rows are far
 # apart (P2 numbering: nodes first, edge dofs last; 72k P2 tetrahedra: 9.7 s against ~0.5 s).
-# The numba loops (row sum, block scatter, block expansion, restriction) are core.kernels.host_twin twins of their
-# numpy forms.
+# Group slot maps (constructor, with_groups): with numba an element-parallel binary search of each dof pair in its row
+# (block 1: on the pattern's indices, no key array), else one searchsorted over the keys of the whole pattern; the row
+# sum's pair order by a counting sort.
+# The numba loops (row sum, pair order, slot search, block scatter, block expansion, restriction) are
+# core.kernels.host_twin twins of their numpy forms.
 import copy
 import hashlib
 import weakref
@@ -22,6 +25,7 @@ import numpy as np
 
 _BATCH_ENTRIES = 20_000_000   # block entries per COO -> CSR batch of the pattern build (bounded peak, as elasticity3d)
 ROW_SUM_MIN_ENTRIES = 200_000  # block entries of an add from which the numba row sum runs (below: one bincount)
+SLOT_SEARCH_MIN_PAIRS = 200_000  # dof pairs of a slot-map build from which the numba search runs, once numba is loaded
 _ROW_SUM_CALLED = set()       # (data, blocks, slots) dtypes the numba row sum ran on in this process (later small adds
                               # take it too)
 EXPAND_ENTRIES = 4_000_000    # expanded entries per batch of the block expansion (int64 temporaries ~ 3 x 8 B each)
@@ -284,18 +288,71 @@ def _sum_into(data, low, span, slots, blocks) -> None:
         _add_bincount(data[low:low + span], slots.ravel(), blocks, 'FixedPatternCsr')
 
 
-def _block_slots(scalar_indptr, keys, n_scalar, block, dofs, check) -> tuple:
-    """(int64 data slots (m, block r, block r) of the element blocks over scalar element dofs (m, r), dof pairs outside
+def _pair_slots(keys, n_scalar, dofs, check) -> tuple:
+    """(int64 scalar slots (m, r, r) of the dof pairs of scalar element dofs (m, r) by one searchsorted, pairs outside
     the pattern (counted with check only: searchsorted alone gives them a wrong slot)); keys: ascending row * n_scalar +
-    column of the scalar pattern, scalar_indptr its row starts (read for block > 1)."""
+    column of the scalar pattern."""
     query = dofs[:, :, None] * n_scalar + dofs[:, None, :]
     scalar_slots = np.searchsorted(keys, query)
     missing = 0
     if check and scalar_slots.size:
         missing = (scalar_slots.size if not len(keys) else
                    int(np.count_nonzero(keys[np.minimum(scalar_slots, len(keys) - 1)] != query)))
+    return scalar_slots, missing
+
+
+def _slot_search_host(scalar_indptr, columns, row_factor, dofs, slots) -> int:
+    """numpy form of the slot search (its arguments): _pair_slots written into slots; returns the pairs outside."""
+    n_scalar = scalar_indptr.size - 1
+    keys = columns
+    if not row_factor:
+        keys = np.repeat(np.arange(n_scalar, dtype=np.int64), np.diff(scalar_indptr)) * n_scalar + columns
+    slots[...], missing = _pair_slots(keys, n_scalar, dofs, check=True)
+    return missing
+
+
+def _slot_search_numba(numba):
+    """Slot search slots[e, p, q] = position of row * row_factor + dofs[e, q] within row dofs[e, p] of the ascending
+    `columns` (the column indices with row_factor 0, the slot keys with row_factor n_scalar), a binary search per pair,
+    prange over elements; returns the pairs outside the pattern (the caller raises)."""
+    @numba.njit(parallel=True, cache=True)
+    def search(scalar_indptr, columns, row_factor, dofs, slots):
+        n_local = dofs.shape[1]
+        missing = 0
+        for prange_element in numba.prange(dofs.shape[0]):
+            element = np.int64(prange_element)
+            unmatched = 0
+            for local_row in range(n_local):
+                row = dofs[element, local_row]
+                first, end = np.int64(scalar_indptr[row]), np.int64(scalar_indptr[row + 1])
+                for local_column in range(n_local):
+                    key = row * row_factor + dofs[element, local_column]
+                    low, high = first, end
+                    while low < high:
+                        middle = (low + high) >> 1
+                        if columns[middle] < key:
+                            low = middle + 1
+                        else:
+                            high = middle
+                    if low >= end or columns[low] != key:
+                        unmatched += 1
+                    slots[element, local_row, local_column] = low
+            missing += unmatched
+        return missing
+    return search
+
+
+def _block_slots(scalar_indptr, keys, n_scalar, block, dofs, check) -> tuple:
+    """(int64 data slots (m, block r, block r) of the element blocks over scalar element dofs (m, r), dof pairs outside
+    the pattern (_pair_slots)); scalar_indptr: the scalar row starts (read for block > 1)."""
+    scalar_slots, missing = _pair_slots(keys, n_scalar, dofs, check)
+    return _component_slots(scalar_indptr, scalar_slots, block, dofs), missing
+
+
+def _component_slots(scalar_indptr, scalar_slots, block, dofs) -> np.ndarray:
+    """Int64 data slots (m, block r, block r) of the block entries from the scalar slots (m, r, r) of the dof pairs."""
     if block == 1:
-        return scalar_slots, missing
+        return scalar_slots
     starts = scalar_indptr[dofs]                                          # (m, r) scalar row starts
     lengths = scalar_indptr[dofs + 1] - starts
     component = np.arange(block)
@@ -303,7 +360,7 @@ def _block_slots(scalar_indptr, keys, n_scalar, block, dofs, check) -> tuple:
     base = (block * block - block) * starts[:, :, None] + block * scalar_slots   # (m, r, r)
     slots = (base[:, :, None, :, None] + (block * lengths)[:, :, None, None, None] * component[:, None, None]
              + component)                                                  # (m, r, block, r, block)
-    return slots.reshape(len(dofs), block * dofs.shape[1], block * dofs.shape[1]), missing
+    return slots.reshape(len(dofs), block * dofs.shape[1], block * dofs.shape[1])
 
 
 def _scatter_host(data, scalar_indptr, keys, n_scalar, block, dofs, blocks) -> int:
@@ -370,6 +427,51 @@ def _row_sum_numba(numba):
     return row_sum
 
 
+def _pair_order_host(indptr, first_slots) -> tuple:
+    """numpy form of the pair order (its arguments): row search, stable argsort, counts of the touched rows."""
+    rows = np.searchsorted(indptr, first_slots, side='right') - 1
+    order = np.argsort(rows, kind='stable').astype(np.int64)
+    counts = np.unique(rows[order], return_counts=True)[1]
+    return order, np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+
+
+def _pair_order_numba(numba):
+    """Pair order: int64 (pair indices sorted by the row holding each pair's first slot (stable), starts per touched
+    row): the row of every pair by a binary search (prange), then a counting sort."""
+    @numba.njit(parallel=True, cache=True)
+    def pair_order(indptr, first_slots):
+        n_rows, n_pairs = indptr.size - 1, first_slots.size
+        rows = np.empty(n_pairs, dtype=np.int64)
+        for prange_pair in numba.prange(n_pairs):
+            searched = np.int64(prange_pair)
+            slot = first_slots[searched]
+            low, high = np.int64(0), np.int64(n_rows + 1)
+            while low < high:
+                middle = (low + high) >> 1
+                if indptr[middle] <= slot:
+                    low = middle + 1
+                else:
+                    high = middle
+            rows[searched] = low - 1
+        fill = np.zeros(n_rows + 1, dtype=np.int64)   # fill[row]: position in order of the row's next pair
+        for pair in range(n_pairs):
+            fill[rows[pair] + 1] += 1
+        starts = np.zeros(n_rows + 1, dtype=np.int64)
+        touched = 0
+        for row in range(n_rows):
+            count = fill[row + 1]
+            fill[row + 1] += fill[row]
+            if count:
+                touched += 1
+                starts[touched] = fill[row + 1]
+        order = np.empty(n_pairs, dtype=np.int64)
+        for pair in range(n_pairs):
+            order[fill[rows[pair]]] = pair
+            fill[rows[pair]] += 1
+        return order, starts[:touched + 1].copy()
+    return pair_order
+
+
 class FixedPatternCsr:
     """Canonical CSR pattern (indptr, indices: sorted, no duplicates) of the n x n sum of square element blocks over
     element dofs (m, r) per group, the data slot of every block entry per group (`add`), and for a free mask (n,) the
@@ -421,11 +523,39 @@ class FixedPatternCsr:
             raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
         return slots
 
-    def _scatter_maps(self, group_dofs, keys, check) -> list:
-        """Per group (first slot, span, slots - first slot (m, block r, block r)) of every block entry."""
+    def _searched_slots(self, search, dofs) -> np.ndarray:
+        """_element_slots by the numba slot search (always checked)."""
+        n_scalar = self.n // self.block
+        dofs = np.ascontiguousarray(dofs, dtype=np.int64)
+        if dofs.size and (int(dofs.min()) < 0 or int(dofs.max()) >= n_scalar):   # the kernel reads rows unchecked
+            raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
+        # block 1 keeps no keys: the search runs on the column indices of the row
+        starts, columns, row_factor = ((self.indptr, self.indices, 0) if self._keys is None else
+                                       (self._scalar_indptr, self._keys, n_scalar))
+        scalar_slots = np.empty(dofs.shape + dofs.shape[1:], dtype=np.int64)
+        if search(starts, columns, np.int64(row_factor), dofs, scalar_slots):
+            raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
+        return _component_slots(self._scalar_indptr, scalar_slots, self.block, dofs)
+
+    def _scatter_maps(self, group_dofs, keys=None, check=True, numba=None) -> list:
+        """Per group (first slot, span, slots - first slot (m, block r, block r)) of every block entry. numba None: the
+        numba slot search once numba is loaded and from SLOT_SEARCH_MIN_PAIRS dof pairs, else searchsorted on keys
+        (None: _slot_keys); True / False force one."""
+        import sys
+        search = None
+        pairs = sum(dofs.shape[0] * dofs.shape[1] ** 2 for dofs in group_dofs)
+        if numba or (numba is None and 'numba' in sys.modules and pairs >= SLOT_SEARCH_MIN_PAIRS):
+            from ..core.kernels import host_twin
+            search = host_twin('fem.slot_search', _slot_search_host, _slot_search_numba)
+            if search.host_kind != 'numba':
+                if numba:
+                    raise RuntimeError('FixedPatternCsr._scatter_maps(numba=True): the numba search is not available')
+                search = None
+        if search is None and keys is None:
+            keys = self._slot_keys()[1]
         scatter = []
         for dofs in group_dofs:
-            slots = self._element_slots(dofs, keys, check)
+            slots = self._element_slots(dofs, keys, check) if search is None else self._searched_slots(search, dofs)
             low = int(slots.min()) if slots.size else 0
             span = int(slots.max()) - low + 1 if slots.size else 0
             scatter.append((low, span, (slots - low).astype(np.int32 if span < 2 ** 31 else np.int64)))
@@ -447,8 +577,7 @@ class FixedPatternCsr:
         """Copy sharing this pattern's index arrays with the slot maps of other groups (scalar element dofs (m, r) each,
         within the pattern) and the free restriction of `free` (None: none)."""
         grouped = copy.copy(self)
-        grouped._scatter = self._scatter_maps([np.asarray(dofs, dtype=np.int64) for dofs in group_dofs],
-                                              self._slot_keys()[1], check=True)
+        grouped._scatter = self._scatter_maps([np.asarray(dofs, dtype=np.int64) for dofs in group_dofs])
         grouped._row_orders = {}
         grouped.free = None
         for name in ('reduced_take', 'n_free', 'reduced_indices', 'reduced_indptr'):
@@ -472,12 +601,22 @@ class FixedPatternCsr:
         """Float64 data array (nnz,) to sum blocks into."""
         return np.zeros(self.nnz)
 
-    def add(self, data, group, blocks, numba=None) -> None:
+    def add(self, data, group, blocks, numba=None, elements=None) -> None:
         """data += the element blocks (m, r, r) of group index `group` (constructor / with_groups order; complex blocks
         need complex data). numba None: the row sum from ROW_SUM_MIN_ENTRIES entries or once this process ran it on these
-        dtypes (the threshold only decides a first compile / cache load), False: bincount, True: row sum."""
+        dtypes (the threshold only decides a first compile / cache load), False: bincount, True: row sum. elements: the
+        blocks are those of these elements (k,) of the group only (a few of many: always one bincount)."""
         low, span, slots = self._scatter[group]
         blocks = np.asarray(blocks)
+        if elements is not None:
+            slots = slots[elements]
+            if numba or blocks.shape != slots.shape:
+                raise ValueError(f'FixedPatternCsr.add(elements=): blocks {blocks.shape} for slots {slots.shape}, '
+                                 f'numba {numba!r} (a subset has no row sum)')
+            if slots.size:
+                first = int(slots.min())
+                _sum_into(data, low + first, int(slots.max()) - first + 1, slots - first, blocks)
+            return
         signature = (np.asarray(data).dtype, blocks.dtype, slots.dtype)
         use_kernel = ((span and (slots.size >= ROW_SUM_MIN_ENTRIES or signature in _ROW_SUM_CALLED))
                       if numba is None else bool(numba))
@@ -504,27 +643,36 @@ class FixedPatternCsr:
         local row) pairs: all columns of a pair lie in one row, so threads owning rows never share a slot."""
         found = self._row_orders.get(group)
         if found is None:
+            from ..core.kernels import host_twin
             low, _, slots = self._scatter[group]
             first_slots = slots.reshape(-1, slots.shape[-1])[:, 0].astype(np.int64) + low
-            rows = np.searchsorted(self.indptr, first_slots, side='right') - 1
-            order = np.argsort(rows, kind='stable').astype(np.int64)
-            counts = np.unique(rows[order], return_counts=True)[1]
-            starts = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-            found = self._row_orders[group] = (order, starts)
+            found = host_twin('fem.pair_order', _pair_order_host, _pair_order_numba)(self.indptr, first_slots)
+            self._row_orders[group] = found
         return found
 
-    def add_elements(self, data, element_dofs, blocks, check=True, numba=None) -> None:
+    def add_elements(self, data, element_dofs, blocks, check=True, numba=None, slot_keys=None) -> None:
         """data += element blocks (m, block r, block r) over scalar element dofs (m, r) within the pattern, their slots
         searched per call (no kept slot map: one-off assemblies); complex blocks need complex data. numba None: the
         scatter kernel (always checked) once numba is loaded or from SCATTER_COLD_ENTRIES pattern entries, else one
         bincount over the slot window (check=False there only for element dofs (rows of) those the pattern was built
-        from: a pair outside it would give a wrong slot); True / False force one."""
+        from: a pair outside it would give a wrong slot); True / False force one. slot_keys: `_slot_keys()` of this
+        pattern, computed once by a caller adding many chunks (a block-1 pattern rebuilds them per call otherwise)."""
+        self.add_element_terms([(data, blocks)], element_dofs, check=check, numba=numba, slot_keys=slot_keys)
+
+    def add_element_terms(self, terms, element_dofs, check=True, numba=None, slot_keys=None) -> None:
+        """add_elements of several (data, blocks) pairs over one element-dof array (several matrices of the same
+        elements): the numpy form searches the slots once for every pair, the numba scatter runs per pair."""
         import sys
         element_dofs = np.ascontiguousarray(element_dofs, dtype=np.int64)
-        if not element_dofs.size:
+        if not element_dofs.size or not terms:
             return
-        blocks = np.asarray(blocks)
-        scalar_indptr, keys = self._slot_keys()
+        terms = [(data, np.asarray(blocks)) for data, blocks in terms]
+        width = self.block * element_dofs.shape[1]
+        for _, blocks in terms:   # the numba scatter reads blocks unchecked
+            if blocks.shape != (element_dofs.shape[0], width, width):
+                raise ValueError(f'FixedPatternCsr.add_elements: blocks {blocks.shape} for element dofs '
+                                 f'{element_dofs.shape} of block {self.block}')
+        scalar_indptr, keys = self._slot_keys() if slot_keys is None else slot_keys
         use_kernel = ('numba' in sys.modules or self.nnz >= SCATTER_COLD_ENTRIES) if numba is None else bool(numba)
         if use_kernel:
             from ..core.kernels import host_twin
@@ -536,17 +684,21 @@ class FixedPatternCsr:
         if not use_kernel:
             slots = self._element_slots(element_dofs, keys, check=check)
             low = int(slots.min())
-            _sum_into(data, low, int(slots.max()) - low + 1, slots - low, blocks)
+            slots -= low
+            span = int(slots.max()) + 1
+            for data, blocks in terms:
+                _sum_into(data, low, span, slots, blocks)
             return
-        if np.iscomplexobj(blocks) and not np.iscomplexobj(data):
-            raise TypeError('FixedPatternCsr: complex blocks into real data would drop their imaginary part')
         n_scalar = self.n // self.block
         if int(element_dofs.min()) < 0 or int(element_dofs.max()) >= n_scalar:   # the kernel reads rows unchecked
             raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
-        missing = scatter(data, scalar_indptr, keys, np.int64(n_scalar), np.int64(self.block), element_dofs,
-                          np.ascontiguousarray(blocks))
-        if missing:
-            raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
+        for data, blocks in terms:
+            if np.iscomplexobj(blocks) and not np.iscomplexobj(data):
+                raise TypeError('FixedPatternCsr: complex blocks into real data would drop their imaginary part')
+            missing = scatter(data, scalar_indptr, keys, np.int64(n_scalar), np.int64(self.block), element_dofs,
+                              np.ascontiguousarray(blocks))
+            if missing:
+                raise ValueError('FixedPatternCsr: element dofs couple entries outside the pattern')
 
     def scalar_csr(self, element_dofs, blocks, check=True):
         """Host canonical CSR (n / block, n / block) of scalar element blocks (m, r, r) over scalar element dofs (m, r)

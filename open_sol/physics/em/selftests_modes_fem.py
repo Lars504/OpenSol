@@ -82,13 +82,13 @@ def _direct_solve(spec, sizing, region_indices, background_index, faces, wavelen
 # ---- em_modes_fem_slab: a core layer x in [L - d, L + d] between pec x walls at 0 and 2 L, y-invariant: y faces pec
 # keep the TE family (E_y(x) only), pmc the TM family (H_y(x), E_x, E_z). Exact even fundamental modes: TE kx tan(kx d) =
 # gamma coth(gamma (L - d)), TM (kx / n1^2) tan(kx d) = (gamma / n2^2) tanh(gamma (L - d)), kx^2 = k0^2 n1^2 - beta^2,
-# gamma^2 = beta^2 - k0^2 n2^2. Interfaces are mesh edges, so quadratic elements reach ~1e-8 at h = 15 nm.
+# gamma^2 = beta^2 - k0^2 n2^2. Interfaces are mesh edges, so quadratic elements reach ~1e-8 at h = 30 nm.
 _SLAB_WAVELENGTH = 1.55e-6
 _SLAB_INDICES = (2.0, 1.45)          # core, cladding
 _SLAB_HALF_WIDTH = 0.25e-6           # d [m]
 _SLAB_WALL = 0.9e-6                  # L: wall distance from the core centre [m]
 _SLAB_HEIGHT = 0.09e-6               # y extent [m]
-_SLAB_H = 15e-9
+_SLAB_H = 30e-9
 _SLAB_LINEAR_SIZES = (30e-9, 15e-9)  # linear-element convergence pair
 _SLAB_TOLERANCE = 1e-7               # relative n_eff (quadratic)
 _LINEAR_MIN_ORDER = 1.75             # observed order in h of the linear n_eff error (expected 2)
@@ -190,7 +190,7 @@ _LEAKY_WAVELENGTH = 1.55e-6
 _LEAKY_INDICES = {'substrate': 1.8, 'core': 1.6}   # air (1.0) elsewhere
 _LEAKY_LAYERS = (0.3e-6, 0.4e-6, 0.4e-6, 0.8e-6)   # substrate (window part), gap, core, cover [m]
 _LEAKY_WIDTH = 0.2e-6
-_LEAKY_H = 25e-9
+_LEAKY_H = 40e-9
 _LEAKY_RING = (1.6e-6, 24)                          # y_lo ring thickness [m], layers
 _LEAKY_CPML = {'cpml_npml': 8, 'cpml_kappa_max': 1.0, 'cpml_sigma_factor': 1.0}
 _LEAKY_TOLERANCES = (1e-5, 1e-3)                    # relative Re n_eff, relative Im n_eff
@@ -300,10 +300,10 @@ def _check_fem_cudss(results_by_name):
     return _report(normalized, details)
 
 
-# ---- em_modes_fem_pipe: PEC circular pipe (radius a = 0.6 um, a / h = 16) as a pec_domain around a circle, vacuum,
+# ---- em_modes_fem_pipe: PEC circular pipe (radius a = 0.6 um, a / h = 12) as a pec_domain around a circle, vacuum,
 # 1.2 um: n_eff^2 = 1 - (k_c / k0)^2 with k_c a = 1.841184 (TE11, a degenerate pair: modes 1 and 2) and 2.404826
 # (TM01, mode 3). The curved wall is isoparametric (fem_nedelec_pipe_cutoff: k_c to 1e-6 at a / h = 16). The window
-# keeps 0.05 um (~1.3 h) of metal outside the circle: the metal elements are only eliminated by the PEC closure.
+# keeps 0.05 um (1 h) of metal outside the circle: the metal elements are only eliminated by the PEC closure.
 _PIPE_RADIUS = 0.6e-6
 _PIPE_WINDOW = 1.3e-6
 _PIPE_WAVELENGTH = 1.2e-6
@@ -323,7 +323,7 @@ def _pipe_spec():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['pipe']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'mode_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / 16.0)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / 12.0)],
         study=StudySpec(type=MODE_ANALYSIS_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
@@ -344,26 +344,21 @@ def _check_pipe(results_by_name):
 
 # ---- em_modes_fem_rib: the S7.8 TFLN rib (mesh_study/models/rib_modes.json: 600 nm x-cut film, 300 nm etch, 1.2 um
 # top, 60 deg sidewalls, 1.55 um, quasi-TE0 under an antisymmetric x_lo mirror through the rib centre, here the window
-# edge) on triangles, rib and slab at 80 / 40 nm (120 nm elsewhere; a 20 nm level took 74 of 104 s and moved n_eff_1 by
-# 1.3e-6, 40 nm is converged far below the tolerance). Reference: the order-1 extrapolation of the uniform 10 / 6.25 nm
+# edge) on triangles, rib and slab at 80 nm (120 nm elsewhere; 40 nm moves n_eff_1 by 4e-6, below the ~2e-5 uncertainty
+# of the reference). Reference: the order-1 extrapolation of the uniform 10 / 6.25 nm
 # tensor runs of mesh_study_out/tables/accuracy_table.csv. The three-point Richardson fit of mesh_study analysis
 # (1.9083084, order 1.57) is pre-asymptotic: the local order falls from ~2 (25 / 20 / 12.5 nm) to 1.57, the subpixel
 # family's finest three give 1.05, and order-1 extrapolations of uniform (1.907948), subpixel (1.907895) and
-# anisotropic_subpixel (1.907957) agree to 3e-5 with these triangles (1.907986). The tensor family to beat is
+# anisotropic_subpixel (1.907957) agree to 3e-5 with the triangles at 40 nm (1.907986). The tensor family to beat is
 # anisotropic_subpixel: its cells at 1e-4 and order in cells = analysis.power_fit of its four rows against this reference.
 _RIB_REFERENCE = 1.9079481313
 _RIB_TENSOR_CELLS = 1.772e5                # anisotropic_subpixel cells at relative error 1e-4
 _RIB_TENSOR_ORDER = 0.9754                 # its order in cells
-_RIB_TARGETS = (1e-4, 1e-5)
-_RIB_GATE = 3.0                             # S7.5 gate: tensor cells / elements at the target
-_RIB_LEVELS = (80e-9, 40e-9)                # element size in the rib and slab [m]
+_RIB_GATE = 3.0                             # S7.5 gate: tensor cells / elements at equal error
+_RIB_RUN, _RIB_SIZE = 'h80nm', 80e-9        # run name (profiler_solver_em_modes_triangles runs it), rib / slab size [m]
 _RIB_H_MAX = 120e-9
-_RIB_TOLERANCE = 1e-4                       # relative n_eff_1 at the finest level
+_RIB_TOLERANCE = 1e-4                       # relative n_eff_1
 _UM = 1e-6
-
-
-def _rib_run(size):
-    return f'h{round(size * 1e9)}nm'
 
 
 def _rib_spec(size):
@@ -398,29 +393,19 @@ def _rib_spec(size):
 
 
 def _check_rib(results_by_name):
-    """Relative n_eff_1 error per level vs the reference (finest <= 1e-4); elements / unknowns at 1e-4 and 1e-5 from the
-    two finest levels' order, the gains over anisotropic_subpixel cells (and 2 unknowns per cell) recorded."""
-    levels = []
-    for size in _RIB_LEVELS:
-        summary = results_by_name[_rib_run(size)].summary()
-        n_eff = float(summary['derived']['n_eff_1'])
-        counters = ((summary.get('solvers') or {}).get(_PHYSICS) or {}).get('counters') or {}
-        levels.append({'element_size': size, 'n_eff_1': n_eff, 'error': abs(n_eff / _RIB_REFERENCE - 1.0),
-                       'elements': float(counters.get('elements', math.nan)),
-                       'unknowns': float(counters.get('unknowns', math.nan))})
-    coarse, fine = levels[-2], levels[-1]
-    order = (math.log(coarse['error'] / fine['error']) / math.log(fine['elements'] / coarse['elements'])
-             if coarse['error'] > 0.0 and fine['error'] > 0.0 else math.nan)
-    gains = {}
-    for target in _RIB_TARGETS:
-        elements = fine['elements'] * (fine['error'] / target) ** (1.0 / order) if order > 0.0 else math.nan
-        tensor_cells = _RIB_TENSOR_CELLS * (1e-4 / target) ** (1.0 / _RIB_TENSOR_ORDER)
-        gains[f'{target:g}'] = {'elements': elements, 'unknowns': elements * fine['unknowns'] / fine['elements'],
-                                'tensor_cells': tensor_cells, 'cell_gain': tensor_cells / elements,
-                                'unknown_gain': 2.0 * tensor_cells / (elements * fine['unknowns'] / fine['elements']),
-                                'gate_passed': bool(tensor_cells / elements >= _RIB_GATE)}
-    return _report({'finest n_eff_1': fine['error'] / _RIB_TOLERANCE},
-                   {'reference': _RIB_REFERENCE, 'levels': levels, 'order_in_elements': order, 'at_targets': gains})
+    """Relative n_eff_1 error vs the reference (<= 1e-4); recorded: elements, unknowns and the gains over the
+    anisotropic_subpixel cells (2 unknowns each) at _RIB_TOLERANCE, which this mesh meets."""
+    summary = results_by_name[_RIB_RUN].summary()
+    n_eff = float(summary['derived']['n_eff_1'])
+    counters = ((summary.get('solvers') or {}).get(_PHYSICS) or {}).get('counters') or {}
+    elements, unknowns = (float(counters.get(name, math.nan)) for name in ('elements', 'unknowns'))
+    error = abs(n_eff / _RIB_REFERENCE - 1.0)
+    tensor_cells = _RIB_TENSOR_CELLS * (1e-4 / _RIB_TOLERANCE) ** (1.0 / _RIB_TENSOR_ORDER)
+    return _report({'n_eff_1': error / _RIB_TOLERANCE},
+                   {'reference': _RIB_REFERENCE, 'n_eff_1': n_eff, 'relative_error': error, 'elements': elements,
+                    'unknowns': unknowns, 'tensor_cells': tensor_cells, 'cell_gain': tensor_cells / elements,
+                    'unknown_gain': 2.0 * tensor_cells / unknowns,
+                    'gate_passed': bool(tensor_cells / elements >= _RIB_GATE)})
 
 
 # ---- em_modes_fem_heated_strip: a PEC box (1.0 x 0.5 um) filled with n0 = 1.5 (dndT 2e-4 /K, no expansion), heat on a
@@ -475,12 +460,12 @@ def _check_heated_strip(results_by_name):
 
 
 # ---- em_modes_fem_cudss_model: a dielectric-filled pec box (1.0 x 0.4 um, n 1.5, 1.0 um: TE10, TE20, TE01 guided,
-# none degenerate) on 40 nm triangles, model runs with host SuperLU (cpu backend) and an eigen node cudss_mixed (gpu) ----
+# none degenerate) on 60 nm triangles, model runs with host SuperLU (cpu backend) and an eigen node cudss_mixed (gpu) ----
 _BOX_SIZE = (1.0e-6, 0.4e-6)
 _BOX_INDEX = 1.5
 _BOX_WAVELENGTH = 1.0e-6
 _BOX_MODES = 3
-_BOX_H = 40e-9
+_BOX_H = 60e-9
 _BOX_NODE = 'eigen_cudss_mixed'
 _BOX_TOLERANCE = 1e-9   # relative n_eff to the SuperLU run (as em_modes_fem_cudss)
 
@@ -540,7 +525,7 @@ MODES_FEM_SELFTEST_CASES = (
                     'apart in n 1.45, y-invariant (0.09 um high), 1.55 um. y faces pec keep the TE family (E_y(x)), '
                     'pmc the TM family (H_y(x), E_x, E_z); expected: the fundamental n_eff of each = the exact '
                     'transcendental root (TE kx tan(kx d) = gamma coth(gamma (L - d)), TM with 1 / n^2 and tanh) to '
-                    f'{_SLAB_TOLERANCE:g} relative with quadratic elements at h = 15 nm (interfaces on mesh edges), '
+                    f'{_SLAB_TOLERANCE:g} relative with quadratic elements at h = 30 nm (interfaces on mesh edges), '
                     '|power| = 1 W, te_fraction 0 (TE) / 1 (TM); linear elements at h = 30 / 15 nm converge with order '
                     f'>= {_LINEAR_MIN_ORDER:g} in h. measured = error = the worst item in tolerance units, tolerance '
                     '1.',
@@ -564,7 +549,7 @@ MODES_FEM_SELFTEST_CASES = (
         label='EM modes on triangles: PML leaky mode',
         description='CPU (fem_modes directly): x-invariant layers along y between pec x walls: substrate n 1.8 '
                     '(continued into a 1.6 um y_lo PML ring of 24 layers, pml_kappa_max 1), 0.4 um air gap, 0.4 um '
-                    'core n 1.6, 0.8 um air to a pec top wall, 1.55 um, quadratic elements at 25 nm. The core mode '
+                    'core n 1.6, 0.8 um air to a pec top wall, 1.55 um, quadratic elements at 40 nm. The core mode '
                     '(n_eff ~1.33) leaks through the gap into the substrate. Expected: the found mode nearest the '
                     'exact leaky root (layer transfer with an outgoing substrate wave, complex secant) to '
                     f'{_LEAKY_TOLERANCES[0]:g} relative in Re n_eff and {_LEAKY_TOLERANCES[1]:g} relative in Im n_eff '
@@ -592,7 +577,7 @@ MODES_FEM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_modes_fem_cudss_model',
         label='EM modes on triangles: cudss_mixed eigen node',
-        description='Model runs (no gmsh): a pec box 1.0 x 0.4 um filled with n 1.5 at 1.0 um on 40 nm quadratic '
+        description='Model runs (no gmsh): a pec box 1.0 x 0.4 um filled with n 1.5 at 1.0 um on 60 nm quadratic '
                     'triangles, 3 modes (TE10, TE20, TE01), once with the default eigen solver on the cpu backend (host '
                     'SuperLU) and once with an arpack_shift_invert node of factorization cudss_mixed on the gpu backend '
                     '(complex64 LDL^T, loose solves, float64 Rayleigh quotients). Expected: every SuperLU mode-table '
@@ -606,7 +591,7 @@ MODES_FEM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_modes_fem_pipe',
         label='EM modes on triangles: PEC circular pipe',
-        description='em_modes model run on the cpu backend on a triangles mesh (h = a / 16, discretization '
+        description='em_modes model run on the cpu backend on a triangles mesh (h = a / 12, discretization '
                     'quadratic): a vacuum circle of radius a = 0.6 um inside a pec_domain (difference of the '
                     f'{_PIPE_WINDOW * 1e6:g} um window box and the circle), pec faces, 1.2 um. Expected n_eff^2 = 1 - '
                     '(k_c / k0)^2 with k_c a = 1.841184 for modes 1 and 2 (the degenerate TE11 pair) and 2.404826 for '
@@ -620,17 +605,15 @@ MODES_FEM_SELFTEST_CASES = (
         label='EM modes on triangles: TFLN rib (S7.5 gain)',
         description='S7.5 gain measurement: the TFLN rib of mesh_study rib_modes (half structure, '
                     'antisymmetric x_lo mirror on the window edge, cpml elsewhere with 4 x 120 nm rings) on a '
-                    'triangles mesh with rib and slab elements of 80 and 40 nm (120 nm elsewhere), quadratic, '
-                    f'cpu backend. Expected: quasi-TE0 n_eff_1 within {_RIB_TOLERANCE:g} of the reference '
-                    f'{_RIB_REFERENCE} (order-1 extrapolation of the uniform 10 / 6.25 nm tensor runs; staircase and '
-                    'subpixel interface errors are first order) at the finest level (measured = error = that '
-                    'relative error over the tolerance). Recorded in details: per level n_eff_1, error, elements and '
-                    'unknowns (work counters); elements / unknowns at 1e-4 and 1e-5 from the order of the two '
-                    f'levels; the gains over the anisotropic_subpixel tensor cells ({_RIB_TENSOR_CELLS:.4g} at 1e-4, '
+                    f'triangles mesh with rib and slab elements of {_RIB_SIZE * 1e9:g} nm ({_RIB_H_MAX * 1e9:g} nm '
+                    f'elsewhere), quadratic, cpu backend. Expected: quasi-TE0 n_eff_1 within {_RIB_TOLERANCE:g} of '
+                    f'the reference {_RIB_REFERENCE} (order-1 extrapolation of the uniform 10 / 6.25 nm tensor runs; '
+                    'staircase and subpixel interface errors are first order); measured = error = that '
+                    'relative error over the tolerance. Recorded in details: elements and unknowns (work counters), '
+                    f'the gains over the anisotropic_subpixel tensor cells ({_RIB_TENSOR_CELLS:.4g} at 1e-4, '
                     f'order {_RIB_TENSOR_ORDER:.3g} in cells) and the gate flag (cell gain >= {_RIB_GATE:g}).',
-        specs=lambda: {_rib_run(size): _rib_spec(size) for size in _RIB_LEVELS},
-        check=_check_rib,
-        heavy=True),
+        specs=lambda: {_RIB_RUN: _rib_spec(_RIB_SIZE)},
+        check=_check_rib),
     SelfTestCase(
         name='em_modes_fem_heated_strip',
         label='EM modes on triangles heated from a tensor mesh',

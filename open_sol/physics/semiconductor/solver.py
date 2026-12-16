@@ -7,33 +7,50 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.box_values import BoxValues
 from ...core.constants import DTYPE
-from ...core.fv_diffusion import edge_extension_views, host_copies, write_host_copies
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.fv_diffusion_3d import edge_extension_views_3d
 from ...core.gpu_memory import format_bytes
 from ...core.mirror import touch_factor
-from ...core.solver_base import PhysicsSolver
-from ...solvers.direct_estimates import size_issue
+from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
+from .carrier_models import DEFAULT_DEGENERACY, OPTIONAL_ARRAYS, CarrierModels
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
-from .renderer import SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer
+from .drift_diffusion_3d import DriftDiffusionSystem3D
+from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
+                       SemiconductorRenderer3D)
+from .small_signal import SmallSignalAnalysis
+from .transient import TIME_SCHEMES, TransientIntegrator
 
-# MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy shared with electrostatics, same default).
+# MaterialGrid arrays of the drift-diffusion vocabulary (eps_dc_xx / _yy / _zz shared with electrostatics, same
+# default; eps_dc_zz read only by a 3D model, 2D ignores it as electrostatics does).
 SEMICONDUCTOR_SCHEMA = {
-    'eps_dc_xx': 1.0, 'eps_dc_yy': 1.0,
+    'eps_dc_xx': 1.0, 'eps_dc_yy': 1.0, 'eps_dc_zz': 1.0,
     'n_intrinsic': 0.0, 'mobility_n': 0.0, 'mobility_p': 0.0,
     'lifetime_n': 1e-6, 'lifetime_p': 1e-6, 'radiative_recombination': 0.0,
 }
 # Material property -> MaterialGrid arrays it writes (isotropic entries expand to their components).
 SEMICONDUCTOR_PROPERTY_ARRAYS = {
-    'eps_dc': ('eps_dc_xx', 'eps_dc_yy'), 'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',),
+    'eps_dc': ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz'), 'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',),
+    'eps_dc_zz': ('eps_dc_zz',),
     'n_intrinsic': ('n_intrinsic',), 'mobility_n': ('mobility_n',), 'mobility_p': ('mobility_p',),
     'lifetime': ('lifetime_n', 'lifetime_p'), 'lifetime_n': ('lifetime_n',), 'lifetime_p': ('lifetime_p',),
     'radiative_recombination': ('radiative_recombination',),
+    **{name: (name,) for name in OPTIONAL_ARRAYS},   # carrier-model arrays (optional_material_schema)
 }
+# optional_material_schema of drift_diffusion: array -> (default, trigger properties); allocated only when a material sets
+# it. Densities of states default 0 and band gaps 0 (rejected where the models read them: carrier_models.band_parameters);
+# energies and affinities 0 (validation requires every semiconductor material to set what the models read).
+OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (DEFAULT_DEGENERACY.get(name, 0.0), (name,)) for name in OPTIONAL_ARRAYS}
 GENERATION_SLOT = 'generation'
 CONTACT_CURRENT_PREFIX = 'current_'   # scalar current_<contact> [A/m; A when axisymmetric] (E5)
 GATE_CHARGE_PREFIX = 'charge_'        # scalar charge_<gate> [C/m; C when axisymmetric] (E5)
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
+SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
+TIME_STEPPING_MODES = ('quasi_static', 'transient')
+PROBE_COMPONENTS = {'V': 'V', 'N': '1/m^3', 'P': '1/m^3'}   # transient_probe quantities (site values) and units
 _SMALLER_MODEL = 'coarsen the mesh or shrink the domain'
 
 
@@ -42,11 +59,35 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
 
 
-def linear_size_issue(back_end, window_cells_x, window_cells_y):
+def _finite_float(value, label) -> float:
+    """float(value); ValueError when it is not a finite number."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f'{label} must be a finite number [V], got {value!r}')
+    return number
+
+
+def _masked_doping(mask_window, donors, acceptors):
+    """(N_D, N_A) flat window arrays [1/m^3] of scalar / window-array donors and acceptors under the flat mask."""
+    return (np.where(mask_window, np.ravel(np.asarray(donors, dtype=np.float64)), 0.0),
+            np.where(mask_window, np.ravel(np.asarray(acceptors, dtype=np.float64)), 0.0))
+
+
+def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=None):
     """direct_estimates.size_issue of the coupled system (3 unknowns per window cell; cusolver_qr sized as a (wx, 3 wy)
     grid, the interleaved index order, so its band estimate can be up to 3x low; MUMPS / PARDISO take the SuperLU rule
-    (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); None,
-    ('warning', text) or ('error', text). CPU only."""
+    (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); 3D (window_cells_z
+    given): cusolver_qr refused, the host back ends' 3D rule on the 3 n unknowns (diffusion_size_issue: n^(4/3) fill),
+    cuDSS unchecked here (its device estimate guards it); None, ('warning', text) or ('error', text). CPU only."""
+    if window_cells_z is not None:
+        if back_end == 'cusolver_qr':
+            return 'error', ("the sparse_direct back end 'cusolver_qr' needs a 2D tensor mesh (a grid index order); in "
+                             "3D use Automatic or back_end 'auto' / 'scipy_splu' / cuDSS")
+        if back_end not in HOST_FACTOR_BACK_ENDS:
+            return None
+        unknowns = COMPONENTS * window_cells_x * window_cells_y * window_cells_z
+        return diffusion_size_issue(unknowns, dimensions=3, back_end=back_end,
+                                    unknowns_label='unknowns (3 per window voxel: potential, electrons, holes)')
     if back_end in HOST_FACTOR_BACK_ENDS:
         return size_issue(back_end, window_cells_x, window_cells_y, False, False, unknowns_per_cell=COMPONENTS,
                           remedy=_SMALLER_MODEL)
@@ -68,22 +109,60 @@ class GateRegion:
     index: int
 
 
+@dataclass(eq=False)
+class SiteProbe:
+    """transient_probe: V [V], N or P [1/m^3] of one site (tensor: the window cell of the point; triangles: its mesh
+    node) after every solve (quasi_static) or every accepted transient step."""
+    site: int
+    component: str
+    times: list
+    values: list
+
+
 class DriftDiffusionPhysics(PhysicsSolver):
-    """2D stationary drift-diffusion (Poisson + electron / hole continuity) on the physical window, planar or
-    axisymmetric (r, z); re-solves (Newton with continuation) only after a material, doping or generation change."""
+    """Stationary drift-diffusion (Poisson + electron / hole continuity) on the physical window of a tensor Domain: 2D
+    planar or axisymmetric (r, z), or a 3D Cartesian Domain3D (DriftDiffusionSystem3D: currents in A, charges in C);
+    re-solves (Newton with continuation) only after a material, doping or generation change."""
 
     name = 'semiconductor'
+    dimensions = 2               # 3 on a Domain3D (prepare)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
-                 max_bias_step=0.1, axisymmetric=False):
+                 max_bias_step=0.1, axisymmetric=False, carrier_models=None, time_stepping='quasi_static',
+                 time_scheme='bdf2', time_step=0.0, time_tolerance=1e-3, absolute_density=0.0, initial_time_step=0.0):
         if not (tolerance > 0.0 and int(max_newton_iterations) >= 1 and max_bias_step > 0.0):
             raise ValueError(f'need tolerance > 0, max_newton_iterations >= 1 and max_bias_step > 0, got {tolerance}, '
                              f'{max_newton_iterations}, {max_bias_step}')
+        if time_stepping not in TIME_STEPPING_MODES or time_scheme not in TIME_SCHEMES:
+            raise ValueError(f'time_stepping must be one of {TIME_STEPPING_MODES} and time_scheme one of '
+                             f'{TIME_SCHEMES}, got {time_stepping!r}, {time_scheme!r}')
+        # transient: carrier continuity in time (transient.TransientIntegrator) with dt_limit = time_step, the
+        # largest step and the runner's synchronisation step; quasi_static: re-solves of the steady state
+        self.transient = time_stepping == 'transient'
+        if self.transient and not (math.isfinite(time_step) and time_step > 0.0):
+            raise ValueError(f"drift_diffusion time_stepping 'transient' needs a finite time_step > 0 s, got "
+                             f'{time_step!r}')
+        self.time_scheme = time_scheme
+        self.time_step = float(time_step)
+        self.time_tolerance = float(time_tolerance)
+        self.absolute_density = float(absolute_density)
+        self.initial_time_step = float(initial_time_step)
+        self.integrator = None        # transient.TransientIntegrator of the run (from the stationary state at its start)
+        self.time = 0.0               # time of the fields [s]
+        self.contact_waveforms = []   # transient.Waveform per contact (index order) or None (a fixed voltage)
+        self.gate_waveforms = []
+        self._generation_waveforms = []   # [window-shaped host float64 rate, Waveform] per time-varying generation
+        self._generation_static = None    # host window copy of generation_ext without them (first _apply_generation)
+        self._generation_factors = None   # waveform values of the generation_ext written last
+        self._site_generation = None      # (constant part, per waveform) per-site generation of the transient inputs
+        self.probes = []                  # SiteProbe per transient_probe feature
         self.axisymmetric = bool(axisymmetric)   # (r, z): x = r from the window's x_lo edge; Session ring-weights on it
         self.material_schema = dict(SEMICONDUCTOR_SCHEMA)
         self.temperature = float(temperature)
         self.thermal_voltage = thermal_voltage(self.temperature)
+        # statistics / ionisation / band model (carrier_models.CarrierModels; None: Boltzmann, full ionisation, n_i)
+        self.carrier_models = CarrierModels() if carrier_models is None else carrier_models
         # the build's 'linear' sparse_direct solver (ctx.solvers); a back_end choice (scripts) makes a private one,
         # whose counters work_counters then reports
         self._owns_linear_solver = not isinstance(linear_solver, SparseDirectSolver)
@@ -93,13 +172,21 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._newton_settings = (float(tolerance), int(max_newton_iterations), float(max_bias_step))
         self.contacts = []
         self.gates = []
-        self._doping_parts = []   # per add_doping: [flat window mask, donors, acceptors, net] (host; set_doping)
+        # small-signal AC drive [V] per contact / gate (index order) and the frequency_response state
+        self.contact_ac_voltages = []
+        self.gate_ac_voltages = []
+        self.small_signal = None          # small_signal.SmallSignalAnalysis of the DC state (reset_frequency_response)
+        self.small_signal_points = []     # small_signal.SmallSignalPoint per solved frequency
+        self._small_signal_seconds = 0.0
+        # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
+        self._doping_parts = []
         self.n_solves = 0
         self.fields = None
         self.system = None
         self._dirty = True
         self._solve_seconds = 0.0
         self.prepare(domain)
+        self.system.set_carrier_models(self.carrier_models)
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -108,43 +195,72 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._check_first_prepare()
         self.domain = domain
         self.xp = domain.xp   # numpy (cpu backend) or cupy: the output fields; the system is host float64 anyway
+        self.dimensions = int(getattr(domain, 'dimensions', 2))
+        if self.dimensions == 3 and self.axisymmetric:
+            raise ValueError(f"drift_diffusion '{self.name}': a 3D domain is Cartesian (geometry 'planar'), not "
+                             'axisymmetric')
+        if self.dimensions == 3 and domain.coordinates.grid != 'cartesian':
+            raise ValueError(f"drift_diffusion '{self.name}': a 3D domain must be Cartesian (got a "
+                             f"'{domain.coordinates.grid}' sector)")
         domain.materials.add_properties(self.material_schema)
-        nx, ny = domain.grid.nx, domain.grid.ny
-        window_x, window_y = domain.physical_window()
-        x_start, x_stop, _ = window_x.indices(nx)
-        y_start, y_stop, _ = window_y.indices(ny)
-        self.window = (slice(x_start, x_stop), slice(y_start, y_stop))
-        self.fields = {name: self.xp.zeros((nx, ny), dtype=DTYPE) for name in SEMICONDUCTOR_FIELD_INFOS}
-        dx_cells, dy_cells = domain.cell_widths()
+        self.grid_shape = tuple(domain.materials.shape)
+        self.window = tuple(slice(*window.indices(count)[:2]) for window, count in
+                            zip(domain.physical_window(), self.grid_shape))
+        self.window_shape = tuple(window.stop - window.start for window in self.window)
+        infos = {**SEMICONDUCTOR_FIELD_INFOS, **(SEMICONDUCTOR_3D_FIELD_INFOS if self.dimensions == 3 else {})}
+        self.fields = {name: self.xp.zeros(self.grid_shape, dtype=DTYPE) for name in infos}
+        widths = [np.asarray(width)[window] for width, window in zip(domain.cell_widths(), self.window)]
         tolerance, max_iterations, max_bias_step = self._newton_settings
-        self.system = DriftDiffusionSystem(np.asarray(dx_cells)[x_start:x_stop], np.asarray(dy_cells)[y_start:y_stop],
-                                           label=lambda: f"drift_diffusion '{self.name}'", tolerance=tolerance,
-                                           max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
-                                           axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
+        label = lambda: f"drift_diffusion '{self.name}'"   # noqa: E731
+        if self.dimensions == 3:
+            self.system = DriftDiffusionSystem3D(*widths, label=label, tolerance=tolerance,
+                                                 max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
+                                                 linear_solver=self.linear_solver)
+        else:
+            self.system = DriftDiffusionSystem(*widths, label=label, tolerance=tolerance,
+                                               max_newton_iterations=max_iterations, max_bias_step=max_bias_step,
+                                               axisymmetric=self.axisymmetric, linear_solver=self.linear_solver)
         self.system.iteration_physics = lambda: self.name
-        self._pml_copies = [pair for name in SOLVED_FIELDS
-                            for pair in edge_extension_views(self.fields[name], (x_start, x_stop), (y_start, y_stop))]
+        solved = SOLVED_FIELDS_3D if self.dimensions == 3 else SOLVED_FIELDS
+        self._pml_copies = [pair for name in solved for pair in edge_extension_views_3d(self.fields[name], self.window)]
         self._dirty = True
 
     def finalize(self) -> None:
         """Resolve the linear back end (ValueError for 'scipy_splu' without scipy, or a window over its size limit)."""
-        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)
+        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)   # 3D: (wx, wy, wz)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         self._finalized = True
         self._dirty = True
 
     def materials_changed(self, names) -> None:
-        if not set(self.material_schema).isdisjoint(names):
+        if not (set(self.material_schema).isdisjoint(names) and set(OPTIONAL_ARRAYS).isdisjoint(names)):
             self._dirty = True
 
+    def _material_names(self) -> tuple:
+        """MaterialGrid arrays the system reads: the schema + the allocated optional carrier-model arrays
+        (carrier_models.OPTIONAL_ARRAYS; carrier_models.band_parameters raises for a required one that is missing)."""
+        allocated = set(self.domain.materials.property_names())
+        return tuple(self.material_schema) + tuple(name for name in OPTIONAL_ARRAYS if name in allocated)
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Solve when an input changed since the last solve (always at the first call)."""
-        if self._dirty or self.n_solves == 0:
-            self._solve()
+        """quasi_static: inputs (waveforms) at t, then solve when an input changed since the last solve (always at the
+        first call); probes at t. transient: integrate [t, t + dt] (the first step from the stationary state at t); dt
+        None / inf solves the stationary state (stationary studies) or, after transient steps, keeps the last one (the
+        end-of-run flush)."""
+        t = 0.0 if t is None else float(t)
+        if self.transient and dt is not None and math.isfinite(dt):
+            self._advance_transient(t, t + float(dt))
+            return
+        if self.transient and self.integrator is not None and not self._dirty:
+            return   # end-of-run flush: the fields and probes are those of the last accepted step
+        self._apply_waveforms(t)
+        self.time = t
+        quasi_static_step(t, dt, self._dirty or self.n_solves == 0, self._solve, self._record_probes)
 
     def dt_limit(self) -> float:
-        return math.inf
+        """transient: time_step (the largest internal step; the adaptive steps land on it); else inf."""
+        return self.time_step if self.transient else math.inf
 
     def state(self) -> dict:
         """Full-grid float32 fields (window values edge-extended into the PML ring; generation slots as given)."""
@@ -157,7 +273,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
 
     def renderer(self):
-        return SemiconductorRenderer(self)
+        return SemiconductorRenderer3D(self) if self.dimensions == 3 else SemiconductorRenderer(self)
 
     # --- feature API ------------------------------------------------------------
 
@@ -166,9 +282,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
         handle for set_doping."""
         mask_window = self._host_window_mask(mask, 'doping').ravel()
         donors, acceptors = self._host_window_values(donors), self._host_window_values(acceptors)
-        net = np.where(mask_window, np.ravel(donors - acceptors), 0.0)
-        self.system.add_doping(net)
-        self._doping_parts.append([mask_window, donors, acceptors, net])   # host data (set_doping)
+        arrays = _masked_doping(mask_window, donors, acceptors)
+        self.system.add_doping(*arrays)
+        self._doping_parts.append([mask_window, donors, acceptors, arrays])   # host data (set_doping)
         self._dirty = True
         return len(self._doping_parts) - 1
 
@@ -183,10 +299,10 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if not all(np.all(np.isfinite(value) & (np.asarray(value) >= 0.0)) for value in (donors, acceptors)):
             raise ValueError(f"drift_diffusion '{self.name}': donors and acceptors must be finite and >= 0 [1/m^3], "
                              f'got {donors!r}, {acceptors!r}')
-        part[1:] = [donors, acceptors, np.where(mask_window, np.ravel(np.asarray(donors) - acceptors), 0.0)]
+        part[1:] = [donors, acceptors, _masked_doping(mask_window, donors, acceptors)]
         self.system.clear_doping()
-        for _, _, _, net in self._doping_parts:
-            self.system.add_doping(net)
+        for _, _, _, arrays in self._doping_parts:
+            self.system.add_doping(*arrays)
         self.system.forget_converged_state()
         self._dirty = True
 
@@ -199,41 +315,402 @@ class DriftDiffusionPhysics(PhysicsSolver):
                               float(hole_coefficient))
         self._dirty = True
 
-    def add_generation(self, mask, rate) -> None:
-        """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array) to generation_ext under mask."""
-        mask_window = self._device_window_mask(mask)
-        rate = self.xp.asarray(rate, dtype=DTYPE)
-        rate_window = rate if rate.ndim == 0 else rate[self.window]
-        self.fields['generation_ext'][self.window] += self.xp.where(mask_window, rate_window, DTYPE(0.0))
+    def set_doping_mobility(self, mask, model, electron_coefficients=None, hole_coefficients=None) -> None:
+        """Doping-dependent low-field mobilities (carrier_models.doping_mobility model of N_D + N_A) replacing the
+        material mobility_n / _p under mask (a later feature takes shared cells); caughey_thomas coefficients
+        (mu_min, mu_max, N_ref, alpha) per carrier, None = silicon."""
+        self.system.set_doping_mobility(self._host_window_mask(mask, 'doping_dependent_mobility').ravel(), model,
+                                        electron_coefficients, hole_coefficients)
         self._dirty = True
 
-    def add_ohmic_contact(self, name, mask, voltage) -> ContactRegion:
-        """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]."""
-        index = self.system.add_contact(name, self._host_window_mask(mask, 'ohmic contact').ravel(), voltage)
+    def set_field_mobility(self, mask, saturation_velocity_n, saturation_velocity_p, beta_n, beta_p) -> None:
+        """Caughey-Thomas high-field saturation mu = mu0 / (1 + (mu0 E / v_sat)^beta)^(1 / beta) on the faces between
+        cells (nodes) under mask (a later feature takes shared cells)."""
+        self.system.set_field_mobility(self._host_window_mask(mask, 'field_dependent_mobility').ravel(),
+                                       float(saturation_velocity_n), float(saturation_velocity_p), float(beta_n),
+                                       float(beta_p))
+        self._dirty = True
+
+    def set_impact_ionization(self, mask, model, coefficients=None) -> None:
+        """Edge-based impact ionisation G = (alpha_n |J_n| + alpha_p |J_p|) / q (carrier_models.IMPACT_MODELS model;
+        coefficients (a_n, b_n, a_p, b_p), None = silicon) on the faces between free cells under mask; tensor meshes."""
+        self.system.set_impact_ionization(self._host_window_mask(mask, 'impact_ionization').ravel(), model,
+                                          coefficients)
+        self._dirty = True
+
+    def set_thermionic_emission(self, mask, richardson_n, richardson_p) -> None:
+        """Thermionic emission (Richardson constants A*_n, A*_p [A/(m^2 K^2)]) instead of the SG face term across the
+        heterointerface faces between free cells under mask; tensor meshes, band_model band_edges."""
+        self.system.set_thermionic_emission(self._host_window_mask(mask, 'thermionic_emission').ravel(),
+                                            richardson_n, richardson_p)
+        self._dirty = True
+
+    def set_band_to_band_tunneling(self, mask, prefactor, field, power) -> None:
+        """Hurkx band-to-band tunnelling R = A D (E / 1 V/m)^P exp(-B / E) on the faces between free cells under mask;
+        tensor meshes."""
+        self.system.set_band_to_band_tunneling(self._host_window_mask(mask, 'band_to_band_tunneling').ravel(),
+                                               prefactor, field, power)
+        self._dirty = True
+
+    def set_surface_mobility(self, mask, electron, hole) -> None:
+        """Lombardi surface mobility (electron / hole (B, C, lambda, delta), SI) on the faces of the selection, normal
+        field lagged by a re-solve loop."""
+        self.system.set_surface_mobility(self._host_window_mask(mask, 'surface_mobility').ravel(), electron, hole)
+        self._dirty = True
+
+    def set_trap_assisted_tunneling(self, mask, electron_mass, hole_mass) -> None:
+        """Hurkx trap-assisted tunnelling (SRH lifetimes / (1 + Gamma(E)), tunnelling masses m* / m_0) on the free
+        cells under mask; tensor meshes."""
+        self.system.set_trap_assisted_tunneling(self._host_window_mask(mask, 'trap_assisted_tunneling').ravel(),
+                                                electron_mass, hole_mass)
+        self._dirty = True
+
+    def add_generation(self, mask, rate, waveform=None) -> None:
+        """Add an applied generation rate [1/(m^3 s)] (scalar or full-grid array; 3D also an (nx, ny, 1) layer or a
+        BoxValues) to generation_ext under mask; waveform (transient.Waveform of a factor [1]): the rate x its value at
+        the solve time (quasi_static) or at every transient stage."""
+        mask_window = self._device_window_mask(mask)
+        rate_window = self._device_window_values(rate, 'generation rate')
+        masked = self.xp.where(mask_window, rate_window, DTYPE(0.0))
+        if waveform is None or not waveform.varies:
+            factor = 1.0 if waveform is None else waveform(0.0)
+            self.fields['generation_ext'][self.window] += masked * DTYPE(factor)
+        else:
+            if self._generation_static is not None:
+                raise RuntimeError(f"drift_diffusion '{self.name}': a generation waveform is added after the first "
+                                   'solve')
+            values = np.broadcast_to(np.asarray(to_host(masked), dtype=np.float64), self.window_shape).copy()
+            self._generation_waveforms.append([values, waveform])
+        self._dirty = True
+
+    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0, waveform=None) -> ContactRegion:
+        """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]; ac_voltage [V]: its
+        small-signal drive amplitude in a frequency_response study (phase 0); waveform: a transient.Waveform of the
+        voltage in time (its base is the voltage; `voltage` then unused)."""
+        waveform = waveform if waveform is not None and waveform.varies else None
+        start = waveform(self.time) if waveform is not None else voltage
+        index = self.system.add_contact(name, self._host_window_mask(mask, 'ohmic contact').ravel(), start)
         region = ContactRegion(name, index)
         self.contacts.append(region)
+        self.contact_ac_voltages.append(_finite_float(ac_voltage, f"ohmic_contact '{name}' ac_voltage"))
+        self.contact_waveforms.append(waveform)
         self._dirty = True
         return region
 
-    def add_gate(self, name, mask, voltage, work_function_difference=0.0) -> GateRegion:
-        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask."""
-        index = self.system.add_gate(name, self._host_window_mask(mask, 'gate').ravel(), voltage,
+    def add_schottky_contact(self, name, mask, voltage, barrier_height, richardson_n, richardson_p,
+                             image_force_lowering=False, tunneling_mass=None, tunneling_length=3e-8,
+                             ac_voltage=0.0, waveform=None) -> ContactRegion:
+        """A Schottky contact on the semiconductor cells under mask: held at the metal equilibrium of the barrier
+        height [eV] shifted by `voltage` [V], thermionic emission (Richardson constants [A/(m^2 K^2)]) on its faces to
+        free cells, optional image-force lowering and thermionic-field emission (tunneling_mass m* / m_0, None = off;
+        path tunneling_length [m]); a ContactRegion like an ohmic contact (currents, voltage follow-up, AC drive,
+        transient waveform)."""
+        region = self.add_ohmic_contact(name, mask, voltage, ac_voltage, waveform)
+        self.system.set_schottky(region.index, barrier_height, richardson_n, richardson_p, image_force_lowering,
+                                 tunneling_mass, tunneling_length)
+        return region
+
+    def set_nonlocal_tunneling(self, mask, axis, reduced_mass, prefactor_scale=1.0, max_length=2e-8) -> None:
+        """Non-local (WKB two-band) band-to-band tunnelling from the free cells under mask along grid axis 'x' / 'y' /
+        'z' (reduced mass m_r / m_0, prefactor scale, path length max_length [m]); lagged. ValueError when the axis is
+        normal to a model mirror plane the selection reaches (a path would miss its image)."""
+        axis_index = 'xyz'.index(axis) if isinstance(axis, str) else int(axis)
+        if axis_index >= self.dimensions:
+            raise ValueError(f"drift_diffusion '{self.name}': nonlocal_band_to_band_tunneling axis {axis!r} is not an "
+                             f'axis of this {self.dimensions}D model')
+        mask_window = self._host_window_mask(mask, 'nonlocal_band_to_band_tunneling')
+        normal = {face for face in self._touched_faces(mask_window.ravel()) if face[0] == 'xyz'[axis_index]}
+        if normal:
+            raise ValueError(f"drift_diffusion '{self.name}': nonlocal_band_to_band_tunneling along "
+                             f"{'xyz'[axis_index]} reaches the mirror plane(s) {', '.join(sorted(normal))}: a path "
+                             'would end there instead of continuing into the image; draw the whole device along the '
+                             'tunnelling axis')
+        self.system.set_nonlocal_tunneling(mask_window.ravel(), axis_index, reduced_mass, prefactor_scale, max_length)
+        self._dirty = True
+
+    @property
+    def runtime_warnings(self) -> list:
+        """Append-only run warnings of the system (thermionic-field emission cut off at the Fermi level); the studies
+        log new entries."""
+        return self.system.runtime_warnings
+
+    def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0, waveform=None) -> GateRegion:
+        """Hold psi = voltage - work_function_difference [V] on the insulating cells under mask; ac_voltage and
+        waveform as for a contact."""
+        waveform = waveform if waveform is not None and waveform.varies else None
+        start = waveform(self.time) if waveform is not None else voltage
+        index = self.system.add_gate(name, self._host_window_mask(mask, 'gate').ravel(), start,
                                      work_function_difference)
         region = GateRegion(name, index)
         self.gates.append(region)
+        self.gate_ac_voltages.append(_finite_float(ac_voltage, f"gate '{name}' ac_voltage"))
+        self.gate_waveforms.append(waveform)
         self._dirty = True
         return region
 
+    def add_probe(self, site, component) -> SiteProbe:
+        """transient_probe of PROBE_COMPONENTS `component` at system site `site` (tensor: probe_site of a cell;
+        triangles: node_site of a mesh node)."""
+        if component not in PROBE_COMPONENTS:
+            raise ValueError(f"drift_diffusion '{self.name}': probe component must be one of "
+                             f'{tuple(PROBE_COMPONENTS)}, got {component!r}')
+        if not 0 <= int(site) < self.system.n_cells:
+            raise ValueError(f"drift_diffusion '{self.name}': probe site {site} is outside the solved window")
+        probe = SiteProbe(int(site), component, [], [])
+        self.probes.append(probe)
+        return probe
+
+    def probe_site(self, cell) -> int:
+        """Flat window site of a full-grid cell (ix, iy[, iz]) (ValueError outside the window)."""
+        local = [int(index) - window.start for index, window in zip(cell, self.window)]
+        if len(local) != len(self.window_shape) or any(not 0 <= index < count
+                                                       for index, count in zip(local, self.window_shape)):
+            raise ValueError(f"drift_diffusion '{self.name}': probe cell {tuple(cell)} is outside the window")
+        return int(np.ravel_multi_index(tuple(local), self.window_shape))
+
+    def _record_probes(self, t, replace_same_time=False) -> None:
+        """Append every probe's value of the last state at time t (replace_same_time: overwrite a sample at t)."""
+        state = self.system._state
+        if not self.probes or state is None:
+            return
+        for probe in self.probes:
+            scaled = state[probe.site, 'VNP'.index(probe.component)]
+            value = float(scaled * (self.system.vt if probe.component == 'V' else self.system.scale))
+            if replace_same_time and probe.times and probe.times[-1] == t:
+                probe.values[-1] = value
+            else:
+                probe.times.append(float(t))
+                probe.values.append(value)
+
+    # --- time-dependent inputs (waveforms) and the transient --------------------------------------------------
+
+    def _voltages_at(self, t) -> np.ndarray:
+        """Contact then gate voltages [V] at time t (waveforms; the fixed voltages otherwise)."""
+        system = self.system
+        contacts = [waveform(t) if waveform is not None else voltage
+                    for waveform, voltage in zip(self.contact_waveforms, system.contact_voltages)]
+        gates = [waveform(t) if waveform is not None else voltage
+                 for waveform, voltage in zip(self.gate_waveforms, system.gate_voltages)]
+        return np.array(contacts + gates, dtype=np.float64)
+
+    def _set_held_voltages(self, t) -> bool:
+        """Write the waveform voltages at t into the system (results, the next stationary solve); True when one
+        changed."""
+        system, changed = self.system, False
+        for values, waveforms in ((system.contact_voltages, self.contact_waveforms),
+                                  (system.gate_voltages, self.gate_waveforms)):
+            for index, waveform in enumerate(waveforms):
+                if waveform is not None:
+                    value = waveform(t)
+                    changed = changed or value != values[index]
+                    values[index] = value
+        return changed
+
+    def _apply_generation(self, t) -> bool:
+        """generation_ext = the constant features + every generation waveform's rate x its value at t (written only
+        when a value changed); True when it changed."""
+        if not self._generation_waveforms:
+            return False
+        factors = tuple(waveform(t) for _, waveform in self._generation_waveforms)
+        if factors == self._generation_factors:
+            return False
+        if self._generation_static is None:
+            self._generation_static = np.array(to_host(self.fields['generation_ext'][self.window]), dtype=np.float64)
+        total = self._generation_static.copy()
+        for (values, _), factor in zip(self._generation_waveforms, factors):
+            total += factor * values
+        self.fields['generation_ext'][self.window] = self.xp.asarray(total, dtype=DTYPE)
+        self._generation_factors = factors
+        return True
+
+    def _apply_waveforms(self, t) -> None:
+        """Quasi-static inputs at t: waveform voltages and generation (a change marks the next step for a solve)."""
+        voltages = self._set_held_voltages(t)
+        generation = self._apply_generation(t)
+        if voltages or generation:
+            self._dirty = True
+
+    def _transient_inputs(self, t):
+        """(voltages [V], physical generation per site [1/(m^3 s)]) at t (TransientIntegrator.inputs)."""
+        constant, parts = self._site_generation
+        generation = constant.copy()
+        for (_, waveform), values in zip(self._generation_waveforms, parts):
+            generation += waveform(t) * values
+        return self._voltages_at(t), generation
+
+    def _prepare_transient_inputs(self) -> None:
+        """Per-site generation of the set inputs (system.site_generation): the coupled slot + the constant features,
+        and per waveform its rate."""
+        window = self.window
+        coupled = np.asarray(to_host(self.fields['generation'][window]), dtype=np.float64)
+        constant = (self._generation_static if self._generation_static is not None
+                    else np.asarray(to_host(self.fields['generation_ext'][window]), dtype=np.float64))
+        system = self.system
+        self._site_generation = (system.site_generation((coupled + constant).ravel()),
+                                 [system.site_generation(values.ravel()) for values, _ in self._generation_waveforms])
+
+    def _transient_breakpoints(self) -> tuple:
+        waveforms = [waveform for waveform in self.contact_waveforms + self.gate_waveforms if waveform is not None]
+        waveforms += [waveform for _, waveform in self._generation_waveforms]
+        return tuple(point for waveform in waveforms for point in waveform.breakpoints())
+
+    def _advance_transient(self, t_start, t_end) -> None:
+        """One runner step of the transient: the stationary state at t_start on the first call (or after
+        reset_records); after an input change outside the waveforms (materials, the coupled generation, a feature
+        value) the inputs are re-read and the history restarts from the current state; then
+        TransientIntegrator.advance(t_end) and the outputs."""
+        system = self.system
+        if self.integrator is None or self.n_solves == 0:
+            self._apply_waveforms(t_start)
+            self.time = t_start
+            self._solve()
+            self._prepare_transient_inputs()
+            self.integrator = TransientIntegrator(
+                system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
+                self.initial_time_step, self.time_step, self._transient_breakpoints())
+            self.integrator.on_step = self._record_probes
+            self.integrator.start(t_start)
+            self._record_probes(t_start)
+        elif self._dirty:
+            start = time.perf_counter()
+            self._set_system_inputs()
+            converged = system.converged_state()
+            system._state = system._scaled_state(converged['psi'], converged['n'], converged['p'])
+            self._prepare_transient_inputs()
+            self.integrator.restart(t_start)
+            self._solve_seconds += time.perf_counter() - start
+        start = time.perf_counter()
+        self.integrator.advance(t_end)
+        self.time = t_end
+        self._set_held_voltages(t_end)
+        self._apply_generation(t_end)
+        self._write_outputs()
+        self.n_solves += 1
+        self._dirty = False
+        self._solve_seconds += time.perf_counter() - start
+
+    def transient_terminal(self, name):
+        """(times [s], total, conduction, displacement, electron, hole currents [current_unit] into the device through
+        contact / gate `name`, largest Kirchhoff residual) of the accepted transient steps, x the terminal's
+        mirror_factor; ValueError before a transient step."""
+        if self.integrator is None or not self.integrator.record.times:
+            raise ValueError(f"drift_diffusion '{self.name}': no transient step was run (time_stepping 'transient' in "
+                             'a time_dependent study)')
+        kind, region, _ = self.small_signal_terminal(name)
+        system, record = self.system, self.integrator.record
+        times = np.array(record.times, dtype=np.float64)
+        if kind == 'contact':
+            factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
+            values = np.array([row[region.index] for row in record.contacts], dtype=np.float64) * factor
+            electron, hole, displacement = values[:, 0], values[:, 1], values[:, 2]
+        else:
+            factor = self.mirror_factor(system.gate_cells & (system.gate_index == region.index))
+            displacement = np.array([row[region.index] for row in record.gates], dtype=np.float64) * factor
+            electron = hole = np.zeros_like(displacement)
+        conduction = electron + hole
+        return times, conduction + displacement, conduction, displacement, electron, hole, record.kirchhoff()
+
+    # --- small-signal AC (frequency_response study: solver_hooks.FrequencyResponseSolver) ---------------------------
+
+    def reset_frequency_response(self) -> None:
+        """Converge the DC state (when an input changed or before the first solve), free the kept Newton factor and
+        linearise the state (small_signal.SmallSignalAnalysis: ValueError without an ac_voltage); clears the solved
+        frequencies."""
+        if self._dirty or self.n_solves == 0:
+            self._solve()
+        self.release_small_signal()
+        self.small_signal_points = []
+        self.system.release_kept_factors()   # the complex factor replaces the real Newton one
+        start = time.perf_counter()
+        self.small_signal = SmallSignalAnalysis(self.system, self.contact_ac_voltages, self.gate_ac_voltages)
+        self._small_signal_seconds += time.perf_counter() - start
+
+    def solve_frequency_response(self, frequency) -> None:
+        """One complex solve of (J + j omega M) x = b at `frequency` [Hz]; its terminal currents join
+        small_signal_points."""
+        if self.small_signal is None:
+            raise RuntimeError(f"drift_diffusion '{self.name}': reset_frequency_response before "
+                               'solve_frequency_response')
+        start = time.perf_counter()
+        self.small_signal_points.append(self.small_signal.solve(float(frequency)))
+        self._small_signal_seconds += time.perf_counter() - start
+
+    def release_small_signal(self) -> None:
+        """Free the small-signal analysis (its complex factor; a DC re-solve does: its state is gone). The solved
+        frequencies stay (the admittance result reads them after the study)."""
+        if self.small_signal is not None:
+            self.small_signal.release()
+            self.small_signal = None
+
+    def small_signal_terminal(self, name):
+        """(kind 'contact' / 'gate', region, AC drive [V]) of the contact or gate feature `name`; ValueError otherwise."""
+        for region, drive in zip(self.contacts, self.contact_ac_voltages):
+            if region.name == name:
+                return 'contact', region, drive
+        for region, drive in zip(self.gates, self.gate_ac_voltages):
+            if region.name == name:
+                return 'gate', region, drive
+        names = ', '.join(region.name for region in self.contacts + self.gates) or 'none'
+        raise ValueError(f"drift_diffusion '{self.name}': no ohmic_contact or gate named '{name}' (terminals: "
+                         f'{names})')
+
+    def small_signal_admittance(self, terminal=''):
+        """(frequencies [Hz] ascending, complex Y [S/m; S in (r, z)] = I_terminal / V_ac of the driven terminal,
+        terminal name, drive name, Kirchhoff residual) over small_signal_points: I the AC current into the device
+        through `terminal` (empty: the driven one), x its mirror_factor. ValueError unless exactly one contact / gate
+        is driven, or before a frequency_response solve. The residual is the largest over the frequencies
+        of |sum of all terminal currents| / max |current| (drawn half; round-off of the SG reactions, see the docs)."""
+        drives = [region.name for region, drive in zip(self.contacts + self.gates,
+                                                       self.contact_ac_voltages + self.gate_ac_voltages) if drive != 0]
+        if len(drives) != 1:
+            raise ValueError(f"drift_diffusion '{self.name}': an admittance needs exactly one driven terminal "
+                             f"(ac_voltage != 0), got {', '.join(drives) or 'none'}")
+        drive_name = drives[0]
+        _, _, drive_voltage = self.small_signal_terminal(drive_name)
+        name = terminal or drive_name
+        kind, region, _ = self.small_signal_terminal(name)
+        points = sorted(self.small_signal_points, key=lambda point: point.frequency)
+        if not points:
+            raise ValueError(f"drift_diffusion '{self.name}': no small-signal frequency was solved (a "
+                             'frequency_response study fills the admittance)')
+        system = self.system
+        if kind == 'contact':
+            factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
+        else:
+            factor = self.mirror_factor(system.gate_cells & (system.gate_index == region.index))
+        frequencies = np.array([point.frequency for point in points], dtype=np.float64)
+        currents = np.array([(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
+                             for point in points], dtype=np.complex128)
+        residual = 0.0   # per frequency: |sum of the terminal currents| / their largest magnitude
+        for point in points:
+            terminal_currents = np.array(point.contact_currents + point.gate_currents, dtype=np.complex128)
+            largest = float(np.max(np.abs(terminal_currents)))
+            if largest > 0.0:
+                residual = max(residual, abs(complex(np.sum(terminal_currents))) / largest)
+        return frequencies, currents * factor / drive_voltage, name, drive_name, residual
+
     def set_contact_voltage(self, region: ContactRegion, voltage) -> None:
-        """New applied voltage [V] of an ohmic contact (a reused sweep build); the next solve continues from the last
-        converged state."""
-        self.system.contact_voltages[region.index] = float(voltage)
+        """New applied voltage [V] of an ohmic contact (a reused sweep build; with a waveform: its numeric base, a
+        RuntimeError for an expression of t); the next solve continues from the last converged state."""
+        self.system.contact_voltages[region.index] = self._waveform_base(self.contact_waveforms[region.index],
+                                                                         voltage, region.name)
         self._dirty = True
 
     def set_gate_voltage(self, region: GateRegion, voltage) -> None:
-        """New applied voltage [V] of a gate (a reused sweep build)."""
-        self.system.gate_voltages[region.index] = float(voltage)
+        """New applied voltage [V] of a gate (a reused sweep build; with a waveform as for a contact)."""
+        self.system.gate_voltages[region.index] = self._waveform_base(self.gate_waveforms[region.index], voltage,
+                                                                      region.name)
         self._dirty = True
+
+    def _waveform_base(self, waveform, voltage, name) -> float:
+        """The held voltage now after a sweep sets `voltage`: itself, or the waveform's value with it as base."""
+        if waveform is None:
+            return float(voltage)
+        if callable(waveform.base):
+            raise RuntimeError(f"drift_diffusion '{self.name}': '{name}' voltage is an expression of t; a sweep cannot "
+                               'set it')
+        waveform.base = float(voltage)
+        return waveform(self.time)
 
     def contact_voltage(self, region: ContactRegion) -> float:
         """The contact's current applied voltage [V] (the feature value, or the last set_contact_voltage)."""
@@ -244,8 +721,14 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): the next step re-solves; the last converged state stays the continuation
-        start (one ramp of the sweep step instead of a cold solve)."""
+        start (one ramp of the sweep step instead of a cold solve); a transient starts again from the stationary state
+        at the next step's time; the probe samples are cleared."""
         self._dirty = True
+        self.integrator = None
+        self._generation_factors = None
+        for probe in self.probes:
+            probe.times.clear()
+            probe.values.clear()
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
@@ -286,25 +769,26 @@ class DriftDiffusionPhysics(PhysicsSolver):
         return touch_factor(self.mirror_faces, self._touched_faces(member))
 
     def _touched_faces(self, member) -> set:
-        """Mirror faces whose window edge cell layer holds a `member` cell (flat window index i * wy + j)."""
+        """Mirror faces whose window edge cell layer holds a `member` cell (flat window index i * wy + j; 3D (i * wy +
+        j) * wz + k)."""
         grid = np.asarray(member, dtype=bool).reshape(self.system.shape)
         touched = set()
         for face in self.mirror_faces:
-            layer = [slice(None), slice(None)]
-            layer['xy'.index(face[0])] = 0 if face.endswith('lo') else -1
+            layer = [slice(None)] * grid.ndim
+            layer['xyz'.index(face[0])] = 0 if face.endswith('lo') else -1
             if bool(grid[tuple(layer)].any()):
                 touched.add(face)
         return touched
 
     @property
     def current_unit(self) -> str:
-        """Unit of contact currents: 'A/m' per unit z length, 'A' of the whole ring when axisymmetric."""
-        return 'A' if self.axisymmetric else 'A/m'
+        """Unit of contact currents: 'A/m' per unit z length, 'A' of the whole ring when axisymmetric or in 3D."""
+        return 'A' if self.axisymmetric or self.dimensions == 3 else 'A/m'
 
     @property
     def charge_unit(self) -> str:
-        """Unit of gate charges: 'C/m' per unit z length, 'C' of the whole ring when axisymmetric."""
-        return 'C' if self.axisymmetric else 'C/m'
+        """Unit of gate charges: 'C/m' per unit z length, 'C' of the whole ring when axisymmetric or in 3D."""
+        return 'C' if self.axisymmetric or self.dimensions == 3 else 'C/m'
 
     # --- reporting ----------------------------------------------------------------
 
@@ -313,8 +797,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         unfolded structure's under mirror planes (contact_currents / gate_charge); {} before one."""
         if self.n_solves == 0:
             return {}
-        values = {f'{CONTACT_CURRENT_PREFIX}{region.name}': float(sum(self.contact_currents(region)))
-                  for region in self.contacts}
+        if self.integrator is not None and self.integrator.record.times:   # transient: conduction + displacement
+            values = {f'{CONTACT_CURRENT_PREFIX}{region.name}': float(self.transient_terminal(region.name)[1][-1])
+                      for region in self.contacts}
+        else:
+            values = {f'{CONTACT_CURRENT_PREFIX}{region.name}': float(sum(self.contact_currents(region)))
+                      for region in self.contacts}
         values.update({f'{GATE_CHARGE_PREFIX}{region.name}': float(self.gate_charge(region)) for region in self.gates})
         return values
 
@@ -353,6 +841,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         counters = {'newton_iterations': system.newton_iterations, 'continuation_steps': system.continuation_steps,
                     'cold_starts': system.cold_starts, 'rejected_predictions': system.rejected_predictions,
                     'chord_steps': system.chord_steps, 'solve_seconds': self._solve_seconds}
+        if self.integrator is not None:   # a transient run
+            counters.update(self.integrator.counters())
+        if self.small_signal_points or self._small_signal_seconds:   # a frequency_response study
+            counters.update(small_signal_frequencies=len(self.small_signal_points),
+                            small_signal_seconds=self._small_signal_seconds)
         if self._owns_linear_solver:
             counters.update(self.linear_solver.work_counters())
         return counters
@@ -374,23 +867,33 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _solve(self):
         if not self._finalized:
             self.finalize()
+        self.release_small_signal()   # linearised about the previous DC state
         start = time.perf_counter()
+        self._set_system_inputs()
+        self.system.solve()
+        self._write_outputs()
+        self.n_solves += 1
+        self._dirty = False
+        self._solve_seconds += time.perf_counter() - start
+
+    def _set_system_inputs(self) -> None:
+        """system.set_inputs of the window materials and generation (the coupled slot + generation_ext)."""
         window = self.window
         materials = self.domain.materials
         host_materials = {name: to_host(getattr(materials, name)[window]).astype(np.float64).ravel()
-                          for name in self.material_schema}
+                          for name in self._material_names()}
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
         generation = (to_host(self.fields['generation'][window]).astype(np.float64)
                       + to_host(self.fields['generation_ext'][window]).astype(np.float64))
         self.system.set_inputs(host_materials, generation.ravel(), self.thermal_voltage)
-        self.system.solve()
+
+    def _write_outputs(self) -> None:
+        """The output fields of the system's last state (window, edge-extended into the PML ring)."""
+        window = self.window
         for name, values in self.system.outputs().items():
             self.fields[name][window] = self.xp.asarray(values, dtype=DTYPE)
         for destination, source in self._pml_copies:
             self.xp.copyto(destination, source)
-        self.n_solves += 1
-        self._dirty = False
-        self._solve_seconds += time.perf_counter() - start
 
     def _check_first_prepare(self):
         """RuntimeError on a second prepare: a new system would drop the doping, contacts and gates the features wrote
@@ -406,15 +909,33 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _device_window_mask(self, mask, label='mask'):
         """bool window mask on the run backend of a full-grid mask; ValueError for another shape."""
         mask = self.xp.asarray(mask)
-        grid_shape = (self.domain.grid.nx, self.domain.grid.ny)
-        if mask.shape != grid_shape:
-            raise ValueError(f'{label}: mask must be a full-grid {grid_shape} boolean array, got shape {mask.shape}')
+        if mask.shape != self.grid_shape:
+            raise ValueError(f'{label}: mask must be a full-grid {self.grid_shape} boolean array, got shape '
+                             f'{mask.shape}')
         return mask[self.window].astype(np.bool_)
 
+    def _device_window_values(self, value, label='value'):
+        """Window-shaped float32 array on the run backend (or a 0-d one of a scalar) of a scalar, a full-grid array, a
+        3D (nx, ny, 1) layer (BuildContext.eval_field of x, y: broadcast along z) or a BoxValues (0 outside its box:
+        callers read it under a mask inside the box); ValueError for another shape."""
+        xp = self.xp
+        if isinstance(value, BoxValues):
+            window = xp.zeros(self.window_shape, dtype=DTYPE)
+            target, source = value.window_part(self.window)
+            window[target] = source
+            return window
+        value = xp.asarray(value, dtype=DTYPE)
+        if value.ndim == 0 or value.shape == self.grid_shape:
+            return value if value.ndim == 0 else value[self.window]
+        if self.dimensions == 3 and value.shape == self.grid_shape[:2] + (1,):
+            return xp.broadcast_to(value[self.window[0], self.window[1], :], self.window_shape)
+        raise ValueError(f"drift_diffusion '{self.name}': {label} must be a scalar or a full-grid {self.grid_shape} "
+                         f'array, got shape {value.shape}')
+
     def _host_window_values(self, value):
-        """float64 window array of a full-grid array, or the float of a scalar."""
-        if getattr(value, 'ndim', 0):
-            return to_host(value[self.window]).astype(np.float64)
+        """float64 window array of a full-grid array (3D also a layer or a BoxValues), or the float of a scalar."""
+        if isinstance(value, BoxValues) or getattr(value, 'ndim', 0):
+            return np.array(to_host(self._device_window_values(value)), dtype=np.float64)
         return float(value)
 
     def _require_solve(self, feature_name):

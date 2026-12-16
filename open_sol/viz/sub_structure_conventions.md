@@ -4,7 +4,10 @@ Sub file of the root `structure_conventions.md` (read that first). What each mod
 its docstring / block comment; this file keeps the rules that span files. GUI-side rules (PlotStyle sharing, Export
 plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui sub file.
 
-## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure)
+## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure, frame_figure)
+
+- A table result carrying extras `figure: 'frame'` (frame_shape) saves as frame_figure's line drawing, not as a table
+  (`save_result_figure` branches on it first); its extras are the frame type's (mechanics sub file, Frame).
 
 - Every figure is a pyplot-free `matplotlib.figure.Figure` (`_new_figure` in visualization / result_plots): no backend
   switch, nothing in pyplot's registry, nothing to close. The Visualizer holds its Simulation weakly: never give it a
@@ -22,6 +25,10 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - Per-pixel reductions of fields live in `display_reduce` (the one rule; model, app_state and io import it from viz):
   scene_figure's cut planes above `plane_cells` go through it too, never a strided pick. Open: `_draw_cells`
   (save_field_figure) still draws native arrays through pcolorfast without a peak reduction.
+- Vector overlays of static field figures (`result_plots._draw_vectors`: streamlines / arrows) resample through the
+  field viewer's `_uniform_flow`, and api picks the components through the page's `api.pages.flow_plan` (any_type
+  for figures): the figure and the page's flow arrows follow one field and one resampling rule; a change of either
+  rule changes both.
 - Every cell map goes through `_draw_cells` (pcolorfast: cost follows output pixels; never pcolormesh); native graded
   cells pass their edges (`field_data_edges` / `common.edges_from_centers`), never uniform cells over the extent.
 - Every wavelength axis / label in nm, as in the GUI (`visualization.WAVELENGTH_UNIT`,
@@ -49,8 +56,14 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   app theme from a `message` {open_sol_theme: 'light' | 'dark'} of its parent (same origin only; not stored, so a page
   opened on its own keeps its own choice); a new theme-dependent drawing redraws there as in its Theme button.
 - Page choices (`store`: colormap, plot settings, part offsets, 3D, flow, contours) are sessionStorage: they last
-  for the browser tab (a page the Viewer panel rewrites keeps them), never across browser sessions. The one exception
-  is the page's own theme (store key 'theme': localStorage), as the user asked the light / dark choice be kept.
+  for the browser tab (a page the Viewer panel rewrites keeps them), never across browser sessions. Two
+  exceptions in localStorage: the page's own theme (store key 'theme'), as the user asked the light / dark choice be
+  kept, and field_viewer's 3D view (key 'view3d').
+- Changing the field never changes the 3D view: each field is its own page (Qt opens a new browser tab, the web GUI
+  reloads its iframe), so a 3D page opens on the view the last page of the same box was left with (`saveView` /
+  `keptView` / `restoreView`; dropped after `VIEW3D_HOURS`). A new view control (camera, what is drawn) joins
+  `currentView` and `restoreView`; what belongs to the field (levels, colours, limits, frame) stays out. Without a kept
+  view a volume page opens on 'cloud', signed or not.
 - Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'
   (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit
@@ -101,3 +114,18 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   only ((r, theta) components keep their sign under the rotation, no reflection sign does that). viewer_data refuses x mirrors off the axis on a revolution page (no part of the body). While revolved
   the camera orbits in another frame (`setOrbitFrame`: UP / E1 / E2 are `let`): code reading UP assumes nothing about
   z being up; the bodies skip the axis image (whole revolutions) but take the other mirror images.
+
+## App page (app_page)
+- `app_page.py` is a third, deliberately simple page: no WebGL, no page_common.js, its template inline in the module
+  (so no package-data entry). It writes its data at `/*__APP_DATA__*/` with every '<' escaped like render_page and
+  sets every model text (titles, labels, errors) through `textContent`, never innerHTML. Runs are precomputed:
+  `runs` follow the grid order of `model.app.app_grid` (the last input varies fastest), which `runIndex` assumes.
+- Laid-out page: the skeleton at `<!--__APP_BODY__-->` is HTML written in Python (`_node_html`) with every text
+  `html.escape`d; the only HTML it does not escape is a Markdown block's, made safe by the caller
+  (`app_state.markdown_html` through `model.app.app_page_data`; viz never imports it). The data replaces its marker
+  before the body does (model text in the skeleton may spell the data marker; the '<'-escaped data never spells the
+  body marker). The script puts each control / output into the slot `app-input-<parameter>` / `app-output-<name>`,
+  else into the flat page's containers, so write_app_page refuses a layout without exactly one slot per input and
+  output. A new layout kind is one `_node_html` branch (plus its CSS); the flat body (`_FLAT_BODY`) stays as it was.
+- Input kinds: 'slider' and 'number' are both range sliders over the grid values (a page holds only grid runs),
+  'combo' a select, 'checkbox' a check box over the values [0, 1] (its position is the value).

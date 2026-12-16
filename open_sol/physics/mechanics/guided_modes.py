@@ -1,6 +1,7 @@
 """2.5D guided vibration modes of a cross-section (x, y) of a structure long along z, u ~ exp(i (k_z z - omega t)): the
-three-component Q1 stiffness / mass of the eigenfrequency study (host numpy / scipy) and the k_z = 0 antiplane support
-check. modal.solve_modes solves the pencil."""
+three-component Q1 stiffness / mass of the eigenfrequency study (host numpy / scipy), the k_z = 0 antiplane support
+check and the group velocity of guided modes (Hellmann-Feynman, both meshes: the triangle form is fem.elasticity's
+guided assembly). modal.solve_modes solves the pencil."""
 # Unknowns per node (u_x, u_y, w), the physical displacement u = Re[(u_x, u_y, -i w) exp(i phi)] = (u_x cos phi, u_y cos
 # phi, w sin phi), phi = k_z z - omega t. The diagonal unitary u_z = -i w turns the complex Hermitian operator into a
 # real symmetric one, exactly for isotropic cells (no normal-shear coupling in C, so only even powers of i remain):
@@ -11,6 +12,9 @@ check. modal.solve_modes solves the pencil."""
 # s_ly / 4, int N_k N_l,x = s_lx (1 + delta_y) b / 12, int N_k N_l = (1 + delta_x)(1 + delta_y) a b / 36. k_z = 0 splits
 # into the plane-strain block (= stiffness_stencil) and the antiplane block mu (w,x^2 + w,y^2); k_z > 0 leaves no
 # zero-energy motion (S_zz = k w and gamma_xz, gamma_yz vanish only for u = 0), so a free body is positive definite.
+import dataclasses
+import math
+
 import numpy as np
 
 from .system import LOCAL_NODES, ElasticPattern, mass_stencil
@@ -100,3 +104,25 @@ def check_antiplane_supports(solid, held_axial, label):
                          'u_z, so their antiplane (u_z) block has a rigid translation along z and the solve is '
                          'singular: hold u_z on every region with a Fixed or Fixed (domain) support (Roller and '
                          'Displacement leave u_z free), or set axial_wavenumber > 0')
+
+
+def with_group_velocities(solve, slope, mass, wavenumber, conjugate=False):
+    """ModalSolve `solve` of a guided pencil K(k_z) u = omega^2 M u with info 'group_velocity' [m/s]: per resonance Re d
+    omega / d k_z = Re[u^T K'(k_z) u / (2 omega u^T M u)] (Hellmann-Feynman; omega complex with Im f; unconjugated
+    products for a real or complex symmetric pencil, conjugate=True for a Hermitian Bloch one), slope = dK / dk_z over
+    every dof (`slope()` called once, only with resonances at k_z > 0), mass the pencil's mass; k_z = 0 gives 0 (omega
+    is even in k_z)."""
+    if not solve.resonances or not wavenumber:
+        return dataclasses.replace(solve, info={**solve.info, 'group_velocity': [0.0] * len(solve.resonances)})
+    derivative = slope()
+    velocities = []
+    for resonance in solve.resonances:
+        vector = np.asarray(resonance.displacement)
+        left = vector.conj() if conjugate else vector
+        omega = complex(resonance.omega, 2.0 * math.pi * resonance.frequency_imag)
+        velocity = complex(left @ (derivative @ vector)) / (2.0 * omega * complex(left @ (mass @ vector)))
+        if not math.isfinite(velocity.real):
+            raise ValueError(f'guided mode at f = {resonance.frequency:.6g} Hz: its group velocity is not finite '
+                             '(u^T M u = 0: a degenerate complex mode)')
+        velocities.append(velocity.real)
+    return dataclasses.replace(solve, info={**solve.info, 'group_velocity': velocities})

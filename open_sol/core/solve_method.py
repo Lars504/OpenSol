@@ -215,9 +215,9 @@ TERMS = {
                             r'- j > b'),
     'implicit_euler': Term('Implicit Euler step',
                            'Each time step Δt solves for the new field u at the end of the step, with'
-                           ' the conduction (stiffness K) evaluated there too; M holds the heat '
-                           'capacity (mass), f the sources. It stays stable for any step length; '
-                           'accuracy needs short steps.',
+                           ' the spatial operator (stiffness K: conduction, diffusion, ...) evaluated there too; M '
+                           'holds what multiplies the rate of change (heat capacity, charge, ...), f the sources. It '
+                           'stays stable for any step length; accuracy needs short steps.',
                            r'\mathbf{M}\,\frac{\mathbf{u}^{n+1} - \mathbf{u}^{n}}{\Delta t} &= '
                            r'-\mathbf{K}\,\mathbf{u}^{n+1} + \mathbf{f} \\ \Rightarrow\quad '
                            r'(\mathbf{M} + \Delta t\,\mathbf{K})\,\mathbf{u}^{n+1} &= '
@@ -247,6 +247,19 @@ TERMS = {
                                 r'\mathbf{x} \leftarrow \mathbf{x} + '
                                 r'\mathbf{P}\,\mathbf{A}_{c}^{-1}\,\mathbf{P}^{T}(\mathbf{b} - '
                                 r'\mathbf{A}\mathbf{x})'),
+    'bdf2': Term('Second-order backward difference (BDF2)',
+                 'Like the implicit Euler step, but the rate of change is taken from the new value and the two '
+                 'before it, which makes it second-order accurate while staying stable for long steps; the first '
+                 'step (and a restart) is an implicit Euler step.',
+                 r'\frac{3\,\mathbf{u}^{n+1} - 4\,\mathbf{u}^{n} + \mathbf{u}^{n-1}}{2\,\Delta t} = '
+                 r'\mathbf{F}\left( \mathbf{u}^{n+1} \right)'),
+    'generalized_alpha': Term('Generalised-alpha time stepping',
+                              'An implicit step for structures (mass M, damping C, stiffness K): the new '
+                              'displacement, velocity and acceleration are found together from one linear solve '
+                              'with the effective matrix, and a parameter damps the highest, unresolved frequencies '
+                              'while keeping second-order accuracy (Newmark is a special case).',
+                              r'\mathbf{M}\,\mathbf{a}^{n+1-\alpha_{m}} + \mathbf{C}\,\mathbf{v}^{n+1-\alpha_{f}} '
+                              r'+ \mathbf{K}\,\mathbf{u}^{n+1-\alpha_{f}} = \mathbf{f}^{n+1-\alpha_{f}}'),
     'newton': Term('Newton iteration',
                    'For equations F(u) = 0 that are not linear: each round solves the linear '
                    'equations of the latest solution (J, the matrix of derivatives of F) for a '
@@ -278,7 +291,8 @@ TERMS = {
                          'the bounces between them. It stays accurate when modes fade along the device.',
                          r'S_{21} = B_{21} \left( I - A_{22} B_{11} \right)^{-1} A_{21}'),
     'lattice_boltzmann': Term('Lattice Boltzmann method',
-                              'The fluid is held as 9 populations per cell moving in fixed directions. Each step they '
+                              'The fluid is held as a few populations per cell (9 in 2D, 19 in 3D) moving in fixed '
+                              'directions. Each step they '
                               'move to the neighbouring cells and relax towards the local flow: no matrix is solved.',
                               r'f_{q}\left( \mathbf{x} + \mathbf{c}_{q} \Delta t, t + \Delta t \right) = f_{q}\left( '
                               r'\mathbf{x}, t \right) + \Omega_{q}'),

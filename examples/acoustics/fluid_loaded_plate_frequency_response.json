@@ -1,0 +1,94 @@
+{
+  "title": "Fluid-loaded plate: thickness resonance damped by radiation into water (structure_coupling, frequency response, analytic)",
+  "description": "A 3 cm polymer plate driven by a piston on its back face radiates into water, 2 - 40 kHz (pressure_acoustics + solid_mechanics, two-way structure_coupling): the water loads the plate so strongly that its quarter-wave thickness resonance (17.6 kHz) lifts the face motion only 1.7x. Compared with the 1D closed form of the coupled layer.\n\n### Model\n- Planar, along x: a solid_mechanics `plate` (E 4 GPa, nu 0.3, rho 1200 kg/m^3; 3 cm thick) and pressure_acoustics `water` beyond it (rho 1000 kg/m^3, c 1500 m/s; 12 cm, rho c impedance at x_hi), both 1 cm wide.\n- The plate's back face (x_lo) is a piston: prescribed displacement u_x = U0 = 1 nm; rollers on its sides keep the motion one-dimensional (the constrained modulus M = E (1 - nu) / ((1 + nu) (1 - 2 nu)) = 5.38 GPa carries the wave); the water's sides are sound hard.\n- `coupling` (structure_coupling on the plate domain): the water pressure loads the plate face and the face's normal acceleration drives the water, in one complex system per frequency.\n- Probes: `face` (solid, the plate-water interface: u_x) and `near` (water, 2 cm from the plate: p).\n- Quadratic triangles, h = 2 mm; 39 frequencies 2 - 40 kHz (1 kHz steps).\n\n### Analytic\nIn the plate u = U0 cos(k_s x) + B sin(k_s x), k_s = w / c_s, c_s = sqrt(M / rho_s); the water carries the outgoing wave p = j w Z u(a) exp(-j k (x - a)), Z = rho c; the face traction M u'(a) = -p(a) closes it (exp(+j w t)):\n\n- u(a) = U0 Z_s / (Z_s cos(k_s a) + j Z sin(k_s a)), Z_s = sqrt(M rho_s) = 2.54 MPa s/m\n- p(x) = j w Z u(a) exp(-j k (x - a))\n- |u(a)| / U0 swings between 1 (k_s a = n pi) and Z_s / Z = 1.69 (the quarter-wave resonances, 17.6 kHz): the water takes the energy out every round trip. In air (Z = 415 Pa s/m) the same plate would ring with |u(a)| / U0 ~ 6000.\n\n### Curves & tables tab\n`near` p_abs, p_re, p_im and `face` u_x_abs with the closed form (`*_closed_form`, dotted); expected within ~1e-3 of the range.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `face_gain_18k` | abs u_x / U0 at the face, 18 kHz (near the resonance) | ~1e-3 |\n| `near_p_35k` | abs p 2 cm into the water, 35 kHz (near k_s a = pi) | ~1e-3 |\n\n### Field tab\n`p_abs` in the water and `u_abs` in the plate at the last frequency.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "E_s", "expression": 4e9, "description": "Young's modulus of the plate [Pa]"},
+    {"name": "nu_s", "expression": 0.3, "description": "Poisson's ratio of the plate"},
+    {"name": "rho_s", "expression": 1200.0, "description": "plate density [kg/m^3]"},
+    {"name": "M_s", "expression": "E_s*(1 - nu_s)/((1 + nu_s)*(1 - 2*nu_s))", "description": "constrained (P-wave) modulus of the laterally held plate [Pa]"},
+    {"name": "c_s", "expression": "sqrt(M_s/rho_s)", "description": "thickness wave speed in the plate [m/s] (2118)"},
+    {"name": "Z_s", "expression": "sqrt(M_s*rho_s)", "description": "plate impedance [Pa s/m] (2.54e6)"},
+    {"name": "rho_f", "expression": 1000.0, "description": "water density [kg/m^3]"},
+    {"name": "c_f", "expression": 1500.0, "description": "sound speed of water [m/s]"},
+    {"name": "Z_f", "expression": "rho_f*c_f", "description": "water impedance [Pa s/m]"},
+    {"name": "a_p", "expression": 0.03, "description": "plate thickness [m]"},
+    {"name": "L_f", "expression": 0.12, "description": "water length [m]"},
+    {"name": "W_s", "expression": 0.01, "description": "strip width [m]"},
+    {"name": "U0", "expression": 1e-9, "description": "piston displacement amplitude [m]"},
+    {"name": "x_near", "expression": "a_p + 0.02", "description": "x of the water probe [m]"},
+    {"name": "dx_el", "expression": "2*mm", "description": "triangle size [m]"},
+    {"name": "f_lo", "expression": 2000.0, "description": "lowest frequency [Hz]"},
+    {"name": "f_hi", "expression": 40000.0, "description": "highest frequency [Hz]"},
+    {"name": "f_r", "expression": 18000.0, "description": "frequency of face_gain_18k [Hz] (a swept sample)"},
+    {"name": "f_a", "expression": 35000.0, "description": "frequency of near_p_35k [Hz] (a swept sample)"}
+  ],
+  "domain": {"size_x": "a_p + L_f", "size_y": "W_s"},
+  "geometry": [
+    {"name": "plate", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "a_p", "y1": "W_s"}},
+    {"name": "water", "kind": "rectangle", "params": {"x0": "a_p", "y0": 0.0, "x1": "a_p + L_f", "y1": "W_s"}},
+    {"name": "face_point", "kind": "point", "params": {"x": "a_p", "y": "W_s/2"}},
+    {"name": "near_point", "kind": "point", "params": {"x": "x_near", "y": "W_s/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "polymer", "library": null, "properties": {"youngs_modulus": "E_s", "poisson_ratio": "nu_s", "rho": "rho_s"},
+     "dispersion": null, "selection": ["plate"]},
+    {"name": "water", "library": null, "properties": {"rho": "rho_f", "sound_speed": "c_f"}, "dispersion": null,
+     "selection": ["water"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "pressure_acoustics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "coupling", "type": "structure_coupling", "selection": ["plate"], "params": {"solid_physics": "solid"},
+         "enabled": true},
+        {"name": "absorbing", "type": "impedance", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "near", "type": "frequency_probe", "selection": ["near_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "piston", "type": "displacement", "selection": ["x_lo"], "params": {"u_x": "U0"}, "enabled": true},
+        {"name": "sides", "type": "roller", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "face", "type": "frequency_probe", "selection": ["face_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_el"}],
+  "study": {"type": "frequency_response",
+            "settings": {"frequency_start": "f_lo", "frequency_stop": "f_hi", "n_frequencies": 39, "log_spacing": false,
+                         "snapshots": "last"},
+            "stored_fields": ["acoustics.p_abs", "solid.u_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "face_gain_18k", "expression": "u_x_abs/U0", "selection": [], "operation": "at", "source": "solid.face",
+     "at": "f_r", "reference": "abs(Z_s/(Z_s*cos(2*pi*f_r/c_s*a_p) + 1j*Z_f*sin(2*pi*f_r/c_s*a_p)))",
+     "tolerance": 5e-3},
+    {"name": "near_p_35k", "expression": "p_abs", "selection": [], "operation": "at", "source": "acoustics.near",
+     "at": "f_a", "reference": "abs(2*pi*f_a*Z_f*U0*Z_s/(Z_s*cos(2*pi*f_a/c_s*a_p) + 1j*Z_f*sin(2*pi*f_a/c_s*a_p)))",
+     "tolerance": 5e-3}
+  ],
+  "analytic_curves": [
+    {"name": "near_abs_closed_form", "target": "acoustics.near", "series": "p_abs",
+     "expression": "abs(2*pi*x*Z_f*U0*Z_s/(Z_s*cos(2*pi*x/c_s*a_p) + 1j*Z_f*sin(2*pi*x/c_s*a_p)))",
+     "tolerance": 1e-2},
+    {"name": "near_re_closed_form", "target": "acoustics.near", "series": "p_re",
+     "expression": "re(1j*2*pi*x*Z_f*U0*Z_s/(Z_s*cos(2*pi*x/c_s*a_p) + 1j*Z_f*sin(2*pi*x/c_s*a_p))*exp(-1j*2*pi*x/c_f*(x_near - a_p)))",
+     "tolerance": 1e-2},
+    {"name": "near_im_closed_form", "target": "acoustics.near", "series": "p_im",
+     "expression": "im(1j*2*pi*x*Z_f*U0*Z_s/(Z_s*cos(2*pi*x/c_s*a_p) + 1j*Z_f*sin(2*pi*x/c_s*a_p))*exp(-1j*2*pi*x/c_f*(x_near - a_p)))",
+     "tolerance": 1e-2},
+    {"name": "face_abs_closed_form", "target": "solid.face", "series": "u_x_abs",
+     "expression": "abs(U0*Z_s/(Z_s*cos(2*pi*x/c_s*a_p) + 1j*Z_f*sin(2*pi*x/c_s*a_p)))",
+     "tolerance": 1e-2}
+  ]
+}

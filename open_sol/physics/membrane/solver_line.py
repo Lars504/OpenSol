@@ -73,6 +73,8 @@ class LineHarmonicSystem(HarmonicSystemBase):
             self.dof_scale[1::2] = 1.0 / float(np.mean(self.dofs.widths))   # unknown h w' (physical = scaled x this)
         self.bending = 0.0
         self.curvature_coupling = 0.0   # c of -int c (u v'' + u'' v) dx (plate nu D k_y^2)
+        # stiffness-type forms of the damping C (viscous, stiffness-proportional): a, b, bending, coupling as K's
+        self.viscous = {'a': 0.0, 'b': 0.0, 'bending': 0.0, 'coupling': 0.0}
         super().__init__(self.dofs.n_dofs, linear_solver, None, 'dirichlet', symmetric, label)
 
     def set_bending(self, bending, curvature_coupling=0.0) -> None:
@@ -83,6 +85,31 @@ class LineHarmonicSystem(HarmonicSystemBase):
         self.bending = bending
         self.curvature_coupling = curvature_coupling
         self.operator_dirty = True
+
+    def set_viscous(self, a=0.0, b=0.0, bending=0.0, coupling=0.0) -> None:
+        """Stiffness-type forms of the damping C (numbers or (n_elements,) real arrays): -(a u')' + b u + (bending
+        u'')'' - coupling (u v'' + u'' v), assembled like K's terms into C (viscous, stiffness-proportional damping
+        beta K per element); the mass-type damping stays set_coefficients(damping=)."""
+        if self.family != 'hermite' and not (is_zero(bending) and is_zero(coupling)):
+            raise ValueError(f'{self.label()}: bending damping needs Hermite (C1) line elements')
+        self.viscous = {'a': a, 'b': b, 'bending': bending, 'coupling': coupling}
+        self.operator_dirty = True
+
+    def _stiffness_forms(self, dofs, active, global_ids, a, b, bending, coupling) -> list:
+        """Restricted CSR terms of -(a u')' + b u + (bending u'')'' - coupling (u v'' + u'' v) (zero terms skipped; C
+        and C^T as two terms: no csr + csr, the pattern stays fixed)."""
+        terms = []
+        if not is_zero(a):
+            terms.append(restrict(assemble_line_stiffness(dofs, a, elements=active), global_ids))
+        if not is_zero(b):
+            terms.append(restrict(assemble_line_mass(dofs, b, elements=active), global_ids))
+        if not is_zero(bending):
+            terms.append(restrict(assemble_line_bending(dofs, bending, elements=active), global_ids))
+        if not is_zero(coupling):
+            matrix = assemble_line_matrix(dofs, coupling, 0, 2, elements=active)
+            terms.append(restrict(-matrix, global_ids))
+            terms.append(restrict(-matrix.T.tocsr(), global_ids))
+        return terms
 
     def active_elements(self) -> np.ndarray:
         if self.active is None:
@@ -104,14 +131,12 @@ class LineHarmonicSystem(HarmonicSystemBase):
         global_ids = np.flatnonzero(active_dofs(dofs, active)).astype(np.int64)
         size = global_ids.size
         coefficients = self.coefficients
+        if not is_zero(coefficients.get('damping_a', 0.0)):
+            raise ValueError(f'{self.label()}: a line takes its viscous stiffness damping through set_viscous')
         stiffness = [restrict(assemble_line_stiffness(dofs, coefficients['a'], elements=active), global_ids)]
-        if not is_zero(self.bending):
-            stiffness.append(restrict(assemble_line_bending(dofs, self.bending, elements=active), global_ids))
-        if not is_zero(self.curvature_coupling):   # C and C^T as two terms (no csr + csr: pattern stays fixed)
-            coupling = assemble_line_matrix(dofs, self.curvature_coupling, 0, 2, elements=active)
-            stiffness.append(restrict(-coupling, global_ids))
-            stiffness.append(restrict(-coupling.T.tocsr(), global_ids))
-        damping, mass = [], []
+        stiffness += self._stiffness_forms(dofs, active, global_ids, 0.0, 0.0, self.bending, self.curvature_coupling)
+        damping = self._stiffness_forms(dofs, active, global_ids, **self.viscous)
+        mass = []
         for key, terms in (('b', stiffness), ('damping', damping), ('mass', mass)):
             if not is_zero(coefficients[key]):
                 terms.append(restrict(assemble_line_mass(dofs, coefficients[key], elements=active), global_ids))
@@ -164,9 +189,9 @@ class LineHarmonicSystem(HarmonicSystemBase):
         """The physical (unscaled) full-numbering values of scaled system values (HarmonicSystemBase hook)."""
         return full * self.dof_scale
 
-    def eigen_pencil(self, region_elements=None) -> ScaledEigenPencil:
+    def eigen_pencil(self, region_elements=None, damped=False) -> ScaledEigenPencil:
         """The scaled eigen pencil whose spread gives physical fields."""
-        pencil = super().eigen_pencil(region_elements)
+        pencil = super().eigen_pencil(region_elements, damped=damped)
         return ScaledEigenPencil(**{item.name: getattr(pencil, item.name) for item in fields(pencil)},
                                  dof_scale=self.dof_scale)
 
@@ -184,7 +209,7 @@ class MembraneLinePhysics(MembraneBase):
     _valid_faces = LINE_FACES
 
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
-                 discretization='quadratic', axial_wavenumber=0.0):
+                 discretization='quadratic', axial_wavenumber=0.0, dynamics=None):
         coordinates = getattr(domain, 'coordinates', None)
         if domain.grid_kind != TENSOR_MESH or not getattr(coordinates, 'line', False):
             raise ValueError('membrane: MembraneLinePhysics needs a 1D model (DomainSpec size_y null); a 2D model '
@@ -192,8 +217,10 @@ class MembraneLinePhysics(MembraneBase):
         if not np.isfinite(float(axial_wavenumber)):
             raise ValueError(f'membrane: axial_wavenumber must be finite, got {axial_wavenumber!r}')
         self.axial_wavenumber = float(axial_wavenumber)
+        if dynamics is not None and self.axial_wavenumber != 0.0:
+            raise ValueError('membrane: axial_wavenumber is a frequency-domain guide setting; the time domain takes 0')
         super().__init__(domain, linear_solver=linear_solver, eigen_solver=eigen_solver,
-                         target_frequency=target_frequency, discretization=discretization)
+                         target_frequency=target_frequency, discretization=discretization, dynamics=dynamics)
 
     # --- geometry hooks -------------------------------------------------------------
     def _prepare_geometry(self) -> None:
@@ -226,6 +253,13 @@ class MembraneLinePhysics(MembraneBase):
     def _n_full(self) -> int:
         return int(self.line_dofs.n_dofs)
 
+    def _stretch_window(self) -> np.ndarray:
+        return np.ones(self._n_elements(), dtype=bool)
+
+    def _element_measures(self, system) -> np.ndarray:
+        """Cell widths [m] x 1 m along y (a 1D model is per m of width)."""
+        return np.asarray(self.line_dofs.widths, dtype=np.float64)
+
     def _element_values(self, array) -> np.ndarray:
         return np.asarray(array, dtype=np.float64)[self._window].reshape(-1)
 
@@ -234,7 +268,7 @@ class MembraneLinePhysics(MembraneBase):
         full[self._window] = np.asarray(values).reshape(-1, 1)
         return full
 
-    def _new_system(self, pml):
+    def _new_system(self, pml, ports=True):
         system = LineHarmonicSystem(self.line_dofs.edges, self.line_order, self.linear_solver,
                                     family=self.line_family, label=self._label)
         for face in LINE_FACES:
@@ -253,17 +287,29 @@ class MembraneLinePhysics(MembraneBase):
 
     def _apply_coefficients(self, system, coefficients) -> None:
         """a = (T_xx + 2 (1 - nu) D k_y^2) (1 + j eta), b = (T_yy k_y^2 + D k_y^4) (1 + j eta), bending D (1 + j eta),
-        curvature coupling nu D k_y^2 (1 + j eta), mass rho_s per cell; holes inactive (tension_xy unused)."""
+        curvature coupling nu D k_y^2 (1 + j eta), mass rho_s per cell; viscous damping rho_s alpha (mass type) and
+        beta x the real stiffness forms; holes inactive (tension_xy unused)."""
         factor = (1.0 + 1j * coefficients.loss) if coefficients.lossy else 1.0
         k_squared = self.axial_wavenumber ** 2
         bending = coefficients.bending
         stiffness = (coefficients.tension_xx + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared) * factor
         transverse = (coefficients.tension_yy * k_squared + bending * k_squared ** 2) * factor
+        damping = coefficients.damping_density() if np.any(coefficients.alpha != 0.0) else 0.0
         system.set_coefficients(a=stiffness, b=transverse if k_squared != 0.0 else 0.0,
-                                mass=coefficients.density.copy(), damping=0.0)
+                                mass=coefficients.density.copy(), damping=damping)
         if self.line_family == 'hermite':
             coupling = coefficients.poisson * bending * k_squared * factor
             system.set_bending(coefficients.complex_bending(), 0.0 if k_squared == 0.0 else coupling)
+        beta = coefficients.beta
+        if np.any(beta != 0.0):   # beta x every stiffness form (the real parts: the loss factor is not viscous)
+            hermite = self.line_family == 'hermite'
+            system.set_viscous(
+                a=beta * (coefficients.tension_xx + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared),
+                b=beta * (coefficients.tension_yy * k_squared + bending * k_squared ** 2) if k_squared != 0.0 else 0.0,
+                bending=beta * bending if hermite else 0.0,
+                coupling=beta * coefficients.poisson * bending * k_squared if hermite and k_squared != 0.0 else 0.0)
+        else:
+            system.set_viscous()
         system.set_active(~coefficients.hole)
 
     def _probe_value(self, probe, values) -> complex:
@@ -282,18 +328,75 @@ class MembraneLinePhysics(MembraneBase):
         return np.where(coefficients.hole, 0.0, kept[3])
 
     # --- membrane API (the definition callbacks) --------------------------------------
-    def add_pressure(self, mask, pressure, phase=0.0) -> None:
-        """Add a pressure amplitude [Pa] (number or full-grid array) at phase [deg] on the cells under the mask."""
+    def add_pressure(self, mask, pressure, phase=0.0, time_function=None) -> None:
+        """Add a pressure amplitude [Pa] (number or full-grid array) at phase [deg] on the cells under the mask; time
+        domain: x time_function(t) (None = 1)."""
         cells = np.asarray(to_host(mask), dtype=bool)[self._window].reshape(-1)
         values = np.asarray(to_host(pressure), dtype=np.float64)
         values = values[self._window].reshape(-1) if values.ndim else np.broadcast_to(values, cells.shape)
-        self._pressure += np.where(cells, complex_amplitude(values, phase), 0.0)
+        added = np.where(cells, complex_amplitude(values, phase), 0.0)
+        self._pressure += added
+        self._record_load(time_function, 'pressure', added)
         self._discard_system()
 
-    def add_point_force(self, point, force, phase=0.0) -> None:
-        """Add a transverse force per length along y [N/m] at phase [deg] on the line through x = point[0]."""
-        self._point_forces.append((float(point[0]), complex(complex_amplitude(force, phase))))
+    def add_point_force(self, point, force, phase=0.0, time_function=None) -> None:
+        """Add a transverse force per length along y [N/m] at phase [deg] on the line through x = point[0]; time
+        domain: x time_function(t)."""
+        x, value = float(point[0]), complex(complex_amplitude(force, phase))
+        self._point_forces.append((x, value))
+        self._record_load(time_function, 'point', (x,), value)
         self._discard_system()
+
+    # --- time domain hooks (solver_common) ----------------------------------------------------
+    def _probe_row(self, probe):
+        return line_evaluation_matrix(self.line_dofs, np.array([float(probe.location)]))
+
+    def _group_load(self, system, items) -> np.ndarray:
+        """System-numbering load of one time-function group: pressure and point forces through the system's source
+        load, end forces at the end value dofs (a held end drops its force)."""
+        load = np.zeros(len(system.global_ids), dtype=np.complex128)
+        pressure = np.zeros(self._n_elements(), dtype=np.complex128)
+        points = []
+        held = self._face_clamps | self._face_supports
+        for kind, payload in items:
+            if kind == 'pressure':
+                pressure += payload[0]
+            elif kind == 'point':
+                points.append((np.asarray(payload[0], dtype=np.float64), complex(payload[1])))
+            elif kind == 'face':
+                if payload[0] not in held:
+                    positions, _ = system_positions(system.global_ids, system.face_entities(payload[0]))
+                    load[positions] += payload[1] * system.dof_scale[system.global_ids[positions]]
+            else:
+                raise RuntimeError(f'{self._label()}: unknown load kind {kind!r} on a line')
+        saved = (system.source, system.point_loads)
+        system.source, system.point_loads = (pressure if np.any(pressure != 0.0) else None), points
+        try:
+            load += system._source_load()
+        finally:
+            system.source, system.point_loads = saved
+            system._load = None
+        return load
+
+    def _initial_rows(self, system, elements, value) -> tuple:
+        """Value dofs take value(x, 0); Hermite slope dofs its central difference in x (h = 1e-6 x the mean cell),
+        scaled to system units (physical = system x dof_scale)."""
+        rows = np.flatnonzero(system._element_rows(elements))
+        full = system.global_ids[rows]
+        x = np.asarray(dof_points(self.line_dofs), dtype=np.float64).reshape(-1)[full]
+
+        def evaluated(coordinates):
+            points = np.column_stack((coordinates, np.zeros_like(coordinates)))
+            result = value(points) if callable(value) else float(value)
+            return np.broadcast_to(np.asarray(result, dtype=np.float64), coordinates.shape)
+        values = evaluated(x)
+        if self.line_family == 'hermite':
+            slope = (full % 2) == 1
+            if slope.any():
+                step = 1e-6 * float(np.mean(self.line_dofs.widths))
+                values = values.copy()
+                values[slope] = (evaluated(x[slope] + step) - evaluated(x[slope] - step)) / (2.0 * step)
+        return rows, values / system.dof_scale[full]
 
     def add_probe_at(self, name, x):
         """Harmonic probe of w at x [m] on the line."""
@@ -308,7 +411,12 @@ class MembraneLinePhysics(MembraneBase):
         return MembraneLineRenderer(self)
 
     def window_field(self, component):
-        """Float32 (nx, 1) run-backend array of a display field at the window cell centres."""
+        """Float32 (nx, 1) run-backend array of a display field at the window cell centres (time domain: w(t) and
+        w_velocity)."""
+        self._sync_shown()
+        if component == 'w_velocity':
+            values = line_evaluation_matrix(self.line_dofs, self._centres) @ self.velocity_values()
+            return self.xp.asarray(np.asarray(values).reshape(-1, 1), dtype=DTYPE)
         if component in PHASOR_FIELD_NAMES:
             phasors = self._element_phasors()
             parts = {'w_re': phasors.real, 'w_im': phasors.imag, 'w_abs': np.abs(phasors),

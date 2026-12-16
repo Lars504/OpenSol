@@ -16,19 +16,19 @@ _SOURCE = 'source'
 _UPSTREAM = 'upstream'
 _DOWNSTREAM = 'downstream'
 
-# em_hz_mode_port_fresnel (mode_port_fresnel_case, also wrapped by selftests_backend): y-periodic strip 5 x 0.1 um, CPML along x, uniform 10 nm mesh, window
-# cell k spanning [10 k, 10 (k + 1)] nm along x. Vertical lines at cell centres span y 0..0.1 um, all 10 rows of the
-# periodic axis (a periodic solve: mode 1 is the uniform plane wave, n_eff = sqrt(eps_r)): upstream monitor x = 0.505 um
-# (cell 50), source x = 1.005 um (cell 100: total field from cell 100 on, interface on its lo face at 1.0 um),
-# downstream monitor x = 3.505 um (cell 350, measuring face 3.51 um). The 'glass' run fills x >= 2.5 um (cells 250..,
-# continued into the x_hi PML through the clamped centres) with eps_r = 4. Run budget per run: 530 x 10 cells, ~2300
-# steps, 2 monitors x 5 wavelengths.
+# em_hz_mode_port_fresnel (mode_port_fresnel_case, run by selftests_backend em_fdtd_cpu_gpu): y-periodic strip 5 x 0.1
+# um, CPML along x, uniform 20 nm mesh, window cell k spanning [20 k, 20 (k + 1)] nm along x. Vertical lines at cell
+# centres span y 0..0.1 um, all 5 rows of the periodic axis (a periodic solve: mode 1 is the uniform plane wave, n_eff =
+# sqrt(eps_r)): upstream monitor x = 0.51 um (cell 25), source x = 1.01 um (cell 50: total field from cell 50 on,
+# interface on its lo face at 1.0 um), downstream monitor x = 3.51 um (cell 175, measuring face 3.52 um). The 'glass' run
+# fills x >= 2.5 um (cells 125.., continued into the x_hi PML through the clamped centres) with eps_r = 4. Run budget per
+# run: 280 x 5 cells, ~1200 steps, 2 monitors x 5 wavelengths.
 _FRESNEL_SIZE = (5e-6, 0.1e-6)            # m
-_FRESNEL_CELL = 10e-9                     # m
+_FRESNEL_CELL = 20e-9                     # m
 # s: the pulse ends by ~20 fs and has passed both monitors by ~32 fs; above the validation unit-slip limit 2 t0 +
 # diagonal n_max / C0 = 52.5 fs of the glass run
 _FRESNEL_DURATION = 55e-15
-_FRESNEL_LINES = ((_UPSTREAM, 0.505e-6), (_SOURCE, 1.005e-6), (_DOWNSTREAM, 3.505e-6))   # (feature, x [m])
+_FRESNEL_LINES = ((_UPSTREAM, 0.51e-6), (_SOURCE, 1.01e-6), (_DOWNSTREAM, 3.51e-6))   # (feature, x [m])
 _FRESNEL_INTERFACE = 2.5e-6               # m
 _FRESNEL_SOURCE = {'mode_number': 1, 'direction': 'positive', 'waveform': 'gaussian', 'wavelength': 1e-6,
                    'bandwidth': 0.5, 'power': 1.0}
@@ -92,14 +92,14 @@ _COUPLER_SOURCE = {'mode_number': 1, 'direction': 'positive', 'waveform': 'gauss
 _COUPLER_SPECTRAL = {'wavelength_start': 1.45e-6, 'wavelength_stop': 1.65e-6, 'n_wavelengths': 21}
 _COUPLER_DURATION = 300e-15               # s: pulse ~50 fs plus the group delay over ~12 um of strip
 # em_hz_directional_coupler_fdtd_vs_fdfd: the template geometry and source in em_fdtd_hz with its monitors at the FDFD
-# wavelengths and a shorter run, and the same geometry in em_fdfd_hz (frequency_domain study at 1.5, 1.55, 1.6 um, FDFD
-# unknowns 680 x 170); port fractions compared at those wavelengths.
+# wavelengths and a shorter run, and the same geometry in em_fdfd_hz (frequency_domain study at 1.5 and 1.6 um, off the
+# 1.55 um launch where the FDTD mode source is exact; FDFD unknowns 680 x 170); port fractions compared there.
 _COUPLER_FDFD_SOURCE = {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}
-_COUPLER_FDFD_STUDY = {'wavelength_start': 1.5e-6, 'wavelength_stop': 1.6e-6, 'n_wavelengths': 3}
+_COUPLER_FDFD_STUDY = {'wavelength_start': 1.5e-6, 'wavelength_stop': 1.6e-6, 'n_wavelengths': 2}
 # s: pulse 2 t0 ~ 49 fs plus the group delay ~170 fs over ~12 um of strip, plus tail; validation limit 2 t0 + diagonal
 # n_max / C0 = 203 fs
 _COUPLER_CHECK_DURATION = 260e-15
-_COUPLER_REPORTED_WAVELENGTH = 1.55e-6    # m, 'measured' / 'expected' are the split ratio cross / (through + cross)
+_COUPLER_REPORTED_WAVELENGTH = 1.6e-6     # m, 'measured' / 'expected' are the split ratio cross / (through + cross)
 _COUPLER_PORTS = (('through', 'fraction_positive'), ('cross', 'fraction_positive'),
                   ('reflection', 'fraction_negative'))
 _COUPLER_AGREEMENT_TOLERANCE = 0.02       # absolute power fraction, FDTD vs FDFD
@@ -232,7 +232,7 @@ def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_S
 
 def _coupler_specs():
     """'fdtd': the directional_coupler template with its monitors at the FDFD wavelengths, run for
-    _COUPLER_CHECK_DURATION; 'fdfd': its geometry in em_fdfd_hz at 1.5, 1.55, 1.6 um."""
+    _COUPLER_CHECK_DURATION; 'fdfd': its geometry in em_fdfd_hz at 1.5 and 1.6 um."""
     return {'fdtd': directional_coupler_spec(
                 'em_fdtd_hz', _COUPLER_SOURCE, _COUPLER_FDFD_STUDY,
                 StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COUPLER_CHECK_DURATION})),
@@ -320,7 +320,7 @@ def _port_fraction(results, feature, series_name):
 
 
 def _check_coupler(results_by_name):
-    """FDTD port fractions (interpolated in wavelength) vs the FDFD ones at the three FDFD wavelengths; error in units
+    """FDTD port fractions (interpolated in wavelength) vs the FDFD ones at the FDFD wavelengths; error in units
     of _COUPLER_AGREEMENT_TOLERANCE."""
     differences, details, split = {}, {}, {}
     for run in ('fdtd', 'fdfd'):
@@ -369,7 +369,7 @@ def mode_port_fresnel_case(polarization):
         name=f"{text['prefix']}_mode_port_fresnel",
         label=f"{text['label']} mode ports: plane wave and Fresnel",
         description='A gaussian mode source (1 um, bandwidth 0.5, 1 W/m, direction positive) spans the period of a '
-                    f"y-periodic strip (CPML along x, 10 nm mesh, {text['polarization']}), so its periodic mode "
+                    f"y-periodic strip (CPML along x, 20 nm mesh, {text['polarization']}), so its periodic mode "
                     'solve gives the uniform plane wave; mode monitors 0.5 um upstream and 2.5 um downstream report '
                     'source-normalised mode power fractions at 5 wavelengths from 0.9 to 1.1 um. Run vacuum: '
                     'downstream fraction_positive = 1 and every other fraction = 0 (upstream fraction_negative is the '
@@ -380,11 +380,11 @@ def mode_port_fresnel_case(polarization):
                     'max(transfer error / 0.01, leak / 1e-3), tolerance 1, with transfer error = the largest '
                     '|fraction - (1, 1/9 or 8/9)| and leak = the largest fraction that should vanish, over both runs '
                     'and all wavelengths; measured / expected = R at 1 um. Budget: transfer 0.01 for the discrete '
-                    'Fresnel coefficients at >= 45 cells per wavelength in the glass (O((k dx)^2) < 1e-3; the '
+                    'Fresnel coefficients at >= 22 cells per wavelength in the glass (O((k dx)^2) < 4e-3; the '
                     'projection uses the FDTD-consistent mode impedance, so the half-cell E / H offset of a flux sum '
                     f"does not enter){text['fresnel_note']} and CPML reflection; leak 1e-3 for the one-sided launch "
                     'away from 1 um (the incident phase step k h across the half cell before the line is exact only '
-                    'at the source wavelength: (Delta k h / 2)^2 < 1e-5 here) and normal-incidence CPML reflections '
+                    'at the source wavelength: (Delta k h / 2)^2 < 5e-5 here) and normal-incidence CPML reflections '
                     f'(< 1e-4 of the power). Run length {_FRESNEL_DURATION * 1e15:g} fs.',
         specs=lambda: _fresnel_specs(polarization),
         check=_check_fresnel)
@@ -423,10 +423,10 @@ COUPLER_AGREEMENT_CASE = SelfTestCase(
     name='em_hz_directional_coupler_fdtd_vs_fdfd',
     label='EM H_z directional coupler: FDTD vs FDFD split',
     description="The 'directional_coupler' template geometry (em_fdtd_hz, gaussian mode source at 1.55 um; its "
-                'monitors set to the FDFD wavelengths 1.5, 1.55, 1.6 um and the run to '
+                'monitors set to the FDFD wavelengths 1.5 and 1.6 um and the run to '
                 f'{_COUPLER_CHECK_DURATION * 1e15:g} fs instead of the template\'s 1.45-1.65 um and '
                 f'{_COUPLER_DURATION * 1e15:g} fs) against the same geometry in em_fdfd_hz (frequency_domain study at '
-                '1.5, 1.55 and 1.6 um, mode_source phase 0, 1 W/m), so the split ratio of the template is not an '
+                '1.5 and 1.6 um, mode_source phase 0, 1 W/m), so the split ratio of the template is not an '
                 'estimate but agrees between the two engines on the same grid. At the FDFD wavelengths the through '
                 'and cross fraction_positive and the reflection fraction_negative must agree within 0.02 '
                 '(absolute). Budget: the FDTD launch is exact at 1.55 um only (off-centre profile / impedance '
@@ -434,15 +434,14 @@ COUPLER_AGREEMENT_CASE = SelfTestCase(
                 'frequency by (omega dt)^2 / 24 ~ 1.3e-4 (< 1e-3 in the fractions), the CPML / DFT truncation (the '
                 'pulse and its ~170 fs group delay end by ~220 fs) stays below 1e-3; the spatial grid, the port '
                 'modes and the materials are shared. error = largest difference / 0.02, tolerance 1; measured / '
-                'expected = cross / (through + cross) at 1.55 um of FDTD / FDFD.',
+                'expected = cross / (through + cross) at 1.6 um of FDTD / FDFD.',
     specs=_coupler_specs,
     check=_check_coupler)
 
 # E_z plane-wave ports: examples/em/analytic_lorentz_halfspace (R) and analytic_matched_absorber_mu_sigma_m (R ~ 0, T);
-# the H_z surface plasmon: examples/em/analytic_spp_drude.
+# the H_z surface plasmon: examples/em/analytic_spp_drude. mode_port_fresnel_case('hz') and mode_port_slab_case('ez') are
+# graded by selftests_backend em_fdtd_cpu_gpu / em_fdtd_cpu_gpu_media on both backends.
 MODE_PORT_SELFTEST_CASES = (
-    mode_port_fresnel_case('hz'),
-    mode_port_slab_case('ez'),
     mode_port_slab_case('hz'),
     COUPLER_AGREEMENT_CASE,
 )

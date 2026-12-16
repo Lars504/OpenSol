@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from open_sol import Simulation, C0, ETA0, LITHIUM_NIOBATE_Z_CUT, SILICA
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tfln_ring_resonator_out')
 
 # --- library materials (optical data at 1550 nm) ------------------------------
 
@@ -246,7 +247,8 @@ def run_tfln_ring():
         matplotlib.use('Agg')
         import matplotlib.pyplot as plt
 
-        sim.plot_setup(filename='tfln_ring_setup.png')
+        os.makedirs(OUT_DIR, exist_ok=True)
+        sim.plot_setup(filename=os.path.join(OUT_DIR, 'tfln_ring_setup.png'))
 
         wavelengths_nm = wavelengths * 1e9
         fig, (ax_through, ax_ring, ax_time) = plt.subplots(3, 1, figsize=(10, 10))
@@ -272,12 +274,13 @@ def run_tfln_ring():
         ax_time.grid(True, alpha=0.3)
 
         plt.tight_layout()
-        plt.savefig('tfln_ring_spectrum.png', dpi=150)
+        spectrum_path = os.path.join(OUT_DIR, 'tfln_ring_spectrum.png')
+        plt.savefig(spectrum_path, dpi=150)
         plt.close()
-        print("Saved tfln_ring_spectrum.png")
+        print(f"Saved {spectrum_path}")
 
         if dft_monitor is not None:
-            dft_sim.viz.plot_dft_fields(dft_monitor, filename='tfln_ring_dft.png')
+            dft_sim.viz.plot_dft_fields(dft_monitor, filename=os.path.join(OUT_DIR, 'tfln_ring_dft.png'))
 
     except ImportError:
         print("matplotlib not available, skipping plots")

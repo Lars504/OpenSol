@@ -1,0 +1,60 @@
+{
+  "title": "Scordelis-Lo roof (shell on a cylinder, analytic benchmark)",
+  "description": "The Scordelis-Lo roof of the MacNeal-Harder shell benchmarks: a cylindrical concrete-like panel on end diaphragms sagging under its own weight. The vertical displacement at the middle of a free edge is the reference 0.3024 (shallow-shell series solution); a mesh sweep shows the flat-facet shell converging to it.\n\n### Model\n- Shell type on a cylinder about the Y axis: radius R = 25, length L = 50, opening angle +-40 deg, thickness 0.25, E = 4.32e8, nu = 0 (the benchmark's consistent units, no length unit implied).\n- The 2D mesh is the unrolled quarter roof: x = arc length from the crown (0 to 40 deg x R), y along the axis from the diaphragm (0 to L / 2). Every triangle is a flat facet on the cylinder.\n- `diaphragm` on `y_lo`: a rigid end diaphragm (prescribed constraint u_X = u_Z = 0); `crown` symmetry on `x_lo` (mirror plane X = 0) and `midspan` symmetry on `y_hi` (mirror plane Y = L / 2); the long edge `x_hi` is free.\n- `weight`: surface load 90 per area along -Z; `u_edge` probes u_Z at the middle of the free edge (point `edge_mid`).\n- Stationary study, sweep of the triangle size `dx_mesh` from 1.0 down to 0.35.\n\n### Analytic\n- Vertical displacement at the free-edge midpoint -0.3024 (MacNeal and Harder 1985). Thin-shell theories differ by about 1 % (deep-shell values near 0.3086), so agreement to ~2 % on the finest mesh is the benchmark's usual pass.\n- The diaphragm carries the whole weight of the quarter: F_z = 90 R (40 deg) L / 2 (the symmetry planes take no vertical force); exact up to the facet area, which is short of the cylinder area by ~(dx / R)^2 / 24.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_edge` | vertical displacement at the middle of the free edge | ~2 % on the finest mesh (CST membranes converge from below) |\n| `F_diaphragm` | vertical force of the diaphragm on the quarter roof | ~1e-4 |\n\n### Sweep tab\n`u_edge` vs `dx_mesh` with the dashed reference `u_edge_vs_mesh` (-0.3024): the coarse meshes are too stiff (membrane locking of the constant-strain facets) and approach the reference as the facets shrink. Show `u_z` or `membrane_22` (axial membrane force) in the Fields tab: the plot is drawn on the unrolled 2D mesh.",
+  "version": 1,
+  "parameters": [
+    {"name": "R_roof", "expression": 25.0, "description": "radius of the roof mid-surface"},
+    {"name": "L_roof", "expression": 50.0, "description": "roof length between the end diaphragms"},
+    {"name": "phi_roof", "expression": "40*pi/180", "description": "half opening angle from the crown [rad]"},
+    {"name": "t_roof", "expression": 0.25, "description": "shell thickness"},
+    {"name": "E_roof", "expression": 4.32e8, "description": "Young's modulus"},
+    {"name": "w_roof", "expression": 90.0, "description": "self-weight per area of the roof surface (along -Z)"},
+    {"name": "dx_mesh", "expression": 0.5, "description": "triangle size on the unrolled roof; swept"},
+    {"name": "u_ref", "expression": 0.3024, "description": "reference downward displacement at the free-edge midpoint"},
+    {"name": "F_quarter", "expression": "w_roof*R_roof*phi_roof*L_roof/2", "description": "weight of the quarter roof"}
+  ],
+  "domain": {"size_x": "R_roof*phi_roof", "size_y": "L_roof/2"},
+  "geometry": [
+    {"name": "edge_mid", "kind": "point", "params": {"x": "R_roof*phi_roof", "y": "L_roof/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "roof", "library": null, "properties": {"youngs_modulus": "E_roof", "poisson_ratio": 0.0},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "shell",
+      "type": "shell",
+      "settings": {"surface": "cylinder", "radius": "R_roof", "thickness": "t_roof", "shear_correction": 0.8333333333333334},
+      "features": [
+        {"name": "diaphragm", "type": "constraint", "selection": ["y_lo"],
+         "params": {"u_x": true, "u_y": false, "u_z": true, "theta_x": false, "theta_y": false, "theta_z": false},
+         "enabled": true},
+        {"name": "crown", "type": "symmetry", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "midspan", "type": "symmetry", "selection": ["y_hi"], "params": {}, "enabled": true},
+        {"name": "weight", "type": "surface_load", "selection": ["all"],
+         "params": {"f_x": 0.0, "f_y": 0.0, "f_z": "-w_roof"}, "enabled": true},
+        {"name": "u_edge", "type": "shell_probe", "selection": ["edge_mid"], "params": {"component": "u_z"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["shell.u_z", "shell.displacement", "shell.membrane_22", "shell.moment_11"],
+            "sweep": {"parameter": "dx_mesh", "values": [1.0, 0.7, 0.5, 0.35]}},
+  "derived_values": [
+    {"name": "u_edge", "expression": "values", "selection": [], "operation": "last", "source": "shell.u_edge",
+     "reference": "-u_ref", "tolerance": 4e-2},
+    {"name": "F_diaphragm", "expression": "F_z", "selection": [], "operation": "last", "source": "shell.diaphragm",
+     "reference": "F_quarter", "tolerance": 1e-3}
+  ],
+  "analytic_curves": [
+    {"name": "u_edge_vs_mesh", "target": "sweep", "expression": "-u_ref", "tolerance": 4e-2, "series": "u_edge"}
+  ]
+}

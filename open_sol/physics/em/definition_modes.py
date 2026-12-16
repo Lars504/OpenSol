@@ -24,7 +24,8 @@ from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
-from .memory_estimates import fem_modes_polished, modes_memory_estimate, pec_memory_estimate
+from .memory_estimates import (cross_section_row_entries, fem_modes_polished, modes_memory_estimate,
+                               pec_memory_estimate)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
 from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
 from .renderer import ModeRenderer
@@ -673,11 +674,10 @@ def _validate_physics(vctx, physics_spec, settings_values):
 # run-time estimate: host bytes moved per stored operator entry by one cross-section assembly (scipy curl products, PML
 # stretch, active-set slicing, the shifted operator; calibrate against the assembly_seconds of the solve infos)
 MODE_ASSEMBLY_BYTES_PER_ENTRY = 800
-_MODE_ENTRIES_PER_ROW = 9   # CSR entries per [h_x; h_y] row of the cross-section operator (as the memory estimate)
-# SuperLU of the [h_x; h_y] operator on the scalar 2D curve priced at n = 2 x cells: b = 2 unknowns per grid point make
-# nested-dissection flops b^3 (n / b)^1.5 = b^1.5 n^1.5 and fill ~ b n log n (theory, as definition_bor's b = 3)
-MODE_LU_SCALE = 2.0 ** 1.5
-MODE_SOLVE_SCALE = 2.0
+# (SuperLU factor, solve) of the [h_x; h_y] operator on the scalar 2D curve priced at n = 2 x cells, by its entries per row
+# (memory_estimates.cross_section_row_entries): 9 = coupled, b = 2 unknowns per grid point make nested-dissection flops
+# b^3 (n / b)^1.5 = b^1.5 n^1.5 and fill ~ b n log n (theory, as definition_bor's b = 3); 5 = two scalar grids of n / 2
+MODE_LU_SCALES = {9: (2.0 ** 1.5, 2.0), 5: (2.0 ** -0.5, 1.0)}
 _DETACHED_FEATURES = ('shg_overlap', 'bend_overlap')   # each: one more SuperLU eigen-solve per mode solve
 # ... of a triangles mesh: host bytes per stored entry of one fem_modes assembly (quadrature-point coefficients, six
 # blocks, restriction, the shifted operator) and Python calls; uncalibrated (compare the solve infos' assembly_seconds)
@@ -696,19 +696,22 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 2.0 * int(mesh.n_cells)   # walls and mirrors remove some: an upper figure
-    nnz = _MODE_ENTRIES_PER_ROW * unknowns
+    row_entries = cross_section_row_entries(context, settings_values['bend_radius'] != 0.0)
+    nnz = row_entries * unknowns
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     main = 3.0 if settings_values['group_index'] else 1.0   # omega and omega (1 +- step)
     detached = float(sum(1 for feature in context.physics_spec.features
                          if feature.enabled and feature.type in _DETACHED_FEATURES))
-    assembly = (te.HostStream(MODE_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200))
+    # the assembly forms all 9 entries per row before it drops the vanishing h_x - h_y ones
+    assembly = (te.HostStream(MODE_ASSEMBLY_BYTES_PER_ENTRY * 9 * unknowns), te.PythonCalls(200))
     solves = te.TimeEstimate((te.TimeItem(MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((main + detached, op) for op in assembly),
                                           counter=physics_counter(context, 'solves')),))
     eigenpairs = max(mode_eigen_count(int(settings_values['n_modes']), int(unknowns)), 1)   # wide: an upper figure
     default_basis = mode_default_basis(eigenpairs, cpml_cross_section(settings_values))
+    lu_scale, solve_scale = MODE_LU_SCALES[row_entries]   # host factors; a cuDSS one is priced from nnz
     common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=points * (main + detached),
-                  eigenpairs=eigenpairs, factor_scale=MODE_LU_SCALE, solve_scale=MODE_SOLVE_SCALE,
+                  eigenpairs=eigenpairs, factor_scale=lu_scale, solve_scale=solve_scale,
                   default_basis=default_basis)
     # the line_block path prices its own product_ops
     shifted = context.solvers.get('shifted')
@@ -749,7 +752,7 @@ def _time_estimate(settings_values, mesh, context):
                  unknowns, block, nnz, shifted.values.get('precision', 'mixed')), **common)]
     if detached:
         parts.append(te.TimeEstimate((te.TimeItem(DETACHED_FACTORISATIONS_ITEM, 'factorisation', points * detached,
-                                                  'exact', (te.HostLU(unknowns, 2, True, scale=MODE_LU_SCALE),),
+                                                  'exact', (te.HostLU(unknowns, 2, True, scale=lu_scale),),
                                                   counter=role_counter(context, 'eigen', 'eigen_factorizations')),)))
     return te.combine(parts)
 

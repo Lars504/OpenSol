@@ -46,7 +46,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ...core.constants import MU0
+from ...core.constants import C0, MU0
 from ...fem.indicators import lagrange_at, nedelec_at
 from ...fem.mesh import FACE_BITS
 from ...fem.mesh3d import plane_slack
@@ -201,6 +201,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
     def __init__(self, label, face=None, bounds=None, n_modes=1, n_eff_guess=None, reference_shift=0.0,
                  impedance='none', line=None, reference_impedance=None, eigen_solver=None, axis=None, position=None,
                  inside=None):
+        self._arguments = dict(face=face, bounds=bounds, n_modes=n_modes, n_eff_guess=n_eff_guess,
+                               reference_shift=reference_shift, impedance=impedance, line=line,
+                               reference_impedance=reference_impedance, eigen_solver=eigen_solver, axis=axis,
+                               position=position, inside=inside)   # harmonic_twin
         self.interior = face is None
         if self.interior:
             if axis not in (0, 1, 2) or position is None or inside not in (1, -1):
@@ -595,6 +599,34 @@ class WavePort3D(DrivenBoundaryTerm3D):
     def modes(self) -> list:
         """PortModes of the last prepare ([] before)."""
         return [] if self._state is None else list(self._state[1])
+
+    def harmonic_twin(self):
+        """A new port of the same settings and label (fem_driven_terms3d "Generated harmonics"): its own modes and
+        mode tracking at the harmonic frequencies."""
+        return WavePort3D(self.label, **self._arguments)
+
+    @property
+    def inward_direction(self) -> int:
+        """+1 / -1: the axis direction pointing into the domain (outer face lo: +1, hi: -1; interior: inside)."""
+        if self.interior:
+            return self.inside
+        return 1 if self.side == 'lo' else -1
+
+    def propagation_vector(self, omega, mode=0) -> np.ndarray:
+        """(3,) float64 Re(beta) of mode `mode` (0-based) times the inward unit normal [rad/m] (the beam-envelope wave
+        vector, fem_envelope3d); the port must be prepared at omega; ValueError for a mode the port does not model or
+        an evanescent one."""
+        modes = self._prepared(omega)
+        if not 0 <= int(mode) < len(modes):
+            raise ValueError(f"wave port '{self.label}': mode {int(mode) + 1} requested, the port models {len(modes)}")
+        chosen = modes[int(mode)]
+        if not chosen.propagating or not chosen.beta.real > 0.0:
+            raise ValueError(f"wave port '{self.label}': mode {int(mode) + 1} is evanescent at "
+                             f'{2.0 * math.pi * C0 / float(omega):.6g} m (beta = {chosen.beta:.6g}); no '
+                             'beam-envelope wave vector')
+        vector = np.zeros(3)
+        vector[self.axis] = self.inward_direction * float(chosen.beta.real)
+        return vector
 
 
 def port_plane_axes(face) -> tuple:

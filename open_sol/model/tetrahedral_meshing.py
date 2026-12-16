@@ -37,8 +37,8 @@ from ..fem.curved3d import curved_mesh, solid_surfaces
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, structured_box_mesh
 from ..fem.sheets3d import Sheet, sheet_faces
-from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape, _polygon_crosses_itself,
-                       _taper_tan, composite_inputs, contains_points_3d, domain_entities,
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape,
+                       _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_entities,
                        domain_size, domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
                        sheet_plane)
 from .schema import get_registry
@@ -310,7 +310,7 @@ def _solids(shape, low, high) -> list:
         return [('cylinder', (values['cx'], values['cy'], start, values['r'], end - start), axis, ())]
     if not tapered and rounded:
         return _rounded_solids(values, axis, start, end)
-    if shape.kind == 'polygon' and _polygon_crosses_itself(np.asarray(values['points'], dtype=np.float64)):
+    if shape.kind in POLYGON_KINDS and _polygon_crosses_itself(np.asarray(values['points'], dtype=np.float64)):
         return []   # even-odd holes: no single loop
     top_offset = (end - start) * _taper_tan(values)
     if rounded and top_offset >= values['r']:
@@ -355,7 +355,7 @@ def _section_loop(plane) -> tuple:
     if plane.kind == 'rectangle' or (plane.kind == 'rounded_rectangle' and not values['r'] > 0.0):
         x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
         return tuple(((u, v), None) for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
-    if plane.kind == 'polygon':
+    if plane.kind in POLYGON_KINDS:   # a spline: its sampled polygon
         return tuple(((float(u), float(v)), None) for u, v in values['points'])
     if plane.kind in ('circle', 'ellipse'):
         semi_a, semi_b, angle = ((values['r'], values['r'], 0.0) if plane.kind == 'circle'

@@ -257,7 +257,9 @@ class RunStatus:
         stage_index = progress.stage_index if 0 <= progress.stage_index < len(stages) else None
         stage_name = stages[stage_index] if stage_index is not None else ''
         self.stage_name = stage_name
-        if stage_name == 'Building':   # model.study's build progress (a sweep value's build too)
+        # model.study's build progress (a sweep value's build too; a refinement level's or an estimation evaluation's
+        # build keeps Progress.building under the outer stage name)
+        if stage_name == 'Building' or getattr(progress, 'building', False):
             self.phase = 'build'
         elif stage_name and self.phase == 'build':   # a study stage after a sweep value's build
             self.phase = 'study'
