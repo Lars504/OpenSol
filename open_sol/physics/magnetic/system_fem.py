@@ -78,6 +78,8 @@ class MagneticFEMSystem:
         self.remanence = None         # float64 (n_elements, 2) [T] or None
         self.curves = ()              # callables (|B| (k, q), mesh elements (k,)) -> (nu, nu_d, w)
         self.curve_index = np.full(mesh.n_elements, -1, dtype=np.int64)
+        self.magnet = None            # magnet_law.MagnetLaw of the nonlinear magnets (rows: magnet_row), else None
+        self.magnet_row = np.full(mesh.n_elements, -1, dtype=np.int64)
         self.operator_dirty = True    # constraints changed
         self._free = self._fixed = self._fixed_values = None
         self._remanence_load = np.zeros(self.dofs.n_dofs)
@@ -177,9 +179,19 @@ class MagneticFEMSystem:
         return self._free, self._fixed, self._fixed_values
 
     # ---- materials ----
-    def set_materials(self, reluctivity, remanence=None, curves=(), curve_index=None) -> None:
+    def set_materials(self, reluctivity, remanence=None, curves=(), curve_index=None, magnet=None,
+                      magnet_elements=None) -> None:
         """Per-axis linear nu (n_elements, 2) [m/H], remanence (n_elements, 2) [T] or None, saturating curves (callables
-        (|B|, elements) -> (nu, nu_d, w)) with curve_index per element (-1 linear)."""
+        (|B|, elements) -> (nu, nu_d, w)) with curve_index per element (-1 linear); a magnet_law.MagnetLaw of the
+        nonlinear magnet elements `magnet_elements` (its rows in that order; their remanence must be 0 here: the law
+        holds it)."""
+        self.magnet = magnet
+        self.magnet_row = np.full(self.mesh.n_elements, -1, dtype=np.int64)
+        if magnet is not None:
+            magnet_elements = np.asarray(magnet_elements, dtype=np.int64)
+            if magnet_elements.size != magnet.size:
+                raise ValueError(f'{self.label()}: {magnet_elements.size} magnet elements for a law of {magnet.size}')
+            self.magnet_row[magnet_elements] = np.arange(magnet.size)
         self.reluctivity = np.asarray(reluctivity, dtype=np.float64)
         self.remanence = None if remanence is None else np.asarray(remanence, dtype=np.float64)
         self.curves = tuple(curves)
@@ -213,12 +225,13 @@ class MagneticFEMSystem:
     @property
     def nonlinear(self) -> bool:
         """True when an element follows a saturating curve (Newton runs)."""
-        return bool(self.curves) and bool((self.curve_index >= 0).any())
+        return (bool(self.curves) and bool((self.curve_index >= 0).any())) or self.magnet is not None
 
     def constitutive(self, elements, flux, tangent=True):
         """(H_curve = dw/dB (m, q, 2), D = dH/dB (m, q, 2, 2) or None, w (m, q)) at flux densities (m, q, 2) of mesh
         elements: linear diag(nu) B and B . diag(nu) B / 2, saturating nu(|B|) B with D = nu I + (nu_d - nu) e e^T
-        (e = B / |B|; nu I at B = 0). Remanence is a load, not part of this law."""
+        (e = B / |B|; nu I at B = 0), nonlinear magnets their MagnetLaw (remanence included). Remanence of the linear
+        elements is a load, not part of this law."""
         nu = self.reluctivity[elements][:, None, :]
         field = nu * flux
         energy = 0.5 * np.sum(field * flux, axis=-1)
@@ -248,7 +261,35 @@ class MagneticFEMSystem:
                 block[..., 0, 1] = cross
                 block[..., 1, 0] = cross
                 stiffness[rows] = block
+        if self.magnet is not None:
+            magnet_rows = self.magnet_row[elements]
+            rows = np.flatnonzero(magnet_rows >= 0)
+            if rows.size:
+                magnet_field, magnet_stiffness, magnet_energy, _ = self.magnet.evaluate(magnet_rows[rows], flux[rows],
+                                                                                        tangent=tangent)
+                field[rows] = magnet_field
+                energy[rows] = magnet_energy
+                if tangent:
+                    stiffness[rows] = magnet_stiffness
         return field, stiffness, energy
+
+    def commit_magnets(self) -> bool:
+        """Lower the magnet caps to the lowest H along the easy axis of the last solve per element (its quadrature
+        points); True when a cap moved (the fields of the solve stay: the operating point lies on both curves)."""
+        magnet = self.magnet
+        if magnet is None or self._state is None:
+            return False
+        caps = magnet.cap.copy()
+        for block, flux in zip(self.blocks, self._state[0]):
+            magnet_rows = self.magnet_row[block.elements]
+            rows = np.flatnonzero(magnet_rows >= 0)
+            if rows.size:
+                along = magnet.evaluate(magnet_rows[rows], flux[rows], tangent=False)[3]
+                caps = np.minimum(caps, magnet.caps_after(magnet_rows[rows], along))
+        if not (caps < magnet.cap).any():
+            return False
+        magnet.commit(caps)
+        return True
 
     # ---- assembly and solve ----
     def _constrain(self) -> None:

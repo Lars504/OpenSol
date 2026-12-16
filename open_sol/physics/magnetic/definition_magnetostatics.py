@@ -26,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
+from .definition_magnets import MAGNET_PARAMS, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .infinite_elements import INFINITE_ELEMENTS_2D
@@ -166,6 +167,7 @@ _MATERIAL_PROPERTIES = (
                        'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
                        positive=True),
     _BH_CURVE,
+    *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; triangles only)
 )
 MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params
 
@@ -526,13 +528,21 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
 
 
 def _saturation_issues(vctx, physics_spec):
-    """Once per model, per selected material: _curve_material_issues."""
+    """Once per model, per selected material: _curve_material_issues, the magnet-law rules (a tensor mesh refuses
+    magnet_coercivity)."""
     if not reports_model_checks(vctx, physics_spec, MAGNETOSTATICS_TYPE_NAME):
         return []
     issues = []
-    for material, properties, _ in selected_material_data(vctx.spec):
+    data = selected_material_data(vctx.spec)
+    for material, properties, _ in data:
         issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
+        issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
+                                             ('mu_dc_xx', 'mu_dc_yy')))
+    if not on_triangles(vctx, physics_spec):
+        issues.extend(magnet_refusal_issues([(material, properties) for material, properties, _ in data],
+                                            vctx.parameters, 'magnetostatics on a tensor mesh',
+                                            'the cell-centred solver has no stateful magnet'))
     return issues
 
 
@@ -1142,10 +1152,11 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_infinite import INFINITE_2D_CASES
+    from .selftests_magnet_materials import MAGNETOSTATICS_MAGNET_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
     from .selftests_thin_layers import THIN_GAP_CASES
     return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
-            + THIN_GAP_CASES)
+            + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES)
 
 
 def register(registry):

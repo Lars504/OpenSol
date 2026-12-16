@@ -99,6 +99,12 @@ class PeriodicSteadyState:
             raise ValueError(f'{label}: Jiles-Atherton hysteresis in a periodic steady-state study: harmonic balance '
                              'needs single-valued B-H laws (H of a hysteretic element depends on the path); run the '
                              'time-dependent study with a harmonic_analysis (stop_at_steady_state) instead')
+        if solver._magnet is not None:
+            raise ValueError(f'{label}: a magnet with irreversible demagnetization (magnet_coercivity) in a periodic '
+                             'steady-state study: its state depends on the history; run the time-dependent study')
+        if solver.superconductors:
+            raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
+                             'balance treats only the B-H law as nonlinear; run the time-dependent study')
         if solver.band is not None:
             raise ValueError(f"{label}: moving band '{solver.band.name}' in a periodic steady-state study (the turning "
                              'rotor changes the operator through the period): run the time-dependent study')

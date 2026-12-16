@@ -29,7 +29,14 @@ per accepted step (_finish_step): input = stored magnetic + rotor work + hystere
 exact for either scheme (the BDF2 remainder and the work of the time-dependent held potential included). Harmonic
 analysis (transient_harmonics.HarmonicRecorder): running Fourier windows of one element field and the scalar series,
 the periodic steady state (steady_state_stop). Core losses (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti
-over windows of the element B(t)."""
+over windows of the element B(t).
+
+Nonlinear permanent magnets (magnet_law.MagnetLaw, curve index MAGNET where magnet_coercivity > 0): H(B) along the
+easy axis with the knee, the recoil permeability across, tangent and energy per rule point; the irreversible caps are
+committed after each accepted step (_commit_magnets: the jump of the stored energy at the accepted B is booked as
+hysteresis_energy, so the balance stays exact). The initial Jiles-Atherton magnetisation (ja_initial_m_x / _y) starts
+the model at H = 0, B = mu0 M0. Superconductors (superconductor.py, feature 'superconductor'): J = J(E) of the power
+law replaces sigma E in their elements (a degree-4 rule), its loss joins eddy_energy."""
 import math
 from dataclasses import dataclass, field, replace
 
@@ -54,11 +61,15 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .hysteresis import JA_PARAMETERS, JilesAtherton
-from .materials import MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS
+from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
+                         magnetize_ja)
+from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY,
+                        TRANSIENT_OPERATOR_ARRAYS)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .moving_band import CondensedBand, MovingBand
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
+from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, SuperconductorTerms
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
 from .waveforms import WAVEFORM_KINDS, as_waveform, common_period, waveform_value
 
@@ -77,6 +88,7 @@ AXISYMMETRIC_DEGREE = 4         # Dunavant rule of the axisymmetric curl (B ~ A 
 # factor); the condensed band costs amplitude_count of them once, so it takes over when the angles have cost as much
 TURNED_ANGLE_SOLVES = 20
 LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element (k >= 0: bh_curve table k)
+MAGNET = -4                     # curve index of a nonlinear magnet (magnet_law.MagnetLaw)
 _FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 # cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
@@ -257,6 +269,10 @@ class _Evaluation:
     hysteresis_tangent: np.ndarray
     trial: object
     force: np.ndarray
+    magnet_tangent: np.ndarray = None    # (m, q, 2, 2) dH/dB at the magnet points
+    magnet_along: np.ndarray = None      # (m, q) H along the easy axis there (the commit reads it)
+    current_force: np.ndarray = None     # (n_dofs,) -int phi J(E) dV of the superconductors (None: none / no step)
+    superconductor: tuple = None         # (E (s, q), J (s, q), dJ/dE (s, q)) of the superconducting elements
 
 
 class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
@@ -346,6 +362,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._operator_revision = 0
         self._matrix_free = None
         self._ja = None
+        self._ja_initial = None      # (h, 2) initial JA magnetisation M0 [A/m] of the hysteretic elements, else None
+        self._magnet = None          # magnet_law.MagnetLaw of the nonlinear magnets (its caps persist), else None
+        self._magnet_positions = np.zeros(0, dtype=np.int64)
+        self._magnet_rows = np.zeros((0, 1), dtype=np.int64)   # (m, q) law rows of the magnet points
+        self._magnet_block = None
+        self.superconductors = []    # superconductor.SuperconductorRegion per feature
+        self._sc = None              # superconductor.SuperconductorTerms of the build, else None
         self._nonlinear = False
         self._hysteretic = np.zeros(0, dtype=np.int64)   # positions (among the FEM elements) of the hysteretic ones
         self._hysteretic_curl_norm = 0.0   # 2-norm over the free dofs of int |curl phi_i| dV over the hysteretic ones
@@ -434,8 +457,15 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._ja = None   # rebuilt from the new arrays (demagnetised) at the next build
             self._hysteretic = np.zeros(0, dtype=np.int64)
             self._linear_dirty = True
-        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY}):
+        if names & set(JA_INITIAL_ARRAYS):
+            if self.n_steps:
+                raise ValueError(f'{self._label()}: the initial Jiles-Atherton magnetisation cannot change during a '
+                                 'run')
+            self._ja = None   # rebuilt and magnetised from the new arrays at the next build
+            self._hysteretic = np.zeros(0, dtype=np.int64)
             self._linear_dirty = True
+        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
+            self._linear_dirty = True   # a magnet parameter change (temperature) keeps the caps
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): back to rest at t = 0 (A, BDF history, hysteresis state, energies,
@@ -468,6 +498,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._periodic = None
         if self._ja is not None:
             self._ja.reset()
+            self._magnetize_ja()
+        if self._magnet is not None:
+            self._magnet.reset()
+        for region in self.superconductors:
+            region.clear()
+        if self._sc is not None:
+            self._sc.clear_step()
         if self.band is not None:
             self.band.clear()
         if self.harmonics is not None:
@@ -576,6 +613,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                           - values['hysteresis_energy'] - values['eddy_energy']
                                           - values['numerical_dissipation'])
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        if self.superconductors:
+            period = common_period(self._drive_waveforms())
+            for region in self.superconductors:
+                values.update({f'{region.name}_loss': factor * region.loss, f'{region.name}_energy': factor
+                               * region.energy, f'{region.name}_cycle_loss': factor * region.cycle_loss(period)})
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
@@ -755,6 +797,21 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._linear_dirty = True
         return True
 
+    def add_superconductor(self, name, mask, critical_current, power_index=25.0, critical_field=1e-4,
+                           kim_field=0.0) -> SuperconductorRegion:
+        """An E-J power-law superconductor over the masked elements (superconductor.py): J_c0 [A/m^2], n, E_c [V/m],
+        Kim field B_0 [T] (0: J_c independent of B); its elements need sigma_dc = 0, no coil, solid conductor, other
+        superconductor or moving band."""
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: superconductors are added before the first step')
+        region = SuperconductorRegion(name, np.asarray(to_host(mask), dtype=bool).reshape(-1), float(critical_current),
+                                      float(power_index), float(critical_field), float(kim_field))
+        if region.mask.shape != self.window.shape or not (region.mask & self.window).any():
+            raise ValueError(f"{self._label()}: superconductor '{name}' selects no window element")
+        self.superconductors.append(region)
+        self._linear_dirty = True
+        return region
+
     def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
         """Record a TRANSIENT_PROBE_COMPONENTS value at (x, y) [m] after every step (name: its harmonic-analysis
         signal, default probe_<index>)."""
@@ -863,6 +920,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                  'energies': dict(self._energies), 'last_H': self._last_H.copy(), 'last_B': self._last_B.copy(),
                  'last_mean_B': self._last_mean_B.copy(), 'last_energy': self._last_energy.copy(),
                  'ja_state': None if self._ja is None else self._ja.state,
+                 'magnet_caps': None if self._magnet is None else self._magnet.cap.copy(),
+                 'superconductors': [(region.loss, region.energy, list(region.times), list(region.energies))
+                                     for region in self.superconductors],
                  'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
                            for coil in self.coils],
                  'band': None if self.band is None else self.band.state(),
@@ -893,6 +953,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
         if self._ja is not None:
             self._ja.accept(state['ja_state'])
+        caps = state.get('magnet_caps')
+        if (caps is None) != (self._magnet is None) or (caps is not None and caps.shape != self._magnet.cap.shape):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their nonlinear magnets')
+        if caps is not None:
+            self._magnet.cap = caps.copy()
+        for region, (loss, energy, times, energies) in zip(self.superconductors,
+                                                           state.get('superconductors', [])):
+            region.loss, region.energy, region.times, region.energies = loss, energy, list(times), list(energies)
         for coil, values in zip(self.coils, state['coils']):
             coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
         for conductor, values in zip(self.conductors, state['conductors']):
@@ -964,7 +1032,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _material_arrays(self) -> dict:
         names = ['mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx']
         present = self.domain.materials.property_names()
-        names += [name for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY) if name in present]
+        names += [name for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY, *MAGNET_ARRAYS,
+                                    *JA_INITIAL_ARRAYS) if name in present]
         return {name: getattr(self.domain.materials, name) for name in names}
 
     def _host_material(self, name):
@@ -1017,12 +1086,19 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                               else np.full(hysteretic.size, math.nan) for name in JA_PARAMETERS]
                 self._ja = self._hysteresis_model(parameters)
                 self._hysteretic = hysteretic
+                self._ja_initial = None
+                if any(name in names for name in JA_INITIAL_ARRAYS):
+                    initial = np.stack([self._host_material(name)[hysteretic] if name in names
+                                        else np.zeros(hysteretic.size) for name in JA_INITIAL_ARRAYS], axis=1)
+                    self._ja_initial = initial if initial.any() else None
+                self._magnetize_ja()
         if self._hysteretic.size:
             if (curve_index[self._hysteretic] != LINEAR).any():
                 raise ValueError(f'{self._label()}: an element has both ja_ms and a saturation '
                                  '(saturation_polarization or bh_curve): the hysteresis model saturates itself, '
                                  'remove the curve')
             curve_index[self._hysteretic] = HYSTERETIC
+        self._bind_magnets(names, mu, curve_index)
         self._linear_remanence = None   # (w, 2) B_r of the linear elements (0 elsewhere), None without one there
         self._hysteretic_remanence = None   # (h, 2) B_r of the hysteretic elements (H = H_JA(B - B_r))
         if any(name in names for name in REMANENCE_ARRAYS):
@@ -1041,7 +1117,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._linear_positions = np.flatnonzero(curve_index == LINEAR)
         self._curve_positions = np.flatnonzero((curve_index >= SATURATION_CURVE))
         self._curve_block = self._sub_block(self._curve_positions) if self._curve_positions.size else None
-        self._nonlinear = self._ja is not None or self._curve_positions.size > 0
+        self._nonlinear = (self._ja is not None or self._curve_positions.size > 0 or self._magnet_positions.size > 0
+                           or bool(self.superconductors))
         # the constant tangent blocks of the linear elements, int Q^T diag(nu) Q dV (others 0)
         self._linear_blocks = np.zeros((count, 3, 3))
         positions = self._linear_positions
@@ -1051,6 +1128,107 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             tangent[..., 1, 1] = self._nu[positions, None, 1]
             self._linear_blocks[positions] = curl_tangent_blocks([self._sub_block(positions)], [tangent])[0]
         return sigma
+
+    def _magnetize_ja(self) -> None:
+        """Start the Jiles-Atherton model from the initial magnetisation (ja_initial_m_*) where one is set."""
+        if self._ja is not None and self._ja_initial is not None:
+            magnetize_ja(self._ja, self._ja_initial)
+
+    def _bind_magnets(self, names, mu, curve_index) -> None:
+        """The nonlinear magnets (magnet_coercivity > 0; curve index MAGNET): isotropic mu_dc (the recoil
+        permeability) and a remanence required, not beside a saturating curve or ja_ms; the MagnetLaw keeps its caps
+        while the element set stays (a parameter change: new law parameters, same caps); a changed set after the first
+        step raises."""
+        positions = np.zeros(0, dtype=np.int64)
+        if MAGNET_COERCIVITY in names:
+            coercivity = self._host_material(MAGNET_COERCIVITY)
+            if not np.isfinite(coercivity).all():
+                raise ValueError(f'{self._label()}: magnet_coercivity must be finite in every window element')
+            positions = np.flatnonzero(coercivity > 0.0)
+        if positions.size != self._magnet_positions.size or (positions != self._magnet_positions).any():
+            if self.n_steps and (self._magnet is not None or positions.size):
+                raise ValueError(f'{self._label()}: the nonlinear magnet elements (magnet_coercivity > 0) cannot '
+                                 'change during a run (their demagnetisation state would lose its meaning)')
+            self._magnet = None
+        self._magnet_positions = positions
+        if not positions.size:
+            self._magnet = self._magnet_block = None
+            return
+        if (curve_index[positions] != LINEAR).any():
+            raise ValueError(f'{self._label()}: magnet_coercivity beside saturation_polarization, a bh_curve or ja_ms '
+                             'in one element: give the magnet one law (magnet_saturation saturates it)')
+        if (np.abs(mu[positions, 0] - mu[positions, 1]) > 1e-12 * mu[positions, 0]).any():
+            raise ValueError(f'{self._label()}: a nonlinear magnet needs an isotropic mu_dc (its recoil permeability)')
+        if not any(name in names for name in REMANENCE_ARRAYS):
+            raise ValueError(f'{self._label()}: magnet_coercivity needs a remanence (it sets the easy axis)')
+        remanence = np.stack([self._host_material(name)[positions] if name in names else np.zeros(positions.size)
+                              for name in REMANENCE_ARRAYS], axis=1)
+        optional = [self._host_material(name)[positions] if name in names else np.zeros(positions.size)
+                    for name in (MAGNET_KNEE_WIDTH, MAGNET_SATURATION)]
+        points = self._weights.shape[1]   # one law row (cap) per rule point: the commit leaves H at the accepted B
+        self._magnet = magnet_law_from_arrays(*(np.repeat(value, points, axis=0) for value in (
+            remanence, mu[positions, 0], coercivity[positions], *optional)), previous=self._magnet,
+            label=f'{self._label()} magnet')
+        self._magnet_rows = np.arange(positions.size * points).reshape(positions.size, points)
+        curve_index[positions] = MAGNET
+        self._magnet_block = self._sub_block(positions)
+
+    def _commit_magnets(self, evaluation) -> None:
+        """Lower the magnet caps to the accepted step's lowest H along the easy axis; the stored energy w(B) of the
+        accepted B changes with them (no work): magnetic_energy takes the jump, hysteresis_energy its negative (the
+        irreversible loss), so the balance stays exact. One cap per rule point: H at the accepted B stays."""
+        law = self._magnet
+        if law is None:
+            return
+        rows = self._magnet_rows
+        caps = law.caps_after(rows, evaluation.magnet_along)
+        if not (caps < law.cap).any():
+            return
+        positions = self._magnet_positions
+        before = float(self._last_energy[positions].sum())
+        law.commit(caps)
+        density = law.evaluate(rows, evaluation.flux[positions], tangent=False)[2]
+        after = np.einsum('wq,wq->w', self._weights[positions], density)
+        self._last_energy = self._last_energy.copy()
+        self._last_energy[positions] = after
+        jump = self.depth * (float(after.sum()) - before)
+        self._energies['magnetic_energy'] += jump
+        self._energies['hysteresis_energy'] -= jump
+
+    def _bind_superconductors(self, winding) -> None:
+        """The superconducting FEM elements and their degree-4 rule (weights x r axisymmetric, per depth); each
+        feature off the windings, the solid conductors, the band and the other superconductors, with sigma_dc = 0
+        (J(E) replaces sigma E there)."""
+        self._sc = None
+        if not self.superconductors:
+            return
+        claimed = winding.copy()
+        for conductor in self.conductors:
+            claimed |= conductor.mask
+        taken = np.zeros(self.window.size, dtype=bool)
+        for region in self.superconductors:
+            label = f"superconductor '{region.name}'"
+            mask = region.mask & self.window
+            if (mask & self._band_elements).any():
+                raise ValueError(f'{self._label()}: {label} lies in the moving band annulus')
+            if (mask & claimed).any():
+                raise ValueError(f'{self._label()}: {label} overlaps a coil or a solid conductor')
+            if (mask & taken).any():
+                raise ValueError(f'{self._label()}: {label} overlaps another superconductor')
+            taken |= mask
+            region.positions = np.searchsorted(self.elements, np.flatnonzero(mask))
+            if (self._sigma_eddy[region.positions] > 0.0).any():
+                raise ValueError(f'{self._label()}: {label} has elements with sigma_dc > 0: the power law J(E) '
+                                 'replaces sigma E there (set sigma_dc 0 in its material)')
+        positions = np.flatnonzero(taken[self.elements])
+        rule = triangle_rule(SUPERCONDUCTOR_RULE_DEGREE)
+        geometry = element_geometry(self.dofs.mesh, self.elements[positions], rule.points, self.dofs.geometry_order)
+        basis_values, _ = lagrange_basis(1, rule.points)
+        weights = rule.weights[None, :] * geometry.determinant
+        if self.axisymmetric:
+            weights = weights * geometry.points[..., 0]
+        self._sc = SuperconductorTerms(self.superconductors, positions, self._local_dofs[positions], weights,
+                                       basis_values)
 
     def _build_linear(self):
         """Materials, conductivities, held dofs (insulation, axis, external field), the mirror-plane checks, coil
@@ -1074,6 +1252,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                                                                             + np.eye(3))
         self._mass = blocks_csr(self.dofs, self.elements, self._mass_blocks)
         self._bind_conductors(winding)
+        self._bind_superconductors(winding)
         self._bind_held()
         self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
         for coil in self.coils:
@@ -1171,7 +1350,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             held[ids] = True
             external.dofs, external.profile = ids, profile
         free = np.flatnonzero(~held)
-        if not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and free.size:
+        if (not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and self._sc is None
+                and free.size):
             free = free[1:]   # all-natural and no conductor: A is fixed up to a constant (B unaffected)
         if not free.size:
             raise ValueError(f'{self._label()}: every vector-potential dof is held, nothing is solved')
@@ -1381,6 +1561,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             curve_tangent[..., 0, 0] += secant
             curve_tangent[..., 1, 1] += secant
             energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
+        magnet_tangent = magnet_along = None
+        positions = self._magnet_positions
+        if positions.size:
+            H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(self._magnet_rows,
+                                                                                         flux[positions])
+            energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
         hysteresis_tangent = trial = None
         if self._ja is not None:
             positions = self._hysteretic
@@ -1393,7 +1579,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         mean_field = np.einsum('wq,wqc->wc', self._weights, H) / self._measure[:, None]
         force = scatter_local(self.dofs.n_dofs, self._local_dofs,
                               np.einsum('wqcn,wqc->wn', self._operator, H * self._weights[..., None]))
-        return _Evaluation(flux, H, mean_flux, mean_field, energy, curve_tangent, hysteresis_tangent, trial, force)
+        current_force = superconductor = None
+        terms = self._sc
+        if terms is not None and terms.scale is not None:   # inside a step (_advance set its context)
+            strength, current, local, slope = terms.evaluate(values)
+            current_force = scatter_local(self.dofs.n_dofs, terms.local_dofs, local)
+            superconductor = (strength, current, slope)
+        return _Evaluation(flux, H, mean_flux, mean_field, energy, curve_tangent, hysteresis_tangent, trial, force,
+                           magnet_tangent, magnet_along, current_force, superconductor)
 
     def _tangent_matrix(self, evaluation, scale):
         """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
@@ -1404,6 +1597,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             return blocks_csr(self.dofs, self.elements, blocks)
         if evaluation.curve_tangent is not None:
             blocks[self._curve_positions] += curl_tangent_blocks([self._curve_block], [evaluation.curve_tangent])[0]
+        if evaluation.magnet_tangent is not None:
+            blocks[self._magnet_positions] += curl_tangent_blocks([self._magnet_block],
+                                                                  [evaluation.magnet_tangent])[0]
+        if evaluation.superconductor is not None:
+            blocks[self._sc.positions] += self._sc.tangent_blocks(evaluation.superconductor[2])
         if evaluation.hysteresis_tangent is not None:
             positions = self._hysteretic
             mean = self._mean_operator[positions]
@@ -1526,6 +1724,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             rest = self._constitutive(start)   # hysteretic magnets: H_JA(-B_r) from the remanent state (not accepted)
             self._last_B, self._last_H, self._last_mean_B = rest.flux, rest.field, rest.mean_flux
             self._last_energy = rest.energy
+            if self._ja_initial is not None:   # pre-magnetised JA elements start from their state (B = mu0 M0, H = 0)
+                positions, state = self._hysteretic, self._ja.state
+                shift = 0.0 if self._hysteretic_remanence is None else self._hysteretic_remanence
+                self._last_B[positions] = (state.B + shift)[:, None, :]
+                self._last_H[positions] = state.H[:, None, :]
+                self._last_mean_B[positions] = state.B + shift
             if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
                 self._core_time.reset(self._last_mean_B[self._core_positions])
             if self.harmonics is not None and not self.harmonics.started:
@@ -1542,6 +1746,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             guess[self.external.dofs] = held[self.external.dofs]
         load = self._prescribed_load(time)
         self._step_context = (dt, start, held)
+        if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
+            self._sc.set_step(scale, history / dt, self._last_mean_B)
         band = self.band
         if band is not None and band.dynamic:
             values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
@@ -1556,11 +1762,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self.circuit.commit()
         self._set_conductors(values, history, time, dt, scale, border)
         self._finish_step(values, start, history, evaluation, time, dt, scale, theta, speed, load)
+        self._commit_magnets(evaluation)
+        if self._sc is not None:
+            self._sc.clear_step()
 
     def _base_residual(self, evaluation, values, scale, mass_history, load) -> np.ndarray:
         """R0 = F(A) + scale M A - M history / dt - prescribed loads (n_dofs): the residual without the bordered
         conductors, the circuit currents and the band (affine terms the Newton update solves exactly)."""
-        return evaluation.force + scale * (self._mass @ values) - mass_history - load
+        residual = evaluation.force + scale * (self._mass @ values) - mass_history - load
+        if evaluation.current_force is not None:
+            residual += evaluation.current_force
+        return residual
 
     def _residual_norm(self, evaluation, values, border, scale, mass_history, load, border_rhs, band_matrix):
         """(norm, rounding floor) of the step residual over the free rows and the conductor rows: R0 minus the
@@ -1570,6 +1782,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         0, B and M stay large while loads and forces vanish."""
         mass_term = scale * (self._mass @ values)
         residual = evaluation.force + mass_term - mass_history - load   # R0 (_base_residual)
+        current_size = 0.0
+        if evaluation.current_force is not None:
+            residual += evaluation.current_force
+            current_size = float(np.linalg.norm(evaluation.current_force[self._free]))
         for k, conductor in enumerate(self._bordered):
             residual -= scale * border[k] * conductor.coupling
         for coil in self.coils:
@@ -1589,7 +1805,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                      for flux in (evaluation.mean_flux[positions], self._last_mean_B[positions]))) / MU0
         floor = FIELD_ROUNDING * (float(np.linalg.norm(evaluation.force[free])) + float(np.linalg.norm(mass_term[free]))
                                   + float(np.linalg.norm(mass_history[free])) + float(np.linalg.norm(load[free]))
-                                  + float(np.linalg.norm(border_rhs)) + ja_field * self._hysteretic_curl_norm)
+                                  + float(np.linalg.norm(border_rhs)) + ja_field * self._hysteretic_curl_norm
+                                  + current_size)
         return norm, floor
 
     def _border_load(self, time, dt, history) -> np.ndarray:
@@ -1771,9 +1988,18 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             drive_load += conductor.drive_value * conductor.coupling
         remainder = float((change - dt * rate) @ (mass_rate - drive_load)) if self.time_scheme != 'backward_euler' \
             else 0.0
+        superconductor = evaluation.superconductor
+        if superconductor is not None:   # int J . E dV (per depth) into the eddy loss; the scheme remainder exact
+            sc_current, sc_density, sc_totals = self._sc.element_values(superconductor[0], superconductor[1])
+            loss += sum(sc_totals)
+            remainder += float(change @ evaluation.current_force) - dt * sum(sc_totals)
+            for region, total in zip(self.superconductors, sc_totals):
+                region.record(time, depth * total, depth * dt * total)
         if self.external is not None:   # dA_held . R_held of the full residual (held rows only)
             ids = self.external.dofs
             residual = evaluation.force[ids] + mass_rate[ids] - load[ids]
+            if evaluation.current_force is not None:
+                residual += evaluation.current_force[ids]
             for conductor in self._bordered:
                 residual -= conductor.drive_value * conductor.coupling[ids]
             for coil in self.coils:
@@ -1830,6 +2056,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                             ('H_x', mean_H[:, 0]), ('H_y', mean_H[:, 1])):
             fields[name] = np.zeros(count)
             fields[name][elements] = value
+        if superconductor is not None:
+            sc_elements = elements[self._sc.positions]
+            density[sc_elements] += sc_current
+            q_eddy[sc_elements] += sc_density
         fields['J_z'] = density
         fields['q_eddy'] = q_eddy
         w_hyst = np.zeros(count)

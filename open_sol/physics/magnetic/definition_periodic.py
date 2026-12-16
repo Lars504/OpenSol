@@ -5,6 +5,8 @@ from ...core.memory_estimate import FLOAT64_BYTES
 from ...model.definition_helpers import plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
+from .magnet_law import MAGNET_COERCIVITY
+from .superconductor import SUPERCONDUCTOR_FEATURE
 
 _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
 _SAMPLE_COPIES = 4        # float64 (time_points, dofs) arrays alive in one residual: A, forces, Jacobian samples (2)
@@ -18,7 +20,8 @@ def is_periodic_study(spec) -> bool:
 
 def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a moving band, an external circuit (or a coil with drive
-    'circuit'), an expression waveform, Jiles-Atherton hysteresis (a material setting ja_ms)."""
+    'circuit'), an expression waveform, Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor
+    feature, a demagnetizing magnet (magnet_coercivity)."""
     issues = []
     for feature in enabled:
         path = feature_path(physics_spec, feature)
@@ -30,6 +33,10 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
             issues.append(Issue('error', path, 'an external circuit in a periodic steady-state study is not '
                                                'supported: drive the coil by a current waveform or run a '
                                                'time-dependent study'))
+        elif feature.type == SUPERCONDUCTOR_FEATURE:
+            issues.append(Issue('error', path, 'a superconductor (E-J power law) in a periodic steady-state study is '
+                                               'not supported: harmonic balance treats only the B-H law as nonlinear; '
+                                               'run a time-dependent study'))
         elif feature.params.get('waveform') == 'expression':
             issues.append(Issue('error', path, "an 'expression' waveform has no harmonic spectrum: a periodic "
                                                "steady-state study needs 'sine', 'sum_of_sines' or 'constant'"))
@@ -38,6 +45,13 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
             issues.append(Issue('error', ('physics', physics_spec.name),
                                 f"material '{material.name}' sets ja_ms (Jiles-Atherton hysteresis): harmonic balance "
                                 'needs single-valued B-H laws; run the time-dependent study with a harmonic_analysis'))
+            break
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if properties.get(MAGNET_COERCIVITY) not in (None, 0, 0.0):
+            issues.append(Issue('error', ('physics', physics_spec.name),
+                                f"material '{material.name}' sets {MAGNET_COERCIVITY} (magnet with irreversible "
+                                'demagnetization): its state depends on the history, which harmonic balance has no '
+                                'room for; run the time-dependent study'))
             break
     return issues
 

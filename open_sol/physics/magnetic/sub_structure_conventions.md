@@ -729,6 +729,44 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   anisotropic proximity tensor), any transient homogenization (a static equivalent is the user's anisotropic mu_dc: in
   plane F mu_s + 1 - F, normal 1 / (F / mu_s + 1 - F)), 2D magnetostatics coil matrices.
 
+## Nonlinear magnets, initial JA magnetisation, superconductors (magnet_law.py, superconductor.py)
+- Shared vocabulary in `definition_magnets.py` (one Param object per name for magnetostatics, both transient types;
+  the arrays are `materials.py` optional schemas, appended there by `.update`). An element is a nonlinear magnet where
+  `magnet_coercivity` > 0: it needs a remanence (the easy axis) and an isotropic mu_dc (the recoil permeability), never
+  beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
+  it in validation; magnetostatics_3d and the AC types do not list the Params (the unread-property check reports them).
+- Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
+  (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen
+  caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. evaluate never changes
+  the caps; the solvers commit them after an accepted solve / step (caps_after + commit; caps never rise).
+- Where the caps live: per ELEMENT in magnetostatics (constitutive is also called at nodal and edge points: one row per
+  element, the commit takes the element's lowest H over its quadrature points, other points move to the recoil line);
+  per RULE POINT in both transient types (rows (m, q): the commit leaves H at the accepted B, so the energy balance
+  closes). The magnets' remanence is part of the law: magnetostatics zeroes their rows of the linear remanence load,
+  the transient types give them curve index MAGNET (-4, not LINEAR), 3D `_bind_remanence` skips them.
+- Energy: a commit changes w at the accepted B without work. The 2D transient adds the jump to magnetic_energy and
+  takes it off hysteresis_energy (and rewrites `_last_energy` of the magnets); the 3D one passes `hysteresis_work -
+  jump` to `_bookkeeping` (its `energy` is re-published with the new caps). energy_balance_error is unchanged by it.
+- Reset rules: caps start at 1 (virgin) with each build (so every sweep value: EM types never reuse sweep builds),
+  `reset_records`, and a new magnet element set (refused once a run has stepped); a material change of the magnet
+  arrays (temperature: B_r(T), H_ci(T) as expressions of a parameter or heat_T) keeps the caps, `set_parameters`
+  refitting J_a / H_k: the cap is a fraction of the knee term, so the lost share persists. bh_curve tables are not
+  temperature dependent. Start-up: A starts at 0, so a CONDUCTING magnet passes B ~ 0 (H ~ -B_r / (mu0 mu_rec))
+  during the first steps and a weak magnet demagnetises there (no exemption: ramp the model or give the magnet
+  sigma_dc 0).
+- Initial JA magnetisation (`ja_initial_m_*`, `magnet_law.magnetize_ja`): the JA state starts at H = 0, M = Mirr = M0,
+  B = mu0 M0 (directions sign(M0) / M0 / |M0|), re-applied by `reset_records`, refused to change during a run; the 2D
+  transient seeds `_last_B / _last_H` of those elements from the state, A still starts at 0 (the first step's
+  numerical_dissipation holds the start-up). 3D remanence beside ja_ms stays refused: this is the magnetised route.
+- Superconductor (feature, 2D transient only): A formulation, J = J(E) at E = -dA/dt of the BDF rate replaces sigma E
+  (`_Evaluation.current_force`, added in `_base_residual`, `_residual_norm` and the external-field reaction; the
+  tangent c0 / dt int J' phi phi on a degree-4 rule). The step context (`SuperconductorTerms.set_step`) is set in
+  `_advance` after the rest evaluation and cleared after the step: `_constitutive` outside a step has no SC term.
+  Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
+  loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
+  no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
+  the constant). 3D superconductors are not implemented (an H formulation would be the natural choice there).
+
 ## Self-tests
 - Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a
   Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix) and
@@ -786,6 +824,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their closed-form tolerance is 1e-5;
   the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
   at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without).
+- `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
+  magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
+  magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
+  transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
+  with all faces PMC (B = B_r(T)), and the Bean slab for the superconductor (heavy, 10 %: the power law with n = 30 is
+  not Bean's critical state).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
 - `selftests_periodic.py` (definition_transient): a 1D-cut iron slab under a coil strip. x_hi is natural: a symmetry
   plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),
