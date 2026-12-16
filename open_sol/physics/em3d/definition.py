@@ -30,6 +30,7 @@ from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
 from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
 from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
+from .definition_beam3d import BEAM_FEATURES
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
                                    nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
@@ -51,7 +52,8 @@ _FIELD_LAUNCH_WEIGHT = 3
 # per-step launches of a feature (flux DFT: phase + 2 pairs x (E, H) per plane, a box 6 planes; mode source: one H and
 # one E pair launch of ~15 arguments; pec_domain none)
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
-                     'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0}
+                     'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
+                     'focused_beam_source': 3}
 _DEFAULT_FEATURE_LAUNCHES = 2
 _POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
                                        # components each, kernels3d pole section; one pole assumed)
@@ -551,7 +553,7 @@ _FEATURES = (
                             'staircased; sources, ports, poles and the stability check keep the cell mask.',
                 summary='Makes the selected objects perfect metal.',
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory),
-) + SOURCE_FEATURES   # plane wave, mode source / monitor, far field (definition_sources3d)
+) + SOURCE_FEATURES + BEAM_FEATURES   # plane wave, mode ports, far field (definition_sources3d); beams (_beam3d)
 
 
 # ---- physics validation and memory ----
@@ -889,6 +891,7 @@ def _selftest_cases():
     first registry.selftests()."""
     from .selftests import SELFTEST_CASES
     from .selftests_backend import EM3D_BACKEND_SELFTEST_CASES
+    from .selftests_beam3d import BEAM_3D_CASES
     from .selftests_bloch3d import BLOCH_3D_CASES
     from .selftests_conformal3d import CONFORMAL_3D_CASES
     from .selftests_cylindrical3d import CYLINDRICAL_3D_CASES
@@ -908,7 +911,7 @@ def _selftest_cases():
     return (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES, *BLOCH_3D_CASES,
             *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES,
             *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
-            *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES)
+            *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *BEAM_3D_CASES)
 
 
 def register(registry):

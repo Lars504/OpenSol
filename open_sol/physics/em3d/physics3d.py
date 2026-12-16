@@ -1,6 +1,6 @@
-"""EMPhysics3D: the PhysicsSolver of em_fdtd_3d (engine3d on a Domain3D) with dipole / plane-wave / mode sources, point
-probes, flux planes / boxes, DFT layers, mode monitors, far fields, PEC (conformal: conformal_pec3d), poles and the
-harmonic FDTD hooks."""
+"""EMPhysics3D: the PhysicsSolver of em_fdtd_3d (engine3d on a Domain3D) with dipole / plane-wave / mode / beam
+sources, point probes, flux planes / boxes, DFT layers, mode monitors, far fields, PEC (conformal: conformal_pec3d),
+poles and the harmonic FDTD hooks."""
 import math
 from collections.abc import Mapping
 
@@ -18,8 +18,9 @@ from ..em.monitors import dft_sample_interval
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .conformal_pec3d import STABILITY_BAND_CELLS, build_conformal_pec_3d
 from .engine3d import COMPONENT_AXES, MAX_MATERIAL_IDS, FDTDEngine3D
+from .gaussian_beam3d import BEAM_PROFILES, BeamSource3D, beam_frame, mirror_issue
 from .harmonic3d import HarmonicAccumulator3D
-from .mode_ports3d import MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity
+from .mode_ports3d import MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
 from .near_to_far3d import NearToFar3D
 from .renderer3d import EMRenderer3D
@@ -638,6 +639,57 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         temporal = _make_temporal(waveform, _resolve_frequency(wavelength, frequency), bandwidth)
         source = ModeSource3D(self, axis, cell, direction, mode_number, temporal, power,
                               f'mode source ({normal} = {position:.4g} m)')
+        self.sources.append(source)
+        self._materials_dirty = True
+        return source
+
+    def add_beam_source(self, direction, position, focus, profile='gaussian', waist_radius=None,
+                        numerical_aperture=None, fill_factor=1.0, tilt_angle=0.0, tilt_azimuth=0.0,
+                        polarization_angle=0.0, power=1.0, wavelength=None, frequency=None, bandwidth=0.3,
+                        waveform='gaussian'):
+        """Gaussian (paraxial, waist_radius [m]) or focused (Debye, numerical_aperture, fill_factor) beam of `power` W
+        launched toward `direction` ('+x' ... '-z') from the cell layer containing `position` [m] along that axis (a
+        one-sided TFSF plane over the physical window: total field from it downstream), focused at focus (x, y, z)
+        [m], its axis tilted by tilt_angle [deg] from the plane normal toward the in-plane azimuth tilt_azimuth [deg]
+        (from the first transverse axis toward the second), E at polarization_angle [deg] from the tilt plane
+        (gaussian_beam3d header); evaluated at the carrier wavelength in the medium where its axis crosses the plane."""
+        self._require_single('a beam source')
+        self._require_cartesian('a beam source')
+        if direction not in PLANE_WAVE_DIRECTIONS:
+            raise ValueError(f'beam source direction must be one of {PLANE_WAVE_DIRECTIONS}, got {direction!r}')
+        if profile not in BEAM_PROFILES:
+            raise ValueError(f"beam source profile must be one of {', '.join(BEAM_PROFILES)}, got {profile!r}")
+        if waveform not in ('gaussian', 'cw'):
+            raise ValueError(f"beam source waveform must be 'gaussian' or 'cw', got {waveform!r}")
+        periodic = [axis for index, axis in enumerate(AXES) if self.engine.periodic[index]]
+        if periodic:
+            raise ValueError(f"a beam source needs open (non-periodic) faces, but axis {', '.join(periodic)} is "
+                             'periodic: the period images would make an array of beams')
+        axis, sign = AXES.index(direction[1]), (1 if direction[0] == '+' else -1)
+        start, stop = self._window_edges()[axis]
+        cell = getattr(self.domain, f'pos_to_cell_{direction[1]}')(position)
+        if (sign > 0 and cell < start + 1) or (sign < 0 and cell > stop - 2):
+            raise ValueError(f'beam source at {direction[1]} = {position:.4g} m: its interface face lies on the window '
+                             f'edge (inside a CPML layer or on the wall); move it at least one cell inside')
+        label = f'beam source ({direction[1]} = {position:.4g} m)'
+        frame = beam_frame(axis, sign, focus, tilt_angle, tilt_azimuth, polarization_angle)
+        edges, widths = self.domain.cell_edges(), self.engine.widths
+        mirrors = {}
+        for local, transverse in zip(('u', 'v'), port_axes(axis)):
+            window = self.domain.physical_window()[transverse]
+            for side, edge, cell_index in (('lo', window.start, window.start), ('hi', window.stop, window.stop - 1)):
+                face = f'{AXES[transverse]}_{side}'
+                if face not in self.boundary_config.ghost_faces:
+                    continue
+                problem = mirror_issue(frame, face, MIRROR_SIGNS[getattr(self.boundary_config, face)],
+                                       float(edges[transverse][edge]), float(widths[transverse][cell_index]))
+                if problem is not None:
+                    raise ValueError(f'{label} {problem}')
+                mirrors[f'{local}_{side}'] = MIRROR_SIGNS[getattr(self.boundary_config, face)]
+        beam = {'kind': profile, 'frame': frame, 'waist': waist_radius, 'numerical_aperture': numerical_aperture,
+                'fill_factor': fill_factor}
+        temporal = _make_temporal(waveform, _resolve_frequency(wavelength, frequency), bandwidth)
+        source = BeamSource3D(self, axis, cell, sign, beam, temporal, power, label, mirrors)
         self.sources.append(source)
         self._materials_dirty = True
         return source

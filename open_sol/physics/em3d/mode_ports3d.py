@@ -282,6 +282,55 @@ def _mode_warnings(label, mode, mode_number):
     return warnings
 
 
+def plane_coefficients(engine, normal_axis, cell, h_layer, origin=(0, 0), extents=None) -> dict:
+    """Live coefficient planes of a one-sided TFSF plane (mode source, beam source: gaussian_beam3d), contiguous float32
+    (n_u, n_v) in port order on the engine's device: 'cb_u' / 'cb_v' the E face cb of the two tangential components on
+    cell layer `cell`, 'db' = (dt / mu) / (1 + sigma_m dt / (2 mu)) of the H edges on layer h_layer (their lower cell,
+    kernels3d); over the transverse cells origin = (u0, v0) + extents = (n_u, n_v) (None: the whole grid plane)."""
+    xp = engine.xp
+    d = normal_axis
+    u, v = port_axes(d)
+    if extents is None:
+        extents = (engine.shape[u], engine.shape[v])
+    shape, start = [1, 1, 1], [0, 0, 0]
+    start[d] = int(cell)
+    shape[u], shape[v] = (int(count) for count in extents)
+    start[u], start[v] = (int(first) for first in origin)
+    coefficients = {}
+    for key, axis in (('cb_u', u), ('cb_v', v)):
+        box = xp.empty(shape, dtype=DTYPE)
+        engine.face_cb_into(box, axis, start, shape)
+        coefficients[key] = xp.ascontiguousarray(_plane(box, d, 0))
+    ids = _plane(engine.material_id, d, h_layer)[start[u]:start[u] + shape[u], start[v]:start[v] + shape[v]]
+    mu = engine.table_mu[ids] * DTYPE(MU0)
+    loss = engine.table_sigma_m[ids] * DTYPE(0.5 * engine.dt) / mu
+    coefficients['db'] = xp.ascontiguousarray(((DTYPE(engine.dt) / mu) / (DTYPE(1.0) + loss)).astype(DTYPE))
+    return coefficients
+
+
+def plane_pair_launch(fields, incident, coefficients, kind, normal_axis, label, origin=(0, 0)):
+    """(grid, block, fixed args) of the _mode_port_pair_3d launch of the two corrections of `kind` ('h' / 'e') in
+    `incident` [(component, layer, coefficient key, re, im)] (one layer; re / im / coefficient planes (n_u, n_v) in
+    port order starting at the transverse cells origin = (u0, v0))."""
+    pair = [entry for entry in incident if entry[0][0] == kind]
+    layers = {layer for _, layer, _, _, _ in pair}
+    if len(pair) != 2 or len(layers) != 1:
+        raise ValueError(f'{label}: expected two {kind} corrections on one layer, got {len(pair)}')
+    d = normal_axis
+    u, v = port_axes(d)
+    target = getattr(fields, pair[0][0])
+    strides = tuple(int(stride) // target.itemsize for stride in target.strides)
+    n_u, n_v = (int(count) for count in pair[0][3].shape)
+    arrays = []
+    for component, _, key, incident_re, incident_im in pair:
+        arrays.append((getattr(fields, component), coefficients[key], incident_re, incident_im))
+    (field_a, coef_a, re_a, im_a), (field_b, coef_b, re_b, im_b) = arrays
+    base = layers.pop() * strides[d] + int(origin[0]) * strides[u] + int(origin[1]) * strides[v]
+    args = (field_a, field_b, coef_a, coef_b, re_a, im_a, re_b, im_b, np.int64(base), np.int32(n_u), np.int32(n_v),
+            np.int64(strides[u]), np.int64(strides[v]))
+    return ((n_u * n_v + _PAIR_THREADS - 1) // _PAIR_THREADS,), (_PAIR_THREADS,), args
+
+
 class ModeSource3D:
     """One-sided TFSF plane launching `power` [W] of mode `mode_number` along +-normal from cell layer `cell` (total
     field from it downstream); the interface face (scattered side) is the lo face of the cell ('positive') or its hi face."""
@@ -324,21 +373,7 @@ class ModeSource3D:
         planes of the four corrections."""
         if self.mode is None or engine.n_step == 0:
             self._solve(engine)
-        d = self.normal_axis
-        u, v = port_axes(d)
-        for key, axis in (('cb_u', u), ('cb_v', v)):
-            shape = list(engine.shape)
-            shape[d] = 1
-            origin = [0, 0, 0]
-            origin[d] = self.cell
-            box = engine.xp.empty(shape, dtype=DTYPE)
-            engine.face_cb_into(box, axis, origin, shape)
-            self._coefficients[key] = engine.xp.ascontiguousarray(_plane(box, d, 0))
-        ids = _plane(engine.material_id, d, self.h_layer)   # H edges take their lower cell (kernels3d)
-        mu = engine.table_mu[ids] * DTYPE(MU0)
-        loss = engine.table_sigma_m[ids] * DTYPE(0.5 * engine.dt) / mu
-        self._coefficients['db'] = engine.xp.ascontiguousarray(((DTYPE(engine.dt) / mu) / (DTYPE(1.0) + loss))
-                                                               .astype(DTYPE))
+        self._coefficients = plane_coefficients(engine, self.normal_axis, self.cell, self.h_layer)
         self._launches = {}   # new coefficient planes (and incident planes after a solve): rebuilt at the next step
 
     def _solve(self, engine):
@@ -392,22 +427,7 @@ class ModeSource3D:
 
     def _pair_launch(self, fields, kind):
         """(grid, block, fixed args) of the pair launch of `kind` (its two corrections share one layer)."""
-        pair = [entry for entry in self._incident if entry[0][0] == kind]
-        layers = {layer for _, layer, _, _, _ in pair}
-        if len(pair) != 2 or len(layers) != 1:
-            raise ValueError(f'{self.label}: expected two {kind} corrections on one layer, got {len(pair)}')
-        d = self.normal_axis
-        u, v = port_axes(d)
-        target = getattr(fields, pair[0][0])
-        strides = tuple(int(stride) // target.itemsize for stride in target.strides)
-        n_u, n_v = target.shape[u], target.shape[v]
-        arrays = []
-        for component, _, key, incident_re, incident_im in pair:
-            arrays.append((getattr(fields, component), self._coefficients[key], incident_re, incident_im))
-        (field_a, coef_a, re_a, im_a), (field_b, coef_b, re_b, im_b) = arrays
-        args = (field_a, field_b, coef_a, coef_b, re_a, im_a, re_b, im_b, np.int64(layers.pop() * strides[d]),
-                np.int32(n_u), np.int32(n_v), np.int64(strides[u]), np.int64(strides[v]))
-        return ((n_u * n_v + _PAIR_THREADS - 1) // _PAIR_THREADS,), (_PAIR_THREADS,), args
+        return plane_pair_launch(fields, self._incident, self._coefficients, kind, self.normal_axis, self.label)
 
     def mode_table(self):
         """Rows per solved mode (MODE_TABLE_COLUMNS); ValueError before the solve."""
