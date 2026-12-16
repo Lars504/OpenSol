@@ -148,7 +148,7 @@ _TENSOR_CELLS_2D, _TENSOR_CELLS_3D = (24, 8), (16, 6, 6)
 _TENSOR_IRON_2D, _TENSOR_IRON_3D = (8, 16), (6, 10)      # [first, stop) iron columns along x
 _TENSOR_TANGENTIAL = 0.01                                 # T: applied B_y of the 3D tensor run (H = B / mu0 along y)
 _TENSOR_LINEAR_MU = 50.0
-_FEM_2D_SIZE, _FEM_2D_CELL, _FEM_2D_IRON = (4e-4, 2e-4), 2.5e-5, 2.5e-4   # m; iron from 0.25 mm to the far face
+_FEM_2D_SIZE, _FEM_2D_CELL, _FEM_2D_IRON = (4e-4, 2e-4), 5e-5, 2.5e-4   # m; iron from 0.25 mm to the far face
 _FEM_3D_SIZE, _FEM_3D_CELL, _FEM_3D_IRON = (1e-3, 5e-4, 5e-4), 2.5e-4, 5e-4   # m; Kuhn cubes, iron x >= 0.5 mm
 _NORMAL_FIELD = {'saturating': _SATURATING_B, 'lossy': 1.0, 'magnet_x': 0.5, 'magnet_y': 0.5}   # T, along the field
 

@@ -377,7 +377,8 @@ def _check_premagnetized(results_by_name):
 
 
 # ---- magnetic_transient_superconductor_bean ----
-_SC_HALF, _SC_WIDTH, _SC_ELEMENT = 1e-3, 0.2e-3, 20e-6   # m: half thickness a (along y), width (x), triangles
+_SC_HALF, _SC_ELEMENT = 1e-3, 20e-6                     # m: half thickness a (along y), triangles
+_SC_WIDTH = 2 * _SC_ELEMENT                              # m, x (perfect magnetic conductor faces: 1D, two columns)
 _SC_CRITICAL, _SC_INDEX = 1e8, 30.0                      # J_c [A/m^2], n
 _SC_PENETRATION = _SC_CRITICAL * _SC_HALF                # H_p = J_c a [A/m]
 _SC_AMPLITUDE = 0.5 * _SC_PENETRATION                    # H_m [A/m]

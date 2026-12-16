@@ -874,4 +874,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),
   else a perfect magnetic conductor, so the coil's terminal voltage and the window totals share the y planes' factor 4
   and (1/2) Re(V I*) of the transient table equals the eddy_loss total. Linear: HB against magnetic_fields_ac
-  'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy).
+  'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy), run just long enough
+  that the analysed last period starts >= 10 slowest slab time constants (1 ms) in.
+- Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
+  column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
+  elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs
+  full model, reciprocity / superposition) takes the coarsest cells that put the geometry on cell edges; only the
+  resolved skin layers set fine cells.

@@ -15,7 +15,7 @@ from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTest
 from ...model.selftest_helpers import last_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
-from .selftests import (_LENGTH, _MAGNETIC, _WIDTH, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
+from .selftests import (_LENGTH, _MAGNETIC, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
                         _derived_value, _mirror_y, _scalar_value)
 from .selftests_ac import _COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, MAGNETIC_AC_TYPE_NAME, _skin_depth
 from .selftests_ac_fem3d import _ac_spec
@@ -25,6 +25,8 @@ _NU0 = 1.0 / MU0
 _EXACT_TOLERANCE = 1e-5     # thin features in air: P2 holds the linear A exactly (float32 probes, host float64 rest)
 _RESOLVED_TOLERANCE = 2e-3  # meshed conductors: P2 on 10 (sheet) / 20 (impedance) elements per skin depth
 _DRIVE_STRIP = 1e-5         # m, held A = _DRIVE_POTENTIAL strip at x_lo
+_HEIGHT = 2e-5              # m, y extent of the 1D layouts (symmetry y faces: two to four element rows repeat one)
+_FIELD_ELEMENT = 1e-5       # m: runs without a meshed conductor (A linear in the air, exact in P2 on any cells)
 
 
 def _ac_model(title, features, materials, geometry, frequency, derived_values, element, axisymmetric=False):
@@ -33,7 +35,7 @@ def _ac_model(title, features, materials, geometry, frequency, derived_values, e
     if axisymmetric:
         settings['geometry'] = 'axisymmetric'
     return ModelSpec(
-        title=title, domain=DomainSpec(size_x=_LENGTH, size_y=_WIDTH), geometry=list(geometry),
+        title=title, domain=DomainSpec(size_x=_LENGTH, size_y=_HEIGHT), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings=settings, features=list(features))],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
@@ -41,9 +43,13 @@ def _ac_model(title, features, materials, geometry, frequency, derived_values, e
         derived_values=list(derived_values))
 
 
+def _band(name, x0, x1):
+    return _band_rectangle(name, x0, x1, _HEIGHT)
+
+
 def _points(positions):
     """(point objects, probe features) at mid height of the 1D layout."""
-    points = [GeometrySpec(f'p{index}', 'point', {'x': x, 'y': 0.5 * _WIDTH}) for index, x in enumerate(positions)]
+    points = [GeometrySpec(f'p{index}', 'point', {'x': x, 'y': 0.5 * _HEIGHT}) for index, x in enumerate(positions)]
     return points, [FeatureSpec(f'probe{index}', 'probe', [point.name]) for index, point in enumerate(points)]
 
 
@@ -106,27 +112,27 @@ def _sheet_specs():
          FeatureSpec('sheet', 'thin_layer', ['right'], {'thickness': _SHEET_THICKNESS, 'conductivity': _COPPER,
                                                        'relative_permeability': _SHEET_MU}),
          _mirror_y(), *probes],
-        [], [_band_rectangle('drive_strip', 0.0, _DRIVE_STRIP), _band_rectangle('right', _SHEET_X, _LENGTH),
-             _band_rectangle('ground_strip', _LENGTH - _SHEET_THICKNESS, _LENGTH), *points],
-        _SKIN_FREQUENCY, [*values, _scalar_value('P_sheet', f'{_MAGNETIC}_sheet_loss')], _SHEET_ELEMENT)
+        [], [_band('drive_strip', 0.0, _DRIVE_STRIP), _band('right', _SHEET_X, _LENGTH),
+             _band('ground_strip', _LENGTH - _SHEET_THICKNESS, _LENGTH), *points],
+        _SKIN_FREQUENCY, [*values, _scalar_value('P_sheet', f'{_MAGNETIC}_sheet_loss')], _FIELD_ELEMENT)
     meshed = _ac_model(
         'Self-test: resolved conducting slab (magnetic_fields_ac)', [drive, _mirror_y(), *probes],
         [MaterialSpec('sheet_metal', properties={'sigma_dc': _COPPER, 'mu_dc': _SHEET_MU}, selection=['slab'])],
-        [_band_rectangle('drive_strip', 0.0, _DRIVE_STRIP),
-         _band_rectangle('slab', _SHEET_X, _SHEET_X + _SHEET_THICKNESS), *points],
+        [_band('drive_strip', 0.0, _DRIVE_STRIP),
+         _band('slab', _SHEET_X, _SHEET_X + _SHEET_THICKNESS), *points],
         _SKIN_FREQUENCY, values, _SHEET_ELEMENT)
     return {'thin': thin, 'meshed': meshed}
 
 
 def _sheet_solution():
     """Closed form shared by both runs (the right air spans L - d - x_s in each): (probe |A| thin, probe |A| meshed,
-    sheet loss, total energy), loss and energy x _WIDTH x 4 (y mirror images)."""
+    sheet loss, total energy), loss and energy x _HEIGHT x 4 (y mirror images)."""
     omega = 2.0 * math.pi * _SKIN_FREQUENCY
     self_term, mutual = _admittances(omega, _COPPER, _SHEET_MU, _SHEET_THICKNESS)
     left, right = _SHEET_X - _DRIVE_STRIP, _LENGTH - _SHEET_THICKNESS - _SHEET_X
     c1, c2, a1, a2 = _air_and_port(self_term, mutual, left, right)
     port = _port_power(self_term, mutual, a1, a2)
-    scale = _WIDTH * _Y_MIRROR_FACTOR
+    scale = _HEIGHT * _Y_MIRROR_FACTOR
     loss = scale * 0.5 * omega * port.imag
     energy = scale * (0.25 * port.real + 0.25 * _NU0 * (abs(c1) ** 2 * left + abs(c2) ** 2 * right))
     x_left, x_right = _SHEET_PROBES
@@ -180,14 +186,14 @@ def _shell_specs():
     """One axisymmetric run per d / delta: thin_layer on the core outline (r = R), psi held on the outer ring, air
     elsewhere, insulation x_hi, symmetry y; B_abs at a point inside and one between shell and ring."""
     def spec(ratio):
-        points = [GeometrySpec(name, 'point', {'x': x, 'y': 0.5 * _WIDTH}) for name, x in _SHELL_POINTS.items()]
+        points = [GeometrySpec(name, 'point', {'x': x, 'y': 0.5 * _HEIGHT}) for name, x in _SHELL_POINTS.items()]
         return _ac_model(
             f'Self-test: thin cylindrical shell, d / delta = {ratio:g} (axisymmetric thin_layer)',
             [FeatureSpec('drive', 'fixed_potential', ['ring'], {'potential': _SHELL_PSI}),
              FeatureSpec('shell', 'thin_layer', ['core'], {'thickness': _SHELL_THICKNESS, 'conductivity': _COPPER,
                                                           'relative_permeability': 1.0}),
              _mirror_y()],
-            [], [_band_rectangle('core', 0.0, _SHELL_RADIUS), _band_rectangle('ring', *_SHELL_RING), *points],
+            [], [_band('core', 0.0, _SHELL_RADIUS), _band('ring', *_SHELL_RING), *points],
             _shell_frequency(ratio),
             [DerivedValueSpec(f'B_{name}', 'B_abs', [], 'at', point=name) for name in _SHELL_POINTS],
             _SHELL_ELEMENT, axisymmetric=True)
@@ -240,10 +246,10 @@ _IMPEDANCE_PROBE = 0.25e-3   # m
 def _impedance_specs():
     """'impedance': impedance_boundary on the conductor object (left out of the solve); 'resolved': copper there.
     Both: A0 held on the drive strip, insulation x_hi, symmetry y; probe and B_abs at x = 0.25 mm."""
-    point = GeometrySpec('p0', 'point', {'x': _IMPEDANCE_PROBE, 'y': 0.5 * _WIDTH})
+    point = GeometrySpec('p0', 'point', {'x': _IMPEDANCE_PROBE, 'y': 0.5 * _HEIGHT})
     common = [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}), _mirror_y(),
               FeatureSpec('probe0', 'probe', ['p0'])]
-    geometry = [_band_rectangle('drive_strip', 0.0, _DRIVE_STRIP), _band_rectangle('conductor', _CONDUCTOR_X, _LENGTH),
+    geometry = [_band('drive_strip', 0.0, _DRIVE_STRIP), _band('conductor', _CONDUCTOR_X, _LENGTH),
                 point]
     values = [_scalar_value('P', f'{_MAGNETIC}_eddy_loss'), _scalar_value('W', f'{_MAGNETIC}_energy'),
               DerivedValueSpec('B_air', 'B_abs', [], 'at', point='p0')]
@@ -251,7 +257,7 @@ def _impedance_specs():
         'Self-test: impedance boundary (magnetic_fields_ac)',
         [*common, FeatureSpec('wall', 'impedance_boundary', ['conductor'],
                               {'conductivity': _COPPER, 'relative_permeability': 1.0})],
-        [], geometry, _SKIN_FREQUENCY, [*values, _scalar_value('P_wall', f'{_MAGNETIC}_wall_loss')], _IMPEDANCE_ELEMENT)
+        [], geometry, _SKIN_FREQUENCY, [*values, _scalar_value('P_wall', f'{_MAGNETIC}_wall_loss')], _FIELD_ELEMENT)
     resolved = _ac_model(
         'Self-test: resolved conductor (magnetic_fields_ac)', common,
         [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['conductor'])], geometry,
@@ -260,11 +266,12 @@ def _impedance_specs():
 
 
 def _impedance_solution(admittance):
-    """(probe |A|, loss, energy) of the drive strip, the air and a one-port Robin `admittance` at x_c (x _WIDTH x 4)."""
+    """(probe |A|, loss, energy) of the drive strip, the air and a one-port Robin `admittance` at x_c (x _HEIGHT x
+    4)."""
     omega = 2.0 * math.pi * _SKIN_FREQUENCY
     span = _CONDUCTOR_X - _DRIVE_STRIP
     c1, _, a1, _ = _air_and_port(admittance, 0.0, span, None)
-    scale = _WIDTH * _Y_MIRROR_FACTOR
+    scale = _HEIGHT * _Y_MIRROR_FACTOR
     port = np.conj(a1) * admittance * a1
     return (abs(_DRIVE_POTENTIAL + c1 * (_IMPEDANCE_PROBE - _DRIVE_STRIP)), scale * 0.5 * omega * port.imag,
             scale * (0.25 * port.real + 0.25 * _NU0 * abs(c1) ** 2 * span))
@@ -282,7 +289,7 @@ def _check_impedance(results_by_name):
     impedance, resolved = results_by_name['impedance'], results_by_name['resolved']
     wall_loss = _derived_value(impedance, 'P_wall')
     surface_field = _derived_value(impedance, 'B_air') / MU0   # H_t: uniform in the air
-    leontovich = _WIDTH * _Y_MIRROR_FACTOR * surface_field ** 2 / (2.0 * _COPPER * depth)
+    leontovich = _HEIGHT * _Y_MIRROR_FACTOR * surface_field ** 2 / (2.0 * _COPPER * depth)
     eddy = _derived_value(resolved, 'P')
     errors = {'impedance_probe': _relative(last_value(impedance, _MAGNETIC, 'probe0'), expected_impedance[0]),
               'impedance_loss': _relative(wall_loss, expected_impedance[1]),
@@ -469,7 +476,8 @@ THIN_LAYER_AC_CASES = (
     SelfTestCase(
         name='magnet_ac_fem_thin_sheet',
         label='Magnetic fields AC on triangles: thin conducting sheet vs resolved slab',
-        description=(f'Planar 1D layout (1 x 0.1 mm, symmetry y faces, P2 on {_SHEET_ELEMENT * 1e6:g} um triangles): '
+        description=(f'Planar 1D layout (1 x {_HEIGHT * 1e3:g} mm, symmetry y faces, P2 triangles of '
+                     f'{_FIELD_ELEMENT * 1e6:g} um (thin), {_SHEET_ELEMENT * 1e6:g} um (meshed)): '
                      f'A0 = {_DRIVE_POTENTIAL:g} T m held on the first {_DRIVE_STRIP * 1e6:g} um, a sheet of d = '
                      f'{_SHEET_THICKNESS * 1e6:g} um, copper sigma, mu_r {_SHEET_MU:g} at x = {_SHEET_X * 1e3:g} mm, '
                      f'f = {_SKIN_FREQUENCY:g} Hz (d / delta ~ 1). thin: thin_layer on the outline of [x_s, L], A = '
@@ -495,7 +503,8 @@ THIN_LAYER_AC_CASES = (
     SelfTestCase(
         name='magnet_ac_fem_impedance_boundary',
         label='Magnetic fields AC on triangles: impedance boundary vs resolved conductor',
-        description=(f'Planar 1D layout (P2 on {_IMPEDANCE_ELEMENT * 1e6:g} um triangles), A0 held on the drive strip, '
+        description=(f'Planar 1D layout (1 x {_HEIGHT * 1e3:g} mm, P2 triangles of {_FIELD_ELEMENT * 1e6:g} um '
+                     f'(impedance), {_IMPEDANCE_ELEMENT * 1e6:g} um (resolved)), A0 held on the drive strip, '
                      f'copper conductor [{_CONDUCTOR_X * 1e3:g}, 1] mm at f = {_SKIN_FREQUENCY:g} Hz (delta 99.6 um, '
                      '5 delta thick). impedance: impedance_boundary on the conductor (left out of the solve): probe, '
                      'wall_loss and energy against the Robin nu0 gamma closed form and the wall loss against int '

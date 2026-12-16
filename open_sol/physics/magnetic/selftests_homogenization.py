@@ -89,8 +89,8 @@ def _check_formulas(results_by_name):
 
 
 # ---- magnet_ac_lamination_stack ----
-_STACK_LENGTH, _STACK_WIDTH = 6e-3, 0.25e-3        # m: window, 1D in x (symmetry y faces)
 _STACK_ELEMENT = 3.125e-5                          # m (sheet skin depth 0.25 mm at 2 kHz: 8 P2 elements)
+_STACK_LENGTH, _STACK_WIDTH = 6e-3, 2 * _STACK_ELEMENT   # m: window, 1D in x (symmetry y faces: two element rows)
 _STACK_DRIVE = 0.25e-3                             # m, held strip at x = 0
 _STACK_START, _STACK_PITCH, _STACK_SHEETS = 1e-3, 0.625e-3, 6
 _SHEET = (1000.0, 2e6, 0.5e-3)                     # mu_s, sigma [S/m], thickness [m]: stacking factor 0.8
@@ -177,8 +177,9 @@ def _check_stack(results_by_name):
 _LITZ_BOX = 6e-3                       # m, square window, insulation faces
 _LITZ_RADIUS, _LITZ_PITCH, _LITZ_SIDE = 0.1e-3, 0.3e-3, 4   # m, m, strands per side (fill 0.349)
 _LITZ_RATIOS = (0.5, 1.0, 1.5)         # strand radius / skin depth
-_LITZ_ELEMENT, _LITZ_FINE = 0.25e-3, 0.015e-3                # m: outer and bundle-zone triangles
-_LITZ_TOLERANCE = {'resistance': 0.15, 'inductance': 0.03}   # homogenized vs resolved (uncalibrated)
+_LITZ_ELEMENT, _LITZ_FINE = 0.25e-3, 0.015e-3                # m: outer triangles, in the resolved strands
+_LITZ_GAP, _LITZ_HOMOGENIZED = 0.05e-3, 0.1e-3               # m: bundle zone of the resolved / homogenized runs
+_LITZ_TOLERANCE = {'resistance': 0.15, 'inductance': 0.03}   # homogenized vs resolved
 
 
 def _litz_frequency(ratio):
@@ -207,8 +208,11 @@ def _litz_spec(kind, ratio):
             'conductor': 'stranded', 'turns': _LITZ_SIDE ** 2, 'current': 1.0, 'winding': 'litz', 'strands': 1,
             'strand_diameter': 2.0 * _LITZ_RADIUS})]
         selection = ['bundle']
-    mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_LITZ_ELEMENT,
-                    refinements=[RefinementSpec('zone', _LITZ_FINE)])
+    # resolved: the skin layers in the strands, the proximity field between them on coarser cells; homogenized: no
+    # skin layer is meshed, the zone resolves the smooth field over the bundle
+    refinements = ([RefinementSpec('zone', _LITZ_GAP), *(RefinementSpec(name, _LITZ_FINE) for name in selection)]
+                   if kind == 'resolved' else [RefinementSpec('zone', _LITZ_HOMOGENIZED)])
+    mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_LITZ_ELEMENT, refinements=refinements)
     return _ac_model(f'Self-test: litz bundle, {kind}, a / delta = {ratio:g} (magnetic_fields_ac)',
                      (_LITZ_BOX, _LITZ_BOX), features,
                      [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=selection)], geometry,
@@ -245,6 +249,7 @@ _MATRIX_BOX = 6e-3                     # m
 _MATRIX_FREQUENCY = 1e4                # Hz
 _MATRIX_DRIVES = {'c1': (1.0, 0.0), 'c2': (0.5, 30.0), 'bar': (0.2, -45.0)}   # A, deg
 _MATRIX_TOLERANCE = 1e-9               # superposition of one linear operator, one factor
+_MATRIX_ELEMENT = 0.25e-3              # m, triangles and tensor cells: the identities hold on any mesh
 
 
 def _matrix_spec(mesh_kind):
@@ -258,9 +263,9 @@ def _matrix_spec(mesh_kind):
                 FeatureSpec('bar', 'coil', ['bar'], {'conductor': 'solid', 'drive': 'current', **drives['bar']}),
                 FeatureSpec('matrix', 'impedance_matrix', [])]
     if mesh_kind == TRIANGLE_MESH:
-        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1 * mm)
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_MATRIX_ELEMENT)
     else:
-        mesh = MeshSpec(mode='uniform', dx=0.05 * mm)
+        mesh = MeshSpec(mode='uniform', dx=_MATRIX_ELEMENT)
     return _ac_model(f'Self-test: impedance matrix ({mesh_kind}, magnetic_fields_ac)', (_MATRIX_BOX, _MATRIX_BOX),
                      features, [MaterialSpec('copper', properties={'sigma_dc': _COPPER},
                                              selection=['c1', 'c2', 'bar'])],
@@ -324,17 +329,19 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      f'{_LITZ_PITCH * 1e3:g} mm (fill 0.349), each a solid conductor at 1 A (ideal transposition, in '
                      f'series: Z = sum V_k / 1 A), against the homogenized stranded coil (winding litz, '
                      f'{_LITZ_SIDE ** 2} turns over the bundle square) at a / delta = {_LITZ_RATIOS}; P2 triangles '
-                     f'{_LITZ_FINE * 1e6:g} um around the bundle. R relative {_LITZ_TOLERANCE["resistance"]:g}, L '
-                     f'{_LITZ_TOLERANCE["inductance"]:g} (Maxwell Garnett proximity and the local-field term are '
-                     'approximations for a 4 x 4 bundle; uncalibrated). error = the largest error over its '
-                     'tolerance; tolerance 1.'),
+                     f'{_LITZ_FINE * 1e6:g} um in the strands and {_LITZ_GAP * 1e6:g} um around them (resolved), '
+                     f'{_LITZ_HOMOGENIZED * 1e6:g} um around the bundle (homogenized). R relative '
+                     f'{_LITZ_TOLERANCE["resistance"]:g}, L {_LITZ_TOLERANCE["inductance"]:g} (Maxwell Garnett '
+                     'proximity and the local-field term are approximations for a 4 x 4 bundle). error = the largest '
+                     'error over its tolerance; tolerance 1.'),
         specs=_litz_specs, check=_check_litz),
     SelfTestCase(
         name='magnet_ac_impedance_matrix', label='Magnetic AC: impedance matrix reciprocity and superposition',
         description=(f'Planar magnetic_fields_ac at {_MATRIX_FREQUENCY:g} Hz in a {_MATRIX_BOX * 1e3:g} mm insulated '
                      'square: a stranded coil (10 turns), a litz coil (20 turns x 5 strands of 0.1 mm) and a '
                      'current-driven solid copper bar, all driven at once (currents and phases differ), with the '
-                     'impedance_matrix feature, on P2 triangles and tensor cells. Z symmetric and each reported '
+                     f'impedance_matrix feature, on P2 triangles and tensor cells of {_MATRIX_ELEMENT * 1e3:g} mm. Z '
+                     'symmetric and each reported '
                      f'device voltage = sum_j Z_ij I_j of the reported currents, relative {_MATRIX_TOLERANCE:g}. '
                      'error = the largest error over its tolerance; tolerance 1.'),
         specs=_matrix_specs, check=_check_matrix),

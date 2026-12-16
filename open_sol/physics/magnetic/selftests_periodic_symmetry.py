@@ -28,7 +28,7 @@ _SATURATING_TOLERANCE = 1e-6   # sector vs full of the saturating machine: each 
 
 # ---- 4-pole machine, one pole in the quarter [0, side]^2 (rotation centre = the window's lower corner) ----
 _Q_SIDE = 40 * _MM
-_Q_CELLS = 32                                   # square cells per side (1.25 mm), split into two triangles
+_Q_CELLS = 20                                   # square cells per side (2 mm: the radii below lie on cell edges)
 _RADII = (8 * _MM, 12 * _MM, 14 * _MM, 20 * _MM, 28 * _MM)   # rotor, magnet ring, bore, slot bottom, stator yoke
 _SLOTS = {'a': (20.0, 35.0, 1.0), 'b': (55.0, 70.0, -1.0)}   # coil sides: (angles [deg], current sign) per pole
 _REMANENCE = 1.1                                # T, radial (out of the rotor) on the pole of the sector
@@ -37,16 +37,16 @@ _STATOR_POLARIZATION = 1.5                      # T: the teeth saturate (magneto
 _TURNS, _CURRENT = 20, 30.0                     # A per turn
 _AC_FREQUENCY = 200.0                           # Hz
 _AC_ROTOR_MU, _AC_ROTOR_SIGMA, _AC_MAGNET_SIGMA = 100.0, 1e6, 6e5   # S/m
-_T_STEP, _T_STEPS, _T_FREQUENCY = 5e-4, 4, 50.0  # s, steps, Hz (sine coil currents)
+_T_STEP, _T_STEPS, _T_FREQUENCY = 5e-4, 2, 50.0  # s, steps (the second carries the first's eddy history), Hz
 
 # ---- half model (180 deg about the y_lo midpoint), translation cell ----
-_HALF_SIZE, _HALF_CELLS = (40 * _MM, 20 * _MM), (32, 16)
+_HALF_SIZE, _HALF_CELLS = (40 * _MM, 20 * _MM), (16, 8)     # 2.5 mm cells: every block edge on a cell edge
 _HALF_COIL = (17.5 * _MM, 22.5 * _MM, 5 * _MM)     # x range symmetric about the centre, height: crosses the cut
 _HALF_TURNS, _HALF_CURRENT = 10, 40.0
 _CELL_SIZE, _CELL_CELLS = (20 * _MM, 10 * _MM), (16, 8)
 
 # ---- 3D quarter of a Kuhn box about z ----
-_BOX_SIDE, _BOX_HEIGHT, _BOX_CELLS = 16 * _MM, 8 * _MM, (8, 4)
+_BOX_SIDE, _BOX_HEIGHT, _BOX_CELLS = 16 * _MM, 8 * _MM, (4, 2)   # 4 mm cubes: the blocks below are whole cubes
 _BOX_REMANENCE = (0.3, -0.2, 0.9)                 # T in the magnet block
 _BOX_IRON_MU = 300.0
 
@@ -469,8 +469,8 @@ def _check_quarter_3d(_):
     full_mesh = build_tetrahedron_mesh(points, tets, window=(-_BOX_SIDE, -_BOX_SIDE, 0.0, _BOX_SIDE, _BOX_SIDE,
                                                             _BOX_HEIGHT))
     x, y, z = sector_mesh.centroids().T
-    magnet = (x > 4 * _MM) & (x < 10 * _MM) & (y > 2 * _MM) & (y < 6 * _MM) & (z > 2 * _MM) & (z < 6 * _MM)
-    iron = (x > 10 * _MM) & (y > 8 * _MM) & (y < 14 * _MM)
+    magnet = (x > 4 * _MM) & (x < 8 * _MM) & (y > 4 * _MM) & (y < 8 * _MM) & (z < 4 * _MM)
+    iron = (x > 8 * _MM) & (y > 8 * _MM) & (y < 12 * _MM)
     mu = np.where(iron, _BOX_IRON_MU, 1.0)
     properties = {name: np.asarray(values, dtype=np.float32) for name, values in (
         ('mu_dc_xx', mu), ('mu_dc_yy', mu), ('mu_dc_zz', mu),
@@ -612,7 +612,8 @@ PERIODIC_SYMMETRY_SELFTEST_CASES = (
         name='magnetic_periodic_machine_pole',
         label='Periodic: 4-pole PM machine, one antiperiodic pole vs the full machine (magnetostatics)',
         description=(
-            'CPU, scripted: one pole of a 4-pole machine in a 40 mm square quarter (32 x 32 cells, P2): rotor iron, a '
+            f'CPU, scripted: one pole of a 4-pole machine in a 40 mm square quarter ({_Q_CELLS} x {_Q_CELLS} cells, '
+            'P2): rotor iron, a '
             f'radially magnetised ring ({_REMANENCE:g} T), air gap, a stator (mu {_STATOR_MU:g}, J_s '
             f'{_STATOR_POLARIZATION:g} T: Newton) with two coil sides off the cuts; periodic_condition 90 deg '
             'antiperiodic about the window corner vs four rotated copies with alternating signs. B per element '
@@ -649,7 +650,8 @@ PERIODIC_SYMMETRY_SELFTEST_CASES = (
         name='magnetic_periodic_half_turn',
         label='Periodic: half model with a coil across the cut (magnetostatics)',
         description=(
-            'CPU, scripted: a 40 x 20 mm window (P2, linear) with an iron block, a magnet and a coil crossing y_lo '
+            f'CPU, scripted: a 40 x 20 mm window ({_HALF_CELLS[0]} x {_HALF_CELLS[1]} cells, P2, linear) with an iron '
+            'block, a magnet and a coil crossing y_lo '
             'symmetrically about its midpoint; periodic_condition 180 deg periodic about the y_lo midpoint (y_lo onto '
             'itself) vs the full 40 x 40 mm model with the coil drawn whole (twice the turns). B per element (turned), '
             f'element A, energy (x 2) and the coil linkage (coil factor 2) within {_LINEAR_TOLERANCE:g}. '
@@ -671,7 +673,8 @@ PERIODIC_SYMMETRY_SELFTEST_CASES = (
         name='magnetic_periodic_quarter_3d',
         label='Periodic: magnetostatics_3d quarter vs the full box',
         description=(
-            'CPU, scripted: a 16 x 16 x 8 mm Kuhn box quarter (8 x 8 x 4 cells, P2 phi_m) with an obliquely '
+            f'CPU, scripted: a 16 x 16 x 8 mm Kuhn box quarter ({_BOX_CELLS[0]} x {_BOX_CELLS[0]} x {_BOX_CELLS[1]} '
+            'cells, P2 phi_m) with an obliquely '
             'magnetised block and an iron block, natural outer faces; periodic_condition 90 deg antiperiodic about z '
             'through the origin (no anchor) vs four rotated copies with alternating signs. B per element (turned, '
             f'signed) and energy (x 4) within {_LINEAR_TOLERANCE:g}. {_SECTOR_NOTE}'),

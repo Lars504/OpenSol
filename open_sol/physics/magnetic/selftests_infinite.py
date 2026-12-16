@@ -388,5 +388,5 @@ INFINITE_3D_CASES = (
                      f'{_PROBE_RADIUS / _RADIUS:g} a on the axis and the equator against B_in = 3 mu / (mu + 2) B0 and '
                      f'the exterior dipole; |B_abs - B_exact| / B0 <= {_FIELD_TOLERANCE_3D:g} (faceted sphere, two to '
                      f'three P2 elements across the layer). {_COMPARISON}'),
-        specs=_sphere_3d_runs, check=_check_sphere_3d),
+        specs=_sphere_3d_runs, check=_check_sphere_3d, heavy=True),
 )

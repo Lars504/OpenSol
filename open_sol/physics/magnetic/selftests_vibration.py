@@ -19,9 +19,9 @@ _TYPE = 'magnetostrictive_vibration'
 _PHYSICS = 'mag'
 # ---- the rod: width (planar) / radius (axisymmetric) _WIDTH along x, length _LENGTH along y; x faces rollers (u_x =
 # 0: with plane strain / the hoop strain 0 the strain is uniaxial eps_yy), y_lo roller, y_hi free ----
-_WIDTH = 2e-3                  # m
 _LENGTH = 20e-3                # m
 _ELEMENT = 0.5e-3              # m, uniform P2 triangles: 40 elements along the rod
+_WIDTH = 2 * _ELEMENT          # m: the rollers keep the state 1D, so every element column carries the same solution
 _YOUNGS = float32_value(60e9)  # Pa (float32-exact material values: the reference sees what the solver reads)
 _POISSON = float32_value(0.3)
 _RHO = float32_value(7800.0)   # kg/m^3

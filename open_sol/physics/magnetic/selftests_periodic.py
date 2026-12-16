@@ -35,8 +35,10 @@ _SATURATING_CURRENT = 0.08     # A: H0 = 4 kA/m, about 3 x the knee: the iron su
 _TWO_TONE_BASE = 100.0         # Hz: tones 200 and 300 Hz (orders 2 and 3), products at every order of 100 Hz
 _TWO_TONE_TERMS = '2 0.05 0; 3 0.04 30'   # sum_of_sines (order, amplitude x current 1 A, phase deg): 2.5 + 2 kA/m
 _STEPS_PER_PERIOD = 400        # BDF2 reference
-_PERIODS = 5.05                # slab time constant ~ mu sigma (2 a)^2 / pi^2 = 1 ms: died out after 1 period; the
-                               # extra 0.05 period closes the window ending at 5 periods
+# periods of the BDF2 reference: the slowest slab mode decays with mu sigma (2 a)^2 / pi^2 = 1 ms (linear mu_r, the
+# slowest; saturation and the axisymmetric rod are faster), so the analysed last period starts after >= 10 ms (e^-10 of
+# the start-up); the extra 0.05 period closes the window ending at the whole periods
+_PERIODS = {'saturating': 3.05, 'two_tone': 2.05}   # 5 ms / 10 ms periods
 _HIGHEST = {'linear': 3, 'saturating': 15, 'two_tone': 15}
 _HARMONICS = {'linear': 'auto', 'saturating': 'auto', 'two_tone': 'all'}
 _TABLE_ORDERS = {'linear': 3, 'saturating': 7, 'two_tone': 8}   # n_harmonics of the harmonic_analysis
@@ -119,7 +121,7 @@ def _transient_model(case, study, axisymmetric=False):
         derived = [_scalar_value(_EDDY_VALUE, 'eddy_loss'), _scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
                    _scalar_value(_EDDY_ENERGY_VALUE, 'eddy_energy')]
     else:
-        study_spec = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS * period})
+        study_spec = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS[case] * period})
         derived = []
     space = 'axisymmetric' if axisymmetric else 'planar'
     return ModelSpec(
@@ -240,8 +242,8 @@ PERIODIC_SELFTEST_CASES = (
                      f'period) of magnetic_fields_transient on {_LAYOUT_TEXT}, {_SATURATING_CURRENT:g} A sine at '
                      f'{_FREQUENCY:g} Hz (H0 {_TURNS * _SATURATING_CURRENT / _WINDOW[1]:g} A/m), saturation_polarization '
                      f'{_POLARIZATION:g} T, planar and axisymmetric (a rod in a solenoid), against the time-dependent '
-                     f'study (BDF2, {_STEPS_PER_PERIOD} steps per period, {_PERIODS:g} periods, harmonic_analysis of the '
-                     'last period): coil voltage orders 1, 3, 5, 7 within '
+                     f'study (BDF2, {_STEPS_PER_PERIOD} steps per period, {_PERIODS["saturating"]:g} periods, '
+                     'harmonic_analysis of the last period): coil voltage orders 1, 3, 5, 7 within '
                      f'{_TRANSIENT_TOLERANCE:g} of the fundamental (BDF2 dispersion (k w dt)^2 / 6, truncation), the '
                      'harmonic balance eddy_loss against (1/2) sum Re(V_k conj I_k) of the transient table within '
                      f'{_LOSS_TOLERANCE:g}, its energy_balance_error below {_BALANCE_TOLERANCE:g} of eddy_energy; order '
@@ -256,8 +258,9 @@ PERIODIC_SELFTEST_CASES = (
                      f'{_TWO_TONE_BASE:g} Hz) of magnetic_fields_transient on {_LAYOUT_TEXT}, saturating iron '
                      f'({_POLARIZATION:g} T), coil current sum_of_sines "{_TWO_TONE_TERMS}" of {_TWO_TONE_BASE:g} Hz '
                      '(tones at 200 and 300 Hz, the base frequency found from them), against the time-dependent study '
-                     f'(BDF2, {_STEPS_PER_PERIOD} steps per {1e3 / _TWO_TONE_BASE:g} ms period, {_PERIODS:g} '
-                     'periods): coil voltage orders 1..8 (the drive tones 2, 3 and their mixing products) within '
+                     f'(BDF2, {_STEPS_PER_PERIOD} steps per {1e3 / _TWO_TONE_BASE:g} ms period, '
+                     f'{_PERIODS["two_tone"]:g} periods): coil voltage orders 1..8 (the drive tones 2, 3 and their '
+                     'mixing products) within '
                      f'{_TRANSIENT_TOLERANCE:g} of the larger tone, the loss within {_LOSS_TOLERANCE:g}, the energy '
                      f'balance below {_BALANCE_TOLERANCE:g}; the difference tone (order 1) present.'),
         specs=lambda: {study: _transient_model('two_tone', study) for study in ('periodic', 'transient')},

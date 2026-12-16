@@ -201,8 +201,7 @@ COILS_3D_SELFTEST_CASES = (
                      f'the matrix is symmetric and L_aa = coil a\'s inductance to {_MATRIX_TOLERANCE:g}. '
                      f'magnetic_fields_ac_3d at {_RING_FREQUENCY:g} Hz on the computed rings with impedance_matrix: '
                      f'Im Z / omega against the static matrix to {_AC_TOLERANCE:g} (Nedelec A vs scalar potential '
-                     f'on equal cells), symmetric to {_MATRIX_TOLERANCE:g}, Re Z = 0 (no sigma_dc). Tolerances '
-                     'uncalibrated (set before a first run). error = the largest error over its tolerance; tolerance '
-                     '1.'),
+                     f'on equal cells), symmetric to {_MATRIX_TOLERANCE:g}, Re Z = 0 (no sigma_dc). error = the '
+                     'largest error over its tolerance; tolerance 1.'),
         specs=_ring_specs, check=_check_rings),
 )
