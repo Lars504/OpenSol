@@ -120,16 +120,10 @@ def _params(three_d) -> tuple:
         Param(f'centre_{letter}', 'float', None, label=f'Rotation centre {letter}', unit='m', optional=True,
               visible_if=rotation, help=f'{letter} of a point on the rotation axis; empty: the window\'s lower corner.',
               tip=f'{letter} of the point the sector turns about.\n\nEmpty: the lower corner of the domain.')
-        for letter in ('xyz' if three_d else 'xy') if not (three_d and letter == 'z'))
+        for letter in ('xyz' if three_d else 'xy'))
     axis = (Param('axis', 'choice', 'z', label='Rotation axis', choices=('x', 'y', 'z'), visible_if=rotation,
                   help='Rotation axis direction (counter-clockwise seen from its + end).',
                   tip='Direction of the axis the sector turns about.'),) if three_d else ()
-    if three_d:   # the centre on the axis: its own coordinate does not matter (the y / z lower corner default)
-        centres = (*centres, Param('centre_z', 'float', None, label='Rotation centre z', unit='m', optional=True,
-                                   visible_if=rotation, help="z of a point on the rotation axis; empty: the window's "
-                                                             'lower corner.',
-                                   tip='z of the point the sector turns about.\n\nEmpty: the lower corner of the '
-                                       'domain.'))
     return (
         Param('source_face', 'choice', 'x_lo', label='Source boundary', choices=FACES_3D if three_d else FACES,
               help='Outer face whose potential the selected (destination) face repeats.',

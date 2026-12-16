@@ -897,6 +897,8 @@ def _requirements(physics_specs, parameters, registry):
             if physics_type.steps_in_time is not None and physics_type.steps_in_time(settings):
                 courant_dt = True
         periodic_axes.update(getattr(requirements, 'periodic_axes', ()))
+        if physics_type.mesh_periodic_axes is not None:
+            periodic_axes.update(physics_type.mesh_periodic_axes(settings, physics_spec))
         if physics_type.mesh_edge_sizes is not None:
             for name, size in physics_type.mesh_edge_sizes(settings, physics_spec):
                 edge_sizes[name] = min(edge_sizes.get(name, float('inf')), float(size))
