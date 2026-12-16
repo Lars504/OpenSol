@@ -1069,37 +1069,17 @@ def group_targeted(n_shifts, main_applications):
     return int(n_shifts) * (GROUP_FACTOR_APPLICATIONS + GROUP_TARGETED_APPLICATIONS) < float(main_applications)
 
 
-def mode_group_indices(cell_widths, boundary_config, pml_dx, materials_at, omega, modes, n_eff_guess=None, bend=None,
-                       relative_step=GROUP_RELATIVE_STEP, n_modes=None, eigen_solver=None, solve_at=None,
-                       prepare_at=None, targeted=True, main_applications=None):
-    """(copies of modes with n_group = C0 d beta / d omega, info): central difference over omega (1 +- step), every
-    mode tracked by mode_overlap (NaN below 0.9). Per step, when targeted and group_targeted(clusters,
-    main_applications): one targeted solve per group_shift_clusters cluster on prepare_at(omega) -> CrossSectionProblem
-    (default: prepare_cross_section_modes of materials_at(omega) -> CrossSectionMaterials), reshifted to the cluster's
-    first n_eff; modes it misses, or every mode otherwise, come from the full search solve_at(omega, n_modes,
-    start_vector, n_required) -> CrossSectionSolve (default solve_prepared_modes; ModePhysics: line-block batches) of
-    n_modes (None: len(modes) + 2) with the modes as v0, widened only below len(modes) non-PML candidates."""
-    relative_step = float(relative_step)
-    if not 0.0 < relative_step < 1.0:
-        raise ValueError(f"relative_step must be in (0, 1), got {relative_step!r}")
+def tracked_betas(modes, omega, steps, full_search, targeted_search=None, lost_text='n_group NaN'):
+    """(betas, solve infos, warnings): betas[s][m] = beta of modes[m] followed by mode_overlap (>= _GROUP_MIN_OVERLAP,
+    else NaN plus a warning ending in lost_text) among the candidates at omega (1 + steps[s]); targeted_search(
+    shifted_omega) -> iterable of (mode indices, CrossSectionSolve) first when given, full_search(shifted_omega) ->
+    CrossSectionSolve for the modes still missing. Duck-typed modes (FEMMode too: mode_overlap attributes, beta, n_eff);
+    CPU."""
     modes = list(modes)
-    if not modes:
-        return [], {'solves': [], 'warnings': []}
     omega = float(omega)
-    n_solve = len(modes) + 2 if n_modes is None else int(n_modes)
-    if prepare_at is None:
-        def prepare_at(shifted_omega):
-            return prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials_at(shifted_omega),
-                                               shifted_omega, n_eff_guess=n_eff_guess, bend=bend)
-    if solve_at is None:
-        def solve_at(shifted_omega, count, start_vector, n_required):
-            return solve_prepared_modes(prepare_at(shifted_omega), count, start_vector=start_vector,
-                                        eigen_solver=eigen_solver, n_required=n_required)
-    clusters = group_shift_clusters(modes)
-    targeted = bool(targeted) and group_targeted(len(clusters), main_applications)
-    tracked_betas, solve_infos, warnings = [], [], []
-    for step in (relative_step, -relative_step):
-        shifted_omega = omega * (1.0 + step)
+    all_betas, solve_infos, warnings = [], [], []
+    for step in steps:
+        shifted_omega = omega * (1.0 + float(step))
         betas = [None] * len(modes)
         best_overlaps = [0.0] * len(modes)
 
@@ -1111,26 +1091,79 @@ def mode_group_indices(cell_widths, boundary_config, pml_dx, materials_at, omega
                     betas[index] = candidates[best].beta
                 best_overlaps[index] = max(best_overlaps[index], max(overlaps, default=0.0))
 
-        if targeted:
-            problem = prepare_at(shifted_omega)
-            for cluster in clusters:
-                solve = solve_prepared_modes(reshifted_problem(problem, modes[cluster[0]].n_eff), len(cluster),
-                                             start_vector=[modes[index] for index in cluster],
-                                             eigen_solver=eigen_solver, targeted=True)
+        if targeted_search is not None:
+            for indices, solve in targeted_search(shifted_omega):
                 solve_infos.append(solve.info)
-                track(cluster, solve.modes)
-            del problem
+                track(indices, solve.modes)
         missing = [index for index, beta in enumerate(betas) if beta is None]
         if missing:   # not targeted, or a targeted shift missed a mode: the full search for the rest
-            solve = solve_at(shifted_omega, n_solve, modes, len(modes))
+            solve = full_search(shifted_omega)
             solve_infos.append(solve.info)
             track(missing, solve.modes)
         for index, mode in enumerate(modes):
             if betas[index] is None:
                 warnings.append(f'mode {index + 1} (n_eff = {mode.n_eff:.6g}) not tracked at omega x {1 + step:g} '
-                                f'(best overlap {best_overlaps[index]:.3g} < {_GROUP_MIN_OVERLAP}): n_group NaN')
+                                f'(best overlap {best_overlaps[index]:.3g} < {_GROUP_MIN_OVERLAP}): {lost_text}')
                 betas[index] = complex(float('nan'), float('nan'))
-        tracked_betas.append(betas)
+        all_betas.append(betas)
+    return all_betas, solve_infos, warnings
+
+
+def mode_step_betas(cell_widths, boundary_config, pml_dx, materials_at, omega, modes, steps, n_eff_guess=None,
+                    bend=None, n_modes=None, eigen_solver=None, solve_at=None, prepare_at=None, targeted=True,
+                    main_applications=None, lost_text='n_group NaN'):
+    """(betas, info) of modes followed to omega (1 + step) per step (tracked_betas: betas[s][m], NaN where lost; info
+    'solves', 'warnings', 'targeted'). Per step, when targeted and group_targeted(clusters, main_applications): one
+    targeted solve per group_shift_clusters cluster on prepare_at(omega) -> CrossSectionProblem (default:
+    prepare_cross_section_modes of materials_at(omega) -> CrossSectionMaterials), reshifted to the cluster's first
+    n_eff; modes it misses, or every mode otherwise, come from the full search solve_at(omega, n_modes, start_vector,
+    n_required) -> CrossSectionSolve (default solve_prepared_modes; ModePhysics: line-block batches) of n_modes (None:
+    len(modes) + 2) with the modes as v0, widened only below len(modes) non-PML candidates. The group index takes
+    the steps (+-GROUP_RELATIVE_STEP), em_modes' dispersion mode_dispersion.DISPERSION_STEP_MULTIPLES x its step."""
+    modes = list(modes)
+    if not modes:
+        return [[] for _ in steps], {'solves': [], 'warnings': [], 'targeted': False}
+    n_solve = len(modes) + 2 if n_modes is None else int(n_modes)
+    if prepare_at is None:
+        def prepare_at(shifted_omega):
+            return prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials_at(shifted_omega),
+                                               shifted_omega, n_eff_guess=n_eff_guess, bend=bend)
+    if solve_at is None:
+        def solve_at(shifted_omega, count, start_vector, n_required):
+            return solve_prepared_modes(prepare_at(shifted_omega), count, start_vector=start_vector,
+                                        eigen_solver=eigen_solver, n_required=n_required)
+    clusters = group_shift_clusters(modes)
+    targeted = bool(targeted) and group_targeted(len(clusters), main_applications)
+
+    def targeted_search(shifted_omega):   # one assembly per step, released when the generator ends
+        problem = prepare_at(shifted_omega)
+        for cluster in clusters:
+            yield cluster, solve_prepared_modes(reshifted_problem(problem, modes[cluster[0]].n_eff), len(cluster),
+                                                start_vector=[modes[index] for index in cluster],
+                                                eigen_solver=eigen_solver, targeted=True)
+
+    betas, solve_infos, warnings = tracked_betas(
+        modes, omega, steps, lambda shifted_omega: solve_at(shifted_omega, n_solve, modes, len(modes)),
+        targeted_search=targeted_search if targeted else None, lost_text=lost_text)
+    return betas, {'solves': solve_infos, 'warnings': warnings, 'targeted': targeted}
+
+
+def mode_group_indices(cell_widths, boundary_config, pml_dx, materials_at, omega, modes, n_eff_guess=None, bend=None,
+                       relative_step=GROUP_RELATIVE_STEP, n_modes=None, eigen_solver=None, solve_at=None,
+                       prepare_at=None, targeted=True, main_applications=None):
+    """(copies of modes with n_group = C0 d beta / d omega, info): central difference over omega (1 +- step), every
+    mode tracked by mode_overlap (NaN below 0.9) through mode_step_betas (targeted / full searches as there)."""
+    relative_step = float(relative_step)
+    if not 0.0 < relative_step < 1.0:
+        raise ValueError(f"relative_step must be in (0, 1), got {relative_step!r}")
+    modes = list(modes)
+    if not modes:
+        return [], {'solves': [], 'warnings': []}
+    omega = float(omega)
+    (betas_plus, betas_minus), info = mode_step_betas(
+        cell_widths, boundary_config, pml_dx, materials_at, omega, modes, (relative_step, -relative_step),
+        n_eff_guess=n_eff_guess, bend=bend, n_modes=n_modes, eigen_solver=eigen_solver, solve_at=solve_at,
+        prepare_at=prepare_at, targeted=targeted, main_applications=main_applications)
     with_group = [replace(mode, n_group=complex(C0 * (beta_plus - beta_minus) / (2.0 * relative_step * omega)))
-                  for mode, beta_plus, beta_minus in zip(modes, *tracked_betas)]
-    return with_group, {'solves': solve_infos, 'warnings': warnings, 'targeted': targeted}
+                  for mode, beta_plus, beta_minus in zip(modes, betas_plus, betas_minus)]
+    return with_group, info
