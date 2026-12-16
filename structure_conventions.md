@@ -57,6 +57,8 @@ open_sol/
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
 │                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
+├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,
+│                    # Jones matrices, fields; scripting API only; core (+ materials inside functions)
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -633,6 +635,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
   numerics, stage inputs (provisional columns), self-tests.
+- `open_sol/rcwa/`: scope (scripting only, no cupy, rectangular isotropic), conventions (exp(+j omega t) at the API,
+  one conjugation point, s / p basis, reference planes), numerics (exact staircase coefficients, truncation ties, Wood
+  anomalies, stable amplitudes), self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
