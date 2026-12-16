@@ -1,0 +1,112 @@
+{
+  "title": "Optomechanical coupling g0 of a breathing slab, light on a rectangular grid (3D, analytic)",
+  "description": "The slab cavity of `analytic_optomechanics_slab_cavity_3d` with the light solved by finite differences on its own rectangular grid, checked against the same closed form.\n\n### Model\n- A slab of model glass (n = 2, thickness T = 0.42 um along z) fills the cross-section `W_x` x `W_y` of a closed box with mirror walls; vacuum above and below it.\n- Light (`em`, mesh `grid`): the lowest resonance with the magnetic field along y, one half wave across `W_x` and uniform along y. The cells are only 5 nm thick along z, where the field jumps at the slab face.\n- Vibration (`solid`, mesh `tetrahedra`): the slab breathes, u_z = sin(pi z / T), both faces moving outward together; the side walls let it slide (rollers).\n- The coupling reads the vibration at the points of the light grid, so the two meshes need not match.\n- Eighth model: three symmetry planes (`x_hi`, `y_lo`, `z_lo`) cut the box; the slab mid-plane is z = 0.\n- The box height is chosen so that the resonance sits exactly at `lambda_0` = 1550 nm for every slab thickness.\n\n### Analytic\nThe formulas are derived in the twin example; with t = T / 2, N the energy integral of the light along z, J the overlap of strain and light, and the wavenumbers kappa (glass, along z) and k_t = pi / `W_x`:\n- Moving faces: g_mb = -(omega / 2) (eps - 1) (kappa^2 sin^2(kappa t) / eps^2 + k_t^2 cos^2(kappa t) / eps) / (k0^2 N).\n- Strained glass (photoelastic effect): g_pe = (omega / 4) (p12 kappa^2 (1 - J) + p11 k_t^2 (1 + J)) / (k0^2 N).\n- g0 = (g_mb + g_pe) x_zpf / (2 pi): about -0.7 MHz, with x_zpf the zero-point motion of the whole slab.\n\n### Derived values tab\nRow 1 of the coupling table `solid.g0` is the breathing vibration.\n\n| Value | Meaning | Tolerance |\n|---|---|---|\n| `lambda_res` | light resonance wavelength | 3e-3 |\n| `G_mb` | moving-face shift per displacement [GHz/nm] | 2e-2 |\n| `G_pe` | photoelastic shift per displacement [GHz/nm] | 2e-2 |\n| `g0_total` | vacuum coupling rate g0 / 2 pi [Hz] | 4e-2 |\n\nThe g0 tolerance is larger because the two parts have opposite signs: an error in either one is about three times larger relative to their sum.\n\n### Sweep tab\n`g0_total` against the slab thickness `T_slab` with its analytic curve.\n\n### Field tab\n`u_z` of the breathing slab and |E| of the light.\n\n### Notes\nThe light at the slab face is the average of the two cells beside it. This makes the error of `G_mb` shrink only in proportion to the cell size `dz_grid`, about 1 % at 5 nm.",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda_0", "expression": "1.55*um", "description": "vacuum wavelength of the light resonance (the box height is chosen for it) [m]"},
+    {"name": "eps_s", "expression": 4.0, "description": "relative permittivity of the slab (n = 2)"},
+    {"name": "E_s", "expression": 70000000000.0, "description": "Young's modulus of the slab [Pa]"},
+    {"name": "nu_s", "expression": 0.17, "description": "Poisson ratio of the slab"},
+    {"name": "rho_s", "expression": 2200.0, "description": "density of the slab [kg/m^3]"},
+    {"name": "p11_s", "expression": 0.121, "description": "photoelastic coefficient p11 of the slab"},
+    {"name": "p12_s", "expression": 0.27, "description": "photoelastic coefficient p12 of the slab"},
+    {"name": "W_x", "expression": "0.6*um", "description": "width of the whole box along x, one half wave of the light [m]"},
+    {"name": "W_y", "expression": "0.16*um", "description": "width of the whole box along y [m]"},
+    {"name": "T_slab", "expression": "0.42*um", "description": "thickness T of the whole slab along z [m]; swept (0.42 to 0.46 um; at 0.40 um a plate wave has the same frequency)"},
+    {"name": "t_half", "expression": "T_slab/2", "description": "drawn half thickness t of the slab [m]"},
+    {"name": "k_0", "expression": "2*pi/lambda_0", "description": "vacuum wavenumber of the light [1/m]"},
+    {"name": "k_t", "expression": "pi/W_x", "description": "wavenumber of the light along x [1/m]"},
+    {"name": "kappa_s", "expression": "sqrt(eps_s*k_0**2 - k_t**2)", "description": "wavenumber along z inside the slab [1/m]"},
+    {"name": "gamma_v", "expression": "sqrt(k_t**2 - k_0**2)", "description": "decay constant along z in the vacuum [1/m]"},
+    {"name": "tanh_gd", "expression": "eps_s*gamma_v/(kappa_s*tan(kappa_s*t_half))", "description": "tanh(gamma d) from the resonance condition (must be below 1)"},
+    {"name": "d_gap", "expression": "log((1 + tanh_gd)/(1 - tanh_gd))/(2*gamma_v)", "description": "vacuum gap d between the slab face and the wall [m] (0.21 um)"},
+    {"name": "h_win", "expression": "t_half + d_gap", "description": "drawn half height h of the box [m]"},
+    {"name": "C_out", "expression": "cos(kappa_s*t_half)/sinh(gamma_v*d_gap)", "description": "amplitude C of the field in the vacuum"},
+    {"name": "N_energy", "expression": "t_half/2 + sin(2*kappa_s*t_half)/(4*kappa_s) + C_out**2*(sinh(2*gamma_v*d_gap)/(4*gamma_v) - d_gap/2)", "description": "energy integral N of the light along z [m]"},
+    {"name": "omega_0", "expression": "c_const*k_0", "description": "angular frequency of the light [rad/s]"},
+    {"name": "g_mb_ref", "expression": "-omega_0/2*(eps_s - 1)*(kappa_s**2*sin(kappa_s*t_half)**2/eps_s**2 + k_t**2*cos(kappa_s*t_half)**2/eps_s)/(k_0**2*N_energy)", "description": "analytic moving-face shift of the light per face displacement [rad/s/m]"},
+    {"name": "q_m", "expression": "pi/T_slab", "description": "wavenumber q of the vibration along z [1/m]"},
+    {"name": "J_pe", "expression": "q_m**2*cos(2*kappa_s*t_half)/(q_m**2 - 4*kappa_s**2)", "description": "overlap J of the strain with cos(2 kappa z)"},
+    {"name": "g_pe_ref", "expression": "omega_0/4*(p12_s*kappa_s**2*(1 - J_pe) + p11_s*k_t**2*(1 + J_pe))/(k_0**2*N_energy)", "description": "analytic photoelastic shift of the light per face displacement [rad/s/m]"},
+    {"name": "c_L", "expression": "sqrt(E_s*(1 - nu_s)/(rho_s*(1 + nu_s)*(1 - 2*nu_s)))", "description": "longitudinal sound speed of the slab [m/s] (5848 m/s)"},
+    {"name": "f_ref", "expression": "c_L/(2*T_slab)", "description": "analytic frequency of the breathing vibration [Hz] (6.96 GHz)"},
+    {"name": "m_ref", "expression": "rho_s*W_x*W_y*T_slab/2", "description": "analytic effective mass of the whole slab [kg]"},
+    {"name": "x_zpf_ref", "expression": "sqrt(hbar_const/(4*pi*m_ref*f_ref))", "description": "analytic zero-point motion of a slab face [m]"},
+    {"name": "G_mb_ref", "expression": "g_mb_ref/(2*pi)*1e-18", "description": "analytic moving-face shift in practical units [GHz/nm] (-367)"},
+    {"name": "G_pe_ref", "expression": "g_pe_ref/(2*pi)*1e-18", "description": "analytic photoelastic shift in practical units [GHz/nm] (+230)"},
+    {"name": "g0_ref", "expression": "(g_mb_ref + g_pe_ref)*x_zpf_ref/(2*pi)", "description": "analytic vacuum coupling rate g0 / 2 pi [Hz] (-0.71 MHz)"},
+    {"name": "h_slab", "expression": "35*nm", "description": "element size of the vibration mesh in the slab [m]"},
+    {"name": "h_vac", "expression": "100*nm", "description": "element size of the vibration mesh in the vacuum, where nothing is solved [m]"},
+    {"name": "dx_grid", "expression": "15*nm", "description": "light grid cell size along x [m]"},
+    {"name": "dy_grid", "expression": "20*nm", "description": "light grid cell size along y, where nothing varies [m]"},
+    {"name": "dz_grid", "expression": "5*nm", "description": "light grid cell size along z, across the slab face [m]"}
+  ],
+  "domain": {"size_x": "W_x/2", "size_y": "W_y/2", "size_z": "h_win"},
+  "geometry": [
+    {"name": "slab", "kind": "box",
+     "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "W_x/2", "y1": "W_y/2", "z1": "t_half"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "glass", "library": null,
+     "properties": {"eps_r": "eps_s", "youngs_modulus": "E_s", "poisson_ratio": "nu_s", "rho": "rho_s",
+                    "photoelastic_p11": "p11_s", "photoelastic_p12": "p12_s"},
+     "dispersion": null, "selection": ["slab"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "mesh": "grid",
+      "settings": {"bc_x_lo": "pmc", "bc_x_hi": "antisymmetric", "bc_y_lo": "symmetric", "bc_y_hi": "pmc",
+                   "bc_z_lo": "antisymmetric", "bc_z_hi": "pmc", "wavelength": "1.01*lambda_0"},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics_3d",
+      "mesh": "tetrahedra",
+      "settings": {"discretization": "quadratic", "target_frequency": "0.99*f_ref"},
+      "features": [
+        {"name": "mirrors", "type": "symmetry", "selection": ["x_hi", "y_lo", "z_lo"], "params": {}, "enabled": true},
+        {"name": "side_walls", "type": "roller", "selection": ["x_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "grid", "kind": "tensor", "mode": "nonuniform", "dx": "dy_grid", "max_ratio": 1.3, "refinements": [],
+     "axes": [
+       {"axis": "x", "max_ratio": null, "edges": [], "segments": [],
+        "bands": [{"lo": 0.0, "hi": "W_x/2", "dx": "dx_grid"}]},
+       {"axis": "z", "max_ratio": null, "edges": [], "segments": [],
+        "bands": [{"lo": 0.0, "hi": "t_half", "dx": "dz_grid"}, {"lo": "t_half", "hi": "h_win", "dx": "dz_grid"}]}
+     ]},
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "nonuniform", "dx": "h_vac", "max_ratio": 1.3,
+     "mesher": "builtin", "refinements": [{"object": "slab", "dx": "h_slab"}]}
+  ],
+  "solver_defaults": {"backend": "cpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {"type": "optomechanics", "settings": {"n_mechanical_modes": 1, "n_optical_resonances": 1},
+            "stored_fields": ["solid.u_z", "em.e_abs"],
+            "sweep": {"parameter": "T_slab", "values": ["0.42*um", "0.44*um", "0.46*um"]}},
+  "derived_values": [
+    {"name": "lambda_res", "expression": "wavelength", "selection": [], "operation": "at", "source": "em.resonances",
+     "at": 0, "reference": "lambda_0", "tolerance": 3e-3},
+    {"name": "G_mb", "expression": "g_om_moving_boundary/(2*pi)*1e-18", "selection": [], "operation": "at",
+     "source": "solid.g0", "at": 0, "reference": "G_mb_ref", "tolerance": 2e-2},
+    {"name": "G_pe", "expression": "g_om_photoelastic/(2*pi)*1e-18", "selection": [], "operation": "at",
+     "source": "solid.g0", "at": 0, "reference": "G_pe_ref", "tolerance": 2e-2},
+    {"name": "g0_total", "expression": "g0", "selection": [], "operation": "at", "source": "solid.g0", "at": 0,
+     "reference": "g0_ref", "tolerance": 4e-2}
+  ],
+  "analytic_curves": [
+    {"name": "g0_vs_thickness", "target": "sweep", "series": "g0_total", "expression": "g0_ref", "tolerance": 4e-2}
+  ]
+}

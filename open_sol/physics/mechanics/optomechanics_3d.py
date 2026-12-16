@@ -25,9 +25,11 @@ kernels, the solid sampled by point location and the g0 table (host numpy)."""
 # image: the diagonal strain of a mode even about the plane is even); shear kernels at the cell centres with the plain
 # centre mean of each component, x the cell volume; volume samples = window cell centres in the solid's padded box.
 # Interfaces = faces between two window, non-PEC cells whose staircase cell eps (complex_cell_materials, no subpixel
-# smoothing) differ: D_n / eps0 = the solve's face eps x the normal E on the face itself, |E_par,c|^2 per tangential
-# component = the mean of the two cells' centre means of squares, weight = face area; the side points are the two cell
-# centres (the cells the staircase was painted by). Periodic optics (Bloch) are refused.
+# smoothing) differ: D_n / eps0 = the solve's face eps x the normal E on the face itself, weight = face area; the
+# tangential part sum_c Delta eps_c int |E_c|^2 dA takes the mean over the two cells of each cell's share of its two E_c
+# faces' |E_c|^2 x link length along c (the same split as the diagonal kernels, so also the PEC rule: beside a PEC wall
+# the cell owns the whole link up to the wall plane at the PEC cell's centre, as U does); the side points are the two
+# cell centres (the cells the staircase was painted by). Periodic optics (Bloch) are refused.
 # Solid (modal_overlap_data kind 'tetrahedra'): every point is located in the solid's own mesh (it may be another mesh
 # of the same drawing). A side counts as solid when its side point lies in a stiff element; q_n = u . n at the sample
 # point from the polynomial of that side's element (side 0 when solid, else side 1, else 0; a point just outside the
@@ -261,12 +263,10 @@ def _shifted_down(values, axis):
     return result
 
 
-def _centre_mean(faces, axis, squared=False):
-    """Per cell the plain mean of its +axis face value and its -axis one (cell 0: its own +face twice), of the values
-    or (squared) of their |.|^2."""
+def _centre_mean(faces, axis):
+    """Per cell the plain mean of its +axis face value and its -axis one (cell 0: its own +face twice)."""
     from ..em.yee_grid import lower_face_partner
-    values = np.abs(faces) ** 2 if squared else faces
-    return 0.5 * (values + lower_face_partner(values, axis, False))
+    return 0.5 * (faces + lower_face_partner(faces, axis, False))
 
 
 def yee_overlap(optical, number, bounds) -> Overlap3D:
@@ -299,8 +299,10 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
     face_energy = EPS0 * weights.reshape((3,) + shape) * np.abs(field) ** 2   # eps0 W |E|^2 per live window face
     energy = complex(np.sum(face_energy * mass))
 
-    # diagonal kernels per cell (module header), ghost cells folded onto their inner image
+    # diagonal kernels per cell (module header), ghost cells folded onto their inner image; line_squares[c] = per cell
+    # int |E_c|^2 dl along c [V^2/m] over its share of the links of its two E_c faces (interfaces below)
     diagonal = np.empty((3,) + shape)
+    line_squares = np.empty((3,) + shape)
     for axis in range(3):
         lower_share, upper_share = face_shares(widths[axis], False, np.float64)
         share_shape = [1, 1, 1]
@@ -311,6 +313,9 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
         upper_weight = np.where(pec_upper, 0.0, np.where(pec, 1.0, upper_share.reshape(share_shape)))
         diagonal[axis] = (lower_weight * face_energy[axis]
                           + _shifted_down(upper_weight * face_energy[axis], axis))
+        link = 0.5 * (widths[axis] + face_partner(widths[axis], 0, False))   # between the two cell centres
+        face_squares = link.reshape(share_shape) * np.abs(field[axis]) ** 2
+        line_squares[axis] = lower_weight * face_squares + _shifted_down(upper_weight * face_squares, axis)
     for axis, _, ghost, inner, _ in mirror_planes(optical.boundary_config, window):
         target = (slice(None),) + along(axis, inner)
         source = (slice(None),) + along(axis, ghost)
@@ -335,7 +340,6 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
     volume_eps = np.stack([cell_eps[axis][grid] for axis in range(3)], axis=-1).reshape(-1, 3)
 
     # interfaces between two window, non-PEC cells of different staircase eps
-    squares = [_centre_mean(field[axis], axis, squared=True) for axis in range(3)]
     parts = {name: [] for name in ('points', 'normals', 'sides', 'weights')}
     for axis in range(3):
         start, stop = window[axis].start, window[axis].stop
@@ -359,10 +363,11 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
         eps_a = np.stack([cell_eps[component][cell_a] for component in range(3)], axis=-1)
         eps_b = np.stack([cell_eps[component][cell_b] for component in range(3)], axis=-1)
         displacement = np.abs(mass[axis][cell_a] * field[axis][cell_a]) ** 2   # |D_n / eps0|^2 on the face itself
-        parallel = sum((eps_a[:, other] - eps_b[:, other]) * 0.5 * (squares[other][cell_a] + squares[other][cell_b])
-                       for other in others)
-        bracket = parallel - (1.0 / eps_a[:, axis] - 1.0 / eps_b[:, axis]) * displacement
-        area = widths[others[0]][cell_a[others[0]]] * widths[others[1]][cell_a[others[1]]]
+        across = [widths[other][cell_a[other]] for other in others]
+        parallel = sum((eps_a[:, other] - eps_b[:, other]) * breadth
+                       * 0.5 * (line_squares[other][cell_a] + line_squares[other][cell_b])
+                       for other, breadth in zip(others, reversed(across)))   # int dA [V^2]
+        normal_part = (1.0 / eps_a[:, axis] - 1.0 / eps_b[:, axis]) * displacement * across[0] * across[1]
         point = np.stack([edges[other][cell_a[other] + 1] if other == axis else centres[other][cell_a[other]]
                           for other in range(3)], axis=-1)
         side_a = np.stack([centres[other][cell_a[other]] for other in range(3)], axis=-1)
@@ -370,7 +375,7 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
         parts['points'].append(point)
         parts['normals'].append(np.broadcast_to(normal, point.shape))
         parts['sides'].append(np.stack([side_a, side_b]))
-        parts['weights'].append(EPS0 * area * bracket)
+        parts['weights'].append(EPS0 * (parallel - normal_part))
     if parts['points']:
         points, normals = np.concatenate(parts['points']), np.concatenate(parts['normals'])
         side_points, boundary = np.concatenate(parts['sides'], axis=1), np.concatenate(parts['weights'])

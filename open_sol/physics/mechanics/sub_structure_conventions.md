@@ -111,8 +111,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Modal (and frequency-response) operators are host float64 rebuilt from the ElementStiffness
   (`_build_harmonic_operators`), never the solve-precision device CSR: a single-precision 'linear' node must not
   perturb the pencil.
-- `select_resonance(k)` shows the mode without a static solve: n_solves stays 0, so support reactions raise (results
-  left out with a warning).
+- `select_resonance(k)` shows the mode without a static solve: n_solves stays 0, so support reactions raise
+  `core.solver_base.ResultNotSolved`: the GUIs show its text as a note table (`result_views.fetch_feature_results`),
+  run reports and sweep tables leave the result out with a warning, a derived value of it fails. A new result that a
+  study may not define raises the same class.
 - ModalPencil vouches its terms symmetric (`symmetric_known`, no check; see `_pencil`): a new term that breaks symmetry
   must drop the vouch. Hermitian (Bloch) counts on cuDSS / MUMPS / PARDISO: `arpack_shift_invert.count_below`.
 
@@ -284,6 +286,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   path. optomechanics_3d reads `FDFDPhysics3D.cell_permittivities()` / `.system` / `.eigen_solve` and
   `FEMResonancePhysics3D.fem` (system, dofs, element_materials): an em3d change of the stacked-face layout, the live
   unknowns or the resonance field storage must follow there.
+- Yee grid beside PEC cells: the normal E face there carries the whole link to the PEC cell's centre in U, so every
+  overlap integral splits faces onto cells by the PEC rule (`yee_overlap`: diagonal kernels, `line_squares`). A plain
+  centre mean x cell width drops half a cell per wall (om_3d_slab_yee: g_om 1 / 7 low). That case is the only one with
+  PEC cells; mirrors, D_n, photoelastic terms and m_eff are graded by the examples
+  `multiphysics/analytic_optomechanics_slab_cavity_3d` (tetrahedra optics) and `.._yee_3d` (Yee) (selftest --examples;
+  two models because the EM physics of one model share one mesh).
 - em_fdfd_3d optics locate the tetrahedra solid at their samples, so the feature declares `located_refs`
   (optical_physics -> em_fdfd_3d) and the solid may run on its own tetrahedra mesh beside a Yee grid (model
   validate: the feature-ref and one-mesh study rules skip that pair). The 3D solid on a tensor mesh stays refused.
