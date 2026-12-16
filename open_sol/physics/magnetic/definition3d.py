@@ -21,8 +21,9 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             resolve_values)
+                             feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
+from .coils_general3d import coil_path, coil_path_params
 from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
@@ -212,7 +213,16 @@ def _apply_ideal_iron(ctx, solver, feature_spec, values, selection):
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
-                           values['current'])
+                           values['current'], path=coil_path(values))
+
+
+def _validate_coil_path(vctx, physics_spec, feature_spec, values):
+    """A computed current path needs tetrahedra (error on the tensor grid)."""
+    if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      "path 'computed' (a winding of any shape) needs a tetrahedron mesh; the tensor grid winds "
+                      "around the coil axis only (path 'axis')")]
+    return []
 
 
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
@@ -590,11 +600,12 @@ _FEATURES = (
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the winding.',
-                              tip='Number of wire turns in the winding.')),
+                              tip='Number of wire turns in the winding.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns around an axis: drives the current through the selected ring '
                         'and reports its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
-                grids=_GRIDS),
+                validate=_validate_coil_path, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=MAGNETIC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_3D_FIELD_INFOS[name].label)

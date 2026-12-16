@@ -77,6 +77,48 @@ def coil_path(values):
                     values['terminal_face'], values['distribution'])
 
 
+def coil_path_params() -> tuple:
+    """The 3D coil features' path Params (after their own): path 'axis' (coils3d ramp) or 'computed' (this module;
+    tetrahedra only) and the terminal settings, visible with 'computed'."""
+    from ...model.schema import Param
+    computed = (('path', ('computed',)),)
+    return (
+        Param('path', 'choice', 'axis', label='Current path', choices=COIL_PATHS,
+              choice_labels=(('axis', 'Around the axis'), ('computed', 'Computed (any shape)')),
+              help="'axis': the winding circles the coil axis (closed around a hole in every section normal to it); "
+                   "'computed' (tetrahedra): any winding shape (helix, saddle, racetrack, ring), the current "
+                   'direction from a current-flow solve between terminals inside the model (coils_general3d.py); '
+                   'axis is then unused and the current sign follows the terminals.',
+              tip='How the current direction in the winding is found: around the coil axis, or computed for a '
+                  'winding of any shape.'),
+        Param('terminal', 'choice', 'cut', label='Terminals', choices=TERMINALS, visible_if=computed,
+              choice_labels=(('cut', 'Cut through a closed winding'), ('window_face', 'Both ends on a window side')),
+              help="'cut': a closed winding, fed across the plane cut_axis = cut_position (the current crosses it "
+                   "towards +cut_axis); 'window_face': both winding ends on terminal_face, e.g. a half coil on an "
+                   'antisymmetry (insulation) plane; the current enters at the end further along cut_side.',
+              tip='Where the current is fed into the winding.'),
+        Param('cut_axis', 'choice', 'z', label='Cut normal', choices=tuple(_AXES), visible_if=computed,
+              help="Normal of the cut plane (terminal 'cut').", tip='Axis normal to the feeding cut.'),
+        Param('cut_position', 'float', 0.0, label='Cut position', unit='m', visible_if=computed,
+              help="Coordinate of the cut plane along cut_axis (terminal 'cut'); it must cross the whole winding "
+                   'section there.',
+              tip='Position of the feeding cut along its normal.'),
+        Param('cut_side', 'choice', 'auto', label='Feed side', choices=CUT_SIDES, visible_if=computed,
+              help="'cut': which crossing of the plane is the gap when it cuts the winding more than once (the one "
+                   "furthest along this direction; 'auto' = the only one); 'window_face': the input end.",
+              tip='Picks the feeding crossing (or input end) by its position.'),
+        Param('terminal_face', 'choice', 'x_lo', label='Terminal side', choices=WINDOW_SIDES, visible_if=computed,
+              help="Window side holding both winding ends (terminal 'window_face'); an insulation / antisymmetry "
+                   'face (the current crosses it).',
+              tip='Domain side where both ends of the winding lie.'),
+        Param('distribution', 'choice', 'uniform', label='Current distribution', choices=DISTRIBUTIONS,
+              visible_if=computed,
+              help="'uniform': |J| = turns I / section, as a stranded winding (default); 'resistive': the flow of a "
+                   'uniform solid conductor (crowding to the inner side of bends).',
+              tip='How the current spreads over the winding section.'),
+    )
+
+
 def coil_per_ampere(mesh, winding, axis, turns, label, locate, path=None) -> tuple:
     """(Nedelec-1 T per ampere (n_edges,), axial length [m]; nan for a computed path) of a coil on a host bool
     window-element mask: coils3d's axis ramp (path None) or the computed path."""
