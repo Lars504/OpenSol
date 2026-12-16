@@ -444,6 +444,28 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   core_loss selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also
   has that loss resolved, so the heat coupling would count it twice.
 
+## Periodic steady state of magnetic_fields_transient (harmonic balance: periodic_fem.py, harmonic_balance.py)
+- Method: harmonic balance, chosen over time-periodic FEM and shooting: spectral accuracy in time (10-20 odd orders
+  vs hundreds of BDF2 steps per period), a linear model decouples into exactly magnetic_fields_ac's system per order,
+  and the per-order factors of the period-mean tangent (K(mean dH/dB) + j k omega0 M, the dc block real; bordered by
+  the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
+  (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
+- The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
+  added there works here if single-valued. Jiles-Atherton, the moving band, external circuits / circuit coils and
+  expression waveforms are refused (solver and definition_periodic); ramps are ignored.
+- Phasors: x(t) = X_0 + Re sum X_k e^{j k omega0 t} (peak, cosine), = the harmonic_analysis C_k (sine amplitude |X_k|,
+  phase angle(j X_k)); a sine of phase phi is X = -j e^{j phi}. The Jacobian is only real-linear (A_k couples with
+  conj A_m): GMRES runs on the real packing (dc: real part only).
+- Results go into the existing harmonic_analysis feature (`HarmonicRecorder.set_periodic`): its period must be a
+  whole multiple of the steady state's (else ValueError); its order m = multiple x the order here.
+- `select_sample` republishes the element fields as `_finish_step` does: its q_eddy / J_z formulas are copies (keep
+  both in step). Scalars are period means (energy_balance_error = (input - eddy) x T measures truncation / aliasing).
+- After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
+- Commensurate tones: f0 = the largest base with every tone a whole multiple (order <= 1000); incommensurate tones are
+  refused (a multi-time harmonic balance is not implemented). harmonics 'auto' keeps odd orders only when every drive
+  order is odd, nothing is dc and no linear remanence (the saturating laws are odd in B).
+- The dc order of an all-natural model with eddy currents is singular (A up to a constant): refused.
+
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
   factors: see magnetic_fields_ac_3d; the same unfolded-drive and totals rules).
@@ -606,3 +628,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   derived_series of each half turn; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
   ~5 ms even on this small mesh; the JA law stays on the host).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
+- `selftests_periodic.py` (definition_transient): a 1D-cut iron slab under a coil strip. x_hi is natural: a symmetry
+  plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),
+  else a perfect magnetic conductor, so the coil's terminal voltage and the window totals share the y planes' factor 4
+  and (1/2) Re(V I*) of the transient table equals the eddy_loss total. Linear: HB against magnetic_fields_ac
+  'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy).
