@@ -1,5 +1,6 @@
 """Harmonic FDTD (A4a) of em_fdtd_3d: running DFT of E_x, E_y, E_z over the physical window at the frequency_domain
-study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum."""
+study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum. Samples
+are batched through em.monitors._BoxDFTBatch: read the spectra only through the flushing `spectra` property."""
 import numpy as np
 from ...core.backend import array_module_of, cp
 
@@ -7,8 +8,8 @@ from ...core.constants import DTYPE, EPS0, MU0
 from ...core.kernels import axis_first_reduce, twin
 from ..em.harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, shared_pulse, spectrum_normalization
 from ..em.yee_grid import lower_face_partner
-from ..em.monitors import (_IMAG_KERNELS, _REAL_KERNELS, _check_frequencies, _dft_phase, _field_sets,
-                           dft_sample_interval)
+from ..em.monitors import (_IMAG_KERNELS, _REAL_KERNELS, _BoxDFTBatch, _check_frequencies, _dft_phase,
+                           _dft_snapshot, _field_sets, dft_sample_interval)
 
 _CONSTANTS = f'#define EPS0_SI {float(EPS0)!r}\n#define MU0_SI {float(MU0)!r}\n'
 
@@ -34,9 +35,10 @@ ENERGY_CHUNK_CELLS = 1 << 22   # cells of one x-slab part of field_energy (its e
 
 
 class HarmonicAccumulator3D(HarmonicAccumulatorBase):
-    """Window DFT of the three E components at their native faces; phasor(c) averages them to the cell centres."""
+    """Window DFT of the three E components at their native faces; phasor(c) averages them to the cell centres.
+    batch_samples: the requested sample ring length (em.monitors.dft_batch_samples; None = default, 1 = per sample)."""
 
-    def __init__(self, physics, frequencies):
+    def __init__(self, physics, frequencies, batch_samples=None):
         engine = physics.engine
         if engine.n_step != 0:
             raise ValueError(f'attach_harmonic needs an FDTD physics that has not stepped yet (n_step = '
@@ -60,11 +62,12 @@ class HarmonicAccumulator3D(HarmonicAccumulatorBase):
                 self._wrap_factors[name] = complex(np.exp(1j * float(engine.bloch_angles[axis])))
             self._boxes[name] = tuple(box)
             self._lo_rows[name] = int(cells.start > 0)
-        self.spectra = {name: xp.zeros((self.frequencies.size,) + tuple(cells.stop - cells.start
-                                                                        for cells in self._boxes[name]),
-                                       dtype=np.complex64) for name in COMPONENTS}
+        self._spectra = {name: xp.zeros((self.frequencies.size,) + tuple(cells.stop - cells.start
+                                                                         for cells in self._boxes[name]),
+                                        dtype=np.complex64) for name in COMPONENTS}
         self._omega_dev = xp.asarray(2.0 * np.pi * self.frequencies)
         self._phases = xp.empty(self.frequencies.size, dtype=np.complex64)
+        self._batch = _BoxDFTBatch(self.frequencies.size, self._omega_dev, xp, batch_samples)
         widths = list(physics.domain.cell_widths())
         if engine.polar:   # cylindrical sector: cell volumes r_c dr dphi dz (the r_c factor on the x widths)
             widths[0] = widths[0] * engine.radii.centre
@@ -75,11 +78,34 @@ class HarmonicAccumulator3D(HarmonicAccumulatorBase):
         self.index = 0
 
     def update(self, fields, t):
+        if self._batch.bind(fields, self._batch_terms):
+            self._batch.add({'e': t}, self.dt * self.sample_interval)
+            return
         _dft_phase(self._omega_dev, t, self.dt * self.sample_interval, self._phases)
         phases = self._phases[:, None, None, None]
         for field_set, (accumulate, _) in _field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS):   # Bloch: + j F_im
             for name in COMPONENTS:
-                accumulate(getattr(field_set, name)[self._boxes[name]][None], phases, self.spectra[name])
+                accumulate(getattr(field_set, name)[self._boxes[name]][None], phases, self._spectra[name])
+
+    def _batch_terms(self, fields):
+        """_BoxDFTBatch terms of one sample: each component's box (both field sets) into its spectrum at time t."""
+        return [(name, self._spectra[name], _dft_snapshot, (getattr(field_set, name)[self._boxes[name]],), 'e', None,
+                 set_index == 1)
+                for set_index, (field_set, _) in enumerate(_field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS))
+                for name in COMPONENTS]
+
+    @property
+    def spectra(self) -> dict:
+        """{component: complex64 (n_f, *box) spectrum} with the batched samples added (flush first)."""
+        self._batch.flush()
+        return self._spectra
+
+    def flush(self) -> None:
+        self._batch.flush()
+
+    def __getstate__(self):
+        self.flush()
+        return self.__dict__.copy()
 
     def field_energy(self, physics):
         """Device float64 0-d EM energy [J] in the physical window (Bloch k != 0: of both field sets, |F|^2; axis-first:

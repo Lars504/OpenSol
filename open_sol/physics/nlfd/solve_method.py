@@ -4,7 +4,7 @@ fields and the cascade adjoint, built by its memory estimator over the labels of
 labels of its recipe. Pure Python (GUI-thread safe)."""
 from ...core.solve_method import MethodStep, SolveMethod
 from ...solvers.direct_estimates import time_item_labels
-from ...solvers.solve_steps import direct_solve_steps
+from ...solvers.solve_steps import direct_solve_steps, recycled_gmres_step
 
 # run-time item labels of definition._time_estimate (the steps name them)
 CHANNEL_ASSEMBLY_ITEM = 'channel assemblies'
@@ -21,9 +21,13 @@ DEPLETED_ADJOINT_ITEM = 'pump-depleted adjoint sweeps'
 # ---- teaching fields (TeX subset: core.solve_method module docstring); sources, mixing, iteration, adjoint headers
 _NL_SOURCE = (r'P_{k} &= \varepsilon_{0} \sum_{n} 2^{1-n} \sum \chi^{(n)} E_{m_{1}} \cdots E_{m_{n}}, \qquad '
               r'\omega_{m_{1}} + \ldots + \omega_{m_{n}} = \omega_{k}, \qquad E_{-m} = \bar{E}_{m}')
-_CHANNEL_EQUATION = (r'\nabla \cdot \left( \frac{1}{\mu} \nabla E_{k} \right) + \frac{\omega_{k}^{2}}{c_{0}^{2}} '
-                     r'\varepsilon(\omega_{k}) E_{k} &= -\omega_{k}^{2} \mu_{0} P_{k} \quad \text{(E}_{z}\text{ '
-                     r'channels)} \\ ' + _NL_SOURCE)
+# the channel equations per polarisation (sources.py header signs: J_std = j omega P; e^(j omega t))
+_CHANNEL_EQUATIONS = {
+    'ez': (r'\nabla \cdot \left( \frac{1}{\mu} \nabla E_{k} \right) + \frac{\omega_{k}^{2}}{c_{0}^{2}} '
+           r'\varepsilon(\omega_{k}) E_{k} &= -\omega_{k}^{2} \mu_{0} P_{k} \quad \text{(E}_{z}\text{ channels)}'),
+    'hz': (r'\nabla \cdot \left( \frac{1}{\varepsilon(\omega_{k})} \nabla H_{k} \right) + \frac{\omega_{k}^{2}}'
+           r'{c_{0}^{2}} \mu H_{k} &= -j \omega_{k} \, \hat{\mathbf{z}} \cdot \nabla \times \left( \frac{\mathbf{P}_{k}}'
+           r'{\varepsilon(\omega_{k})} \right) \quad \text{(H}_{z}\text{ channels)}')}
 _CHANNEL_SYMBOLS = (
     (r'E_{k}', 'complex field of channel k, one frequency omega_k (the inputs and every harmonic or mixing product)'),
     (r'P_{k}', "nonlinear polarisation at omega_k: products of the other channels' fields that add up to its "
@@ -31,12 +35,40 @@ _CHANNEL_SYMBOLS = (
     (r'\chi^{(n)}', 'nonlinear susceptibility of order n (chi2: frequency doubling, chi3: third harmonic, Kerr, '
                     'four-wave mixing)'),
     (r'\bar{E}_{m}', 'complex conjugate: a channel taken at minus its frequency (difference frequencies)'),
-    (r'j', 'imaginary unit; the fields vary as e^(j omega t)'))
+    (r'j', 'imaginary unit; the fields vary as e^(j omega t)'),
+    (r'\varepsilon(\omega_{k}), \mu', 'relative permittivity at omega_k and relative permeability of the material'))
+_FREQUENCY_SYMBOLS = (
+    (r'\omega_{k}', 'angular frequency of channel k'),
+    (r'c_{0}, \mu_{0}, \varepsilon_{0}', 'speed of light, permeability and permittivity of vacuum'))
+_HZ_CHANNEL_SYMBOLS = (
+    (r'H_{k}', 'the magnetic field H_z of an H_z channel k, the unknown there'),
+    (r'\mathbf{P}_{k}, \hat{\mathbf{z}}', 'the in-plane nonlinear polarisation (P_x, P_y) of an H_z channel, whose '
+                                         'curl drives it; the unit vector out of the drawing plane'))
+
+
+def _channel_equation(polarizations) -> tuple:
+    """(equation, symbols) of the channel equations of `polarizations` ('ez' / 'hz') and the nonlinear source."""
+    unknown = set(polarizations) - set(_CHANNEL_EQUATIONS)
+    if not polarizations or unknown:
+        raise ValueError(f"nonlinear_method: channel polarizations must be 'ez' / 'hz', got {sorted(polarizations)!r}")
+    lines = [_CHANNEL_EQUATIONS[polarization] for polarization in ('ez', 'hz') if polarization in polarizations]
+    return (r' \\ '.join(lines + [_NL_SOURCE]),
+            _CHANNEL_SYMBOLS + _FREQUENCY_SYMBOLS + (_HZ_CHANNEL_SYMBOLS if 'hz' in polarizations else ()))
+
+
 _CHANNEL_MATRIX = r'A_{k} \mathbf{u}_{k} &= \mathbf{b}_{k} - \omega_{k}^{2} \mu_{0} \mathbf{P}_{k}'
 _CHANNEL_MATRIX_SYMBOLS = (
     (r'A_{k}', 'the five-point matrix of channel k (as em_fdfd), with the materials at its wavelength'),
+    (r'\mathbf{u}_{k}', 'the field of channel k in every cell (E_z or H_z): its unknowns'),
     (r'\mathbf{b}_{k}', 'the linear sources of channel k (the pump, a seed)'),
-    (r'\mathbf{P}_{k}', 'its nonlinear source, from the stored fields of the channels it is made of'))
+    (r'\mathbf{P}_{k}', 'its nonlinear polarisation, from the stored fields of the channels it is made of'),
+    _FREQUENCY_SYMBOLS[0], (r'\mu_{0}', 'permeability of vacuum'))
+# with H_z channels: their nonlinear source is the curl of the face currents j omega P (sources.py header)
+_MIXED_CHANNEL_MATRIX = (r'A_{k} \mathbf{u}_{k} &= \mathbf{b}_{k} + \mathbf{s}_{k}, \qquad \mathbf{s}_{k} = '
+                         r'-\omega_{k}^{2} \mu_{0} \mathbf{P}_{k} \quad \text{(E}_{z}\text{ channels)}')
+_MIXED_CHANNEL_MATRIX_SYMBOLS = _CHANNEL_MATRIX_SYMBOLS + (
+    (r'\mathbf{s}_{k}', 'its nonlinear source; for an H_z channel the curl of the nonlinear current j omega P_k on '
+                        'the faces of its cells'),)
 _POWER_EQUATION = (r'W_{k} &= \frac{\omega_{k}}{2} \sum_{c} A_{c} \, \mathrm{Im}\left( \bar{E}_{k} \cdot P_{k} '
                    r'\right), \qquad \sum_{k} W_{k} = 0 \quad \text{(lossless, symmetric chi)}')
 _POWER_SYMBOLS = (
@@ -68,14 +100,17 @@ _NL_ADJOINT_SYMBOLS = (
 
 
 def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings, optimization, kerr, recycles,
-                     labels) -> SolveMethod:
+                     labels, polarizations=('ez',)) -> SolveMethod:
     """SolveMethod of NonlinearHarmonicPhysics.solve_nonlinear (iteration.solve_undepleted / solve_pump_depleted /
     solve_newton_krylov): channels = (name, vacuum wavelength [m]) in declared order, order = names in solve order,
     n_cells per channel, the 'linear' back_end (symmetric: an LDL^T where the library has one), the physics' resolved
     settings, optimization = an optimization study (factors per design, the adjoint priced), kerr = picard Kerr /
     carrier channels whose matrix changes per sweep (recycles: GMRES on the old factor, else a refactorisation);
     labels = the memory items each step creates: 'assembled', 'factor', 'solve' (channel solve vectors, solutions),
-    'sources', 'iterate', 'fields', 'adjoint' (None: no adjoint objective)."""
+    'sources', 'iterate', 'fields', 'adjoint' (None: no adjoint objective); polarizations: those of the channels
+    ('ez' / 'hz'), which pick the channel equations; recycles (a SuperLU / MUMPS / PARDISO factor) also re-solves an
+    optimization's later designs by GMRES on each channel's kept factor (fdfd_2d._solve_linear)."""
+    equation, symbols = _channel_equation(tuple(polarizations))
     pump_depleted = settings['coupling_mode'] == 'pump_depleted'
     newton = pump_depleted and settings['iteration_method'] == 'newton'
     count = len(channels)
@@ -86,8 +121,10 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
         f"Maxwell's equations link each of the {int(n_cells):,} cells to its neighbours. Each of the {count} channels "
         f'gets its own large, mostly empty matrix (about 5 entries per row) with the materials at its wavelength '
         f'({listed}).',
-        creates=tuple(labels['assembled']), work=(CHANNEL_ASSEMBLY_ITEM,), equation=_CHANNEL_MATRIX,
-        symbols=_CHANNEL_MATRIX_SYMBOLS, diagram='fd_grid')]
+        creates=tuple(labels['assembled']), work=(CHANNEL_ASSEMBLY_ITEM,),
+        equation=_MIXED_CHANNEL_MATRIX if 'hz' in polarizations else _CHANNEL_MATRIX,
+        symbols=_MIXED_CHANNEL_MATRIX_SYMBOLS if 'hz' in polarizations else _CHANNEL_MATRIX_SYMBOLS,
+        diagram='fd_grid')]
     if pump_depleted:
         solution = (f'One pass solves every channel once from the newest stored fields, in the order {sequence}; each '
                     "solve gives that channel's field in every cell.")
@@ -96,14 +133,17 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
                     "after the channels it is made of. Each solve gives that channel's field in every cell.")
     steps += direct_solve_steps(
         'linear', back_end, symmetric=symmetric, solution=solution, factor=labels['factor'], solve=labels['solve'],
-        factorised='of each channel at every design iteration' if optimization else 'of each channel once',
+        factorised=(('of each channel once, later only where GMRES on it falls short' if recycles
+                     else 'of each channel at every design iteration') if optimization else 'of each channel once'),
         solve_work=(time_item_labels(back_end)['solves'], CHANNEL_SOLVES_ITEM))
+    if optimization and recycles:   # a new design at the same wavelengths: the kept factors precondition GMRES
+        steps.append(recycled_gmres_step('linear', occasion='at every design iteration', what="a channel's matrix"))
     steps.append(MethodStep(
         'sources', 'Turn the stored fields into nonlinear sources',
         "After each solve the channel's field is stored. Before a generated channel is solved, the media and sheets "
         'turn the stored fields of the channels it is made of into its nonlinear polarisation: its source.',
         creates=tuple(labels['sources']), work=(DENSITIES_ITEM,), equation=_NL_SOURCE,
-        symbols=_CHANNEL_SYMBOLS[1:4]))
+        symbols=_CHANNEL_SYMBOLS[1:4] + _FREQUENCY_SYMBOLS))
     tolerance, limit = float(settings['tolerance']), int(settings['max_iterations'])
     ramp = int(settings['continuation_steps'])
     ramped = f', for each of {ramp} steps that raise the sources gradually' if ramp > 1 else ''
@@ -150,5 +190,5 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
     set_up = (f'Each of the {count} channels ({names}) is one number per cell at its own wavelength: {int(n_cells):,} '
               'unknowns each. The table of the mixing processes between them is built here; no matrix yet: the study '
               'assembles each channel at its first solve.')
-    return SolveMethod(tuple(steps), set_up=set_up, equation=_CHANNEL_EQUATION, symbols=_CHANNEL_SYMBOLS,
+    return SolveMethod(tuple(steps), set_up=set_up, equation=equation, symbols=symbols,
                        diagram=f'harmonic_channels:count={count}')

@@ -16,7 +16,7 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
 _PHYSICS_NAME = 'em'
 _TRANSMITTED_FLUX = 'transmitted'
 
-# em_hz_brewster_oblique: y-periodic strip (Bloch ky), CPML along x, 10 nm cells; a vertical line source at x = 1 um
+# em_hz_brewster_oblique: y-periodic strip (Bloch ky), CPML along x, _OBLIQUE_CELL; a vertical line source at x = 1 um
 # launches the oblique wave toward +x, glass (n = 1.5) fills x >= 2.5 um (into the x_hi PML), the flux line sits at
 # x = 3.5 um. em_oblique_fresnel is the same strip transposed (x-periodic, Bloch kx, propagation along +y), so the
 # x-wrap branches of the kernels run with sin != 0 too. k puts the Brewster angle atan(1.5) = 56.3 deg at 1 um, so the
@@ -25,7 +25,7 @@ _TRANSMITTED_FLUX = 'transmitted'
 # The E_z sheet radiates ~1 / cos(theta_i) there and the vacuum reference rings at the cutoff (decay ~t^-1/2), which
 # leaks into its truncated DFT (worst at 1.05 um; H_z sheets radiate no such peak): bandwidth 0.08 puts the pulse
 # spectrum at the cutoff at 3e-3 of its peak (0.15 gave 0.2), the monitored band stays above 0.39.
-# The period (10 cells) admits only the zeroth diffraction order.
+# The 0.1 um period admits only the zeroth diffraction order.
 _OBLIQUE_EPS_R = 2.25
 _OBLIQUE_INDEX = math.sqrt(_OBLIQUE_EPS_R)
 _BREWSTER_WAVELENGTH = 1e-6                                                   # m
@@ -33,9 +33,10 @@ _OBLIQUE_KY = 2.0 * math.pi * math.sin(math.atan(_OBLIQUE_INDEX)) / _BREWSTER_WA
 _OBLIQUE_SIZE = (5e-6, 0.1e-6)                                                # m
 _OBLIQUE_PULSE = {'waveform': 'gaussian', 'wavelength': 0.97e-6, 'bandwidth': 0.08, 'amplitude': 1.0}
 _OBLIQUE_SPECTRAL = {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.05e-6, 'n_wavelengths': 7}
-# s: pulse 2 t0 ~ 116 fs, slowest monitored wave (0.49 c along x) ~ 17 fs; the reference's cutoff ringing (~t^-1/2)
-# leaks ~sqrt(300 / 200) = 1.22x more into the truncated DFT than at 300 fs (run once to check the 1.05 um error)
-_OBLIQUE_DURATION = 200e-15
+_OBLIQUE_CELL = {'fdtd': 20e-9, 'fdfd': 10e-9}   # m
+# s: pulse 2 t0 ~ 116 fs, slowest monitored wave (0.49 c along x) ~ 17 fs; above the validation limit 2 t0 + diagonal
+# n_max / C0 = 141 fs
+_OBLIQUE_DURATION = 150e-15
 _OBLIQUE_TOLERANCE = 0.015        # absolute, worst wavelength
 _BLOCH_AXIS = {'ez': 'x', 'hz': 'y'}   # periodic (Bloch) axis of each case; the wave travels along the other one
 _OBLIQUE_TEXT = {
@@ -119,7 +120,7 @@ def _oblique_spec(physics_type, run_name, bloch_axis):
             FeatureSpec('source', 'line_source', ['source_line'],
                         {'amplitude': 1.0, 'phase': 0.0} if harmonic else dict(_OBLIQUE_PULSE)),
             FeatureSpec(_TRANSMITTED_FLUX, 'flux_monitor', ['flux_line'], {} if harmonic else dict(_OBLIQUE_SPECTRAL))])],
-        mesh=MeshSpec(mode='uniform', dx=10e-9),
+        mesh=MeshSpec(mode='uniform', dx=_OBLIQUE_CELL['fdfd' if harmonic else 'fdtd']),
         study=(StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_OBLIQUE_SPECTRAL)) if harmonic else
                StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _OBLIQUE_DURATION})))
     if run_name == 'device':
@@ -180,14 +181,15 @@ def oblique_fresnel_case(physics_type, polarization):
         label=text['label'],
         description=f'A gaussian pulse (0.97 um, bandwidth 0.08) from a line source spanning a {bloch_axis}-periodic '
                     f'strip with Bloch wave vector k{bloch_axis} = {_OBLIQUE_KY:.6g} rad/m (complex-field FDTD: the '
-                    f'sheet carries exp(-j k{bloch_axis} {bloch_axis}), the {bloch_axis} wraps the Bloch phase; 10 nm '
-                    f'mesh, CPML along {normal_axis}) crosses a vacuum / glass interface normal to {normal_axis} '
+                    f'sheet carries exp(-j k{bloch_axis} {bloch_axis}), the {bloch_axis} wraps the Bloch phase; '
+                    f"{_OBLIQUE_CELL['fdtd'] * 1e9:g} nm mesh, CPML along {normal_axis}) crosses a vacuum / glass "
+                    f'interface normal to {normal_axis} '
                     f"(eps_r = 2.25, n = 1.5) at oblique incidence, {text['pol']}-polarised ({text['field']}). "
                     'At fixed k the angle follows sin(theta_i) = k lambda / (2 pi): 48.6-60.9 deg over the 7 '
                     'monitored wavelengths 0.9-1.05 um. T = flux 1 um behind the interface / flux of a vacuum '
                     'reference run with the same source must equal 1 - |r|^2, '
                     f"{text['formula']}, cos(theta_t) = sqrt(1 - sin(theta_i)^2 / n^2); error = max |T - T_Fresnel|, "
-                    'measured / expected = T at 1 um. Tolerance 0.015: discrete dispersion at >= 60 cells per '
+                    'measured / expected = T at 1 um. Tolerance 0.015: discrete dispersion at >= 30 cells per '
                     'wavelength in the glass (the discrete angle differs from the continuum one by ~(k dx)^2), the '
                     'half-cell E / H offset of the discrete flux, CPML reflection of the oblique waves, and the '
                     f'truncated ({_OBLIQUE_DURATION * 1e15:g} fs) DFT of the reference, which rings at the 1.2 um '

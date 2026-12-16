@@ -20,10 +20,10 @@ _ADAPTIVE_ERROR = 1e-3        # relative dT_heater error the adaptive and unifor
 _ADAPTIVE_GAIN = 0.5          # adaptive cells / uniform cells at that error must not exceed this
 # adaptive max_cells (checked on the planned estimate): the disc's sits just above _ADAPTIVE_GAIN x the ~4.6e5 uniform
 # cells the error needs, so a finer level can never pass. The strip is capped below that bound, one level past the
-# recorded crossing (1e-3 first reached at level 3, 2.9e5 cells, level 4 at 5.7e5 is refused): the measured value is
-# unchanged, but the effective gate tightens to a crossing below the cap (gain <= ~0.27 vs measured 0.154). The rib
+# crossing (1e-3 first reached at level 3, ~1.5e5 cells of the half model, level 4 at ~2.9e5 is refused): the effective
+# gate tightens to a crossing below the cap (gain <= ~0.27 vs ~0.154). The rib
 # cap stops after level 3 (~4.5e4 window cells, ~1.1e5 planned next), past 0.5 x its 5.95e4 reference cells
-_STRIP_ADAPTIVE_MAX_CELLS, _DISC_ADAPTIVE_MAX_CELLS, _RIB_ADAPTIVE_MAX_CELLS = 400_000, 250_000, 75_000
+_STRIP_ADAPTIVE_MAX_CELLS, _DISC_ADAPTIVE_MAX_CELLS, _RIB_ADAPTIVE_MAX_CELLS = 200_000, 250_000, 75_000
 _STRIP_UNIFORM_FIT_LEVELS = 3   # the gain reference: the Richardson fit of the uniform levels 0..2 (150 to 37.5 nm)
 _SMALL_SIZE, _SMALL_DX = (4e-6, 2e-6), 100e-9   # m: the CPU refinement checks' domain and uniform cell
 # A2 disc heater (S7.8 disc_heater.json): disc radius, heater layer = uniform base cell, held hemisphere radius [m]
@@ -54,22 +54,21 @@ _LSHAPE_ADAPTIVE_MAX_CELLS = 1_500
 # A3 triangle rib on linear elements (discretization 'linear', n_eff error ~h^2): quadratic elements put the 200 nm
 # base within 2e-6 of the converged n_eff, below the mesher's noise floor (a uniform P2 sequence alternates in sign:
 # no Richardson fit), so no gain is measurable there. Base element [m]; the gain is read at the error of uniform
-# level 2 (50 nm, ~1.2e4 elements) under the fit of levels 1..3 (the 200 nm base stays out of the fit); adaptive
-# max_cells on the planned element estimate just above 0.5 x those elements; adaptive growth 1.5 (finer level steps
+# level 2 (50 nm, ~1.2e4 elements) under the exact fit of levels 0..2 (order ~1.05 in elements); the adaptive run stops
+# at level 3 (~4.9e3 elements), where that error (~1.4e-4) is crossed; adaptive growth 1.5 (finer level steps
 # than 2 for the interpolation between the bracketing levels). A smaller window with pec walls (a PML ring of
 # pml_cells x h would thin with each uniform level).
-_FEM_RIB_DX, _FEM_RIB_REFERENCE_LEVEL, _FEM_RIB_ADAPTIVE_MAX_CELLS = 200e-9, 2, 10_000
+_FEM_RIB_DX, _FEM_RIB_REFERENCE_LEVEL, _FEM_RIB_ADAPTIVE_LEVELS = 200e-9, 2, 3
 _FEM_RIB_ADAPTIVE_GROWTH = 1.5
 _FEM_RIB_WINDOW = {'t_box': 1.0e-6, 'y_slab': 1.3e-6, 'y_film': 1.6e-6, 'Lx': 2.4e-6, 'Ly': 2.4e-6}   # m
 
 
 def _strip_heater_spec(adaptation):
-    """S7.8 planar strip heater (mesh_study/models/strip_heater.json): 2.1 x 0.15 um gold heater above a 0.6 x 0.3 um
-    silicon core in 4.5 um of silica on a substrate at T_sub, air above, 60 x 15 um; uniform 150 nm cells, exact
-    multigrid CG."""
-    geometry = [GeometrySpec('oxide', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 60e-6, 'y1': 4.5e-6}),
-                GeometrySpec('heater', 'rectangle', {'x0': 28.95e-6, 'y0': 3.3e-6, 'x1': 31.05e-6, 'y1': 3.45e-6}),
-                GeometrySpec('core', 'rectangle', {'x0': 29.7e-6, 'y0': 1.95e-6, 'x1': 30.3e-6, 'y1': 2.25e-6})]
+    """S7.8 planar strip heater (mesh_study/models/strip_heater.json), right half (insulated symmetry line x = 0) of: 2.1
+    x 0.15 um gold heater above a 0.6 x 0.3 um silicon core in silica, 60 x 15 um; 150 nm cells, exact multigrid CG."""
+    geometry = [GeometrySpec('oxide', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 30e-6, 'y1': 4.5e-6}),
+                GeometrySpec('heater', 'rectangle', {'x0': 0.0, 'y0': 3.3e-6, 'x1': 1.05e-6, 'y1': 3.45e-6}),
+                GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': 1.95e-6, 'x1': 0.3e-6, 'y1': 2.25e-6})]
     materials = [MaterialSpec('air', properties={'k': 0.026}, selection=['all']),
                  MaterialSpec('silica', properties={'k': 1.38}, selection=['oxide']),
                  MaterialSpec('silicon_core', properties={'k': 148.0}, selection=['core']),
@@ -79,7 +78,7 @@ def _strip_heater_spec(adaptation):
         FeatureSpec('heater_power', 'heat_source', ['heater'], {'Q': 'P_heater / (2.1e-6 * 0.15e-6)'})])
     spec = ModelSpec(title='Self-test: strip heater mesh refinement levels',
                      parameters=[ParameterSpec('P_heater', 20.0), ParameterSpec('T_sub', 293.15)],
-                     domain=DomainSpec(size_x=60e-6, size_y=15e-6), geometry=geometry, materials=materials,
+                     domain=DomainSpec(size_x=30e-6, size_y=15e-6), geometry=geometry, materials=materials,
                      physics=[heat], mesh=MeshSpec(mode='uniform', dx=_STRIP_DX),
                      study=StudySpec(type=STATIONARY_STUDY, adaptation=adaptation),
                      derived_values=[DerivedValueSpec('dT_core', 'T - T_sub', ['core'], 'mean'),
@@ -619,14 +618,15 @@ ADAPTATION_SELFTEST_CASES = (
     SelfTestCase(
         name='adaptation_tensor_strip_heater',
         label='Mesh refinement levels: uniform Richardson order and adaptive tensor bands on the strip heater',
-        description='S7.8 strip heater (steady heat, gold heater above a silicon core in silica, multigrid CG) from '
+        description='S7.8 strip heater (steady heat, gold heater above a silicon core in silica, multigrid CG; the half '
+                    'model, 30 x 15 um with the insulated symmetry line at x = 0) from '
                     'uniform 150 nm cells. Uniform sequence, growth 4 (cell size halved) over 4 levels (to 18.75 nm, '
-                    '2.56e6 cells), target dT_heater: the Richardson order in cells of the finest three levels must '
+                    '1.28e6 cells), target dT_heater: the Richardson order in cells of the finest three levels must '
                     'match the S7.8 record 0.68 within 0.1, and the extrapolation of the coarsest three must lie closer '
                     "to the finest extrapolation than the finest level's own value (error inf otherwise). Adaptive "
                     'bands (Kelly heat-flux jump indicator, growth 2, anisotropic, tolerance 1e-4, at most 8 levels and '
-                    '4e5 planned cells: one level past the recorded crossing at 2.9e5) vs the Richardson fit C N^-q of '
-                    'the coarsest three uniform levels, which gives the uniform cells (~1.46e6) for a 1e-3 relative '
+                    '2e5 planned cells: the level after the crossing at ~1.5e5 is refused) vs the Richardson fit C N^-q of '
+                    'the coarsest three uniform levels, which gives the uniform cells (~7.3e5) for a 1e-3 relative '
                     'dT_heater error: the adaptive window cells at 1e-3 of that extrapolation (log-log interpolated '
                     'between the bracketing adaptive levels) / those uniform cells must be <= 0.5 (S7.8 graded gain 19x '
                     'is the ceiling; the cap makes the effective bound ~0.27). measured = error = the worse item in its '
@@ -635,7 +635,7 @@ ADAPTATION_SELFTEST_CASES = (
                        'adaptive': _strip_heater_spec(AdaptationSpec('dT_heater', method='adaptive', tolerance=1e-4,
                                                                      max_levels=8, growth=2.0,
                                                                      max_cells=_STRIP_ADAPTIVE_MAX_CELLS))},
-        check=_check_strip_heater, heavy=True, max_wall_time=1800.0),
+        check=_check_strip_heater, max_wall_time=1800.0),
     SelfTestCase(
         name='adaptation_physics_indicators',
         label='Mesh refinement levels: physics error indicators (flux / traction jumps, EM energy weights)',
@@ -680,8 +680,7 @@ ADAPTATION_SELFTEST_CASES = (
                        'adaptive': _rib_modes_spec(AdaptationSpec('n_eff_1', method='adaptive', tolerance=1e-6,
                                                                   max_levels=8, growth=2.0,
                                                                   max_cells=_RIB_ADAPTIVE_MAX_CELLS))},
-        check=_adaptive_gain_check(None, _ADAPTIVE_GAIN, uniform_level=_RIB_REFERENCE_LEVEL), heavy=True,
-        max_wall_time=3600.0),
+        check=_adaptive_gain_check(None, _ADAPTIVE_GAIN, uniform_level=_RIB_REFERENCE_LEVEL), max_wall_time=3600.0),
     SelfTestCase(
         name='adaptation_triangle_parts',
         label='Mesh refinement levels on triangles: error indicators and adapted sizes',
@@ -723,15 +722,15 @@ ADAPTATION_SELFTEST_CASES = (
                     'linear triangles (discretization linear, n_eff error ~h^2: quadratic elements are within 2e-6 of '
                     'the converged value already at 200 nm, below the noise floor of the mesher, where a uniform '
                     'sequence alternates in sign) from uniform 200 nm elements: adaptive triangle sizes (tangential H '
-                    '/ normal D jump indicator of the mode, growth 1.5, tolerance 1e-6, at most 8 levels and an '
-                    'element estimate of 10,000: a finer level cannot pass) vs a uniform sequence of 4 levels (growth '
-                    '4, to 25 nm) whose Richardson fit over the finest three extrapolates n_eff_1. measured = adaptive '
+                    '/ normal D jump indicator of the mode, growth 1.5, tolerance 1e-6, '
+                    f'{_FEM_RIB_ADAPTIVE_LEVELS} refinements, to ~4.9e3 elements) vs a uniform sequence of 3 levels (growth '
+                    '4, to 50 nm) whose exact Richardson fit extrapolates n_eff_1. measured = adaptive '
                     'elements at the relative error of the 50 nm uniform level (~1.2e4 elements; log-log interpolated '
                     'between the bracketing adaptive levels) / those uniform elements; passes at <= 0.5.',
-        specs=lambda: {'uniform': _fem_rib_spec(_uniform_sequence(3, 'n_eff_1')),
+        specs=lambda: {'uniform': _fem_rib_spec(_uniform_sequence(2, 'n_eff_1')),
                        'adaptive': _fem_rib_spec(AdaptationSpec('n_eff_1', method='adaptive', tolerance=1e-6,
-                                                                max_levels=8, growth=_FEM_RIB_ADAPTIVE_GROWTH,
-                                                                max_cells=_FEM_RIB_ADAPTIVE_MAX_CELLS))},
+                                                                max_levels=_FEM_RIB_ADAPTIVE_LEVELS,
+                                                                growth=_FEM_RIB_ADAPTIVE_GROWTH))},
         check=_adaptive_gain_check(None, _ADAPTIVE_GAIN, uniform_level=_FEM_RIB_REFERENCE_LEVEL), heavy=True,
         max_wall_time=600.0),
 )

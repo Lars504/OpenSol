@@ -155,6 +155,7 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
                 run_records = [*record['runs'].values(), *(run for variant in (record.get('variants') or {}).values()
                                                            for run in variant['runs'].values())]
                 record['time_estimate'] = _time_estimate_after(before, run_records, record['wall_time'])
+                _fail_on_broken_recipe(record, before)
                 _set_worst_deviations(record, run_records)
             if record is None:
                 skipped_backend.append(case.name)
@@ -876,6 +877,14 @@ def _time_estimate_after(before, run_records, total_seconds):
     return {'before': before, 'n_checked_runs': len(checks), 'split': split}
 
 
+def _fail_on_broken_recipe(record, before) -> None:
+    """A passed case / example whose time estimate holds a raising recipe ('recipe failed: ...') fails: a recipe bug
+    must not hide as one more not-estimated item."""
+    broken = [label for label in (before or {}).get('not_estimated', ()) if 'recipe failed' in label]
+    if broken and record.get('status') == 'passed':
+        record.update(status='failed', message=f"time recipe raised: {'; '.join(dict.fromkeys(broken))}")
+
+
 def _device_record(backend=None):
     """{device_id, name, kind, device_total, device_free, budget} [bytes] (summary.json memory names) of the GPU, or of
     the host for backend 'cpu' (budget None); None when the query fails."""
@@ -970,6 +979,7 @@ def _run_examples(out_dir, examples_plan, plan, cache, start):
                     record = _example_run_record(entry['path'], entry['relative_path'], entry['spec'], out_dir,
                                                  time.perf_counter())
                 record['time_estimate'] = _time_estimate_after(before, [record], record['wall_time'])
+                _fail_on_broken_recipe(record, before)
                 _set_worst_deviations(record, [record])
                 if cache is not None:
                     cache.store('examples', entry['cache_key'], record, trace.units(), entry['model_hash'])

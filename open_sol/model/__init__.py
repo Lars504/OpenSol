@@ -14,7 +14,7 @@ from .spec import (
     SPEC_VERSION, OUTER_FACES, OUTER_FACES_3D, RESERVED_ENTITY_NAMES, outer_faces,
     ParameterSpec, GeometrySpec, SelectionSpec, MaterialSpec, FeatureSpec, PhysicsSpec, CouplingSpec,
     RefinementSpec, MeshSpec, SweepSpec, StudySpec, DerivedValueSpec, AnalyticCurveSpec, DerivedCurveSpec, DomainSpec,
-    MeshFaceSizeSpec, ModelSpec,
+    MeshBoundaryLayerSpec, MeshFaceSizeSpec, ModelSpec,
 )
 from .geometry import (
     GEOMETRY_KINDS, GeometryKind, ResolvedShape, resolve_geometry, expand_entities,
@@ -30,7 +30,7 @@ __all__ = [
     'resolve_values', 'check_value', 'param_visible',
     'SPEC_VERSION', 'OUTER_FACES', 'OUTER_FACES_3D', 'RESERVED_ENTITY_NAMES', 'outer_faces',
     'ParameterSpec', 'GeometrySpec', 'SelectionSpec', 'MaterialSpec', 'FeatureSpec', 'PhysicsSpec',
-    'CouplingSpec', 'RefinementSpec', 'MeshSpec', 'MeshFaceSizeSpec', 'SweepSpec', 'StudySpec', 'DerivedValueSpec', 'AnalyticCurveSpec',
+    'CouplingSpec', 'RefinementSpec', 'MeshSpec', 'MeshFaceSizeSpec', 'MeshBoundaryLayerSpec', 'SweepSpec', 'StudySpec', 'DerivedValueSpec', 'AnalyticCurveSpec',
     'DerivedCurveSpec', 'DomainSpec', 'ModelSpec',
     'GEOMETRY_KINDS', 'GeometryKind', 'ResolvedShape', 'resolve_geometry', 'expand_entities',
     'material_preview',

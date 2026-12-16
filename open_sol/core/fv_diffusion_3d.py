@@ -522,26 +522,31 @@ def off_diagonal_product(values, conductances, wrap_conductance=None, wrap_sign=
 
 
 def crossing_outflow(unknown, mask, conductances, wrap_conductance=None, wrap_sign=0, cross=None):
-    """0-d float64 sum of A_rc (u_c - u_r) over the off-diagonal entries of build_laplacian's operator from a masked
-    cell r to an unmasked cell c (window-shaped unknown and bool mask): per coupled pair (a, b) with entry e its
-    e (u_b - u_a)(m_a - m_b), the difference taken in float64 before the product (no u-sized rounding)."""
+    """0-d float64 (sum, sum of magnitudes) of A_rc (u_c - u_r) over the off-diagonal entries of build_laplacian's
+    operator from a masked cell r to an unmasked cell c (window-shaped unknown and bool mask): per coupled pair (a, b)
+    with entry e its e (u_b - u_a)(m_a - m_b), the difference taken in float64 before the product (no u-sized
+    rounding)."""
     xp = array_module_of(unknown)
     u = unknown.astype(np.float64)
     m = mask.astype(np.float64)
     total = xp.zeros((), dtype=np.float64)
+    magnitude = xp.zeros((), dtype=np.float64)
 
-    def pairs(entry, a, b):
-        return xp.sum(entry.astype(np.float64) * ((u[b] - u[a]) * (m[a] - m[b])))
+    def add_pairs(sign, entry, a, b):
+        nonlocal total, magnitude
+        flows = entry.astype(np.float64) * ((u[b] - u[a]) * (m[a] - m[b]))
+        total = total + sign * xp.sum(flows)
+        magnitude = magnitude + xp.sum(xp.abs(flows))
 
     for axis, conductance in enumerate(conductances):
-        total = total - pairs(conductance, _cut(axis, _LOWER), _cut(axis, _UPPER))
+        add_pairs(-1.0, conductance, _cut(axis, _LOWER), _cut(axis, _UPPER))
     if wrap_conductance is not None:
-        total = total - float(wrap_sign) * pairs(wrap_conductance, (slice(None), -1), (slice(None), 0))
+        add_pairs(-float(wrap_sign), wrap_conductance, (slice(None), -1), (slice(None), 0))
     if cross is not None:
         half = 0.5 * cross.coefficient
-        total = total - pairs(half, (_LOWER, _LOWER), (_UPPER, _UPPER))   # SW -> NE: -c_q / 2
-        total = total + pairs(half, (_LOWER, _UPPER), (_UPPER, _LOWER))   # NW -> SE: +c_q / 2
-    return total
+        add_pairs(-1.0, half, (_LOWER, _LOWER), (_UPPER, _UPPER))   # SW -> NE: -c_q / 2
+        add_pairs(1.0, half, (_LOWER, _UPPER), (_UPPER, _LOWER))    # NW -> SE: +c_q / 2
+    return total, magnitude
 
 
 def anchor_link_graph(coefficients, fixed, held, face_terms, wrap=False):

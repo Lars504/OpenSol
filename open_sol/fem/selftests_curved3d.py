@@ -149,6 +149,114 @@ def _check_ball_volume(_):
     return checks.result(errors=errors)
 
 
+def _check_tangent_blocks(_):
+    """nedelec_curl_tangent_blocks_3d with a diagonal tensor per rule point (the per-element nu of every axis) equals
+    the curl blocks of nedelec_blocks_3d, degree 1 and 2, on the graded box."""
+    from .assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d
+    from .dofs3d import nedelec_dofs_3d
+    from .quadrature3d import tetrahedron_rule
+    mesh = _box_mesh()
+    rng = np.random.default_rng(_SEED)
+    nu = rng.uniform(0.5, 2.0, (mesh.n_elements, 3))
+    elements = np.arange(mesh.n_elements, dtype=np.int64)
+    checks = SubChecks()
+    for degree in (1, 2):
+        dofs = nedelec_dofs_3d(mesh, degree)
+        _, expected, _ = nedelec_blocks_3d(dofs, nu, None, elements)
+        tensor = np.zeros((mesh.n_elements, len(tetrahedron_rule(2 * degree).weights), 6))
+        tensor[..., :3] = nu[:, None, :]
+        blocks = nedelec_curl_tangent_blocks_3d(dofs, tensor, elements)
+        error = float(np.abs(blocks - expected).max()) / float(np.abs(expected).max())
+        checks.add_error(f'degree_{degree}', error, _EQUIVALENCE_RTOL)
+    return checks.result()
+
+
+def _chunk_blocks(dofs, curl, mass, degree):
+    """blocks(chunk) of assemble_nedelec_parts_3d: nedelec_blocks_3d's (K, M) of a chunk."""
+    from .assembly3d import nedelec_blocks_3d
+
+    def blocks(chunk):
+        return nedelec_blocks_3d(dofs, curl, mass, chunk, degree)[1:]
+    return blocks
+
+
+def _csr_error(found, expected) -> float:
+    """inf unless found has expected's shape and pattern (indptr, indices), else max |data difference| / max |data|."""
+    if found is None or expected is None:
+        return 0.0 if found is None and expected is None else math.inf
+    if (found.shape != expected.shape or not np.array_equal(found.indptr, expected.indptr)
+            or not np.array_equal(found.indices, expected.indices)):
+        return math.inf
+    if not expected.nnz:
+        return 0.0
+    return float(np.abs(found.data - expected.data).max()) / max(float(np.abs(expected.data).max()), 1e-300)
+
+
+def _check_streamed_assembly(_):
+    """assemble_nedelec_3d / assemble_nedelec_parts_3d (streamed into the kept pattern / slot maps) against the whole
+    stacks of nedelec_blocks_3d summed by element_blocks_csr: same pattern, data within 1e-12, on the graded box with
+    ~10 % bent edges (straight and curved elements), Nedelec degree 1 and 2: all elements with per-element nu / eps
+    (the public wrapper, one chunk), an element subset with a complex callable stretch (several chunks), two parts
+    (subset constant + rest callable, like the window and PML shell) with a free restriction; each over
+    NEDELEC_REUSE_CALLS + 1 repeated calls (the last two on the kept slot maps, which must be kept)."""
+    from dataclasses import replace
+
+    from .assembly3d import (_NEDELEC_PATTERNS, NEDELEC_REUSE_CALLS, assemble_nedelec_3d, assemble_nedelec_parts_3d,
+                             element_blocks_csr, nedelec_blocks_3d)
+    from .dofs3d import nedelec_dofs_3d
+    checks = SubChecks()
+    base = _box_mesh()
+    rng = np.random.default_rng(_SEED)
+    ends = base.points[base.edges]
+    lengths = np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
+    bent = rng.random(base.n_edges) < 0.1
+    midpoints = ends.mean(axis=1)
+    midpoints[bent] += 0.02 * lengths[bent, None] * rng.standard_normal((int(bent.sum()), 3))
+    mesh = replace(base, edge_midpoints=midpoints)
+    curved = mesh.curved_elements()
+    checks.add_bound('mixed_straight_and_curved', float(min(curved.sum(), (~curved).sum())), 1.0, at_least=True)
+    nu = rng.uniform(0.5, 2.0, (mesh.n_elements, 3))
+    eps = 1.0 + np.arange(mesh.n_elements) % 3
+    subset = rng.random(mesh.n_elements) < 0.6
+
+    def stretch(points, chunk):
+        return 1.0 + 0.3j * points[..., 0][..., None] * np.ones(3)
+    for order in (1, 2):
+        dofs = nedelec_dofs_3d(mesh, order)
+        varying = 2 * order + 2
+        free = np.flatnonzero(rng.random(dofs.n_dofs) < 0.9)
+        cases = {'all_constant': ([(None, nu, eps, None)], None, None),
+                 'subset_callable': ([(subset, stretch, stretch, varying)], None, 37),
+                 'parts_free': ([(subset, nu, eps, None), (~subset, stretch, stretch, varying)], free, 53)}
+        for name, (spec, free_dofs, stream) in cases.items():
+            listed, curls, masses = [], [], []
+            for elements, curl, mass, degree in spec:
+                part_elements, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, curl, mass, elements, degree)
+                listed.append(part_elements)
+                curls.append(curl_blocks)
+                masses.append(mass_blocks)
+            expected = element_blocks_csr(dofs.n_dofs, dofs.element_dofs[np.concatenate(listed)], (curls, masses),
+                                          free=free_dofs)
+            worst = 0.0
+            for _call in range(NEDELEC_REUSE_CALLS + 1):
+                if stream is None:
+                    found = assemble_nedelec_3d(dofs, nu, eps)
+                else:
+                    parts = [(elements, _chunk_blocks(dofs, curl, mass, degree))
+                             for elements, curl, mass, degree in spec]
+                    found = assemble_nedelec_parts_3d(dofs, parts, free=free_dofs, stream_elements=stream)
+                worst = max(worst, *(_csr_error(matrix, reference) for matrix, reference in zip(found, expected)))
+            checks.add_error(f'{name}_p{order}', worst, _EQUIVALENCE_RTOL)
+            state = _NEDELEC_PATTERNS.get(dofs)
+            checks.add_bound(f'{name}_p{order}_slot_map_kept', float(state is None or state[2] is None), 0.0)
+        curl, mass = assemble_nedelec_3d(dofs, None, eps, elements=subset)
+        expected = element_blocks_csr(dofs.n_dofs, dofs.element_dofs[np.flatnonzero(subset)],
+                                      (nedelec_blocks_3d(dofs, None, eps, subset)[2],))[0]
+        checks.add_error(f'mass_only_p{order}', max(_csr_error(curl, None), _csr_error(mass, expected)),
+                         _EQUIVALENCE_RTOL)
+    return checks.result(elements=mesh.n_elements, curved_elements=int(curved.sum()))
+
+
 CURVED_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_curved3d_equivalence',
@@ -170,5 +278,28 @@ CURVED_3D_SELFTEST_CASES = (
                     '457). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_ball_volume,
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='fem_nedelec_tangent_blocks',
+        label='FEM tetrahedra: full-tensor curl blocks with a diagonal tensor',
+        description='CPU: on the graded Kuhn box, nedelec_curl_tangent_blocks_3d (a symmetric tensor per rule point, '
+                    'the Newton tangent of magnetic_fields_transient_3d) with a diagonal tensor (random nu per element '
+                    'and axis) equals the curl blocks of nedelec_blocks_3d, Nedelec degree 1 and 2 (1e-12). error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_tangent_blocks,
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='fem_nedelec_streamed_assembly',
+        label='FEM tetrahedra: streamed Nedelec assembly = whole-stack assembly',
+        description='CPU: on the graded Kuhn box with ~10 % bent edges (straight and curved elements), '
+                    'assemble_nedelec_3d / assemble_nedelec_parts_3d (blocks streamed per chunk into the kept pattern, '
+                    'slot maps kept from the NEDELEC_REUSE_CALLS-th call) equal nedelec_blocks_3d + element_blocks_csr '
+                    '(same CSR pattern, data within 1e-12 of the largest entry), Nedelec degree 1 and 2: all elements '
+                    '(per-element nu / eps), a subset with a complex callable stretch over several chunks, window + '
+                    'shell parts with a free restriction, each over NEDELEC_REUSE_CALLS + 1 calls (slot map kept), and '
+                    'a mass-only call (K None). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_streamed_assembly,
         max_wall_time=60.0),
 )

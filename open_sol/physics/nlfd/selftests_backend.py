@@ -1,47 +1,43 @@
-"""CPU vs GPU backend case of em_fdfd_nonlinear: undepleted SHG strips (E_z, and the H_z pump with
-the C collocation), pump-depleted Kerr SPM (picard: lagged operator term + Anderson; newton: tangents + real GMRES), a
-surface chi2 dipole layer, the three 2D-material line sheets, the cascade / pump-depleted adjoint gradients and the SHG
-optimisation run on solver_defaults.backend 'cpu' against 'gpu'; no physics imports. Without a usable GPU api.selftest
-skips the gpu runs and the cpu runs meet their own references."""
+"""CPU vs GPU backend case of em_fdfd_nonlinear: mixed-polarisation SHG (H_z pump with the C collocation, E_z SH),
+pump-depleted Kerr SPM (picard: lagged operator term + Anderson; newton: tangents + real GMRES), a surface chi2 dipole
+layer, the 2D-material line sheets, the cascade / pump-depleted adjoint gradients and the SHG optimisation run on
+solver_defaults.backend 'cpu' against 'gpu', and their closed forms; no physics imports. Without a usable GPU
+api.selftest skips the gpu runs and the cpu runs meet the closed forms."""
 import math
 
 import numpy as np
 
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import probe_phasor, relative_error, require_roles_on, single_value, worst_item
-from .selftests import (_PHYSICS, _check_mixed_polarization, _check_shg_uniform, _check_spm,
-                        _mixed_polarization_specs, _shg_uniform_specs, _solve_record, _spm_specs)
-from .selftests_adjoint import (_check_depleted_gradient, _check_gradient, _check_optimization, _depleted_specs,
-                                _gradient_specs, _optimization_specs)
-from .selftests_sheets import _check_sheets, _check_surface, _sheet_specs, _surface_specs
+from .selftests import (KERR_SPM_TEXT, _PHYSICS, _check_mixed_polarization, _check_spm, _mixed_polarization_specs,
+                        _solve_record, _spm_specs)
+from .selftests_adjoint import (_check_optimization, _extension_specs, _gradient_specs, _optimization_specs)
+from .selftests_sheets import SHEET_LINES_TEXT, _check_sheets, _check_surface, _sheet_specs, _surface_specs
 
 _BACKENDS = ('cpu', 'gpu')
 _TOLERANCE = 1e-5          # relative: complex128 assembly and the same host SuperLU on both; depleted fixed points 1e-8
 _CHANNEL_FLOOR = 1e-12     # a channel's probe scale is at least this x the run's largest probe (all-zero channels)
 _LIVE_FIELDS = ('e_abs', 'ez_re', 'ez_im', 'hz_re', 'hz_im')   # first input channel, re-selected after the study
-# gradient groups: the finite-difference neighbours (_plus / _minus) run on the cpu only (its fallback reference);
-# only the *_gradient runs are compared
-_GRADIENT_GROUPS = ('adjoint', 'depleted_adjoint')
-_COMPARED_SUFFIX = '_gradient'
+# gradient runs of the adjoint self-tests (their finite differences are checked there): hz faces with a dipole and the
+# objective in the block, hz pump -> ez SH; picard chi2 and newton chi3 + carriers fixed-point adjoints
+_CASCADE_GRADIENTS = ('hz_overlap_gradient', 'mixed_gradient')
+_DEPLETED_GRADIENTS = ('depleted_shg_gradient', 'carriers_gradient')
+_CLOSED_FORMS = {'mixed': _check_mixed_polarization, 'kerr': _check_spm, 'surface': _check_surface,
+                 'sheet': _check_sheets, 'optimization': _check_optimization}
 
 
 def _groups():
     """{group: {key: spec}} of the models (the nlfd / sheet / adjoint self-test builders)."""
+    gradients, extensions = _gradient_specs(), _extension_specs()
     return {
-        'shg': _shg_uniform_specs(),
         'mixed': _mixed_polarization_specs(),
         'kerr': _spm_specs(),
         'surface': _surface_specs(),
         'sheet': _sheet_specs(),
-        'adjoint': _gradient_specs(),
-        'depleted_adjoint': _depleted_specs(),
+        'adjoint': {key: gradients[key] for key in _CASCADE_GRADIENTS},
+        'depleted_adjoint': {key: extensions[key] for key in _DEPLETED_GRADIENTS},
         'optimization': _optimization_specs(),
     }
-
-
-def _compared(group, key):
-    """True for a model run on both backends (else cpu only)."""
-    return group not in _GRADIENT_GROUPS or key.endswith(_COMPARED_SUFFIX)
 
 
 def _run_name(group, key, backend):
@@ -49,14 +45,13 @@ def _run_name(group, key, backend):
 
 
 def _backend_runs():
-    """Every model of _groups() on the cpu and the compared ones on the gpu (solver_defaults.backend set)."""
+    """Every model of _groups() on the cpu and on the gpu (solver_defaults.backend set)."""
     runs = {}
     for backend in _BACKENDS:
         for group, specs in _groups().items():
             for key, spec in specs.items():
-                if backend == 'cpu' or _compared(group, key):
-                    spec.solver_defaults.backend = backend
-                    runs[_run_name(group, key, backend)] = spec
+                spec.solver_defaults.backend = backend
+                runs[_run_name(group, key, backend)] = spec
     return runs
 
 
@@ -119,75 +114,65 @@ def _pair_errors(spec, cpu_results, gpu_results):
     return errors
 
 
+def _closed_form_errors(results_by_name, groups, backend):
+    """({group closed form: error in its own tolerance units}, details) of the _CLOSED_FORMS checks on the runs of
+    `backend` (a zero tolerance counts failed checks: any is infinite)."""
+    normalized, details = {}, {}
+    for group, check in _CLOSED_FORMS.items():
+        outcome = check({key: results_by_name[_run_name(group, key, backend)] for key in groups[group]})
+        error, tolerance = float(outcome['error']), float(outcome['tolerance'])
+        normalized[f'{group} closed form'] = (error / tolerance if tolerance > 0.0
+                                              else 0.0 if error == 0.0 else math.inf)
+        details[f'{group}_closed_form'] = outcome['details']
+    return normalized, details
+
+
 def _check_backends(results_by_name):
-    """Per compared model: max relative cpu - gpu difference (_pair_errors) in units of _TOLERANCE; raises unless every
-    cpu role solver ran on the cpu; cpu-only references without the gpu runs."""
+    """Closed forms of the gpu runs (cpu ones without a GPU) and, per model, the largest relative cpu - gpu difference
+    (_pair_errors) in units of _TOLERANCE; raises unless every cpu role solver ran on the cpu."""
     groups = _groups()
     for group, specs in groups.items():
         for key in specs:
             name = _run_name(group, key, 'cpu')
             require_roles_on(results_by_name[name], 'cpu', f"run '{name}'", _PHYSICS)
-    if not any(name.endswith('__gpu') for name in results_by_name):   # no usable GPU: the gpu runs were skipped
-        return _check_cpu_only(results_by_name, groups)
-    normalized, worst_items = {}, {}
-    for group, specs in groups.items():
-        for key, spec in specs.items():
-            if not _compared(group, key):
-                continue
-            errors = _pair_errors(spec, results_by_name[_run_name(group, key, 'cpu')],
-                                  results_by_name[_run_name(group, key, 'gpu')])
-            item, error = worst_item(errors)
-            normalized[f'{group} {key}'] = error / _TOLERANCE
-            worst_items[f'{group} {key}'] = item
-    worst_run, worst = worst_item(normalized)
-    return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0,
-            'details': {'normalized_errors': normalized, 'worst_item_per_run': worst_items, 'worst_run': worst_run,
-                        'tolerance': _TOLERANCE}}
-
-
-def _check_cpu_only(results_by_name, groups):
-    """Without the gpu runs: the references of the source self-tests (nlfd_shg_uniform_undepleted, _mixed_polarization,
-    _kerr_spm, _surface_sheet, _sheet_nonlinearity, _cascade_adjoint_gradient, _depleted_adjoint_gradient,
-    _shg_optimization_run) on the cpu runs, each in its own tolerance units (optimization: failed checks)."""
-    def cpu_group(group):
-        return {key: results_by_name[_run_name(group, key, 'cpu')] for key in groups[group]}
-    checks = {'shg': _check_shg_uniform(cpu_group('shg')), 'mixed': _check_mixed_polarization(cpu_group('mixed')),
-              'kerr': _check_spm(cpu_group('kerr')), 'surface': _check_surface(cpu_group('surface')),
-              'sheet': _check_sheets(cpu_group('sheet')), 'adjoint': _check_gradient(cpu_group('adjoint')),
-              'depleted_adjoint': _check_depleted_gradient(cpu_group('depleted_adjoint'))}
-    normalized = {name: check['error'] / check['tolerance'] for name, check in checks.items()}
-    normalized['optimization'] = _check_optimization(cpu_group('optimization'))['error']   # tolerance 0: failures
+    has_gpu = any(name.endswith('__gpu') for name in results_by_name)   # no usable GPU: the gpu runs were skipped
+    normalized, details = _closed_form_errors(results_by_name, groups, 'gpu' if has_gpu else 'cpu')
+    worst_items = {}
+    if has_gpu:
+        for group, specs in groups.items():
+            for key, spec in specs.items():
+                errors = _pair_errors(spec, results_by_name[_run_name(group, key, 'cpu')],
+                                      results_by_name[_run_name(group, key, 'gpu')])
+                item, error = worst_item(errors)
+                normalized[f'{group} {key}'] = error / _TOLERANCE
+                worst_items[f'{group} {key}'] = item
+    else:
+        details['gpu_runs'] = 'skipped (no usable GPU)'
     worst_name, worst = worst_item(normalized)
     return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0,
-            'details': {'normalized_errors': normalized, 'worst_item': worst_name,
-                        'gpu_runs': 'skipped (no usable GPU)'}}
+            'details': {'normalized_errors': normalized, 'worst_item_per_run': worst_items, 'worst_item': worst_name,
+                        'tolerance': _TOLERANCE, **details}}
 
 
 NLFD_BACKEND_SELFTESTS = (
     SelfTestCase(
         name='nlfd_cpu_gpu',
-        label='Nonlinear FDFD: CPU backend vs GPU',
+        label='Nonlinear FDFD: CPU backend vs GPU, Kerr SPM, sheets and optimization',
         description=('em_fdfd_nonlinear on solver_defaults.backend cpu (numpy channel store, sources, Anderson / GMRES '
                      'vectors, scipy assembly and host SuperLU per channel, sheet deposits by np.add.at) against the '
-                     'same models on gpu: nlfd_shg_uniform_undepleted (E_z cascade), nlfd_mixed_polarization (H_z '
-                     'pump, C / C* collocation, polarization both), the nlfd_kerr_spm runs (E_z and H_z; '
-                     'pump_depleted picard with the lagged Kerr operator and Anderson mixing; newton with the exact '
-                     'tangents and real GMRES), '
-                     'nlfd_surface_sheet (one run, selvedges inside and outside: surface sites, hz face deposit), the '
-                     'nlfd_sheet_nonlinearity runs (D3h line sheets ez / hz, graphene sigma3), the gradient runs of '
-                     'nlfd_cascade_adjoint_gradient (ez, hz, mixed, hz_overlap) and nlfd_depleted_adjoint_gradient '
-                     '(picard SHG, '
-                     'newton Kerr: the fixed-point adjoint GMRES) and the nlfd_shg_optimization_run (design region, '
-                     '2 L-BFGS-B iterations). Per model the largest difference of every field_probe phasor relative '
-                     f'to the largest probe of its channel (floored at {_CHANNEL_FLOOR:g} of the largest probe of the '
-                     'run), of the live window fields (e_abs, ez_re / _im, hz_re / _im of the shown channel) relative '
-                     'to their largest value, and of the adjoint objective values, derived values (the block '
-                     'eps_sensitivity integral) and initial / final optimization objective (equal iteration counts), '
-                     f'in units of {_TOLERANCE:g}; an unconverged cpu run counts as infinite; measured = error = the '
-                     'worst model, tolerance 1. The check raises unless every cpu role solver records backend cpu. '
-                     'The finite-difference neighbour runs of the gradient cases run on the cpu only: without a '
-                     'usable GPU the gpu runs are skipped and the cpu runs are checked against the references of '
-                     'those eight self-tests instead (each in its own tolerance units, the optimization by its '
-                     'failed checks).'),
+                     'same models on gpu. Models with a closed form, checked on the gpu runs (on the cpu ones without '
+                     'a usable GPU): mixed = nlfd_mixed_polarization and surface = nlfd_surface_sheet (their checks); '
+                     f'kerr = {KERR_SPM_TEXT}; sheet = {SHEET_LINES_TEXT}; optimization = the ez SHG strip of the '
+                     'cascade adjoint with a design region in the chi2 slab, 2 L-BFGS-B iterations (at least one '
+                     'accepted, the objective raised). Compared only: the gradient runs hz_overlap and mixed of '
+                     'nlfd_cascade_adjoint_gradient, depleted_shg (picard) and carriers (newton, the fixed-point '
+                     'adjoint GMRES) of nlfd_depleted_adjoint_gradient. Per model the largest difference of every '
+                     f'field_probe phasor relative to the largest probe of its channel (floored at {_CHANNEL_FLOOR:g} '
+                     'of the largest probe of the run), of the live window fields (e_abs, ez_re / _im, hz_re / _im of '
+                     'the shown channel) relative to their largest value, and of the adjoint objective values, derived '
+                     'values (the block eps_sensitivity integral) and initial / final optimization objective (equal '
+                     f'iteration counts), in units of {_TOLERANCE:g}; an unconverged cpu run counts as infinite. '
+                     'measured = error = the worst item in its tolerance units, tolerance 1. The check raises unless '
+                     'every cpu role solver records backend cpu.'),
         specs=_backend_runs, check=_check_backends, heavy=True),
 )

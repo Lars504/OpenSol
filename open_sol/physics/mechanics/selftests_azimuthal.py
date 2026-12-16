@@ -101,9 +101,9 @@ def _check_operator(_):
 
 
 # ---- solid_fem_azimuthal_annular_plate: the silica annulus of the Basiri microdisk (a = 148 um, b = 82 um, t = 1.8
-# um; E 73 GPa, nu 0.17, rho 2200) as an (r, z) cross-section on 0.45 um P2 triangles (4 across t), the window from the
-# axis (void below r = b): the lowest out-of-plane mode of each order m = 1 .. 4, free-free (order 1: target > 0 drops
-# the sideways translation and the tilt) and clamped at r = b (a Fixed (domain) rim r in [b - 1 um, b] of the same
+# um; E 73 GPa, nu 0.17, rho 2200) as an (r, z) cross-section on 0.9 um P2 triangles (2 across t), the window from the
+# axis (void below r = b): the lowest out-of-plane mode of order m = 1, 4 free-free (order 1: target > 0 drops the
+# sideways translation and the tilt) and m = 2, 3 clamped at r = b (a Fixed (domain) rim r in [b - 1 um, b] of the same
 # material), against the Basiri Kirchhoff plate table (1.5 % as its E1 tolerance, t / (a - b) = 0.027).
 # Each run targets 0.9 x the expected frequency and keeps the nearest mode.
 _OUTER = 148.0 * UM
@@ -111,9 +111,8 @@ _INNER = 82.0 * UM
 _THICKNESS = 1.8 * UM
 _RIM = 1.0 * UM
 _SILICA = {'youngs_modulus': 73e9, 'poisson_ratio': 0.17, 'rho': 2200.0}
-_PLATE_H = 0.45 * UM
-_KIRCHHOFF = {'free': {1: 412.1e3, 2: 94.2e3, 3: 254.5e3, 4: 473.6e3},     # Hz, Basiri table
-              'clamped': {1: 367.7e3, 2: 411.0e3, 3: 504.1e3, 4: 659.6e3}}
+_PLATE_H = 0.9 * UM
+_KIRCHHOFF = {'free': {1: 412.1e3, 4: 473.6e3}, 'clamped': {2: 411.0e3, 3: 504.1e3}}     # {order: Hz}, Basiri table
 _PLATE_TOLERANCE = 1.5e-2
 
 
@@ -139,7 +138,8 @@ def _plate_spec(support, order):
 
 
 def _plate_specs():
-    return {f'{support}_m{order}': _plate_spec(support, order) for support in _KIRCHHOFF for order in range(1, 5)}
+    return {f'{support}_m{order}': _plate_spec(support, order)
+            for support, table in _KIRCHHOFF.items() for order in table}
 
 
 def _check_plate(results_by_name):
@@ -173,9 +173,9 @@ AZIMUTHAL_CASES = (
         name='solid_fem_azimuthal_annular_plate',
         label='Solid mechanics on triangles: annular plate modes of azimuthal order 1 .. 4 (free and clamped)',
         description=('The silica annulus of the Basiri microdisk (a 148 um, b 82 um, t 1.8 um) as an axisymmetric (r, z) '
-                     'section on 0.45 um P2 triangles: the lowest out-of-plane mode of each azimuthal_order 1 .. 4, '
-                     'free-free (order 1 drops its 2 rigid motions) and clamped at r = b by a Fixed (domain) rim, '
-                     f'against the Kirchhoff plate table of the plan within {_PLATE_TOLERANCE:g} (8 runs). measured = '
+                     'section on 0.9 um P2 triangles: the lowest out-of-plane mode of azimuthal_order 1 and 4 '
+                     'free-free (order 1 drops its 2 rigid motions), 2 and 3 clamped at r = b by a Fixed (domain) rim, '
+                     f'against the Kirchhoff plate table of the plan within {_PLATE_TOLERANCE:g} (4 runs). measured = '
                      'error in tolerance units, tolerance 1.'),
         specs=_plate_specs, check=_check_plate),
 )

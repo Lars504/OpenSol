@@ -135,6 +135,14 @@ type's vocabulary and refusals are in its help texts and validation.
 - Line DFT monitors (flux, mode, NF2FF: `_LineSpectra`): on the gpu one `line_dft` RawKernel updates every spectrum and
   field set (gpu only, as `FieldProbeRows`: the cpu keeps the line twins); its spectra are column views of one buffer
   (the layout reads basic-index views: a fancy-indexed sample raises).
+- Box DFTs (DFTMonitor, em3d DFTPlane3D / HarmonicAccumulator3D) batch their samples (`monitors._BoxDFTBatch`;
+  method, B and memory caps at `DFT_BATCH_SAMPLES`): a sample waits in a float32 ring until the ring is full or the
+  spectra are read, so every reader and in-place writer (harmonic normalisation) goes through the flushing accessors
+  (`ez_dft` / `hz_dft` / `ex_dft` / `ey_dft`, `spectra`, `spectrum()`, `flush()`), never `_spectra` / `_wrapped`. A
+  new box DFT builds `_batch_terms` beside its per-sample launches (B = 1 keeps those) and books the ring
+  (`box_dft_batch_bytes`). The slot counter is host state: box DFTs stay eager (outside step graphs). The run-time
+  estimate still streams the spectra and the ring per step (an upper figure). Self-tests em_dft_batch_consistency /
+  em3d_dft_batch_consistency.
 - Wall re-pin: both engines re-pin the outer-face rows after injection (a new engine must too), so a source on a
   pinned row / face does nothing (line / point / mode sources warn). `_walls_need_repin` skips it only for the exact
   point-source types of `_point_source_cells` clear of the walls and no post-wall writer: a new source type or post-wall
@@ -345,7 +353,11 @@ type's vocabulary and refusals are in its help texts and validation.
   step) preconditions host GMRES instead (`_solve_linear`); A1 operators cached per omega (`_yee_ops`). `_solve`
   factorises (`_prepare_driven_factor`) before it builds the rhs, so the rhs and the sources' temporaries never share
   the device with the factorisation peak: a source's add_to_rhs must not need the factor, and new work between the
-  two keeps its full-grid arrays after the factorisation too (estimate: the rhs is a solve-phase item).
+  two keeps its full-grid arrays after the factorisation too (estimate: the rhs is a solve-phase item). Except with a
+  reduced sweep (`_reduced_sweep`): it factorises lazily in `_solve_linear`, beside the rhs, only where the basis
+  misses (estimate: a refactor-phase rhs item on cuDSS). Solve-method texts of recycling: `rebuild_occasion` /
+  `recycles` / `factorised_when(recycled=)` + `solve_steps.recycled_gmres_step` (fdfd_2d, BOR single order, conical,
+  nlfd); a stationary coupled fixed point is not an occasion there yet.
 - Where the system lives (gpu): `HarmonicSystem.cell_mu`, the cell eps (`cell_eps`, hz `cell_eps_xx / _yy`) and the
   hz `eps_hi_*_faces` are host numpy on both backends (read as lines, cells or whole on the host only): device code
   takes its xp from `weight_hi_*_faces`, never from them, and a new device consumer of them uploads what it reads
@@ -388,8 +400,11 @@ type's vocabulary and refusals are in its help texts and validation.
 - Solve-flow teaching fields (equation / symbols / diagram) state what the code discretises: `solve_methods_fdfd.
   Formulation` per operator (`helmholtz_formulation`, `curl_curl_formulation`; mode_methods / eme / nlfd constants)
   from the solver headers, `fdtd_solve_methods` constants from the Yee / CPML / pole updates. A change of an operator,
-  sign convention, PML profile or update rule changes its text there. Shared `solvers.solve_steps` steps get them only
-  through `with_teaching` (fills empty fields only); diagram specs name `app_state.flow_diagrams_waves` pictures.
+  sign convention, PML profile or update rule changes its text there. Shared `solvers.solve_steps` steps get them
+  from their own arguments (`shift_invert_steps(notation=mode_methods.MODE_PENCILS[triangles])`: the tensor pencil
+  A - sigma B, fem_modes' A + sigma B) or an explicit `dataclasses.replace`, never by patching empty fields; diagram
+  specs name `app_state.flow_diagrams_waves` pictures. Texts that say "corrected once" for a polished mixed eigen
+  factor assume eigenfrequency.MIXED_EIGS_REFINEMENTS = 1 (checked at import in memory_estimates).
 - cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
   a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
   `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place
@@ -423,6 +438,8 @@ type's vocabulary and refusals are in its help texts and validation.
   name the description and the library's factor bytes; an own eigen host factor logs `_host_direct_factor_text`.
   Estimates: `memory_estimates.host_factor_items` at every place a SuperLU factor item was booked (2D FDFD, triangles,
   BOR, conical, em_modes, em3d, eme); the hz eps_xy extra fill stays at SuperLU size. Self-test em_fdfd_host_direct.
+  Time: a recyclable factor at an unchanged omega (optimization steps, material states) is one factorisation plus
+  `RECYCLED_ITERATIONS_ITEM` (solve_methods_fdfd), not one factorisation per solve.
 - line_block 'linear' node (opt-in; solvers sub file line_block): one host operator copy (`set_operator(owner=)`, block
   axis = the periodic one) and one kept factor, no GMRES recycling. An adjoint solve runs on the kept factor as
   x = D solve(g / D) when D A is complex symmetric (`_adjoint_symmetrizer`, measured once per system); a rejected solve
@@ -622,7 +639,12 @@ type's vocabulary and refusals are in its help texts and validation.
   own beta, k = its modes, PML modes kept, one pass) where `group_targeted` says they cost fewer applications than the
   main solve, else, or for a mode a targeted shift lost, the full search (pass the solve's n_eff_guess). The time recipe
   (`definition_modes._time_estimate`) and the memory estimate's reshifted operator follow `group_targeted`; a
-  line-block batch always takes the full search (its operators are the batched ones).
+  line-block batch always takes the full search (its operators are the batched ones). The full search is sized by the
+  main solve's n_modes and returns `n_extra` more modes: a larger basis cannot reuse the freed block of the main search,
+  so the cupy pool would hold both.
+- Entries per row of the operator: `memory_estimates.cross_section_row_entries`, 5 where h_x and h_y decouple
+  (isotropic, no bend: the coupling rounds to zero and is dropped), else 9; em_modes and em_eme_3d read it for factor
+  time, factor bytes and CSR bytes. Assembly forms all 9, so its price stays at 9.
 - A CPML solve that widens (narrow -> 2 n + 10) resumes the narrow Krylov decomposition (`eigs_resumable`, device
   Krylov-Schur; host ARPACK restarts). Off the device route `eigs_resumable` calls `self.eigs`, so an eigen solver
   overriding `eigs` only (eme selftests_adjoint DenseEigenSolver) keeps working.
@@ -698,8 +720,11 @@ type's vocabulary and refusals are in its help texts and validation.
   complex64 Krylov basis (`eigs(single_basis=polish)`): either change of the pencil or the polish rule changes
   `memory_estimates.fem_modes_polished` (memory items and the triangle time recipe) too.
 - The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
-  evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
-  an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
+  evanescent mode: in the full space it takes every Arnoldi slot before the first evanescent mode (wave ports with
+  more modes than propagate). `solve_fem_modes` therefore runs the Arnoldi on the free e_t unknowns alone (the map
+  e -> [OP [e; 0]]_t has exactly the true modes' spectrum) and lifts each Ritz pair with one more solve (module header
+  "Null space"): any new eigen path on this pencil (group index, tracking, a device variant) keeps that reduction, and
+  the Arnoldi basis is booked on `estimated_transverse_unknowns` rows.
 - The size and time figures (`estimated_unknowns`, FEM_LU_FILL_FACTOR, FEM_MODE_ASSEMBLY_*) are uncalibrated; the
   triangle em_fdfd_bor / em_fdfd_conical estimates reuse them.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
@@ -739,7 +764,7 @@ type's vocabulary and refusals are in its help texts and validation.
 - Focused beams (`bor_focused_beam`, feature focused_beam; derivation, signs and quadrature: its header): the
   x-polarised beam on the axis IS the m = 1 standing wave, so the solve's unknowns are its amplitudes (E_r, u = -j E_phi, E_z);
   azimuthal_order 1 only, no order sum, no pec / pmc z face. Ring weight of `power` / incident_power: module header
-  "Power" (pinned by em_bor_focused_beam_power); code normalising by it weights solid rings by
+  "Power" (pinned by em_bor_cpu_gpu); code normalising by it weights solid rings by
   `core.metric.ring_angle(m)`. Launch: Yee-exact in z (semi-discrete kappa),
   continuum Bessel in r, so the leakage is the radial O((k NA h)^2) (open: a bor_ports discrete-mode expansion of the
   incident field would make it exact). Drive contract as the 2D FDFD's (`drive_sources`, `solve_moved_beam(source,
@@ -931,6 +956,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Analytic FDFD / BOR model cases run on the cpu (`selftests_fdfd.cpu_specs` docstring); the `*_cpu_gpu` parity
   cases (`selftests_fdfd_backend._groups`, physics named 'em') are the FDFD types' gpu runs, so a new feature needs no
   gpu model of its own. Not covered on the gpu: conformal PEC in a driven run.
+- `selftests_backend.backend_parity_case` (em, em3d, acoustics, fluid) grades each wrapped case by its own check on both
+  backends, so a wrapped case is not also registered under its own name, unless it has variants: the wrapper runs none.
 - Memory estimators (`memory_estimates.py`; em3d and eme reuse its helpers and phase constants): per-entry items
   (copies, index maps, refresh, fill) scale with entries per row counted from the operator's stencil
   (`_bor_entries_per_row`), never measured. Phases: a kept driven cuDSS factor's pool copies are run items

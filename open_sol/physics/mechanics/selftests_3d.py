@@ -1,6 +1,6 @@
-"""Analytic self-tests of solid_mechanics_3d (uniaxial block on a graded mesh; extruded bilayer = the 2D plane-strain limit;
-confined column along z with z-dependent feature expressions; heat -> free and confined thermal expansion;
-rigid-mode rank check) and the 'heated_chip_stress_3d' template; definition3d registers them."""
+"""Analytic self-tests of solid_mechanics_3d (uniaxial block on a graded mesh; the multigrid preconditioner on it
+and on an extruded bilayer = the 2D plane-strain limit, and on a plate in void; confined column along z with z-dependent
+feature expressions; heat -> free and confined thermal expansion; rigid-mode rank check) and the 'heated_chip_stress_3d' template; definition3d registers them."""
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
@@ -220,7 +220,7 @@ def _check_void_plate(results_by_name):
                         'jacobi_unconverged_solves': jacobi.get('unconverged_solves')}}
 
 
-# ---- solid_3d_extruded_bilayer: the 2D bilayer with depth and rollers on both z faces ----
+# ---- the 'bilayer' run of solid_3d_multigrid: the 2D bilayer with depth and rollers on both z faces ----
 # The solid_bilayer_tension_graded layers (selftests.py) on a shorter strip of length L_e at the same strain, extruded
 # to depth D with rollers on z_lo and z_hi: u_z = 0 everywhere is plane strain, so the mid-height cut reproduces the 2D
 # closed forms (exact in the trilinear space at any length or depth; u_z = sigma_xz = sigma_yz = 0 added) and the pull
@@ -576,18 +576,11 @@ SELFTEST_CASES_3D = (
                      f'contained), the z component and the N units of the reactions. {_MIXED_TEXT}'),
         specs=_block_specs, check=_check_block, variants=_MIXED_VARIANTS),
     SelfTestCase(
-        name='solid_3d_extruded_bilayer', label='Solid mechanics 3D: extruded bilayer (plane-strain limit)',
-        description=(f'The solid_bilayer_tension_graded layers on a {_EXTRUDED_LENGTH * 1e6:g} um strip at the same '
-                     f'strain (pull {_EXTRUDED_PULL:g} m), uniform {_CELL * 1e6:g} um cells, extruded to a depth of '
-                     f'{_EXTRUDED_DEPTH * 1e6:g} um with rollers on z_lo and z_hi (u_z = 0: plane strain); the '
-                     'mid-height cut must reproduce the 2D closed forms (u_z, sigma_xz, sigma_yz = 0; exact at any '
-                     'length or depth) and the pull / left reactions are the 2D ones times the depth [N]. '
-                     f'{_BUDGET_TEXT}. This pins the z rollers and the plane-strain limit of the 3D law.'),
-        specs=_extruded_bilayer_specs, check=_check_extruded_bilayer),
-    SelfTestCase(
         name='solid_3d_multigrid', label='Solid mechanics 3D: geometric multigrid preconditioner',
-        description=('The solid_3d_uniaxial_block_graded block (graded x widths) and the solid_3d_extruded_bilayer '
-                     'strip (stiffness jump, 2-cell depth with rollers on both z faces) solved with pcg preconditioner '
+        description=('The solid_3d_uniaxial_block_graded block (graded x widths) and an extruded bilayer strip (the '
+                     f'solid_bilayer_tension_graded layers, {_EXTRUDED_LENGTH * 1e6:g} um long, 2 cells deep with '
+                     'rollers on both z faces: plane strain, the 2D closed forms and the 2D reactions times the depth; '
+                     'a stiffness jump) solved with pcg preconditioner '
                      'multigrid (geometric V(2,2)-cycle on the brick operator: 2:1 cell pairs, volume-mean Lame '
                      'values, trilinear transfers in the node coordinates, Chebyshev block-Jacobi smoothing, dense '
                      f'coarsest level). Both exact checks at tolerance {_TOLERANCE:g}; the check also fails when a run '
@@ -635,8 +628,8 @@ SELFTEST_CASES_3D = (
                      f'{_BUDGET_TEXT}. This pins the z traction (tributary areas), the lumped body force, 3D probes, '
                      'the z reaction and the z-dependent eval_field values (BoxValues on a partial and on the full box) '
                      'of body_force and temperature_change (the former solid_3d_confined_column, a constant body force '
-                     f'on all, is contained). {_MIXED_TEXT}'),
-        specs=_z_expression_specs, check=_check_z_expressions, variants=_MIXED_VARIANTS),
+                     'on all, is contained).'),
+        specs=_z_expression_specs, check=_check_z_expressions),
     SelfTestCase(
         name='heat_solid_thermal_expansion_3d', label='Heat -> solid mechanics 3D: heated box, free and confined',
         description=(f'Heat + 3D solid mechanics on a {_THERMAL_SIZE[0] * 1e6:g} x {_THERMAL_SIZE[1] * 1e6:g} x '

@@ -78,7 +78,11 @@ A new accepted sync joins this list.
 - Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
 - nedelec_krylov (em_fdfd_3d driven solves): one per GMRES iteration (Hessenberg column + norm) and one per restart
   (the true residual norm); a host-direct coarse factor adds its V-cycle round trip (cuDSS solves on the device).
-- laminar_flow: the velocity check once per lattice check interval (>= 100 steps).
+- laminar_flow, fluid_flow_3d: the velocity check once per lattice check interval (>= 100 steps); fluid_flow_3d also
+  one per lattice refresh / new dt (fluid counts, viscosity range, face density layers) and per force refresh of a
+  steady march (uniform force test). laminar_flow models (fluid.solver_models): the clamp counter rides the
+  velocity-check read; one read per lattice refresh (one-fluid check), per add_porous_medium (value ranges) and per
+  face refresh with a porous medium (cells near pressure faces).
 - em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
   samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a
   whole block of samples ahead: it throttles the host, the device keeps its queue); per result read one event wait
@@ -173,7 +177,9 @@ A new accepted sync joins this list.
 - Model mirror planes = the EM bc_<face> 'symmetric' / 'antisymmetric' faces, elastic_waves bc 'symmetric'
   (`EVEN_ONLY_BC_TYPES`: no odd face, so sector_specs refuses it) plus the faces of the enabled `MIRROR_FEATURES`: the
   `symmetry` feature of every non-EM type (its natural even face; magnetostatics_3d -1), membrane / pressure_acoustics
-  also `antisymmetry` (-1). magnetic_insulation never is (it is also the far boundary). A new mirror feature validates
+  and the 3D vector-potential magnetic types (magnetic_fields_ac_3d / _transient_3d: symmetry n x H = 0, antisymmetry
+  n x A = 0; their validation refuses parity sectors) also `antisymmetry` (-1). magnetic_insulation /
+  perfect_magnetic_conductor never are (far boundary, face next to ideal iron). A new mirror feature validates
   through `definition_helpers.mirror_feature_issues` (Cartesian domain, not the axisymmetric axis, EM partners mirror
   the face) and `own_mirror_face_conflicts` (no other face feature of the type there). Per physics
   (`mirror_faces(spec, physics)`) a face the physics does not set itself unfolds even, so its own face there must be
@@ -311,9 +317,14 @@ A new accepted sync joins this list.
 - Ops carry sizes only; `price` maps each to its profile curve (the op docstrings name them). An Elementwise op's bytes
   are the distinct bytes all its launches move (launches stream distinct arrays, priced at the rate of their total:
   the curve repeats one cache-hot call); a loop re-reading the same small arrays is a multiplicity of single-launch
-  ops, not launches. A kernel bound by arithmetic also counts `flops` (gpu 'arith_float<bits>'); complex64
+  ops, not launches. A kernel bound by arithmetic also counts `flops` (gpu 'arith_float<bits>'; ignored on the cpu);
+  scipy Bessel functions are a `BesselFunctions` op ('bessel', both backends), never flops; complex64
   DenseFlops count 8 n^3 real flops. A new op needs its curve in run_profile (or prices from an existing one); a
-  profile lacking a curve moves the item to not_estimated.
+  profile lacking a curve moves the item to not_estimated. Work bound by one of two limits (PARDISO: rows or flops)
+  is one `Slowest` op of both pricings, never their sum.
+- 'host_stream' times a numpy expression into a fresh array (allocation and page faults included, ~6 GB/s above a few
+  MB), the rate of host numpy code; a copy into a warm array ran ~14x faster, so a HostStream constant fitted before
+  this curve changed was divided by that ratio (the mesher's in model.time_estimate).
 - Each benchmark times the kind of call the engines make (gpu 'dot' = pcg's multi-block `device_vector_dot`; the study
   max-abs checks and harmonic FDTD energies reduce axis-first, ~1.5x that curve at 1e6 values; 'fused' = an
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an
@@ -335,7 +346,9 @@ A new accepted sync joins this list.
   previous time.
 - Shared recipes: `explicit_step_estimate` (an engine giving another kernel a numba twin widens its `numba_items`
   predicate) and `diffusion_time_estimate` (a new DiffusionSystem type passes its `held` HeldValues; a
-  refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly).
+  refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly: `iterations=` on a
+  transient books one per solve of every step; a transient type passes its largest `diffusivity`, else CG is priced at
+  the cold steady guess of 10 iterations per axis cell).
 - `time_check` groups items by `seconds_counter`; an item without one joins 'study' = study_seconds minus every counted
   group, so a role timer must not also sit inside another group's timer (mechanics 3D eigenfrequency clears its eigen
   items' seconds counter: the PCG timer already holds them).
@@ -411,8 +424,8 @@ A new accepted sync joins this list.
 - One CSR value array per assembly: build_laplacian's A_eff values are eliminated IN PLACE into A_solve's (A_eff u_fix
   is read first), so nothing in assemble may read A_eff after the elimination, and A_eff is never kept (`assembled`
   marks a kept assembly). Its readers take the kept face terms: `_off_diagonal_product` (A_eff u_fix on free rows:
-  refresh_diagonal / refresh_held_values), `fv_diffusion_3d.crossing_outflow` (fixed_region_outflow) and the
-  transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
+  refresh_diagonal / refresh_held_values), `fv_diffusion_3d.crossing_outflow` (fixed_region_outflow, balance_terms) and
+  the transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
   step). A new off-diagonal operator term goes into `fv_diffusion_3d._off_diagonal_slots`, `off_diagonal_product` and
   `crossing_outflow` too, else those three silently drop it (selftest diffusion_fused_reassembly checks them against
   A_solve / rhs_offset). A direct or banded linear solver (`ignores_preconditioner`) gets no Jacobi diagonal
@@ -512,3 +525,14 @@ A new accepted sync joins this list.
 - The adjoint solves on the forward `linear_solver` (A_solve is symmetric) into kept buffers: pcg CUDA graphs key on the
   solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
   n_solves / last_* record.
+
+## External circuits (`circuit`)
+- numpy only: netlist parse (R L C K V I E F G H X), dense complex MNA (`ANALYSES`: stationary = DC values with L
+  shorted / C open / K ignored, harmonic, backward Euler), FieldCircuit. K elements live in `Netlist.couplings`, not
+  in `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
+  The field devices enter as V =
+  Z I + V0 from a Schur complement on the field's own factor (one extra field solve per device, cached until
+  `operator_changed`), never as bordered rows: the field factor and its recycling stay untouched. A physics owning a
+  circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
+  `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
+- The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).

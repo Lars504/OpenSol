@@ -8,7 +8,7 @@ import numpy as np
 from ..core.constants import TRIANGLE_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
-from ..model.spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, RefinementSpec
+from ..model.spec import DomainSpec, GeometrySpec, MeshBoundaryLayerSpec, MeshSpec, ModelSpec, RefinementSpec
 
 _UM = 1e-6
 _SIZE = (3.0 * _UM, 2.0 * _UM)                 # window [m]
@@ -27,6 +27,8 @@ _AREA_RTOL = 1e-12
 _LENGTH_RTOL = 1e-9
 _P2_GAIN = 12.0                                # P2 disc area error ratio per halving of h (order 4: 16)
 _PERIMETER_RTOL = 1e-2                         # composite outline length vs exact (straight chords of the hole)
+_LAYER_SLAB = (0.5 * _UM, 0.5 * _UM, 1.5 * _UM, 1.5 * _UM)   # layered rectangle in a 2 x 2 um window [m]
+_LAYERS = (0.01 * _UM, 1.3, 5)                 # first thickness [m], growth, rows (both sides of the slab outline)
 
 
 def mesher_spec() -> ModelSpec:
@@ -270,6 +272,50 @@ def _gmsh_checks(spec, add):
         {'area_error': area_error, 'elements': mesh.n_elements, 'region_checks': checks})
 
 
+def _boundary_layer_checks(add):
+    """A rectangle with _LAYERS inside its outline and on the outer window faces (MeshSpec boundary_layers): the area
+    sums to the window, nodes lie at every cumulative layer height from the slab's left side and from the window's
+    bottom face (structured rows), membership is constant in every element (no straddling of the outline)."""
+    from ..fem.boundary_layers import layer_heights
+    from ..model.geometry import resolve_geometry
+    from ..model.triangle_meshing import triangulate
+
+    x0, y0, x1, y1 = _LAYER_SLAB
+    first, growth, count = _LAYERS
+    spec = ModelSpec(title='Self-test: boundary layers', domain=DomainSpec(size_x=2.0 * _UM, size_y=2.0 * _UM))
+    spec.geometry = [GeometrySpec('slab', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_H_MAX,
+                            boundary_layers=[MeshBoundaryLayerSpec('slab', first, growth, count, 'inside'),
+                                             MeshBoundaryLayerSpec('y_lo', first, growth, count)])]
+    shapes = resolve_geometry(spec, {})
+    try:
+        mesh = triangulate(spec, {}, shapes=shapes)
+    except (ValueError, RuntimeError) as exc:
+        add('boundary_layers_mesh', False, str(exc))
+        return
+    window = (0.0, 0.0, 2.0 * _UM, 2.0 * _UM)
+    area_error = abs(float(mesh.areas().sum()) / (window[2] * window[3]) - 1.0)
+    add('boundary_layers_area', area_error <= _AREA_RTOL, area_error)
+    heights = layer_heights(first, growth, count)
+    tolerance = _LENGTH_RTOL * _UM
+    points = mesh.points
+    middle = (points[:, 1] > y0 + 0.2 * _UM) & (points[:, 1] < y1 - 0.2 * _UM)
+    slab_x = np.sort(points[middle & (points[:, 0] > x0 + 0.5 * tolerance)
+                            & (points[:, 0] < x0 + heights[-1] + tolerance), 0] - x0)
+    bottom = (points[:, 0] > 0.2 * _UM) & (points[:, 0] < 1.8 * _UM)
+    face_y = np.sort(points[bottom & (points[:, 1] > 0.5 * tolerance) & (points[:, 1] < heights[-1] + tolerance), 1])
+
+    def rows_found(values):
+        return bool(len(values)) and all(bool(np.any(np.abs(values - h) <= tolerance)) for h in heights) \
+            and bool(np.all(np.min(np.abs(values[:, None] - heights[None, :]), axis=1) <= tolerance))
+
+    add('boundary_layer_rows_in_object', rows_found(slab_x), {'heights': heights.tolist(), 'nodes': len(slab_x)})
+    add('boundary_layer_rows_at_face', rows_found(face_y), {'heights': heights.tolist(), 'nodes': len(face_y)})
+    region_checks = {}
+    _region_checks(mesh, shapes, window, lambda name, passed, value=None: region_checks.update({name: passed}))
+    add('boundary_layers_no_straddling', region_checks.get('no_element_straddles_an_outline', False), region_checks)
+
+
 def _check_mesher(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     from ..model.schema import get_registry
@@ -283,6 +329,7 @@ def _check_mesher(results_by_name):
     _p2_and_ring_checks(add)
     _model_path_checks(mesh, add)
     _gmsh_checks(spec, add)
+    _boundary_layer_checks(add)
     return checks_result(checks)
 
 
@@ -302,7 +349,10 @@ MESHER_SELFTEST_CASES = (
                     '(determinism and MeshSpec -> the same sizing); the P2 disc area (midside nodes on the circle) '
                     'error falls >= 12x per halving of h (order 4); a 4-layer PML ring keeps the area (1e-12) with '
                     'the expected element and corner counts; a MeshSpec refinement bounds the rectangle elements '
-                    '(1.3 x its size); the gmsh variant runs only when gmsh is found. error = number of failed '
+                    '(1.3 x its size); the gmsh variant runs only when gmsh is found; graded boundary layers (first 0.01 um, growth 1.3, 5 rows) '
+                    'inside a rectangle and on the bottom window face: area kept (1e-12), nodes at every '
+                    'cumulative row height (1e-9 um) and only there in the layer band, no element straddles the '
+                    'outline. error = number of failed '
                     'sub-checks, tolerance 0. The checks run on the MeshSpec-path mesh (no explicit-sizing '
                     'triangulate) and the disc meshes are shared (cached).',
         specs=lambda: {},

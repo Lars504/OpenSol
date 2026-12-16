@@ -1,7 +1,8 @@
 """Time-harmonic (eddy-current) 2D magnetic fields: MagneticPhysics' window, held cells, external-field ring and
 anchor check, solved on the host as one complex SuperLU system K(nu) + j omega sigma A / r (+ solid-conductor rows);
 exp(+j omega t) phasors, peak amplitudes. Planar A_z or axisymmetric psi = r A_phi on the planar operator. Fields on
-the Domain's xp (gpu or cpu backend)."""
+the Domain's xp (gpu or cpu backend). ac_nonlinearity 'effective_curve' (ac_nonlinear): a fixed point on ln nu_eff of
+the saturating cells (J_s or a B-H table); 'small_signal' needs the full nu tensor of triangles and is refused here."""
 import math
 from dataclasses import dataclass, replace
 
@@ -16,13 +17,17 @@ from ...core.solver_base import quasi_static_step
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, factor_label
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from .ac_nonlinear import (EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, check_settings, effective_curves,
+                           effective_iteration, loss_factor, run_effective_loop)
 from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres, face_power
 from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)
+from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
-from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS
+from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
+from .saturation import bh_curve
 from .solver import MagneticPhysics
 
 _UNEXTENDED_FIELDS = frozenset({'A_re', 'J_coupled', 'J_applied_re', 'J_applied_im'})   # A_re: DiffusionPhysicsBase
@@ -100,9 +105,17 @@ class MagneticACPhysics(MagneticPhysics):
     _probe_field = 'A_abs'
     _probe_label = 'vector potential amplitude probe'
 
-    def __init__(self, domain, frequency: float, axisymmetric: bool = False, host_solver=None):
+    def __init__(self, domain, frequency: float, axisymmetric: bool = False, host_solver=None,
+                 nonlinearity: str = NO_NONLINEARITY, bias_physics=None, nonlinear_tolerance: float = 1e-6,
+                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'magnetic_fields_ac needs a finite frequency > 0 Hz, got {frequency}')
+        self.nonlinearity = check_settings('magnetic_fields_ac', nonlinearity, bias_physics)
+        if self.nonlinearity == SMALL_SIGNAL:
+            raise ValueError("magnetic_fields_ac: ac_nonlinearity 'small_signal' needs a triangle mesh (the "
+                             'differential permeability is a full 2 x 2 tensor, the tensor-grid operator holds nu_xx / '
+                             'nu_yy only)')
+        self._ac_curves = []   # effective_curve: (host flat window bool mask, host saturation.BHCurve), later wins
         self.frequency = float(frequency)
         self.omega = 2.0 * math.pi * self.frequency
         # the build's 'linear' sparse_direct solver (ctx.solvers; host factorisations only), else a private one whose
@@ -121,6 +134,11 @@ class MagneticACPhysics(MagneticPhysics):
         # check then runs at once on the gpu too, never deferred to a CG solve that never comes)
         super().__init__(domain, axisymmetric=axisymmetric, precision='float64',
                          linear_solver=_AssemblyOnlySolver(domain.backend.name))
+        # (after MagneticPhysics.__init__, whose saturation loop never runs here: its picard is replaced)
+        self.picard = (effective_iteration(lambda: f"magnetic_fields_ac '{self.name}' effective permeability",
+                                           lambda: self.name, nonlinear_tolerance, nonlinear_max_iterations,
+                                           nonlinear_relaxation)
+                       if self.nonlinearity == EFFECTIVE_CURVE else None)
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -140,6 +158,7 @@ class MagneticACPhysics(MagneticPhysics):
         domain.materials.add_properties(self.material_schema)
         system = self.system
         system.prepare(domain)
+        self._core_losses = CoreLossSet(system.n_window, f"magnetic_fields_ac '{self.name}'")
         nx, ny = domain.grid.nx, domain.grid.ny
         if self.fields is None or (self.fields.nx, self.fields.ny) != (nx, ny):
             self.fields = MagneticFieldsAC2D(nx, ny, xp=self.xp)
@@ -158,13 +177,34 @@ class MagneticACPhysics(MagneticPhysics):
         self._source_dirty = True
         self._host_dirty = True
         self._kept_operator = None   # (nu_xx, nu_yy, held, BC key, HostOperator without the sigma diagonal)
+        self._effective = None         # ac_nonlinear.EffectiveCurves of the saturating window cells (flat), None: none
+        self._effective_state = None   # ln nu_eff (k,) of those cells (loop state, warm start)
+        self._nonlinear_stale = True
 
     def materials_changed(self, names) -> None:
         names = set(names)
         if PERMEABILITY_ARRAYS & names:
             self.system.operator_dirty = True
-        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss'}):
+        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
             self._host_dirty = True
+        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY}):
+            self._nonlinear_stale = True
+
+    def add_bh_curve(self, mask, rows) -> bool:
+        """Tabulated B-H curve [(H [A/m], B [T]), ...] (saturation.bh_curve rules) on the window cells under the
+        full-grid bool mask of an 'effective_curve' solve (mu_dc then only sets the loss tangent); a later curve wins
+        shared cells. False when the mask covers no window cell; ValueError for another ac_nonlinearity."""
+        if self.nonlinearity != EFFECTIVE_CURVE:
+            raise ValueError(f"magnetic_fields_ac '{self.name}': a B-H curve needs ac_nonlinearity 'effective_curve' "
+                             f"(got '{self.nonlinearity}')")
+        curve = bh_curve(rows, np)
+        mask_window = np.asarray(to_host(self.system.window_mask(mask, 'B-H curve')), dtype=bool).reshape(-1)
+        if not mask_window.any():
+            return False
+        self._ac_curves.append((mask_window.copy(), curve))
+        self._nonlinear_stale = True
+        self._host_dirty = True
+        return True
 
     def set_frequency(self, frequency) -> None:
         """New frequency [Hz] (a reused sweep build): the host system is rebuilt on the kept K(nu) stencil and the
@@ -189,14 +229,64 @@ class MagneticACPhysics(MagneticPhysics):
                                   or self._n_harmonic_solves == 0), self._re_solve, self._record_probes)
 
     def _re_solve(self):
-        """Assembly / host system when dirty, the harmonic solve and the fields."""
+        """Assembly / host system when dirty, the harmonic solve (the effective_curve loop when cells saturate) and the
+        fields."""
         if self.system.operator_dirty:
             self._assemble()
-        if self._host_dirty:
-            self._build_host_system()
-        self._solve_harmonic()
+        self._refresh_nonlinear()
+        if self._effective is not None:
+            self._solve_effective()
+        else:
+            if self._host_dirty:
+                self._build_host_system()
+            self._solve_harmonic()
         self._update_fields()
         self._source_dirty = False
+
+    def _refresh_nonlinear(self) -> None:
+        """effective_curve: the saturating window cells (ac_nonlinear.effective_curves: J_s > 0 with mu_dc > 1, or a B-H
+        table); the loop state restarts at B = 0 when that set changes."""
+        if self.nonlinearity != EFFECTIVE_CURVE or not self._nonlinear_stale:
+            return
+        self._nonlinear_stale = False
+        materials = self.domain.materials
+        window = self.system.window
+        permeability = np.stack([to_host(materials.mu_dc_xx[window]).astype(np.float64).reshape(-1),
+                                 to_host(materials.mu_dc_yy[window]).astype(np.float64).reshape(-1)], axis=1)
+        polarization = (to_host(materials.saturation_polarization[window]).astype(np.float64).reshape(-1)
+                        if SATURATION_ARRAY in materials.property_names() else None)
+        curves = effective_curves(np.ones(permeability.shape[0], dtype=bool), permeability, polarization,
+                                  [mask for mask, _ in self._ac_curves], [curve for _, curve in self._ac_curves],
+                                  f"magnetic_fields_ac '{self.name}'", 'cell')
+        if curves is None or not curves.same_items(self._effective):
+            self._effective_state = None if curves is None else curves.initial_log_reluctivity()
+        self._effective = curves
+        self._host_dirty = True
+
+    def _solve_effective(self) -> None:
+        """Fixed point on ln nu_eff (ac_nonlinear.run_effective_loop): each iteration builds the host system with the
+        state (read by _complex_reluctivities), solves and proposes ln nu_eff at the cells' peak |B(t)|. The fields
+        are the last iterate's solve."""
+        curves = self._effective
+        items = curves.items
+
+        def propose(state):   # the state itself, read through self._effective_state
+            self._build_host_system()
+            self._solve_harmonic()
+            B_x, B_y = self._cell_flux()
+            return np.log(curves.reluctivity(peak_flux_density((B_x.reshape(-1)[items], B_y.reshape(-1)[items]))))
+
+        run_effective_loop(self, self._effective_state, propose)
+
+    def _cell_flux(self):
+        """Host complex (B_x, B_y) window phasors of the last solve: H from the face fluxes at the cell centres over nu
+        (axisymmetric: (B_r, B_z))."""
+        host = self._host
+        system = self.system
+        flux_x, flux_y = face_fluxes_at_centres(host.operator, self._solution, system.dx_window, system.dy_window,
+                                                host.held)
+        sign = -1.0 if self._axisymmetric else 1.0   # flux = (H_y, -H_x) planar, (-H_z, H_r) axisymmetric
+        return -sign * flux_y / host.nu_xx, sign * flux_x / host.nu_yy
 
     def state(self) -> dict:
         materials = self.domain.materials
@@ -221,12 +311,15 @@ class MagneticACPhysics(MagneticPhysics):
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
     def work_counters(self) -> dict:
         """Solves (summary 'solvers' physics counters); factorisations / recycled GMRES are the 'linear' role's record,
         or added here for a private (script) solver."""
         counters = {'solves': self._n_harmonic_solves}
+        if self.picard is not None and self.picard.n_runs:
+            counters.update(self.picard.work_counters())
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
@@ -268,6 +361,14 @@ class MagneticACPhysics(MagneticPhysics):
         self._host_dirty = True   # stranded cells lose their eddy currents, solid ones add a circuit row
         self._source_dirty = True
         return coil
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters) on the masked window cells: its density joins q_core and
+        its totals (x window_mirror_factor, whole rings axisymmetric) the scalars at every solve."""
+        window_mask = np.array(to_host(self.system.window_mask(mask, f"core_loss '{name}'")), dtype=bool)
+        region = self._core_losses.add(name, window_mask, parameters)
+        self._source_dirty = True   # a solve publishes q_core
+        return region
 
     def coil_results(self, coil: ACCoilRegion) -> dict:
         """Complex current and loop voltage (stranded: R I + j omega flux linkage, R from the coil cells' sigma_dc and
@@ -326,7 +427,8 @@ class MagneticACPhysics(MagneticPhysics):
         return host.cell_area * (2.0 * math.pi * host.radius if self._axisymmetric else 1.0)
 
     def _complex_reluctivities(self):
-        """Host (nu_xx, nu_yy) = 1 / (mu0 (mu_dc - j mu_dc_loss)) of the window (mu_dc_loss only when allocated)."""
+        """Host (nu_xx, nu_yy) = 1 / (mu0 (mu_dc - j mu_dc_loss)) of the window (mu_dc_loss only when allocated);
+        effective_curve cells take exp(state) / (1 - j mu_dc_loss / mu_dc) on both axes."""
         materials = self.domain.materials
         window = self.system.window
         mu_xx = to_host(materials.mu_dc_xx[window]).astype(np.float64)
@@ -337,7 +439,14 @@ class MagneticACPhysics(MagneticPhysics):
             if not np.all(np.isfinite(loss) & (loss >= 0.0)):
                 raise ValueError(f"magnetic_fields_ac '{self.name}': mu_dc_loss must be finite and >= 0 in every "
                                  'window cell')
-        return 1.0 / (MU0 * (mu_xx - 1j * loss)), 1.0 / (MU0 * (mu_yy - 1j * loss))
+        nu_xx, nu_yy = 1.0 / (MU0 * (mu_xx - 1j * loss)), 1.0 / (MU0 * (mu_yy - 1j * loss))
+        if self._effective is not None:
+            items = self._effective.items
+            loss_items = np.broadcast_to(loss, mu_xx.shape).reshape(-1)[items]
+            effective = np.exp(self._effective_state) * loss_factor(mu_xx.reshape(-1)[items], loss_items)
+            nu_xx.reshape(-1)[items] = effective
+            nu_yy.reshape(-1)[items] = effective
+        return nu_xx, nu_yy
 
     def _conductivity(self):
         """Host sigma_dc of the window seen by the out-of-plane current (isotropic in-plane components required)."""
@@ -452,10 +561,7 @@ class MagneticACPhysics(MagneticPhysics):
         system = self.system
         unknown = self._solution
         held = host.held
-        flux_x, flux_y = face_fluxes_at_centres(host.operator, unknown, system.dx_window, system.dy_window, held)
-        sign = -1.0 if self._axisymmetric else 1.0   # flux = (H_y, -H_x) planar, (-H_z, H_r) axisymmetric
-        B_x = -sign * flux_y / host.nu_xx
-        B_y = sign * flux_x / host.nu_yy
+        B_x, B_y = self._cell_flux()
         drive = np.zeros(unknown.shape, dtype=np.complex128)
         for coil in self.coils:
             if coil.name in self._conductor_drives:
@@ -466,6 +572,7 @@ class MagneticACPhysics(MagneticPhysics):
         J_total = (to_host(self._source_window) + to_host(self._applied_source_window)
                    + 1j * to_host(self._applied_imag_window) + J_conduction)
         B_x2, B_y2 = np.abs(B_x) ** 2, np.abs(B_y) ** 2
+        q_core = self._core_density(B_x, B_y)
         potential = unknown / host.radius
         values = {'A_re': potential.real, 'A_im': potential.imag, 'A_abs': np.abs(potential),
                   'B_x_re': B_x.real, 'B_x_im': B_x.imag, 'B_y_re': B_y.real, 'B_y_im': B_y.imag,
@@ -474,7 +581,7 @@ class MagneticACPhysics(MagneticPhysics):
                   'J_total_re': J_total.real, 'J_total_im': J_total.imag, 'J_total_abs': np.abs(J_total),
                   'q_eddy': self._q_eddy,
                   'q_magnetic': 0.5 * self.omega * (host.nu_xx.imag * B_x2 + host.nu_yy.imag * B_y2),
-                  'w_mag': 0.25 * (host.nu_xx.real * B_x2 + host.nu_yy.real * B_y2)}
+                  'w_mag': 0.25 * (host.nu_xx.real * B_x2 + host.nu_yy.real * B_y2), 'q_core': q_core}
         window = system.window
         xp = self.xp
         for name, array in values.items():
@@ -482,6 +589,20 @@ class MagneticACPhysics(MagneticPhysics):
         self._extend_into_pml()
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
+
+    def _core_density(self, B_x, B_y) -> np.ndarray:
+        """Window q_core [W/m^3] of the core_loss regions at the cell B phasors (window arrays) and their totals."""
+        q_core = np.zeros(B_x.shape)
+        core = self._core_losses
+        if not core:
+            return q_core
+        items = core.items
+        peak = peak_flux_density((B_x.reshape(-1)[items], B_y.reshape(-1)[items]))
+        parts = core.harmonic_densities(core.parameter_arrays(items), peak, self.frequency)
+        volume = self._cell_volume().reshape(-1)[items]
+        core.set_totals(items, [part * volume for part in parts], self.window_mirror_factor)
+        q_core.reshape(-1)[items] = sum(parts)
+        return q_core
 
     def _indicator_flux(self):
         """error_indicator's flux: the complex host face fluxes of the last phasor solve (|jump|^2 per face)."""

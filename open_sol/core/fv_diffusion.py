@@ -1596,8 +1596,8 @@ class DiffusionSystem:
             raise RuntimeError(f"{self.label()}: fixed_region_outflow needs a solve first (no rhs built yet)")
         # Off-diagonal entries A_rc = -g_rc from a masked row to an unmasked column: sum A_rc (u_c - u_r) =
         # g (u_r - u_c), per coupled pair from the kept face terms (the assembly's entries: no A_eff CSR is kept)
-        edge_outflow = crossing_outflow(self.unknown2d, mask_window, self.face_conductances, self.wrap_conductance,
-                                        self.wrap_sign, self.cross)
+        edge_outflow, _ = crossing_outflow(self.unknown2d, mask_window, self.face_conductances, self.wrap_conductance,
+                                           self.wrap_sign, self.cross)
         unknown = self.unknown.astype(np.float64)
 
         # Exact row sum of A_eff (interior, cross-term and periodic-wrap parts sum to 0): outer-face conductance + loss
@@ -1649,28 +1649,23 @@ class DiffusionSystem:
         xp = self.xp
         f64 = np.float64
         free = self.free.astype(bool)
-        free_flat = free.ravel()
-        unknown = self.unknown.astype(f64)
-        unknown_window = unknown.reshape(self.window_shape)
+        unknown_window = self.unknown2d.astype(f64)
 
         def free_sums(values):
             """(sum, sum of magnitudes) over the free cells."""
             values = xp.where(free, values, 0.0)
             return xp.sum(values), xp.sum(xp.abs(values))
 
-        pattern = self.pattern
-        crossing = free_flat[pattern.entry_rows] & ~free_flat[pattern.indices]   # free row -> held column entries
-        crossing_rows, crossing_columns = pattern.entry_rows[crossing], pattern.indices[crossing]
-        held_flows = (-self.operator_full.data[crossing].astype(f64)
-                      * (unknown[crossing_columns] - unknown[crossing_rows]))
-        del crossing, crossing_rows, crossing_columns
+        # free row -> held column entries, from the kept face terms (no A_eff CSR is kept)
+        held_outflow, held_gross = crossing_outflow(self.unknown2d, free, self.face_conductances,
+                                                    self.wrap_conductance, self.wrap_sign, self.cross)
         drive_cells = self.rhs_drive.astype(f64) - self.extra_rhs.astype(f64)   # per cell: drive - face outflow
         for cells, conductance, _ in self.face_terms.values():
             drive_cells[cells] -= xp.asarray(conductance, dtype=f64) * unknown_window[cells]
         boundary_inflow, boundary_gross = free_sums(drive_cells)
         del drive_cells
-        boundary_inflow = boundary_inflow + xp.sum(held_flows)
-        boundary_gross = boundary_gross + xp.sum(xp.abs(held_flows))
+        boundary_inflow = boundary_inflow - held_outflow
+        boundary_gross = boundary_gross + held_gross
         losses, losses_gross = free_sums(self.extra_diag.astype(f64) * unknown_window - self.extra_rhs.astype(f64))
         if self.azimuthal_diagonal is None:
             azimuthal = azimuthal_gross = 0.0
@@ -1692,8 +1687,10 @@ class DiffusionSystem:
         precision = max(float(np.finfo(self.dtype).eps), float(getattr(self.linear_solver, 'tolerance', 0.0) or 0.0))
         _, rhs_magnitude = free_sums(rhs_full)
         del rhs_full
-        diagonal = xp.abs(self.operator_full.diagonal().astype(f64)).reshape(self.window_shape)
-        _, row_magnitude = free_sums(diagonal * xp.abs(unknown_window))   # |A| |u| <= 2 diag |u| (M-matrix rows)
+        diagonal = self._conduction_diagonal.reshape(self.window_shape).astype(f64) + self.extra_diag   # of A_eff
+        if self.capacity_over_dt is not None:
+            diagonal += self.capacity_over_dt
+        _, row_magnitude = free_sums(diagonal * unknown_window)   # |A| |u| <= 2 |diag| |u| (M-matrix rows)
         terms = {name: float(value) for name, value in (('source', source), ('boundary_inflow', boundary_inflow),
                                                          ('losses', losses), ('azimuthal', azimuthal),
                                                          ('stored', stored))}
@@ -1809,8 +1806,16 @@ class DiffusionPhysicsBase(PhysicsSolver):
     def add_boundary_flux(self, weights, value, outline=False) -> None:
         """Add an inward flux `value` through perimeter faces: applied source += value * weights [1/m] (window cells).
         outline=True: weights = drawn outline length / geometric cell area (cut cells, core.cut_cells outline_pieces),
-        kept as totals when insulated-wall volume fractions change the cell areas."""
+        kept as totals when insulated-wall volume fractions change the cell areas. 3D: weights a BoxValues (BuildContext
+        .perimeter_weights; added on its box only when the value is a scalar)."""
         system = self.system
+        if isinstance(weights, BoxValues) and not outline:
+            flux = system.window_values(value, 'boundary flux value', DTYPE)
+            if flux.ndim == 0:
+                target, source = weights.window_part(system.window)
+                self._applied_source_window[target] += flux * source
+                self._applied_source_changed()
+                return
         weights_window = system.window_values(weights, 'boundary flux weights', DTYPE)
         if weights_window.ndim == 0:
             raise ValueError("boundary flux weights must be a full-grid array [1/m]")

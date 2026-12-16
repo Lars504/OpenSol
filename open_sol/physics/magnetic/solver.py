@@ -360,8 +360,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         return True
 
     def set_external_field(self, B_x: float, B_y: float) -> None:
-        """Uniform external flux density [T] by holding the outermost window cells at the external potential evaluated
-        at their faces toward the free cells (axisymmetric: B_y = B_z only, x_lo is the axis)."""
+        """Uniform external flux density [T] by holding the outermost window cells of every face that is no model mirror
+        plane at the external potential evaluated at their faces toward the free cells (axisymmetric: B_y = B_z only,
+        x_lo is the axis); a mirror plane keeps its own face condition, the potential's reference point lies on every
+        odd plane (mirror_fields). After set_mirror_faces; ValueError when the field does not fit a mirror plane."""
         values, mask = self._external_ring(float(B_x), float(B_y))
         system = self.system
         system.set_fixed(self.xp.asarray(mask), self.xp.asarray(values, dtype=system.dtype))
@@ -643,30 +645,43 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         return face_drive_terms(system, -remanence_y, remanence_x)
 
     def _external_ring(self, B_x, B_y):
-        """(values, mask) host window arrays of the held outer ring: the external potential at the ring cells' faces
-        toward the free cells (held cells are ideal: the free half cell links them), planar A = B_x y - B_y x,
-        axisymmetric psi = B_z r^2 / 2 (x_hi at its inner face, exact with the ring-integral half cells; the z rows at
-        the centres, z faces carry no flow)."""
+        """(values, mask) host window arrays of the held outer ring on the faces that are no model mirror plane: planar
+        A = B_x (y - c_y) - B_y (x - c_x) at the ring cells' faces toward the free cells (c: mirror_fields.
+        reference_point, on every odd plane, else the window's lower corner); axisymmetric psi = B_z r^2 / 2 (x_hi at
+        its inner face, exact with the ring-integral half cells; the z rows at the centres). A mirror face keeps its
+        own condition (its ring layer stays free, except the corner cells of a ringed neighbour face)."""
+        from .mirror_fields import check_external_field, reference_point
         x_faces, y_faces, x_centres, y_centres = self._x_faces, self._y_faces, self._x_centres, self._y_centres
         shape = self.system.window_shape
         values = np.zeros(shape)
         mask = np.zeros(shape, dtype=bool)
+        mirrors = dict(self.mirror_faces)
+        label = f"{self.type_label} '{self.name}'"
+        if self._axisymmetric and B_x != 0.0:
+            raise ValueError(f'{label}: an axisymmetric external field is axial only (B_x = B_r must be 0, got {B_x})')
+        check_external_field(mirrors, (B_x, B_y), 'vector_2d', label)
+        # x layers first, then the y layers of the ringed y faces: a corner cell keeps the value of the layer whose
+        # free neighbour it faces (a mirror y face frees the x layer's corner neighbour along x)
         if self._axisymmetric:
-            if B_x != 0.0:
-                raise ValueError(f"magnetostatics '{self.name}': an axisymmetric external field is axial only "
-                                 f'(B_x = B_r must be 0, got {B_x})')
-            values[-1, :] = 0.5 * B_y * x_faces[-2] ** 2   # at the face shared with the free neighbour
-            values[:, 0] = values[:, -1] = 0.5 * B_y * x_centres ** 2
-            mask[-1, :] = True
+            values[-1, :] = 0.5 * B_y * x_faces[-2] ** 2   # at the face shared with the free neighbour (held = ideal)
+            y_values = {'y_lo': 0.5 * B_y * x_centres ** 2, 'y_hi': 0.5 * B_y * x_centres ** 2}
+            layers = {'x_hi': (-1, slice(None))}
         else:
+            centre_x, centre_y = reference_point(mirrors, ((0.0, x_faces[-1]), (0.0, y_faces[-1])), (0.0, 0.0))
+
             def potential(x, y):
-                return B_x * y - B_y * x
+                return B_x * (y - centre_y) - B_y * (x - centre_x)
             values[0, :] = potential(x_faces[1], y_centres)
             values[-1, :] = potential(x_faces[-2], y_centres)
-            values[:, 0] = potential(x_centres, y_faces[1])
-            values[:, -1] = potential(x_centres, y_faces[-2])
-            mask[[0, -1], :] = True
-        mask[:, [0, -1]] = True
+            y_values = {'y_lo': potential(x_centres, y_faces[1]), 'y_hi': potential(x_centres, y_faces[-2])}
+            layers = {'x_lo': (0, slice(None)), 'x_hi': (-1, slice(None))}
+        layers.update({'y_lo': (slice(None), 0), 'y_hi': (slice(None), -1)})
+        for face, layer in layers.items():
+            if face in mirrors:
+                continue
+            if face in y_values:
+                values[layer] = y_values[face]
+            mask[layer] = True
         return values, mask
 
     def _write_potential_field(self):

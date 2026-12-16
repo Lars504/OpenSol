@@ -195,8 +195,9 @@ def _check_bar(results_by_name):
 # T_zz(L) = c^D u'(L) - (e33 / eps) D = 0. Open (drive floating, Q = 0): D = 0, f_a = (2 n - 1) v_D / (4 L), v_D =
 # sqrt(c^D / rho), V_drive = (e33 / eps) u_z(L). Short (drive 0 V): D = e33 u_z(L) / L, so x cos x = k_t^2 sin x with x =
 # omega L / v_D, k_t^2 = e33^2 / (eps c^D), and Q_drive = -D A. Mode 1 (the live one) peaks at z = L: u_z(L) = 1 m. The
-# 0.125 um cross section puts every mode with lateral variation above ~14 GHz, far over the two longitudinal ones.
-_THICKNESS_SIZE = (0.125 * UM, 0.125 * UM, 1.0 * UM)
+# 62.5 nm cross section (one cell) puts every mode with lateral variation above ~28 GHz, far over the two longitudinal
+# ones.
+_THICKNESS_SIZE = (0.0625 * UM, 0.0625 * UM, 1.0 * UM)
 _THICKNESS_CELL = 0.0625 * UM
 _THICKNESS_MODES = 2
 _THICKNESS_TOLERANCE = 1e-4      # relative: frequencies and mode-1 electrode values (P2, k h <= 0.3)
@@ -274,7 +275,7 @@ def _check_thickness(results_by_name):
 # tan x / x + j g x = 0 with g x = omega C0 R, g = v_D C0 R / L (R -> 0: the short roots, R -> inf: the open ones; Im x > 0
 # decays for exp(+j omega t)). Found by Newton along a continuation in R from the short root of mode 1. Runs: matched (R =
 # 1 / (omega_m C0), omega_m the geometric mean of the short / open omega: Q of order 1 / k_t^2, tests the frozen pencil and
-# the Newton step where the load is strong) and line (R = 50 Ohm: kappa_e / omega ~ 1e-7, the first-order regime of the
+# the Newton step where the load is strong) and line (R = 50 Ohm: kappa_e / omega < 1e-7, the first-order regime of the
 # LN resonator experiment).
 _LOADED_RUNS = ('matched', 'line')
 _LINE_RESISTANCE = 50.0                # Ohm
@@ -355,26 +356,24 @@ def _check_loaded(results_by_name):
 # ---- solid_fem3d_capacitor: piezoelectric on, e = 0, two dielectric layers between z electrodes ----
 # bottom (z < 0.25 um) and island (0.25 .. 0.5 um): an isotropic solid with eps_dc_xx / _yy / _zz = 6 / 5 / 4 and eps_xy
 # = 1 (eps_xz = eps_yz = 0, so E along z leaves D along z: the insulating sides hold); top (0.5 .. 1 um): void (no
-# stiffness), eps_dc 9. phi is piecewise linear in z with its kink on element faces, so P1 / P2 are exact: series runs C =
+# stiffness), eps_dc 9. phi is piecewise linear in z with its kink on element faces, so P2 is exact: series run C =
 # eps0 A / (d_1 / 4 + d_2 / 9); island run: the island an Electrode (domain), floating with charge 0, so it is an
-# equipotential conductor and C = eps0 A / (0.25 um / 4 + d_2 / 9); charged run: the drive floating with charge Q, V = Q /
-# C. The solid needs its rollers (x_lo, y_lo, z_lo); with e = 0 it stays undeformed. Probes read node-averaged E / D:
-# exact only in elements whose nodes see one field (the island run checks the low point's potential alone).
+# equipotential conductor and C = eps0 A / (0.25 um / 4 + d_2 / 9). P1 and a floating drive with a charge:
+# solid_fem3d_piezo_bar_static. The solid needs its rollers (x_lo, y_lo, z_lo); with e = 0 it stays undeformed. Probes
+# read node-averaged E / D: exact only in elements whose nodes see one field (the island run checks the low point's
+# potential alone).
 _CAPACITOR_SIZE = (0.5 * UM, 0.5 * UM, 1.0 * UM)
 _LAYER_Z = (0.25 * UM, 0.5 * UM)                     # top of the bottom box, top of the island box
 _BOTTOM_EPS = {'eps_dc_xx': 6.0, 'eps_dc_yy': 5.0, 'eps_dc_zz': 4.0, 'eps_dc_xy': 1.0}
 _TOP_EPS = 9.0
 _CAPACITOR_VOLTAGE = 2.0                             # V
-_CAPACITOR_CHARGE = 2e-17                            # C (charged run)
 _CAPACITOR_POINTS = {'low': (0.2 * UM, 0.3 * UM, 0.1 * UM), 'high': (0.2 * UM, 0.3 * UM, 0.8 * UM)}
 _CAPACITOR_COMPONENTS = ('electric_potential', 'electric_field_x', 'electric_field_z', 'electric_displacement_x',
                          'electric_displacement_z', 'u_z')
-_CAPACITOR_RUNS = {'series_quadratic': ('series', 'quadratic'), 'series_linear': ('series', 'linear'),
-                   'island': ('island', 'quadratic'), 'charged': ('charged', 'quadratic')}
+_CAPACITOR_RUNS = ('series', 'island')
 
 
 def _capacitor_spec(run):
-    kind, discretization = _CAPACITOR_RUNS[run]
     width, depth, height = _CAPACITOR_SIZE
     geometry = [_box('bottom', 0.0, 0.0, 0.0, width, depth, _LAYER_Z[0]),
                 _box('island', 0.0, 0.0, _LAYER_Z[0], width, depth, _LAYER_Z[1]),
@@ -383,17 +382,14 @@ def _capacitor_spec(run):
     materials = [MaterialSpec('film', properties=_elastic(100e9, 0.3, **_BOTTOM_EPS), selection=['bottom', 'island']),
                  MaterialSpec('gap', properties={'eps_dc': _TOP_EPS}, selection=['top'])]
     features = [FeatureSpec('x_roller', 'roller', ['x_lo']), FeatureSpec('y_roller', 'roller', ['y_lo']),
-                FeatureSpec('z_roller', 'roller', ['z_lo']), _electrode('ground', 'z_lo')]
-    if kind == 'charged':
-        features.append(_electrode('drive', 'z_hi', 'floating', charge=_CAPACITOR_CHARGE))
-    else:
-        features.append(_electrode('drive', 'z_hi', voltage=_CAPACITOR_VOLTAGE))
-    if kind == 'island':
+                FeatureSpec('z_roller', 'roller', ['z_lo']), _electrode('ground', 'z_lo'),
+                _electrode('drive', 'z_hi', voltage=_CAPACITOR_VOLTAGE)]
+    if run == 'island':
         features.append(FeatureSpec('island_electrode', 'electrode_domain', ['island'],
                                     {'connection': 'floating', 'voltage': 0.0, 'charge': 0.0}))
     probes = [probe for name in _CAPACITOR_POINTS for probe in _probes(name, _CAPACITOR_COMPONENTS)]
     return _solid_spec(f'Self-test: two-layer capacitor, piezoelectric solid on tetrahedra ({run})', _CAPACITOR_SIZE,
-                       materials, [*features, *probes], geometry, discretization, settings=_PIEZO)
+                       materials, [*features, *probes], geometry, settings=_PIEZO)
 
 
 def _check_capacitor(results_by_name):
@@ -408,11 +404,10 @@ def _check_capacitor(results_by_name):
         errors[item], tolerances[item] = error, tolerance
 
     for run, results in results_by_name.items():
-        kind, _ = _CAPACITOR_RUNS[run]
-        bottom_thickness = _LAYER_Z[0] if kind == 'island' else _LAYER_Z[1]   # the island is equipotential
+        bottom_thickness = _LAYER_Z[0] if run == 'island' else _LAYER_Z[1]   # the island is equipotential
         resistance = bottom_thickness / bottom_eps + top_thickness / top_eps   # sum d / eps_r [m]
         capacitance = EPS0 * area / resistance
-        voltage = _CAPACITOR_CHARGE / capacitance if kind == 'charged' else _CAPACITOR_VOLTAGE
+        voltage = _CAPACITOR_VOLTAGE
         flux = -EPS0 * voltage / resistance          # D_z, uniform
         low_z, high_z = _CAPACITOR_POINTS['low'][2], _CAPACITOR_POINTS['high'][2]
         expected = {'low': {'electric_potential': voltage * (low_z / bottom_eps) / resistance,
@@ -424,7 +419,7 @@ def _check_capacitor(results_by_name):
         for point, values in expected.items():
             values.update({'electric_field_x': 0.0, 'electric_displacement_x': 0.0, 'electric_displacement_z': flux,
                            'u_z': 0.0})
-            if kind == 'island' and point == 'low':   # its element's z = 0.25 um nodes average in the island's E = 0
+            if run == 'island' and point == 'low':   # its element's z = 0.25 um nodes average in the island's E = 0
                 values = {name: values[name] for name in ('electric_potential', 'u_z')}
             scales = {'electric_potential': voltage, 'electric_field_x': field_scale, 'electric_field_z': field_scale,
                       'electric_displacement_x': abs(flux), 'electric_displacement_z': abs(flux), 'u_z': 1e-12}
@@ -436,7 +431,7 @@ def _check_capacitor(results_by_name):
         add(f'{run}.V_drive', max_relative_error(drive['V'], voltage, voltage), _VALUE_TOLERANCE)
         add(f'{run}.Q_drive', max_relative_error(drive['Q'], charge, charge), _VALUE_TOLERANCE)
         add(f'{run}.Q_ground', max_relative_error(ground['Q'], -charge, charge), _VALUE_TOLERANCE)
-        if kind == 'island':
+        if run == 'island':
             island = results.result(_SOLID, 'island_electrode')
             island_voltage = voltage * (_LAYER_Z[0] / bottom_eps) / resistance
             add(f'{run}.V_island', max_relative_error(island['V'], island_voltage, voltage), _VALUE_TOLERANCE)
@@ -492,7 +487,7 @@ PIEZO_FEM_3D_CASES = (
                      'solid_fem3d_piezo_thickness_modes with the drive electrode connection resistive_load: the complex '
                      'mode-1 frequency against the continuum root of 1 - k_t^2 tan x / x + j omega C0 R = 0 (x = omega L '
                      '/ v_D, C0 = eps0 eps33 A / L). Runs matched (R = 1 / (omega_m C0), omega_m between the short and '
-                     'open roots: strong damping, Q ~ 1 / k_t^2) and line (R = 50 Ohm: kappa_e / omega ~ 1e-7, the '
+                     'open roots: strong damping, Q ~ 1 / k_t^2) and line (R = 50 Ohm: kappa_e / omega < 1e-7, the '
                      f'first-order regime). Complex f within {_LOADED_FREQUENCY_TOLERANCE:g} relative; the line run\'s '
                      f'energy_decay_rate within {_LOADED_DECAY_TOLERANCE:g} of 4 pi Im f. Pins the load term (sign, s^2 '
                      '/ R scaling), the frozen complex symmetric shift-invert, the Newton step on the Rayleigh '
@@ -504,11 +499,10 @@ PIEZO_FEM_3D_CASES = (
         description=('Piezoelectric solid_mechanics_3d with e = 0 on builtin tetrahedra of a 0.5 x 0.5 x 1 um box: an '
                      'isotropic solid film (z < 0.5 um, eps_dc_xx / _yy / _zz 6 / 5 / 4, eps_dc_xy 1) under a void '
                      'layer (eps_dc 9, no stiffness: the potential lives on void elements too), electrodes ground (z_lo) '
-                     'and drive (z_hi). Runs series_quadratic / series_linear: C = eps0 A / (d_1 / 4 + d_2 / 9), the '
+                     f'and drive (z_hi, {_CAPACITOR_VOLTAGE:g} V). Run series: C = eps0 A / (d_1 / 4 + d_2 / 9), the '
                      'piecewise-linear potential, E and D at a probe in each layer; island: an Electrode (domain) '
                      'floating with charge 0 on the film part 0.25 .. 0.5 um (an equipotential conductor: its V from '
-                     'the divider, its Q 0, C of the shortened film); charged: the drive floating with '
-                     f'{_CAPACITOR_CHARGE:g} C, V = Q / C. Exact in P1 / P2: probes within {_FIELD_TOLERANCE:g}, '
+                     f'the divider, its Q 0, C of the shortened film). Exact in P2: probes within {_FIELD_TOLERANCE:g}, '
                      f'electrode values within {_VALUE_TOLERANCE:g}. measured = error = the worst deviation in '
                      'tolerance units, tolerance 1.'),
         specs=lambda: {run: _capacitor_spec(run) for run in _CAPACITOR_RUNS}, check=_check_capacitor),

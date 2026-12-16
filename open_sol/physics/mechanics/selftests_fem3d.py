@@ -1,8 +1,8 @@
 """solid_mechanics_3d on tetrahedron meshes (SolidMechanicsFEMPhysics3D, builtin Kuhn 'tetrahedra' meshes, no gmsh):
 uniaxial block (P1 and P2, exact), confined column (P2, exact quadratic), a Fixed support on an object's interface
 faces, heat -> solid thermal expansion on the same mesh, an anisotropic (rotated crystal / partial c_ij) block under a
-uniform strain and its free thermal expansion (exact), roller-box vibration modes against the continuum (isotropic
-lowest and shifted, orthotropic), the rigid-mode rank check (CPU, no model) and the cuDSS eigen factorisations against
+uniform strain and its free thermal expansion (exact), roller-box vibration modes against the continuum (orthotropic,
+nearest a target), the rigid-mode rank check (CPU, no model) and the cuDSS eigen factorisations against
 SuperLU (GPU with nvmath). Model runs read probes, support reactions and the resonance table. definition3d registers
 them."""
 import math
@@ -352,14 +352,15 @@ def _check_aniso(results_by_name):
 # component a present for p_a > 0; per triple the 3 x 3 orthotropic symbol (axes along x, y, z) Gamma_xx = c11 k_x^2 +
 # c66 k_y^2 + c55 k_z^2, Gamma_yy = c66 k_x^2 + c22 k_y^2 + c44 k_z^2, Gamma_zz = c55 k_x^2 + c44 k_y^2 + c33 k_z^2,
 # Gamma_xy = (c12 + c66) k_x k_y, Gamma_xz = (c13 + c55) k_x k_z, Gamma_yz = (c23 + c44) k_y k_z (isotropic: longitudinal
-# c_L |k| and transverse c_T |k|). Sizes 1 x 0.625 x 0.375 um keep the 6 lowest isotropic modes apart (L100, T110,
-# T210, L010, T101, T011). P2 on h = 62.5 nm: eigenvalue error ~(k h)^4 / 1e2 (estimate).
+# c_L |k| and transverse c_T |k|). Sizes 1 x 0.625 x 0.375 um keep the lowest modes apart. One run: the orthotropic block,
+# the 4 modes nearest a target 3 % above its 4th lowest (T101, L010, T011, T210: c55, c22, c44 and c11 / c12 / c66);
+# the isotropic E / nu modes at target 0 are in solid_fem3d_prestressed_modes. P2 on h = 62.5 nm: eigenvalue error
+# ~(k h)^4 / 1e2 (estimate).
 _MODES_SIZE = (1.0 * UM, 0.625 * UM, 0.375 * UM)
 _MODES_CELL = 0.0625 * UM
 _MODES_ELASTIC = (70e9, 0.25)
 _MODES_DENSITY = 2200.0
-_MODES_LOWEST = 6
-_MODES_SHIFTED = 3
+_MODES_SHIFTED = 4
 _MODES_SHIFT = (3, 1.03)                            # target 3 % above the 4th lowest continuum mode
 _MODES_TOLERANCE = 1e-3                             # relative frequency
 _TABLE = 'modes'
@@ -397,47 +398,35 @@ def _continuum_modes(constants=None, density=_MODES_DENSITY, orders=4):
     return sorted(frequencies)
 
 
-def _modes_target():
+def _modes_reference():
+    """(target frequency [Hz], the _MODES_SHIFTED orthotropic continuum frequencies ranked by |f - target|)."""
     index, factor = _MODES_SHIFT
-    return factor * _continuum_modes()[index]
-
-
-def _modes_spec(target, count, properties=None):
-    return _solid_spec(
-        'Self-test: roller-box vibration modes on tetrahedra (quadratic)', _MODES_SIZE,
-        [MaterialSpec('block', properties=properties or _elastic(*_MODES_ELASTIC, rho=_MODES_DENSITY),
-                      selection=['all'])],
-        [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi']),
-         FeatureSpec(_TABLE, 'resonance_table')], cell=_MODES_CELL,
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}),
-        settings={'target_frequency': target})
+    continuum = _continuum_modes(_ORTHOTROPIC, _ORTHOTROPIC_DENSITY)
+    target = factor * continuum[index]
+    return target, sorted(continuum, key=lambda value: abs(value - target))[:_MODES_SHIFTED]
 
 
 def _modes_specs():
-    return {'lowest': _modes_spec(0.0, _MODES_LOWEST), 'shifted': _modes_spec(_modes_target(), _MODES_SHIFTED),
-            'orthotropic': _modes_spec(0.0, _MODES_LOWEST, {**_ORTHOTROPIC, 'rho': _ORTHOTROPIC_DENSITY})}
+    target, _ = _modes_reference()
+    return {'orthotropic': _solid_spec(
+        'Self-test: roller-box vibration modes on tetrahedra (quadratic)', _MODES_SIZE,
+        [MaterialSpec('block', properties={**_ORTHOTROPIC, 'rho': _ORTHOTROPIC_DENSITY}, selection=['all'])],
+        [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi']),
+         FeatureSpec(_TABLE, 'resonance_table')], cell=_MODES_CELL,
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_SHIFTED}),
+        settings={'target_frequency': target})}
 
 
 def _check_modes(results_by_name):
-    """Table frequencies in rank order against the continuum (shifted: ranked by |f - f_target|; orthotropic: the c_ij
-    block's own continuum)."""
-    continuum = _continuum_modes()
-    target = _modes_target()
-    expected = {'lowest': continuum[:_MODES_LOWEST],
-                'shifted': sorted(continuum, key=lambda value: abs(value - target))[:_MODES_SHIFTED],
-                'orthotropic': _continuum_modes(_ORTHOTROPIC, _ORTHOTROPIC_DENSITY)[:_MODES_LOWEST]}
-    errors, measured = {}, {}
-    for run, references in expected.items():
-        if run not in results_by_name:
-            continue
-        rows = results_by_name[run].result(_SOLID, _TABLE)['rows']
-        measured[run] = [float(row[1]) for row in rows]
-        if len(rows) < len(references):
-            errors[run] = math.inf
-            continue
-        errors[run] = max(abs(value / reference - 1.0) for value, reference in zip(measured[run], references))
-    return worst_result(errors, _MODES_TOLERANCE, measured_Hz=measured, continuum_Hz=expected,
-                        target_frequency_shifted=target)
+    """Table frequencies in rank order (|f - f_target|) against the orthotropic continuum."""
+    target, expected = _modes_reference()
+    rows = results_by_name['orthotropic'].result(_SOLID, _TABLE)['rows']
+    measured = [float(row[1]) for row in rows]
+    if len(measured) < len(expected):
+        raise ValueError(f'expected {len(expected)} modes in the table, got {len(measured)}')
+    errors = {f'rank {rank}': abs(value / reference - 1.0)
+              for rank, (value, reference) in enumerate(zip(measured, expected), start=1)}
+    return worst_result(errors, _MODES_TOLERANCE, measured_Hz=measured, continuum_Hz=expected, target_frequency=target)
 
 
 # ---- solid_fem3d_rigid_mode_check: the Gram rank test of ElasticFEMSystem3D (no model run) ----
@@ -479,10 +468,12 @@ def _check_rigid_modes(_):
 
 # ---- solid_fem3d_modes_cudss: cuDSS LDL^T (double, mixed) against host SuperLU on the same pencil (GPU) ----
 _CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy)
+_CUDSS_CELL = 0.125 * UM        # the same matrices go to every factorisation: no discretisation error enters
+_CUDSS_MODES = 6
 
 
 def _check_cudss(_):
-    """The roller-box pencil (P2, 62.5 nm Kuhn cells) by eigsh_shifted at 0 with factorization superlu, cudss and
+    """The isotropic roller-box pencil (P2, 125 nm Kuhn cells) by eigsh_shifted at 0 with factorization superlu, cudss and
     cudss_mixed; error = largest relative eigenvalue difference to SuperLU. Passes noted without nvmath-python."""
     from ...fem.elasticity3d import isotropic_matrix_3d
     from ...fem.mesh3d import structured_box_mesh
@@ -492,7 +483,7 @@ def _check_cudss(_):
     if not cudss_available():
         return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _CUDSS_EIGEN_TOLERANCE,
                 'details': {'skipped': 'nvmath-python (cuDSS) is not installed'}}
-    axes = [np.linspace(0.0, side, int(round(side / _MODES_CELL)) + 1) for side in _MODES_SIZE]
+    axes = [np.linspace(0.0, side, int(round(side / _CUDSS_CELL)) + 1) for side in _MODES_SIZE]
     mesh = structured_box_mesh(*axes)
     system = ElasticFEMSystem3D(mesh, 2, lambda: 'cuDSS self-test')
     for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi'):
@@ -507,7 +498,7 @@ def _check_cudss(_):
     eigenvalues, details = {}, {'free_dofs': int(free.size)}
     for factorization in ('superlu', 'cudss', 'cudss_mixed'):
         solver = ArpackShiftInvertSolver(factorization=factorization)
-        values, _, applications, converged, factor = solver.eigsh_shifted(stiffness, mass, 0.0, _MODES_LOWEST,
+        values, _, applications, converged, factor = solver.eigsh_shifted(stiffness, mass, 0.0, _CUDSS_MODES,
                                                                           start_vector=start)
         eigenvalues[factorization] = np.sort(values)
         details[factorization] = {
@@ -572,21 +563,17 @@ FEM_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_roller_box_modes', label='Solid mechanics 3D on tetrahedra: roller-box vibration modes',
         description=(f'eigenfrequency study on quadratic tetrahedra ({_MODES_CELL / UM:g} um Kuhn cubes) of a '
-                     f'{_MODES_SIZE[0] / UM:g} x {_MODES_SIZE[1] / UM:g} x {_MODES_SIZE[2] / UM:g} um block (E '
-                     f'{_MODES_ELASTIC[0]:g} Pa, nu {_MODES_ELASTIC[1]:g}, rho {_MODES_DENSITY:g}) with rollers on all '
-                     f"six faces, host SuperLU eigen factor: run 'lowest' ({_MODES_LOWEST} modes at target 0) and run "
-                     f"'shifted' ({_MODES_SHIFTED} modes nearest {_MODES_SHIFT[1]:g} x the "
-                     f'{_MODES_SHIFT[0] + 1}th lowest) against the continuum roller-box modes (longitudinal c_L |k|, '
-                     'transverse c_T |k|, k = (p pi / L_x, q pi / L_y, r pi / L_z)) in rank order; run '
-                     f"'orthotropic' ({_MODES_LOWEST} lowest) with c_ij entries only (c11 / c22 / c33 "
+                     f'{_MODES_SIZE[0] / UM:g} x {_MODES_SIZE[1] / UM:g} x {_MODES_SIZE[2] / UM:g} um block with '
+                     'rollers on all six faces, host SuperLU eigen factor, c_ij entries only (c11 / c22 / c33 '
                      f"{_ORTHOTROPIC['c11']:g} / {_ORTHOTROPIC['c22']:g} / {_ORTHOTROPIC['c33']:g}, c12 / c13 / c23, c44 "
-                     f'/ c55 / c66 all different, rho {_ORTHOTROPIC_DENSITY:g}, no youngs_modulus) against the '
-                     'orthotropic roller-box continuum (the 3 x 3 symbol per k with c11 k_x^2 + c66 k_y^2 + c55 k_z^2 '
-                     '.., (c12 + c66) k_x k_y ..). Relative tolerance '
+                     f'/ c55 / c66 all different, rho {_ORTHOTROPIC_DENSITY:g}, no youngs_modulus): the {_MODES_SHIFTED} '
+                     f'modes nearest {_MODES_SHIFT[1]:g} x the {_MODES_SHIFT[0] + 1}th lowest in rank order against the '
+                     'orthotropic roller-box continuum (k = (p pi / L_x, q pi / L_y, r pi / L_z), the 3 x 3 symbol per k '
+                     'with c11 k_x^2 + c66 k_y^2 + c55 k_z^2 .., (c12 + c66) k_x k_y ..). Relative tolerance '
                      f'{_MODES_TOLERANCE:g} (discretisation error estimate). Pins the '
                      'consistent mass, the target shift, the ranking and the 3D c_ij stiffness (c44 / c55 / c66 '
                      'separately) on tetrahedra.'),
-        specs=_modes_specs, check=_check_modes, max_wall_time=450.0, heavy=True),
+        specs=_modes_specs, check=_check_modes),
     SelfTestCase(
         name='solid_fem3d_anisotropic_uniform_strain',
         label='Solid mechanics 3D on tetrahedra: anisotropic block, uniform strain and free expansion',
@@ -613,7 +600,8 @@ FEM_3D_CASES = (
         specs=dict, check=_check_rigid_modes),
     SelfTestCase(
         name='solid_fem3d_modes_cudss', label='Solid mechanics 3D on tetrahedra: cuDSS eigen factor vs SuperLU',
-        description=('The solid_fem3d_roller_box_modes pencil (P2, built directly, no model run) by eigsh_shifted at 0 '
+        description=('The pencil of an isotropic 1 x 0.625 x 0.375 um roller box (P2, 125 nm Kuhn cubes, built '
+                     'directly, no model run) by eigsh_shifted at 0 '
                      "with eigen factorization superlu, cudss (real LDL^T, double) and cudss_mixed (float32 LDL^T "
                      'refined to full accuracy): the six lowest eigenvalues of the cuDSS runs within relative '
                      f'{_CUDSS_EIGEN_TOLERANCE:g} of SuperLU. details record the cuDSS '

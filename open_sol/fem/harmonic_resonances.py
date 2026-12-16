@@ -383,15 +383,131 @@ def _resonance(omega, pml_fraction, region_fraction, field) -> HarmonicResonance
 
 
 def solve_system_resonances(system, target_frequency, n_resonances, *, eigen_solver=None, region_elements=None,
-                            min_region_fraction=0.0, pencil='auto', label=''):
+                            min_region_fraction=0.0, pencil='auto', label='', damped=False):
     """solve_harmonic_resonances of a fem.harmonic / harmonic3d system's eigen pencil (Dirichlet held at 0, its window
     rows and lumped |M| energy weights; region_elements: bool per mesh element, None = no region, column or filter);
-    fields in the system's full-mesh numbering (complex128, like system.values)."""
-    eigen = system.eigen_pencil(region_elements)
+    fields in the system's full-mesh numbering (complex128, like system.values). damped: a system with a damping term
+    C takes solve_damped_resonances (the quadratic eigenproblem; pencil is then ignored); else a damping term raises
+    (eigen_pencil)."""
+    eigen = system.eigen_pencil(region_elements, damped=damped)
+    if eigen.damping is not None:
+        return solve_damped_resonances(eigen.stiffness, eigen.damping, eigen.mass, target_frequency, n_resonances,
+                                       eigen_solver=eigen_solver, in_window=eigen.in_window,
+                                       energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
+                                       min_region_fraction=min_region_fraction, field_of=eigen.spread, label=label)
     return solve_harmonic_resonances(eigen.stiffness, eigen.mass, target_frequency, n_resonances,
                                      eigen_solver=eigen_solver, pencil=pencil, in_window=eigen.in_window,
                                      energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
                                      min_region_fraction=min_region_fraction, field_of=eigen.spread, label=label)
+
+
+def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resonances, *, eigen_solver=None,
+                            symmetric=True, in_window=None, energy_weights=None, in_region=None, min_region_fraction=0.0,
+                            field_of=None, pml_fraction_limit=PML_RESONANCE_FRACTION, label=''):
+    """HarmonicResonanceSolve of the quadratic (K + j omega C - omega^2 M) u = 0 (viscous damping C; K, M as
+    solve_harmonic_resonances, any of them complex): up to n_resonances resonances nearest target_frequency [Hz].
+    Linearised in omega with x = (u, omega u): [[K, 0], [0, M]] x = omega [[-j C, M], [M, 0]] x (both blocks complex
+    symmetric when K, C, M are), solved by shift-invert ARPACK at sigma = omega_t (1 + SHIFT_RELATIVE_OFFSET) with ONE
+    factor of Q = K + j sigma C - sigma^2 M of the free size n: (A - sigma B)^-1 B (z1, z2) = (x, sigma x + z1), x =
+    Q^-1 (-j C z1 + M z2 + sigma M z1); theta = 1 / (omega - sigma). Every physical pair omega, -conj(omega) appears:
+    _candidates keeps Re omega > 0 (overdamped, purely imaginary roots are dropped as invalid). symmetric: K, C, M
+    complex symmetric (False: a Bloch-reduced Hermitian pencil, general factor). Filters, field_of and the info as
+    solve_harmonic_resonances (pencil 'damped_quadratic'); host ARPACK on 2 n complex128 rows (the Krylov basis is
+    twice the linear pencil's)."""
+    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver, pattern_combination
+    started = time.perf_counter()
+    eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
+    target_frequency = float(target_frequency)
+    if not (math.isfinite(target_frequency) and target_frequency >= 0.0):
+        raise ValueError(f'resonance solve needs a finite target frequency >= 0 [Hz], got {target_frequency!r}')
+    if isinstance(n_resonances, bool) or int(n_resonances) != n_resonances or n_resonances < 1:
+        raise ValueError(f'n_resonances must be an integer >= 1, got {n_resonances!r}')
+    n_resonances = int(n_resonances)
+    stiffness, damping, mass = stiffness.tocsr(), damping.tocsr(), mass.tocsr()
+    n_free = int(stiffness.shape[0])
+    if not (stiffness.shape == damping.shape == mass.shape == (n_free, n_free)):
+        raise ValueError(f'damped resonance solve needs square K, C, M of one shape, got {stiffness.shape}, '
+                         f'{damping.shape}, {mass.shape}')
+    if n_free < 4:
+        raise ValueError(f'resonance solve: only {n_free} free unknowns')
+    weights = _energy_weights(energy_weights, n_free)
+    in_window = _row_mask(in_window, n_free, 'window')
+    in_region = _row_mask(in_region, n_free, 'region')
+    min_region_fraction = _min_region_fraction(min_region_fraction, in_region)
+    omega_target = 2.0 * math.pi * target_frequency
+    sigma = omega_target * (1.0 + SHIFT_RELATIVE_OFFSET)
+    shifted = pattern_combination((stiffness, damping, mass), (1.0, 1j * sigma, -sigma * sigma))
+    try:
+        factorization = eigen_solver.factorize_host(shifted.tocsc().astype(np.complex128, copy=False),
+                                                    symmetric=bool(symmetric))
+    except RuntimeError as exc:
+        raise ValueError(_singular_text(target_frequency, exc)) from None
+    complex_damping = damping.astype(np.complex128, copy=False)
+    complex_mass = mass.astype(np.complex128, copy=False)
+    applications_before = eigen_solver.operator_applications
+    eigen_seconds_before = eigen_solver.total_eigen_seconds
+
+    def apply(vector):
+        upper, lower = vector[:n_free], vector[n_free:]
+        mass_upper = complex_mass @ upper
+        solved = factorization.solve_host(-1j * (complex_damping @ upper) + complex_mass @ lower + sigma * mass_upper)
+        return np.concatenate((solved, sigma * solved + upper))
+    random = np.random.default_rng(_START_VECTOR_SEED)
+    start_vector = random.standard_normal(2 * n_free) + 1j * random.standard_normal(2 * n_free)
+    # the mirror roots -conj(omega) lie ~2 omega_t from the shift: the nearest Ritz values are the wanted ones
+    n_wanted = min(2 * n_resonances + EXTRA_EIGENVALUES, 2 * n_free - 2)
+    widenings, previous_count, warnings = 0, -1, []
+    while True:
+        theta, vectors, _, converged = eigen_solver.eigs(apply, 2 * n_free, n_wanted, start_vector)
+        theta = np.asarray(theta, dtype=np.complex128)
+        usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
+        omegas = np.full(theta.shape, np.nan, dtype=np.complex128)
+        omegas[usable] = sigma + 1.0 / theta[usable]
+        # _candidates works on lambda = omega^2 (its sqrt returns omega for Re omega > 0; Re omega <= 0 is invalid)
+        squared = np.where(np.isfinite(omegas) & (omegas.real > 0.0), omegas * omegas, np.nan)
+        candidates, counts = _candidates(squared, np.asarray(vectors)[:n_free], omega_target ** 2, omega_target,
+                                         weights, in_window, in_region, min_region_fraction, pml_fraction_limit)
+        if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
+                or n_wanted >= 2 * n_free - 2):
+            break
+        previous_count = len(candidates)
+        n_wanted = min(2 * n_wanted, 2 * n_free - 2)
+        widenings += 1
+    eigen_seconds = eigen_solver.total_eigen_seconds - eigen_seconds_before
+    eigen_done = time.perf_counter()
+    if not converged:
+        warnings.append(f'ARPACK converged only part of {n_wanted} eigenvalues near f = {target_frequency:.6g} Hz; '
+                        'resonances may be missing')
+    for key, text in (('static', 'static (constant) mode(s) dropped'),
+                      ('invalid', 'eigenvalue(s) with Re omega <= 0 (the mirror roots, overdamped modes) or infinite '
+                                  'dropped'),
+                      ('pml', f'PML mode(s) (more than {pml_fraction_limit:g} of the energy outside the window) '
+                              'dropped'),
+                      ('region', f'resonance(s) below the region energy fraction {min_region_fraction:g} dropped')):
+        if counts[key] and key != 'invalid':
+            warnings.append(f'{counts[key]} {text}')
+    resonances = [_resonance(omega, pml_fraction, region_fraction, vector if field_of is None else field_of(vector))
+                  for _, omega, pml_fraction, region_fraction, vector in candidates[:n_resonances]]
+    growing = sum(resonance.omega.imag < -_LOSSLESS_RELATIVE_IMAG * resonance.omega.real for resonance in resonances)
+    if growing:
+        warnings.append(f'{growing} kept resonance(s) with Im f < 0 (growing: a too thin or coarse PML, or gain)')
+    if len(resonances) < n_resonances:
+        warnings.append(f'{len(resonances)} of {n_resonances} resonances found near f = {target_frequency:.6g} Hz: '
+                        'move the target nearer or raise the number of resonances')
+    info = {'n_free': n_free, 'n_requested': n_resonances, 'target_frequency': target_frequency,
+            'pencil': 'damped_quadratic', 'label': label,
+            'factor': getattr(factorization, 'description', 'SuperLU'),
+            'factor_host_bytes': int(getattr(factorization, 'host_bytes', 0) or 0),
+            'factor_device_bytes': int(getattr(factorization, 'device_bytes', 0) or 0),
+            'factor_seconds': max(eigen_done - started - eigen_seconds, 0.0), 'eigen_seconds': eigen_seconds,
+            'seconds': time.perf_counter() - started,
+            'operator_applications': eigen_solver.operator_applications - applications_before,
+            'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(np.size(theta)),
+            'widenings': widenings, 'pml_resonances_dropped': counts['pml'],
+            'region_resonances_dropped': counts['region'], 'region': in_region is not None,
+            'min_region_fraction': min_region_fraction, 'warnings': warnings, 'single_basis': False}
+    getattr(factorization, 'release', lambda: None)()
+    return HarmonicResonanceSolve(resonances=resonances, info=info)
 
 
 def resonance_table(solve, selected_resonance=None) -> dict:
