@@ -56,7 +56,8 @@ open_sol/
 ├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
-│                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
+│                    # NLS envelopes, photonic S-parameter circuits: sparameter_network) fed by solved S / band / Kerr /
+│                    # Duffing tables; core only (core.circuit: netlists; core.sparameters: the shared S format)
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -560,7 +561,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
-  heat, potential, magnetic).
+  heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
   streams (recorded / not recorded runtimes), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
@@ -632,7 +633,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
-  numerics, stage inputs (provisional columns), self-tests.
+  numerics, stage inputs (provisional columns), self-tests, S-parameter circuits.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

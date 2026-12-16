@@ -531,3 +531,20 @@ A new accepted sync joins this list.
   circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
   `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+
+## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
+- One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,
+  mode numbers, reference-plane texts, normalisation 'power' (optical mode amplitudes) or 'power_wave' (RF references),
+  measured columns). A solver result carries it through `sparameter_result` (also the em_fdfd_3d touchstone feature,
+  which adds z / y): api `Results.sparameters` / `network`, the circuit package and the run directory's Touchstone file
+  read only these entries, so a new port solver writes them through `sparameter_result`, never its own keys.
+- 'power' data are written to Touchstone at the nominal 50 ohm with a comment saying so (`touchstone_comments`, read
+  back by `from_touchstone`): never renormalise them (`touchstone.renormalize` is for 'power_wave' only). Port names,
+  modes and planes survive a file round trip only through those comment lines (a foreign file reads as ports '1'..'n').
+- Single-column solvers (one mode_source per run) leave the other columns NaN with `measured` False; Touchstone needs a
+  complete matrix (`touchstone_of` raises, `sparameter_result` gives export_note instead of a file). A port sweep is
+  one run per excited port joined by `merge_columns` (same frequencies to 1e-12, same ports / modes / planes; a column
+  measured twice raises rather than averaging). The study machinery does not sweep the excited port (the source's
+  direction and the feature's source_port are no expressions): scripts run the N specs.
+- Frequencies outside an FDTD source spectrum (NaN fractions) are dropped by `mode_monitor_column`, counted in the
+  source text; a NaN in a measured column of an SParameters raises.

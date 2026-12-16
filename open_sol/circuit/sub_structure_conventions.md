@@ -72,3 +72,19 @@ Kerr mapping).
   physics.mechanics.duffing inside its check (the Duffing cross-check against the solid's own formulas): contracts
   circuit_pure / circuit_module_level skip selftests modules; the rest of the package imports neither. Tolerances and
   their reasons: constants at the top of `selftests.py`.
+
+## S-parameter circuits (`sparameter_network`)
+- Separate from network.py's coupled-mode resonators: components are S matrices (core.sparameters convention,
+  exp(+j omega t), frequencies in Hz, not rad/s), solved by the connection formula of the module header. core.circuit
+  (SPICE MNA) was not reused: its elements are voltages / currents, not travelling waves.
+- Every port of every instance is connected once or exposed once (a loose port raises: terminate it with
+  `termination()`); 'power' and 'power_wave' components never mix; connected 'power_wave' ports share their reference.
+- Tabulated data (Touchstone files, solver results) are interpolated, never extrapolated (FREQUENCY_MATCH_RTOL of the
+  top frequency), and must be complete (a port sweep first). 'polar' interpolation assumes the table samples each
+  entry's phase finer than pi per step; nothing can detect an aliased phase.
+- A nested `Circuit.component()` re-solves its netlist at every evaluation (and follows later netlist edits); its
+  external names must be dot-free. Its evaluate hands S back in the caller's frequency order (`solve` sorts).
+- Ring compact models are circuits of couplers and guides (no closed-form code to drift from the solver); the closed
+  forms live only in the self-tests. Coupler gauge: cross = -j kappa; partial reflector: real r, t = -j |t|.
+- Self-tests `selftests_sparameter_network` (`check_sparameter_format`, `check_sparameter_circuits`), cases
+  sparameter_format / circuit_sparameter_network in model.selftests_analytic (`_circuit_check(name, module)`).

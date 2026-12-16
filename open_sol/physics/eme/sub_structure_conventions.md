@@ -31,6 +31,11 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   breaks eme_vs_fdfd_step_hz.
 
 ## Model layer
+- S-parameters (feature 'sparameters', both types): `solver.ports_sparameters` reads `EMEPortsMonitor.history` (one
+  entry per solved omega, a repeat replaces; the eme_ports result keeps showing the last solve), keeps the reported port
+  modes that propagate at every wavelength and power-normalises the bilinear S (S_ij sqrt(p_i / p_j)); a change of the
+  mode normalisation or of `port_powers` changes it too. The reported mode counts must not change across wavelengths
+  (it raises).
 - Snapshot solutions (`EMEBase.solution_state` / `restore_solution`): a new renderer input that changes per solve
   joins the state. eps_sensitivity of a restored earlier solve comes only from the density cached at that solve (the
   optimization study's evaluations cache it; frequency_domain only when the field is stored), never from the live

@@ -220,10 +220,10 @@ CONTRACTS = (
     Contract('circuit_pure', 'open_sol.circuit (the classical coupled-mode circuit numerics) imports only itself and '
              'core: never physics, model, api, gui or io (its selftests module compares against physics inside its '
              'checks)', importers=tree('circuit'), only=tree('circuit', 'core'), skip=SELFTEST_MODULES),
-    Contract('circuit_module_level', 'open_sol.circuit imports only core.constants and itself at module level (numpy '
-             'there, scipy inside functions): the package imports light (its selftests module follows '
-             'selftests_module_level)', importers=tree('circuit'), scope='module',
-             only=('core.constants',) + tree('circuit'), skip=SELFTEST_MODULES),
+    Contract('circuit_module_level', 'open_sol.circuit imports only core.constants, core.sparameters (the shared '
+             'S-parameter format, numpy only) and itself at module level (numpy there, scipy inside functions): the '
+             'package imports light (its selftests module follows selftests_module_level)', importers=tree('circuit'),
+             scope='module', only=('core.constants', 'core.sparameters') + tree('circuit'), skip=SELFTEST_MODULES),
     Contract('circuit_importers', 'open_sol.circuit is imported by no package module but selftests modules (a seam '
              'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
              skip=tree('circuit') + SELFTEST_MODULES),

@@ -237,6 +237,12 @@ type's vocabulary and refusals are in its help texts and validation.
   env sin). After the first step ports re-solve on material drift (`ModePortSetup`, warnings into the append-only
   `runtime_warnings`). ModeMonitor fraction_* / phase_* need exactly one ModeSource (its sampled S(omega) on the
   monitor's grid).
+- S-parameters of mode ports (`definition_sparameters`, feature 'sparameters' of em_fdfd_ez / _hz, em_fdtd_ez / _hz,
+  em_fdfd_bor, em_fdtd_bor): built only from the mode monitors' own results (fraction_* / phase_*, through
+  `session.feature_result`), so it follows whatever normalisation those use; a new mode-port type with those series
+  only appends `sparameters_feature()`. One run = the column of the one mode_source; validation twins the result's
+  refusals (ports text, monitors, source launching inward, same mode number). em_fdtd_3d mode monitors give fractions
+  without phases: not wired (open). EME imports EXPORT_PARAMS / SPARAMETERS from here for its own feature.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =
