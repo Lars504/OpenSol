@@ -2,6 +2,8 @@
 MagnetostrictiveVibrationPhysics: small vibrations of a magnetostrictive structure about a static magnetic bias, one
 monolithic (u, A) system on 2D triangle meshes, planar plane strain or axisymmetric): settings, features, validation,
 estimates and the self-test loader. Registered by definition.register (magnetic)."""
+import math
+
 import numpy as np
 
 from ...core import time_estimate as te
@@ -124,7 +126,8 @@ def _coil_result(session, solver, coil, feature_spec, options):
         phasor_series('admittance', np.where(impedance != 0.0, 1.0 / impedance, np.nan), 'S', result['series'],
                       result['series_units'])
     result.update({'bias_flux_linkage': coil.bias_flux_linkage, 'mirror_factor': coil.mirror_factor,
-                   'turns': coil.turns, 'current': coil.current})
+                   'turns': coil.turns, 'current_abs': abs(coil.current),
+                   'current_phase': math.atan2(coil.current.imag, coil.current.real)})
     return result
 
 
