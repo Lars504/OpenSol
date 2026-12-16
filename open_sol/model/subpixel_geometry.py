@@ -659,7 +659,7 @@ def subpixel_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
         return MemoryEstimate()
     n_locations = estimated_location_count(spec, shapes, mesh)
     if mesh.z_edges is not None:
-        return _memory_estimate_3d(n_locations, mesh, len(honouring))
+        return _memory_estimate_3d(n_locations, mesh, honouring)
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     n_cells = int(mesh.n_cells)
     strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_cells * samples_per_cell)
@@ -670,10 +670,12 @@ def subpixel_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
     build_extra = (max(_STRIP_BYTES_PER_SAMPLE * strip_samples,
                        2 * strip_samples + _CHUNK_BYTES_PER_SAMPLE * batch_locations * 9 * samples_per_cell)
                    + 2 * n_cells + 3 * BYTES_PER_LOCATION * n_locations)
-    buffers = _BUFFER_BYTES_PER_LOCATION * (2 * n_locations // 3) * len(honouring)
+    # per honouring physics its own item, the physics named last ("... '<name>' ..."): the solve flow books it at
+    # that physics' set-up box, where the build allocates it (set_subpixel_smoothing in the physics' stages)
+    buffers = _BUFFER_BYTES_PER_LOCATION * (2 * n_locations // 3)
     return MemoryEstimate.from_items((
         ('interface geometry (approximate)', BYTES_PER_LOCATION * n_locations),
-        (f'averaging buffers ({len(honouring)} physics, approximate)', buffers),
+        *((f"averaging buffers '{name}' (approximate)", buffers) for name in honouring),
     ), build_extra=build_extra).labelled('subpixel smoothing')
 
 
@@ -686,7 +688,7 @@ _HOST_FACE_BYTES_PER_LOCATION = BYTES_PER_LOCATION_3D + 16   # host copy per hon
 _REFRESH_BYTES_PER_LOCATION = 48      # re-quantisation temporaries of a refresh (material_index3d on 1D arrays)
 
 
-def _memory_estimate_3d(n_locations, mesh, n_physics) -> MemoryEstimate:
+def _memory_estimate_3d(n_locations, mesh, honouring) -> MemoryEstimate:
     """3D: per honouring physics the full-grid face index kept on the device and a host copy of the geometry (both 3D
     types copy it to the host: the device geometry lives through the build only); build extra = the device geometry,
     one cross-section's 2D geometry build (its gather batch: one kind's locations of every run, at most
@@ -705,10 +707,10 @@ def _memory_estimate_3d(n_locations, mesh, n_physics) -> MemoryEstimate:
                    + BYTES_PER_LOCATION_3D * n_locations
                    + (_REFRESH_BYTES_PER_LOCATION + _FACE_BYTES_PER_LOCATION + BYTES_PER_LOCATION_3D // 3)
                    * n_locations)
-    return MemoryEstimate.from_items((
-        (f'face override index ({n_physics} physics, uint16 full grid)',
-         _FACE_INDEX_BYTES_PER_CELL * int(mesh.n_cells) * n_physics),
-    ), build_extra=build_extra, host_items=(
-        (f'interface geometry 3D host copies ({n_physics} physics, approximate)',
-         _HOST_FACE_BYTES_PER_LOCATION * n_locations * n_physics),
+    return MemoryEstimate.from_items(tuple(
+        (f"face override index '{name}' (uint16 full grid)", _FACE_INDEX_BYTES_PER_CELL * int(mesh.n_cells))
+        for name in honouring
+    ), build_extra=build_extra, host_items=tuple(
+        (f"interface geometry 3D host copy '{name}' (approximate)", _HOST_FACE_BYTES_PER_LOCATION * n_locations)
+        for name in honouring
     )).labelled('subpixel smoothing')

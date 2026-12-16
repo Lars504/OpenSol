@@ -1,0 +1,84 @@
+{
+  "title": "Small-signal admittance of a reverse-biased pn junction: depletion capacitance vs frequency and bias (analytic)",
+  "description": "A 1D silicon pn junction linearised about its reverse-biased DC solution by the frequency_response study: the small_signal_admittance of the cathode against the depletion capacitance eps / W.\n\n### Model\n- The junction of pn_junction_depletion: `N_A` = 1e23 1/m^3 for x < `x_j`, `N_D` = 2e23 1/m^3 beyond, relative permittivity 11.7, n_i 1e16 1/m^3, a 1 um strip two 2.5 nm cells high (a 1D problem).\n- Ohmic contacts on the outer 10 nm: `anode` at 0 V, `cathode` at `V_R` (reverse bias) with ac_voltage 1 V (the analysis is linear: any non-zero drive gives the same Y).\n- frequency_response study, 1 MHz..10 GHz (5 frequencies, logarithmic): the DC solution is solved once, then (J + j omega M) dx = b per frequency, J the Newton Jacobian and M the carrier storage.\n- Feature `admittance`: Y = I / V_ac of the cathode; feature `transfer`: the anode current over the same drive.\n- Sweep `V_R` = 0.5..4 V: one frequency response per bias, a C-V curve.\n\n### Analytic\n- Depletion approximation with the -2 V_T majority-tail correction (pn_junction_depletion): E_j = sqrt(2 q N_eff (V_bi + V_R - 2 V_T) / eps), N_eff = N_A N_D / (N_A + N_D), W = eps E_j / (q N_eff).\n- C = dQ / dV_R = eps Ly / W per m of depth (2.2e-12 F/m at V_R = 2 V; the quasi-static limit: the majority carriers follow at the depletion edges, the minority carriers add a negligible diffusion capacitance in reverse bias).\n- The neutral regions are a series resistance R ~ 0.17 Ohm m: omega R C ~ 2.4e-4 at 100 MHz and 0.024 at 10 GHz, where Im Y / omega is 6e-4 below C; the dielectric relaxation times (< 0.14 ps) are far shorter.\n- Below ~1 MHz the AC current approaches the round-off floor of the contact reactions (differences of Scharfetter-Gummel terms, as the DC currents), so the sweep starts there.\n- Kirchhoff: the anode current is the cathode's with the opposite sign (two terminals, displacement currents included).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_100MHz` | C = Im Y / omega of the cathode at 100 MHz | ~3e-3 (the 2.5 nm cells over the Debye tails, as Q_dep of pn_junction_depletion) |\n| `C_transfer` | C of the anode current over the cathode drive, = -C | as `C_100MHz` |\n| `G_over_omega_C` | 1 + G / (omega C) at 100 MHz: omega R C of the series resistance, the reverse leakage negligible | ~2e-4 |\n| `kirchhoff` | 1 + the largest |sum of the terminal currents| / |current| over the frequencies | ~1e-5 (round-off at 1 MHz) |\n\n### Sweep tab\n`C_100MHz` versus `V_R` with the dashed eps Ly / W curve (1 / C^2 is linear in V_R).\n\n### Result tab\n`admittance`: G and C versus frequency, C flat at eps Ly / W.",
+  "version": 1,
+  "parameters": [
+    {"name": "V_R", "expression": 2.0, "description": "reverse bias: cathode (n side) DC voltage, anode at 0 V [V]; swept 0.5..4 V"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "lattice temperature of the semiconductor [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage k_B T / q [V]; 25.85 mV"},
+    {"name": "n_i", "expression": 1e16, "description": "intrinsic carrier density [1/m^3]"},
+    {"name": "eps_si", "expression": 11.7, "description": "static relative permittivity of silicon"},
+    {"name": "eps_s", "expression": "eps0_const*eps_si", "description": "absolute permittivity of silicon [F/m]"},
+    {"name": "N_A", "expression": 1e23, "description": "acceptor doping of the p side [1/m^3]"},
+    {"name": "N_D", "expression": 2e23, "description": "donor doping of the n side [1/m^3]"},
+    {"name": "N_eff", "expression": "N_A*N_D/(N_A + N_D)", "description": "series doping of the junction [1/m^3]"},
+    {"name": "Lx", "expression": "1*um", "description": "strip length along x [m]"},
+    {"name": "dx_cell", "expression": "2.5*nm", "description": "uniform cell size [m]; about 5 cells per p-side Debye length"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "strip height [m]; two cells, a 1D problem"},
+    {"name": "x_j", "expression": "0.6*um", "description": "position of the metallurgical junction, on a cell face [m]"},
+    {"name": "w_contact", "expression": "10*nm", "description": "width of each ohmic contact at the strip ends [m]"},
+    {"name": "f_check", "expression": 1e8, "description": "frequency of the derived values [Hz]"},
+    {"name": "V_bi", "expression": "V_T*(log(N_A/(2*n_i) + sqrt((N_A/(2*n_i))**2 + 1)) + log(N_D/(2*n_i) + sqrt((N_D/(2*n_i))**2 + 1)))",
+     "description": "built-in potential V_T (asinh(N_A / 2 n_i) + asinh(N_D / 2 n_i)) [V]; 0.851 V"},
+    {"name": "E_j", "expression": "sqrt(2*q_e*N_eff*(V_bi + V_R - 2*V_T)/eps_s)", "description": "field magnitude at the junction [V/m]"},
+    {"name": "W_ref", "expression": "eps_s*E_j/(q_e*N_eff)", "description": "depletion width x_p + x_n [m]"},
+    {"name": "C_ref", "expression": "eps_s*Ly/W_ref", "description": "depletion capacitance dQ / dV_R per m of depth [F/m]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "p_side", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "x_j", "y1": "Ly"}},
+    {"name": "n_side", "kind": "rectangle", "params": {"x0": "x_j", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "anode_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_contact", "y1": "Ly"}},
+    {"name": "cathode_pad", "kind": "rectangle", "params": {"x0": "Lx - w_contact", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null,
+     "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": "eps_si", "lifetime": 1e-6},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {"temperature": "T_lat", "max_bias_step": 0.5, "max_iterations": 100},
+      "features": [
+        {"name": "p_doping", "type": "doping", "selection": ["p_side"], "params": {"acceptors": "N_A"}, "enabled": true},
+        {"name": "n_doping", "type": "doping", "selection": ["n_side"], "params": {"donors": "N_D"}, "enabled": true},
+        {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"],
+         "params": {"voltage": "V_R", "ac_voltage": 1.0}, "enabled": true},
+        {"name": "admittance", "type": "small_signal_admittance", "selection": [], "params": {"terminal": "cathode"},
+         "enabled": true},
+        {"name": "transfer", "type": "small_signal_admittance", "selection": [], "params": {"terminal": "anode"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "frequency_response",
+            "settings": {"frequency_start": 1e6, "frequency_stop": 1e10, "n_frequencies": 5, "log_spacing": true,
+                         "snapshots": "last"},
+            "stored_fields": ["semiconductor.V", "semiconductor.space_charge"],
+            "sweep": {"parameter": "V_R", "values": [0.5, 1.0, 2.0, 3.0, 4.0]}},
+  "derived_values": [
+    {"name": "C_100MHz", "expression": "C", "selection": [], "operation": "at", "source": "semiconductor.admittance",
+     "at": "f_check", "reference": "C_ref", "tolerance": 0.005},
+    {"name": "C_transfer", "expression": "C", "selection": [], "operation": "at", "source": "semiconductor.transfer",
+     "at": "f_check", "reference": "-C_ref", "tolerance": 0.005},
+    {"name": "G_over_omega_C", "expression": "1 + G/(2*pi*x*C)", "selection": [], "operation": "at",
+     "source": "semiconductor.admittance", "at": "f_check", "reference": 1.0, "tolerance": 0.001},
+    {"name": "kirchhoff", "expression": "1 + current_sum", "selection": [], "operation": "last",
+     "source": "semiconductor.admittance", "at": null, "reference": 1.0, "tolerance": 1e-3}
+  ],
+  "analytic_curves": [
+    {"name": "C_closed_form", "target": "semiconductor.admittance", "series": "C", "expression": "C_ref + 0*x",
+     "tolerance": 0.005},
+    {"name": "C_V_curve", "target": "sweep", "expression": "C_ref", "tolerance": 0.005, "series": "C_100MHz"}
+  ]
+}

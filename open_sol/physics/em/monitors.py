@@ -1,6 +1,8 @@
 """Field probes, DFT monitors, flux monitors, and NF2FF for 2D FDTD; the near-to-far transform of the box face phasors
 (near_to_far_pattern) is shared with the FDFD HarmonicNearToFar."""
 
+import math
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -162,6 +164,41 @@ def _field_sets(fields, real_kernels, imag_kernels):
     if imaginary is None:
         return ((fields, real_kernels),)
     return ((fields, real_kernels), (imaginary, imag_kernels))
+
+
+# Batched box DFTs (_BoxDFTBatch): one sample's float32 values into a ring slot, exactly the values the accumulate
+# kernels above multiply ((float)f; the pair mean in F, then rounded: _dft_accum_pair; em3d's float-first mean:
+# _dft_accum_pair_block), and the flush's add of the gemm product halves into a complex64 spectrum (view).
+def _dft_snapshot_host(f, s):
+    s[...] = f
+
+
+def _dft_snapshot_pair_host(a, b, s):
+    s[...] = a.dtype.type(0.5) * (a + b)
+
+
+def _dft_snapshot_pair_block_host(a, b, s):
+    s[...] = np.float32(0.5) * (np.asarray(a, dtype=np.float32) + np.asarray(b, dtype=np.float32))
+
+
+def _dft_batch_add_host(re, im, acc):
+    acc.real += re
+    acc.imag += im
+
+
+_dft_snapshot = twin('em.dft_snapshot', cp.ElementwiseKernel(
+    'F f', 'float32 s', 's = (float)f', 'dft_snapshot'), _dft_snapshot_host)
+
+_dft_snapshot_pair = twin('em.dft_snapshot_pair', cp.ElementwiseKernel(
+    'F a, F b', 'float32 s', 's = (float)((F)0.5 * (a + b))', 'dft_snapshot_pair'), _dft_snapshot_pair_host)
+
+_dft_snapshot_pair_block = twin('em.dft_snapshot_pair_block', cp.ElementwiseKernel(
+    'F a, F b', 'float32 s', 's = 0.5f * ((float)a + (float)b)', 'dft_snapshot_pair_block'),
+    _dft_snapshot_pair_block_host)
+
+_dft_batch_add = twin('em.dft_batch_add', cp.ElementwiseKernel(
+    'float32 re, float32 im', 'complex64 acc', 'acc += complex<float>(re, im)', 'dft_batch_add'),
+    _dft_batch_add_host)
 
 _POLARIZATIONS = ('ez', 'hz')
 
@@ -408,6 +445,161 @@ class _LineSpectra:
         return spectrum
 
 
+# ---- batched box DFT (DFTMonitor; em3d DFTPlane3D, HarmonicAccumulator3D) ----
+# A box DFT adding acc += ph f per sample reads and writes its whole (n_f, M) complex64 spectrum every sample. Batched,
+# a sample only copies its float32 values into slot b of a ring of B (and its phases into a phase ring); a full ring,
+# and every read of the spectra, adds the B samples at once: acc (n_f, M) += P (n_f, B) @ S (B, M) as ONE real gemm
+# [Re P; Im P] (2 n_f, B) @ S per spectrum (BLAS sgemm on the cpu, cuBLAS through cupy matmul on the gpu), then one
+# pass adding the product's two halves into the complex64 spectrum. Traffic per sampled value ~12 + 32 n_f / B bytes
+# instead of 4 + 16 n_f; measured on the cpu (numpy, 400 x 400 box, 25 frequencies, 64 samples) 1050 ms per sample vs
+# 40 ms with B = 16. Same sample values (the snapshot kernels round as the accumulate kernels) and phases (dft_phase
+# in float64 rounded to complex64, times the complex64 wrap factor, j for the Bloch imaginary set): only the float32
+# summation order differs. The ring is eager host-side state (slot counter): box DFTs never run inside a step graph
+# (2D: _block_steps stops at each box DFT sample; em3d: monitors update eagerly), so nothing here is captured.
+DFT_BATCH_SAMPLES = 16             # ring slots B: fewer spectrum passes per sample vs more ring memory
+DFT_BATCH_MIN_SAMPLES = 4          # below this (memory caps) the per-sample kernels: the ring's own traffic costs more
+DFT_BATCH_MAX_BYTES = 512 << 20    # ring cap per monitor (huge em3d windows shrink B or run per sample)
+DFT_FLUSH_BYTES = 64 << 20         # per flush chunk: the gemm product (and the copy of a strided chunk, if made)
+
+
+def dft_batch_samples(n_freqs, slot_values, xp=None, requested=None) -> int:
+    """Ring length B of a box DFT with n_freqs frequencies whose one sample holds slot_values float32 values (every
+    term, both Bloch field sets): requested (None: DFT_BATCH_SAMPLES), at most 2 n_freqs (the ring within the bytes of
+    the complex64 spectra it feeds) and DFT_BATCH_MAX_BYTES; 1 = the per-sample kernels: requested 1, below
+    DFT_BATCH_MIN_SAMPLES, or a cupy backend with CUPY_TF32 set (TF32 gemms would keep ~10 mantissa bits)."""
+    samples = DFT_BATCH_SAMPLES if requested is None else requested
+    if isinstance(samples, bool) or int(samples) != samples or samples < 1:
+        raise ValueError(f'DFT batch_samples must be an int >= 1, got {requested!r}')
+    if array_module_or_default(xp) is not np and os.environ.get('CUPY_TF32', '0') not in ('', '0'):
+        return 1
+    samples = min(int(samples), 2 * int(n_freqs), DFT_BATCH_MAX_BYTES // max(4 * int(slot_values), 1))
+    return samples if samples >= DFT_BATCH_MIN_SAMPLES else 1
+
+
+def box_dft_batch_bytes(n_freqs, slot_values) -> int:
+    """Device bytes of a box DFT's batch at the default B (dft_batch_samples; 0 when it runs per sample): the float32
+    ring, the complex64 phase rings (two time offsets at most) and one flush chunk (memory estimates)."""
+    samples = dft_batch_samples(n_freqs, slot_values, np)
+    if samples == 1:
+        return 0
+    flush = min(DFT_FLUSH_BYTES, 4 * (2 * int(n_freqs) + samples) * int(slot_values))
+    return 4 * samples * int(slot_values) + 2 * 8 * samples * int(n_freqs) + flush
+
+
+class _BoxDFTBatch:
+    """Snapshot ring of one box DFT monitor (method at DFT_BATCH_SAMPLES). The monitor describes one sample of a fields
+    object as terms (group key, complex64 target view (n_f, *shape), snapshot kernel, source views (*shape), time key,
+    complex64 phase factor or None, imaginary set): bind() rebuilds the source views per fields object and decides B
+    from the term layout (a changed layout is flushed first); add() puts the phases (dft_phase of each time key's
+    time) and every term's sample into the next slot, flushing a full ring. The targets miss the ring's samples until
+    flush(): every reader of the spectra flushes first (the monitors' spectrum properties do)."""
+
+    def __init__(self, n_freqs, omega, xp, requested=None):
+        self._n_freqs = int(n_freqs)
+        self._omega = omega   # float64 (n_f,) on xp
+        self._xp = xp
+        self._requested = requested
+        self.samples = 1      # B (1: the monitor runs its per-sample kernels)
+        self.pending = 0      # samples in the ring, not yet in the targets
+        self._fields = None
+        self._layout = None
+        # [(target, signature: (time key, factor, imaginary) per term, float32 ring (B, n_terms, *shape))]
+        self._groups = []
+        self._writes = []     # [(group index, term index, snapshot kernel, source views)]
+        self._phase_rings = {}
+
+    def bind(self, fields, build_terms) -> bool:
+        """Whether the samples of `fields` go into the ring (False: per-sample kernels); terms built once per fields
+        object (build_terms(fields)), a new term layout flushes the ring and re-sizes it."""
+        if self._fields is fields:
+            return self.samples > 1
+        terms = build_terms(fields)
+        keys, targets, signatures, writes = [], [], [], []
+        for key, target, kernel, sources, time_key, factor, imaginary in terms:
+            if key not in keys:
+                keys.append(key)
+                targets.append(target)
+                signatures.append([])
+            group = keys.index(key)
+            if tuple(target.shape) != tuple(targets[group].shape):
+                raise ValueError(f'box DFT batch: group {key!r} has targets of shapes {targets[group].shape} and '
+                                 f'{target.shape}')
+            for source in sources:
+                if tuple(source.shape) != tuple(target.shape[1:]):
+                    raise ValueError(f'box DFT batch: a sample of shape {source.shape} for the target {target.shape}')
+            writes.append((group, len(signatures[group]), kernel, tuple(sources)))
+            signatures[group].append((time_key, None if factor is None else np.complex64(factor), bool(imaginary)))
+        signatures = [tuple(signature) for signature in signatures]
+        layout = tuple((key, tuple(target.shape), signature) for key, target, signature in zip(keys, targets,
+                                                                                                 signatures))
+        if layout != self._layout:
+            self.flush()
+            slot_values = sum(len(signature) * math.prod(target.shape[1:])
+                              for target, signature in zip(targets, signatures))
+            self.samples = dft_batch_samples(self._n_freqs, slot_values, self._xp, self._requested)
+            self._groups, self._phase_rings = [], {}
+            if self.samples > 1:
+                xp = self._xp
+                self._groups = [(target, signature, xp.empty((self.samples, len(signature)) + tuple(target.shape[1:]),
+                                                             dtype=np.float32))
+                                for target, signature in zip(targets, signatures)]
+                time_keys = sorted({time_key for signature in signatures for time_key, _, _ in signature})
+                self._phase_rings = {time_key: xp.empty((self.samples, self._n_freqs), dtype=np.complex64)
+                                     for time_key in time_keys}
+            self._layout = layout
+        else:   # same layout: the ring stays, only the source views follow the new fields object
+            self._groups = [(target, signature, ring) for target, (_, signature, ring) in zip(targets, self._groups)]
+        self._writes = writes
+        self._fields = fields
+        return self.samples > 1
+
+    def add(self, times, sample_weight) -> None:
+        """One sample into the next slot: phases exp(-j omega times[key]) sample_weight per time key, every term's
+        float32 values; a full ring flushes."""
+        slot = self.pending
+        for time_key, phases in self._phase_rings.items():
+            _dft_phase(self._omega, float(times[time_key]), float(sample_weight), phases[slot])
+        for group, term, kernel, sources in self._writes:
+            kernel(*sources, self._groups[group][2][slot, term])
+        self.pending = slot + 1
+        if self.pending == self.samples:
+            self.flush()
+
+    def flush(self) -> None:
+        """Add the ring's samples into the targets (one real gemm per group and column chunk) and empty it."""
+        count = self.pending
+        if count == 0:
+            return
+        xp, n_freqs = self._xp, self._n_freqs
+        matrices = {}   # signature -> [Re P; Im P] (2 n_f, count T), columns in ring order (slot, term)
+        for target, signature, ring in self._groups:
+            n_terms = len(signature)
+            phase_matrix = matrices.get(signature)
+            if phase_matrix is None:
+                phase_matrix = xp.empty((2, n_freqs, count, n_terms), dtype=np.float32)
+                for term, (time_key, factor, imaginary) in enumerate(signature):
+                    phases = self._phase_rings[time_key][:count]   # (count, n_f) complex64
+                    if factor is not None:
+                        phases = phases * factor   # complex64, as the per-sample wrap phases
+                    real, imag = (-phases.imag, phases.real) if imaginary else (phases.real, phases.imag)
+                    phase_matrix[0, :, :, term] = real.T
+                    phase_matrix[1, :, :, term] = imag.T
+                phase_matrix = matrices[signature] = phase_matrix.reshape(2 * n_freqs, count * n_terms)
+            shape = tuple(target.shape[1:])
+            row_values = math.prod(shape[1:])
+            rows = max(1, DFT_FLUSH_BYTES // (4 * (2 * n_freqs + count * n_terms) * max(row_values, 1)))
+            for first in range(0, shape[0], rows):
+                last = min(first + rows, shape[0])
+                values = ring[:count, :, first:last].reshape(count * n_terms, (last - first) * row_values)
+                product = xp.matmul(phase_matrix, values).reshape((2, n_freqs, last - first) + shape[1:])
+                _dft_batch_add(product[0], product[1], target[:, first:last])
+        self.pending = 0
+
+    def __getstate__(self):
+        self.flush()
+        return self.__dict__.copy()
+
+
 class DFTMonitor:
     """Running DFT over the cell box (x_slice, y_slice) at each monitor frequency: Ez ('ez'), or Hz plus Ex / Ey
     collocated to the cell centres ('hz'; periodic_x / periodic_y wrap the partner face of grid cell 0, times e^{+j k L}
@@ -416,11 +608,14 @@ class DFTMonitor:
     (None = the default backend). face_samples ('hz', downsample 1): Ex / Ey spectra keep the raw faces instead,
     ex_dft (n, mx, my + 1) / ey_dft (n, mx + 1, my) = the lo face of every box cell, then the last cell's hi face; slot
     0 of cell 0 on a periodic axis is the wrapped last face x e^{+j k L}, on a non-periodic one absent (0, as the Yee
-    edge reads it: lo_face_absent); centre_spectrum / face_intensity_mean read them."""
+    edge reads it: lo_face_absent); centre_spectrum / face_intensity_mean read them. Samples are batched
+    (_BoxDFTBatch; batch_samples = the requested ring length B, None = DFT_BATCH_SAMPLES, 1 = per-sample kernels): the
+    spectra ez_dft / hz_dft / ex_dft / ey_dft are properties that flush the ring first, so read them only through these
+    (or after flush()), never through the private `_spectra`."""
 
     def __init__(self, x_slice: slice, y_slice: slice, frequencies, dt: float, polarization: str = 'ez',
                  periodic_x: bool = False, periodic_y: bool = False, downsample: int = 1, xp=None,
-                 wrap_angles=(0.0, 0.0), face_samples: bool = False):
+                 wrap_angles=(0.0, 0.0), face_samples: bool = False, batch_samples=None):
         xp = array_module_or_default(xp)
         for label, cells in (('x_slice', x_slice), ('y_slice', y_slice)):
             if cells.step not in (None, 1) or cells.stop is None or not (cells.start or 0) < cells.stop:
@@ -441,20 +636,22 @@ class DFTMonitor:
         self.my = len(range(self.y_samples.start, self.y_samples.stop, self.downsample))
 
         spectrum_shape = (self.n_freqs, self.mx, self.my)
+        self._spectra = {}            # component -> complex64 spectrum (read through the flushing properties)
         self._wrap_rows = []
         self.face_samples = bool(face_samples)
-        self._face_rows = []          # face mode: (component, face cells, spectrum slots, wrap phase buffer or None)
+        # face mode: (component, face cells, spectrum slots, wrap phase buffer or None, its e^{+j k L} or None)
+        self._face_rows = []
         self._face_wrap_phases = []   # face mode: (e^{+j k L}, phase buffer) of each Bloch-phased wrap slot
         self.lo_face_absent = {}
         if self.face_samples and (polarization != 'hz' or self.downsample != 1):
             raise ValueError(f"DFTMonitor face_samples needs polarization 'hz' and downsample 1, got "
                              f"{polarization!r} / {self.downsample}")
         if polarization == 'ez':
-            self.ez_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self._spectra['ez'] = xp.zeros(spectrum_shape, dtype=np.complex64)
         elif self.face_samples:
-            self.hz_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
-            self.ex_dft = xp.zeros((self.n_freqs, self.mx, self.my + 1), dtype=np.complex64)
-            self.ey_dft = xp.zeros((self.n_freqs, self.mx + 1, self.my), dtype=np.complex64)
+            self._spectra['hz'] = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self._spectra['ex'] = xp.zeros((self.n_freqs, self.mx, self.my + 1), dtype=np.complex64)
+            self._spectra['ey'] = xp.zeros((self.n_freqs, self.mx + 1, self.my), dtype=np.complex64)
             self._phases_h = xp.empty(self.n_freqs, dtype=np.complex64)   # Hz sample time t - dt/2
             # Ex faces along y, Ey along x: one launch over the box cells' lo faces and the last hi face when the box
             # starts past cell 0, else the cells' own hi faces into slots 1.. plus (periodic) the wrapped last face
@@ -463,19 +660,20 @@ class DFTMonitor:
                 start, stop = cells.start or 0, cells.stop
                 self.lo_face_absent[component] = start == 0 and not periodic
                 if start >= 1:
-                    self._face_rows.append((component, slice(start - 1, stop), slice(None), None))
+                    self._face_rows.append((component, slice(start - 1, stop), slice(None), None, None))
                     continue
-                self._face_rows.append((component, slice(0, stop), slice(1, None), None))
+                self._face_rows.append((component, slice(0, stop), slice(1, None), None, None))
                 if periodic:
-                    wrap_phases = None
+                    wrap_phases, factor = None, None
                     if float(angle) != 0.0:
                         wrap_phases = xp.empty(self.n_freqs, dtype=np.complex64)
-                        self._face_wrap_phases.append((np.complex64(np.exp(1j * float(angle))), wrap_phases))
-                    self._face_rows.append((component, slice(-1, None), slice(0, 1), wrap_phases))
+                        factor = np.complex64(np.exp(1j * float(angle)))
+                        self._face_wrap_phases.append((factor, wrap_phases))
+                    self._face_rows.append((component, slice(-1, None), slice(0, 1), wrap_phases, factor))
         else:
-            self.hz_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
-            self.ex_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
-            self.ey_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self._spectra['hz'] = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self._spectra['ex'] = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self._spectra['ey'] = xp.zeros(spectrum_shape, dtype=np.complex64)
             self._phases_h = xp.empty(self.n_freqs, dtype=np.complex64)   # Hz sample time t - dt/2
             # Ex (hi-y faces) is averaged along y, Ey (hi-x faces) along x. A Bloch-phased wrap of cell 0 accumulates
             # its own face x ph / 2 and the wrapped last face x e^{+j k L} ph / 2 (the complex field F_re + j F_im
@@ -499,10 +697,14 @@ class DFTMonitor:
         self._phases = xp.empty(self.n_freqs, dtype=np.complex64)
         self.sample_interval = 1   # engine calls update every sample_interval steps (EMPhysics.finalize sets it)
         self._launches = None   # (fields, [(kernel, args)]): basic-index views, valid while the arrays live in place
+        self._batch = _BoxDFTBatch(self.n_freqs, self._omega_dev, xp, batch_samples)
 
     def update(self, fields, t: float):
         # Phase exp(-i omega t) * m dt from the actual sample time t, computed on the device.
         sample_weight = self.dt * self.sample_interval
+        if self._batch.bind(fields, self._batch_terms):   # Hz holds t - dt/2 when the monitors run (Ex, Ey hold t)
+            self._batch.add({'e': t, 'h': t - 0.5 * self.dt}, sample_weight)
+            return
         _dft_phase(self._omega_dev, t, sample_weight, self._phases)
         if self.polarization == 'hz':   # Hz holds t - dt/2 when the monitors run (Ex, Ey hold t)
             _dft_phase(self._omega_dev, t - 0.5 * self.dt, sample_weight, self._phases_h)
@@ -524,35 +726,92 @@ class DFTMonitor:
         launches = []
         for field_set, (accumulate, accumulate_pair) in _field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS):
             if self.polarization == 'ez':
-                launches.append((accumulate, (field_set.ez[xs, ys][None, :, :], phases, self.ez_dft)))
+                launches.append((accumulate, (field_set.ez[xs, ys][None, :, :], phases, self._spectra['ez'])))
                 continue
             launches.append((accumulate, (field_set.hz[xs, ys][None, :, :], self._phases_h[:, None, None],
-                                          self.hz_dft)))
+                                          self._spectra['hz'])))
             if self.face_samples:   # raw faces: one accumulate per face row (centre_spectrum collocates on read)
-                for component, faces, slots, wrap_phases in self._face_rows:
+                for component, faces, slots, wrap_phases, _ in self._face_rows:
                     field = getattr(field_set, component)
                     rows = (xs, faces) if component == 'ex' else (faces, ys)
-                    target = self.ex_dft[:, :, slots] if component == 'ex' else self.ey_dft[:, slots, :]
+                    target = (self._spectra['ex'][:, :, slots] if component == 'ex'
+                              else self._spectra['ey'][:, slots, :])
                     row_phases = phases if wrap_phases is None else wrap_phases[:, None, None]
                     launches.append((accumulate, (field[rows][None, :, :], row_phases, target)))
                 continue
             for faces, partners, box in self._ex_pairs:
                 launches.append((accumulate_pair, (field_set.ex[xs, faces][None, :, :],
                                                    field_set.ex[xs, partners][None, :, :], phases,
-                                                   self.ex_dft[:, :, box])))
+                                                   self._spectra['ex'][:, :, box])))
             for faces, partners, box in self._ey_pairs:
                 launches.append((accumulate_pair, (field_set.ey[faces, ys][None, :, :],
                                                    field_set.ey[partners, ys][None, :, :], phases,
-                                                   self.ey_dft[:, box, :])))
+                                                   self._spectra['ey'][:, box, :])))
             for (component, face, partner, box, _), wrapped_phases in zip(self._wrap_rows, self._wrapped_phases):
                 field = getattr(field_set, component)
                 rows = (xs, face) if component == 'ex' else (face, ys)
                 wrapped_rows = (xs, partner) if component == 'ex' else (partner, ys)
-                target = self.ex_dft[:, :, box] if component == 'ex' else self.ey_dft[:, box, :]
+                target = self._spectra['ex'][:, :, box] if component == 'ex' else self._spectra['ey'][:, box, :]
                 launches.append((accumulate, (field[rows][None, :, :], self._half_phases[:, None, None], target)))
                 launches.append((accumulate, (field[wrapped_rows][None, :, :], wrapped_phases[:, None, None],
                                               target)))
         return launches
+
+    def _batch_terms(self, fields):
+        """_BoxDFTBatch terms of one sample: the launches of _launch_list (same spectra, sample views and phases: time
+        'e' = t, 'h' = t - dt/2, the wrap factors): (group key, target, snapshot kernel, sources, time, factor, j)."""
+        xs, ys = self.x_samples, self.y_samples
+        spectra = self._spectra
+        terms = []
+        for set_index, (field_set, _) in enumerate(_field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS)):
+            imaginary = set_index == 1
+            if self.polarization == 'ez':
+                terms.append(('ez', spectra['ez'], _dft_snapshot, (field_set.ez[xs, ys],), 'e', None, imaginary))
+                continue
+            terms.append(('hz', spectra['hz'], _dft_snapshot, (field_set.hz[xs, ys],), 'h', None, imaginary))
+            if self.face_samples:
+                for component, faces, slots, _, factor in self._face_rows:
+                    field = getattr(field_set, component)
+                    rows = (xs, faces) if component == 'ex' else (faces, ys)
+                    target = spectra['ex'][:, :, slots] if component == 'ex' else spectra['ey'][:, slots, :]
+                    terms.append(((component, repr(slots)), target, _dft_snapshot, (field[rows],), 'e', factor,
+                                  imaginary))
+                continue
+            for faces, partners, box in self._ex_pairs:
+                terms.append((('ex', repr(box)), spectra['ex'][:, :, box], _dft_snapshot_pair,
+                              (field_set.ex[xs, faces], field_set.ex[xs, partners]), 'e', None, imaginary))
+            for faces, partners, box in self._ey_pairs:
+                terms.append((('ey', repr(box)), spectra['ey'][:, box, :], _dft_snapshot_pair,
+                              (field_set.ey[faces, ys], field_set.ey[partners, ys]), 'e', None, imaginary))
+            for component, face, partner, box, factor in self._wrap_rows:
+                field = getattr(field_set, component)
+                rows = (xs, face) if component == 'ex' else (face, ys)
+                wrapped_rows = (xs, partner) if component == 'ex' else (partner, ys)
+                target = spectra['ex'][:, :, box] if component == 'ex' else spectra['ey'][:, box, :]
+                key = (component, repr(box))
+                terms.append((key, target, _dft_snapshot, (field[rows],), 'e', np.complex64(0.5), imaginary))
+                terms.append((key, target, _dft_snapshot, (field[wrapped_rows],), 'e', factor, imaginary))
+        return terms
+
+    def flush(self) -> None:
+        """Add the batched samples into the spectra (every spectrum read does it first)."""
+        self._batch.flush()
+
+    def _spectrum(self, component):
+        spectra = self.__dict__.get('_spectra', {})
+        if component not in spectra:
+            raise AttributeError(f"DFTMonitor ({self.polarization}) has no {component}_dft spectrum")
+        self._batch.flush()
+        return spectra[component]
+
+    ez_dft = property(lambda self: self._spectrum('ez'), doc='complex64 (n_f, mx, my) E_z spectrum (flushed)')
+    hz_dft = property(lambda self: self._spectrum('hz'), doc='complex64 (n_f, mx, my) H_z spectrum (flushed)')
+    ex_dft = property(lambda self: self._spectrum('ex'), doc='complex64 E_x spectrum (centres or raw faces, flushed)')
+    ey_dft = property(lambda self: self._spectrum('ey'), doc='complex64 E_y spectrum (centres or raw faces, flushed)')
+
+    def __getstate__(self):
+        self.flush()
+        return self.__dict__.copy()
 
     def _face_pair(self, component, index):
         """(lo, hi) face views (mx, my) of the raw face spectrum `component` at frequency `index` (face_samples)."""

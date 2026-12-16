@@ -40,6 +40,10 @@ matrix of one frequency)."""
 # ignored) before the assembly, and terms read the current one as fem.bloch_k. Terms asking for different ones raise.
 # Warnings: take_warnings() of terms and monitors (texts raised since the last call, default none) are drained after
 # every frequency and logged by the study as runtime warnings of that frequency.
+# Generated harmonics (fem_nonlinear3d): harmonic_twin() gives the term the solve at n omega uses beside the pump's
+# (self for terms whose state is only the prepared omega; a new instance for terms tracking state across frequencies,
+# as wave ports' modes); default ValueError. Beam envelope (fem_envelope3d header): monitors read the envelope
+# coefficients; only those declaring envelope_safe (a phase-free output) run under it.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -103,6 +107,11 @@ class DrivenBoundaryTerm3D(ABC):
         assembly (before prepare), so it may read fem.pec_elements() but nothing frequency dependent."""
         return None
 
+    def harmonic_twin(self):
+        """The term of a generated-harmonic solve (module header "Generated harmonics"); ValueError by default."""
+        raise ValueError(f"boundary term '{self.label}' ({type(self).__name__}) has no generated-harmonic twin: "
+                         'harmonic generation is not supported with it')
+
     def excitation_labels(self) -> tuple:
         """Column labels of the S matrix: the label alone for one excitation, 'label:1'.. for several."""
         count = int(self.n_excitations)
@@ -116,6 +125,7 @@ class DrivenMonitor3D(ABC):
     the frequency's fem_driven3d.DrivenSolve3D (column solutions, S, source powers) right after the solve."""
 
     label: str = ''
+    envelope_safe: bool = False   # record() reads only phase-free quantities of the columns (module header)
 
     @abstractmethod
     def record(self, fem, solve) -> None:

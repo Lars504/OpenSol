@@ -169,9 +169,14 @@ class NedelecKrylovSolver:
             self._kept = None
 
     def work_counters(self) -> dict:
-        """Preparations (coarse factorisations), columns, GMRES iterations, seconds, the coarse runtime's counters."""
+        """Preparations (coarse factorisations), columns, GMRES iterations, seconds, the coarse runtime's counters
+        (nested under 'coarse'); a cuDSS coarse factor's cudss_permanent_bytes also at the top level, where the solve
+        flow reads the measured factor bytes of a role (model.solve_flow _CUDSS_PERMANENT_COUNTERS)."""
         counters = dict(self._counters)
-        counters['coarse'] = self.coarse.work_counters()
+        coarse = self.coarse.work_counters()
+        counters['coarse'] = coarse
+        if 'cudss_permanent_bytes' in coarse:
+            counters['cudss_permanent_bytes'] = coarse['cudss_permanent_bytes']
         return counters
 
 
@@ -430,13 +435,21 @@ def coarse_yee_unknowns(edges, unknowns=0, shell_fraction=0.0) -> int:
                                                                                            shell_fraction) - window))
 
 
-def memory_items(values, unknowns, edges, backend, shell_fraction=0.0) -> tuple:
-    """(host items, run items) ((label, bytes), ...) of a nedelec_krylov linear role on a degree-2 operator of
-    `unknowns` and a mesh of `edges` edges, shell_fraction of its elements in a PML shell: the coarse factor (host
-    SuperLU / host direct: the 3D heuristic at its Yee-equivalent unknowns; cuDSS: the same count booked on the
-    device), the equilibrated operator and prolongation copies, the GMRES basis and directions (2 restart + 1
-    vectors), smoother vectors; the backend's arrays on the gpu are run items."""
+def memory_items(values, unknowns, edges, backend, shell_fraction=0.0, *, symmetric=True, refactorises=True):
+    """Memory items of a nedelec_krylov linear role on a degree-2 operator of `unknowns` and a mesh of `edges` edges,
+    shell_fraction of its elements in a PML shell: the coarse factor (host SuperLU / host direct: the 3D heuristic at
+    its Yee-equivalent unknowns, a host item; cuDSS: direct_estimates.factor_device_bytes on the coarse rows, outside
+    the cupy pool), the coarse operator, the equilibrated operator and prolongation copies, the GMRES basis and
+    directions (2 restart + 1 vectors), smoother vectors; the backend's arrays on the gpu are run items.
+    Returns a dict of MemoryEstimate.from_items keywords {'host_items', 'run_items', 'transient_items',
+    'external_items', 'external_extra'}: a cuDSS coarse factor is an external item (COARSE_FACTOR_ITEM; LDL^T when
+    symmetric, as prepare's symmetric_known factorisation) with its plan's pool items (operator copies, rhs buffer and
+    row scale; index maps when it refactorises, i.e. more than one frequency on the kept plan: the fused route when
+    symmetric), labelled from COARSE_FACTOR_ITEM (kept with the factor), and transients (one coarse solve:
+    CUDSS_SOLVE_PHASE; a refresh: CUDSS_REFACTOR_PHASE; not kept)."""
     from ..core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, host_lu_bytes
+    from . import direct_estimates as de
+    from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
     coarse = coarse_unknowns(edges, unknowns, shell_fraction)
     factor_bytes = host_lu_bytes(coarse_yee_unknowns(edges, unknowns, shell_fraction), dimensions=3)
     restart = int(values.get('restart', 60))
@@ -452,14 +465,45 @@ def memory_items(values, unknowns, edges, backend, shell_fraction=0.0) -> tuple:
               ('hybrid smoother potential space (S^-1 G, transpose, A_phi)',
                2 * 4 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns) + 9 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)))
     coarse_choice = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
+    coarse_entries = DEGREE1_ROW_ENTRIES * coarse
     coarse_item = ((f'{COARSE_FACTOR_ITEM} ({coarse_choice}, {coarse:,} unknowns: window degree 1, PML shell degree '
                     '2; 3D heuristic, uncalibrated)', factor_bytes),)
-    coarse_matrix = (('coarse operator P^T A P', DEGREE1_ROW_ENTRIES * COMPLEX128_CSR_ENTRY_BYTES * coarse),)
-    if backend == 'gpu':
-        on_device = coarse_item if coarse_choice in ('cudss', 'cudss_mixed') else ()
-        host = coarse_matrix + (() if on_device else coarse_item)
-        return host, krylov + on_device
-    return coarse_matrix + coarse_item + krylov, ()
+    coarse_matrix = (('coarse operator P^T A P', coarse_entries * COMPLEX128_CSR_ENTRY_BYTES),)
+    on_device = backend == 'gpu' and coarse_choice in CUDSS_BACK_ENDS
+    pieces = {'host_items': coarse_matrix, 'run_items': (), 'transient_items': (), 'external_items': (),
+              'external_extra': 0}
+    if not on_device:
+        pieces['host_items'] += coarse_item
+        if backend == 'gpu':
+            pieces['run_items'] = krylov
+        else:
+            pieces['host_items'] += krylov
+        return pieces
+    # SparseDirectSolver.factorize_host on cuDSS (prepare: symmetric_known=symmetric, previous= the kept factor)
+    mixed = coarse_choice in MIXED_BACK_ENDS
+    symmetric = bool(symmetric)
+    permanent, extra = de.factor_device_bytes(coarse, coarse_entries, COMPLEX128_BYTES, 3, mixed, symmetric=symmetric)
+    kind = 'LDL^T' if symmetric else 'LU'
+    run = [(f'{COARSE_FACTOR_ITEM}: cuDSS operator copies, rhs buffer and row scale',
+            de.operator_copy_bytes(coarse, coarse_entries, COMPLEX128_BYTES, symmetric, mixed)
+            + de.solve_buffer_bytes(coarse, COMPLEX128_BYTES, mixed))]
+    transient = [(de.CUDSS_SOLVE_PHASE, 'coarse cuDSS solve vectors (one coarse solve of a V-cycle)',
+                  de.solve_peak_bytes(coarse, COMPLEX128_BYTES, mixed))]
+    if refactorises:
+        if symmetric:
+            maps = de.fused_index_map_bytes(coarse, coarse_entries)
+            peak = de.fused_refresh_peak_bytes(coarse_entries, coarse, COMPLEX128_BYTES, mixed)
+        else:
+            maps = de.index_map_bytes(coarse, coarse_entries, symmetric=False)
+            peak = de.refresh_peak_bytes(coarse_entries, COMPLEX128_BYTES, n_unknowns=coarse, mixed=mixed)
+        run.append((f'{COARSE_FACTOR_ITEM}: cuDSS index maps of the refactorisations', maps))
+        transient.append((de.CUDSS_REFACTOR_PHASE, 'coarse cuDSS refactorisation on the planned pattern (refresh '
+                                                   'peak)', peak))
+    pieces.update(run_items=krylov + tuple(run), transient_items=tuple(transient),
+                  external_items=((f"{COARSE_FACTOR_ITEM} ({coarse_choice} {kind}, {'mixed' if mixed else 'double'}, "
+                                   f'{coarse:,} unknowns: window degree 1, PML shell degree 2)', permanent),),
+                  external_extra=extra)
+    return pieces
 
 
 def time_estimate(values, work):

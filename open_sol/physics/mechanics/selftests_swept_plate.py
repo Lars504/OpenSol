@@ -1,5 +1,5 @@
 """Model-run self-test of solid_mechanics_3d on swept prism layers: the first mode of a clamped
-square plate meshed with 3 P2 layers across its thickness against the Kirchhoff clamped-plate value. definition3d
+square plate meshed with 2 P2 layers across its thickness against the Kirchhoff clamped-plate value. definition3d
 registers it."""
 import math
 
@@ -14,10 +14,10 @@ UM = 1e-6
 _SOLID = 'solid'
 _TABLE = 'modes'
 # a 60 x 60 um plate 1.2 um thick (h / a = 0.02: shear and rotary inertia lower f1 by well under 1 %), clamped on its
-# four side faces; the footprint in triangles of <= a / 16, three equal z layers (custom z edges), P2
+# four side faces; the footprint in triangles of <= a / 12, two equal z layers (a custom z edge), P2
 _SIDE = 60.0 * UM
 _THICKNESS = 1.2 * UM
-_IN_PLANE = _SIDE / 16.0
+_IN_PLANE = _SIDE / 12.0
 _MATERIAL = (170e9, 0.28, 2330.0)            # E [Pa], nu, rho [kg/m^3]
 _CLAMPED_LAMBDA_SQUARED = 35.985             # Kirchhoff CCCC square plate, first mode (Leissa), independent of nu
 _FREQUENCY_TOLERANCE = 0.03                  # 3D P2 swept vs Kirchhoff
@@ -33,7 +33,7 @@ def _plate_spec():
                        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
     spec.meshes = [MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_IN_PLANE, mesher='builtin',
                             sweep_axis='z',
-                            axes=[MeshAxisSpec('z', edges=[_THICKNESS / 3.0, 2.0 * _THICKNESS / 3.0])])]
+                            axes=[MeshAxisSpec('z', edges=[0.5 * _THICKNESS])])]
     return spec
 
 
@@ -61,9 +61,9 @@ SWEPT_PLATE_CASES = (
         label='Solid mechanics 3D on swept prism layers: clamped square plate',
         description=('eigenfrequency study of solid_mechanics_3d (cpu, P2, host SuperLU) on a 60 x 60 x 1.2 um '
                      'plate (E 170 GPa, nu 0.28, rho 2330) clamped on its four side faces, meshed with sweep_axis '
-                     "'z': builtin triangles <= 3.75 um in-plane, three 0.4 um prism layers (custom z edges), each "
+                     "'z': builtin triangles <= 5 um in-plane, two 0.6 um prism layers (a custom z edge), each "
                      'prism split into 3 tetrahedra. The first frequency against the Kirchhoff clamped '
                      f'square plate lambda^2 = {_CLAMPED_LAMBDA_SQUARED} (h / a = 0.02) within '
                      f'{_FREQUENCY_TOLERANCE:g}. measured = error = the deviation in tolerance units, tolerance 1.'),
-        specs=lambda: {'plate': _plate_spec()}, check=_check_plate, heavy=True),
+        specs=lambda: {'plate': _plate_spec()}, check=_check_plate),
 )

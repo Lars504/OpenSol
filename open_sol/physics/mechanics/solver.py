@@ -19,7 +19,8 @@ from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import ELECTRIC_OUTPUT_ARRAYS, INPUT_ARRAYS, OUTPUT_ARRAYS, SOURCE_SLOTS, MechanicsFields2D
 from .bath import tensor_mode_weights, tensor_resonance_quality
-from .guided_modes import GUIDED_COMPONENTS, check_antiplane_supports, guided_free_dofs, guided_operators
+from .guided_modes import (GUIDED_COMPONENTS, check_antiplane_supports, guided_free_dofs, guided_operators,
+                           with_group_velocities)
 from .brillouin_drive import BrillouinDrive, CellDriveInputs
 from .frequency_response import FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_ARRAYS,
@@ -513,7 +514,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         held; piezoelectric: the coupled pencil, voltage electrodes short-circuited, floating ones open, finish expands
         the modes; guided: the 2.5D pencil at axial_wavenumber); lowest_target unused (no free rigid motions here)."""
         if self.guided:
-            return self._guided_pencil(), lambda solve: solve
+            return self._guided_pencil(), self._guided_finish()
         if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
             raise ValueError(f'{self.system.label()}: generalized plane strain has no vibration modes (the uniform '
                              'eps_zz carries no mass): use plane_strain or plane_stress')
@@ -597,6 +598,22 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         return ModalPencil(stiffness, self.modal_mass, free, GUIDED_COMPONENTS, self.eigen_solver,
                            prolongation=prolongation, rigid_motions=rigid_motions,
                            axial_wavenumber=self.axial_wavenumber, bloch_text='' if bloch is None else bloch.text())
+
+    def _guided_finish(self):
+        """finish of the guided pencil: the group velocity of every mode (guided_modes.with_group_velocities) with
+        dK / dk_z = (K(2 k_z) - K(0)) / (2 k_z), exact since the stencil is quadratic in k_z (Hermitian products on a
+        Bloch cell)."""
+        system, wavenumber = self.system, self.axial_wavenumber
+        lame_lambda, mu = (to_host(values).astype(np.float64) for values in self._lame)
+        density = np.zeros_like(mu)   # the mass of guided_operators is not read here
+
+        def slope():
+            upper = guided_operators(lame_lambda, mu, density, system.dx_window, system.dy_window, 2.0 * wavenumber)[0]
+            lower = guided_operators(lame_lambda, mu, density, system.dx_window, system.dy_window, 0.0)[0]
+            return (upper - lower) / (2.0 * wavenumber)
+
+        return lambda solve: with_group_velocities(solve, slope, self.modal_mass, wavenumber,
+                                                   conjugate=system.bloch is not None)
 
     def _guided_bloch_rigid_motions(self, free) -> int:
         """Free rigid motions of a guided Bloch cell: none at k_z > 0 or a non-trivial phase; at k_z = 0 and phase 1 the

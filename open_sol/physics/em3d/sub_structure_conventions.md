@@ -62,7 +62,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   index q_accum by grid slices; a new writer stays inside q_box. sigma_m loss is not
   counted.
 - Backends (core sub file "Kernel twins"): every array from `engine.xp`; numba twins only for update_h / update_e /
-  ohmic_loss (CPU case em3d_kernels_numba). The numpy twins cache coefficients by input identity
+  ohmic_loss (CPU case em3d_kernels_numba). The cases of `selftests_backend.PARITY_ONLY_CASES` run only inside
+  em3d_fdtd_cpu_gpu / _media / _mirrors (both backends, each graded by its own check), not under their own names. The numpy twins cache coefficients by input identity
   (`kernels3d._host_cached`): a new writer of material_id / tables / face_id must also replace the tables, as
   `rebuild_materials` does.
 - half_storage (`kernels3d` header, `engine.set_field_scale`, `physics3d.HALF_STORAGE_PEAK`): a new field reader
@@ -73,7 +74,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Polar `Domain3D` (scripts only; mechanics, faces and the r_hi CPML approximation: `engine3d` header,
   `_check_cylindrical`). A new curl kernel takes the radial factor arrays (`engine._radial_h` / `_radial_e`; ones on
   Cartesian grids), never a Cartesian-only shortcut; a feature placed by Cartesian widths calls `_require_cartesian`
-  (grep it for the refused list). Self-test em3d_cylindrical_sector_cavity (heavy).
+  (grep it for the refused list). Self-test em3d_cylindrical_sector_cavity.
 
 ## Subpixel smoothing (subpixel_smoothing3d, geometry in model/subpixel_geometry)
 - Refreshed by every `rebuild_materials` from the current tables; E consumers take it through `_face_args` (Engine
@@ -88,7 +89,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (min eps component - pole term) x mu_r of the box cells (`_conformal_stability_cells`, built once: later material
   changes do not rebuild it); the check ignores mixed staircase / conformal contacts. At the default courant 0.99 ~70 % of cut faces are floored (TM101 9.5e-3 vs
   staircase 5.2e-2): full accuracy needs a smaller courant (`_conformal_pec_note`). numpy twin, no numba; memory:
-  `boundary_locator.conformal_memory_estimate`. Self-test em3d_conformal_pec_cavity (heavy).
+  `boundary_locator.conformal_memory_estimate`. Self-test em3d_conformal_pec_cavity.
 
 ## Frequency-domain eigensolver em_fdfd_3d (operators3d, fdfd3d, fem3d, definition_fdfd3d)
 - em_fdfd_3d reuses em_fdtd_3d's grid, faces, mirrors, PEC face rule and material vocabulary (fdfd3d /
@@ -131,6 +132,13 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time (eigen and driven).
 
 ## Driven solve on tetrahedra (fem_driven_terms3d, fem_driven3d, fem3d, fem_solver3d)
+- Host SuperLU factors the equilibrated driven operator (`scale_superlu`, booked in `_driven_memory_estimate`): the
+  port border rows carry other units, and unscaled its 0.1 pivot threshold silently returned garbage (SHG guide on a
+  mirror-symmetric mesh: residual 3e12, scipy spsolve 1e-12). Every direct solve's column residual is checked
+  (`DIRECT_RESIDUAL_RTOL`, RuntimeError), so an unstable pivot sequence fails loudly.
+- Run time of a direct Nedelec factor (driven and eigen): `definition_fdfd3d._nedelec_factor_work`, at the matrix's own
+  rows (cuDSS) or the counted fill of the built mesh (host); the Yee-equivalent unknowns serve only without a built
+  mesh and for nedelec_krylov. `nedelec_unknowns` counts before the PEC and conductor-wall dofs leave: an upper bound.
 - Contract for ports / impedances: `fem_driven_terms3d.DrivenBoundaryTerm3D` (system, call order, power waves, S
   convention: its module header). A term works on the FULL Nedelec numbering of `fem.dofs`; the core alone restricts
   (pinned rows dropped, Bloch P^H B P / P^H f), so a term never pins dofs nor sees the free numbering. Its prepare reads
@@ -152,7 +160,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Solve methods: the driven one (`_driven_method`: em's `driven_direct_method`, its factorise / solve swapped for
   `solve_steps.nedelec_krylov_steps` with nedelec_krylov) and the resonance search (`_resonance_method`, tensor and
   tetrahedra alike: both call solve_resonances on the squared Cayley map) are fed by the estimators with the labels
-  they book. Factor lifetimes follow `FEMPhysics3D._kept_factor` (cuDSS / MUMPS / PARDISO kept across wavelengths,
+  they book. Factor lifetimes follow `FEMPhysics3D._kept_factors` (cuDSS / MUMPS / PARDISO kept across wavelengths,
   SuperLU per solve); the Krylov items are sorted by nedelec_krylov's label constants. Boundary-term features book
   their own memory, which no physics step can name (from_items checks the physics' own items).
 - Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
@@ -168,7 +176,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `scattering_results()` gives ScatteringResult3D ascending in frequency (Touchstone order).
 - Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
   cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
-  factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
+  factor is kept in `FEMPhysics3D._kept_factors` and refactorised in place at the next frequency (`release()` frees
   it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
   assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target. symmetric_known
   makes every cuDSS refresh the fused one: the estimate passes `kept_cudss_items(symmetric_known=)` with the same
@@ -202,7 +210,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
   conformal PEC, a coupled (settable-omega) wavelength scan.
 - Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T, reduced vs direct sweep; the
-  gpu model dipole vs the analytic field and power), example em/fem_dipole_driven_3d.
+  gpu model current box vs the analytic field and power; the point dipole: em3d_fem_far_field_model), example em/fem_dipole_driven_3d.
 
 ## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
@@ -307,7 +315,76 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   new power of the drawn part entering a ratio with it unfolds too). Phases of E_theta / E_phi refer to the model
   origin.
 - Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
-  gpu model dipole in a PML box and over a PEC mirror, heavy).
+  gpu model dipole in a PML box, also its near field and power, and over a PEC mirror).
+
+## Beam envelope on tetrahedra (fem_envelope3d, fem.envelope3d, definition_fem_envelope3d)
+- Formulation: `fem.envelope3d` header (weak form, blocks j (G - G^T) + C added to the window and PML curl blocks in
+  the same element order) and `fem_envelope3d` header (term / source / monitor rules). One envelope per physics
+  (`FEMPhysics3D.set_envelope`); k per frequency from a direction or a wave port's mode (the port is prepared before
+  the assembly: `solve_driven_3d` now prepares every term first). `driven_system` is keyed by (omega, k).
+- The operator is Hermitian-like, not complex symmetric: `FEMSystem3D.symmetric` False, general LU (memory estimate
+  `symmetric` False too). L_k^T = L_-k, so discrete reciprocity is S(k)^T = S(-k) (as Bloch), never S(k) = S(k)^T:
+  a column driving against k is an unresolved backward wave. Ports keep their (U, D) unchanged: the e^{-j k.x0} phase of their face is applied to loads
+  and amplitudes only (`term_support_phase`), so any term whose support sees a varying k.x is refused at the solve:
+  ports must lie across k.
+- Coefficients of a driven solve are the envelope; anything reading `solve.solutions` directly gets A, not E: only
+  monitors with `envelope_safe` (phase-free outputs: surface-impedance losses) run under it, lumped ports / far
+  fields are refused (validate and `solve_harmonic`), the error indicator raises (adaptive refinement refused).
+  `fields_located` / the renderer apply the phase (`_field_wave_vector` of the shown field, kept in `shown_state`).
+- Unidirectional only: a reflected wave in A oscillates at 2k (needs the full wavelength mesh). The bidirectional
+  two-envelope form is not built: separate forward / backward unknowns couple only through boundaries in a linear
+  medium (the domain equations decouple), and a Galerkin sum space has a nearly linearly dependent basis on coarse
+  elements; both need oscillatory element integrals the assembly does not have.
+- Self-tests `selftests_fem_envelope3d` (long guide on one cell per guide wavelength, k -> 0 vs full field, port vs
+  direction k, refusals); example `em/fem_shg_beam_envelope_3d`.
+
+## Harmonic generation on tetrahedra (fem_nonlinear3d, definition_fem_nonlinear3d)
+- Undepleted SHG / THG (the 2D nlfd conventions, `fem_nonlinear3d` header): `chi2_medium` / `chi3_medium` only feed
+  `harmonic_generation`; after a pump frequency's monitors `FEMResonancePhysics3D._solve_generation` builds the
+  polarisation source of the pump column and calls `FEMPhysics3D.solve_generated` (no excitation columns, the pump's
+  `self.driven` and shown field untouched unless `show`). Records: `driven_records[omega]['harmonics'][label]` and the
+  generation's own `records` (the feature result).
+- Boundary terms at n omega are `harmonic_twin()`s made once per generation (wave ports: a new WavePort3D with its
+  own mode tracking over the sweep; surface terms / lumped ports: self). A new boundary term type must implement
+  `harmonic_twin` or harmonic generation refuses it.
+- Each harmonic solve is one more assembly + factorisation per pump wavelength (time estimate counts them; the kept
+  factor is reused across pump and harmonic since the pattern is the same). Under a beam envelope the harmonic uses n k
+  (the polarisation of the envelope is the envelope load, exact): the mesh must resolve the harmonic envelope beat
+  2 pi / |n beta_1 - beta_n|, and backward-generated waves are under-resolved (power identity still exact).
+- Mirror faces and Bloch k are refused (`fem_nonlinear3d.nonlinear_boundary_issue`, validate and `add_*` alike): the
+  harmonic of a mirror-even pump has its own parity (P ~ E^n), and a Bloch pump's harmonic has n k, neither of which
+  the shared face types / phase can express. Lifting it needs per-channel face types and Bloch phases.
+- Not built here: cascades (chi2 THG), Miller scaling (depletion, SFG / DFG, Kerr / TPA: `nonlinear_mixing` below).
+- Self-tests `selftests_fem_nonlinear3d` (SHG / THG in a PEC guide vs coupled modes, power identity generated = sum
+  of port powers, quadrature).
+- A symmetry check (no TE20 from a TE10 pump) needs a mesh with that symmetry: the plain Kuhn split
+  (`structured_box_mesh`) is not mirror-symmetric, and an x-varying full field leaks ~1e-5 of the power into TE20
+  through its skewed tetrahedra (the x-constant envelope only ~5e-8). The selftests mirror half a Kuhn mesh about
+  y = a / 2.
+
+## Coupled nonlinear mixing on tetrahedra (fem_mixing3d, definition_fem_nonlinear3d `nonlinear_mixing`)
+- Formulation, power conventions, envelope k rule, shared terms and continuation: `fem_mixing3d` header. The 2D nlfd
+  loops (`solve_pump_depleted`, `solve_newton_krylov`) run unchanged on duck-typed channels (`MixingChannel3D`: sources,
+  _solve, record_monitors, omega), store (`CoefficientStore3D`) and linearisation (`MixingLinearization3D`): a change
+  of the nlfd iteration protocol must be mirrored here (nlfd sub file).
+- Factor slots: `FEMPhysics3D._kept_factors[slot]`, 'driven' (the pump solve, harmonic_generation) and
+  ('mixing', label, channel) per further channel (`prepare_mixing_channel`), all refactorised in place across the
+  wavelengths and freed by `release()`. solve_driven(keep_channel=True) keeps the pump's DrivenChannel3D until
+  `release_channel()` (solve_harmonic's finally). The mixing runs before harmonic_generation, which refactorises the
+  'driven' slot. The estimate books (channels - 1) further factors (`_mixing_memory`) and `mixing_time_counts`.
+- Inputs are port excitations only ('sources' volume sources refused as pump), the solver must be direct (nedelec_krylov
+  refused: every sweep needs back-substitutions) and sweep_method direct (reduced refused). A power sweep runs at one
+  wavelength (several: validate error); the curves are then against the pump power.
+- Shared surface impedances / lumped ports return self from harmonic_twin: never read a shared term's amplitudes
+  without re-preparing it at that channel's omega (`_ready`); a DrivenChannel3D snapshots its loads and border at
+  prepare, so the operator itself is safe.
+- Not built: pseudo-arclength (bistability needs an up-then-down power list, untested), lumped-port inputs under the
+  envelope, free carriers, adjoints, pricing of the polarisation evaluations in the time estimate.
+- Self-tests `selftests_fem_mixing3d` (depleted SHG vs tanh^2 / sech^2, SFG / DFG Manley-Rowe, Kerr phase vs
+  gamma P L, TPA absorbed power vs the closed form, tangent vs finite differences, refusals). The Kerr / TPA closed
+  forms are first order in the nonlinear dbeta / beta = phase / (beta L); the solve sits ~1.4 dbeta / beta below them
+  (field per watt ~ Z = omega mu0 / beta, concave dispersion), so a phase check at a few % needs a guide long against
+  1 / beta (1 m: 1.2 %; 0.25 m gave 4.5 %), not a finer mesh.
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
@@ -350,9 +427,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   read) runs eagerly from `update`: spectral monitors stay outside the step graphs (it is a host-side decision per
   sample). The block length SPECTRUM_BLOCK_SAMPLES (64) follows from the error target at its constant; changing it
   changes the spectrum_precision help numbers (`solvers/definition.py`) and the em3d_spectra_mixed_* tolerances.
-- The complex64 box pair kernel `em.monitors._dft_accum_pair` (DFTPlane3D) averages in the field dtype F: float16
-  arithmetic under half_storage (core sub file "Half storage" ptxas hazard); the mixed block kernels convert to float
-  first. Open: no self-test of mixed on half_storage, on a Bloch k != 0 set, on the cpu backend or with a mode monitor
+- The complex64 box pair kernel `em.monitors._dft_accum_pair` (DFTPlane3D per-sample path, B = 1) averages in the
+  field dtype F: float16 arithmetic under half_storage (core sub file "Half storage" ptxas hazard); the batched path
+  (`_dft_snapshot_pair_block`) and the mixed block kernels convert to float first. DFTPlane3D / HarmonicAccumulator3D
+  readers take `spectra` / `spectrum()` (they flush the sample ring: em sub file "Box DFTs"). Open: no self-test of mixed on half_storage, on a Bloch k != 0 set, on the cpu backend or with a mode monitor
   (they share the PlaneFlux3D path the dipole / column cases test).
 - Solve method: the 2D FDTD one (`em.fdtd_solve_methods`, em sub file "FDTD and shared EM"), fed by `_memory_estimate`
   with the labels it books; a new study item of the estimator joins its call.

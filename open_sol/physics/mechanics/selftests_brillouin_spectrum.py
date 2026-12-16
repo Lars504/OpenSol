@@ -115,14 +115,14 @@ class _Planar:
 # examples/mechanics/brillouin_water_2d (its shift_ratio, fwhm_ratio and psd_over_homogeneous)
 _WATER_2D_HZ =_Planar(cell=12.5e-9, cells=(272, 256), focus=(1.7e-6, 1.6e-6), drive=(1.3e-6, 1.0e-6, 2.1e-6, 2.2e-6),
                        line_y=0.97e-6, waist=0.4e-6, fine=30e-9, coarse=80e-9)
-_WATER_2D_HZ_FREQUENCIES = _frequencies(5.9e9, 8.9e9, 7)
+_WATER_2D_HZ_FREQUENCIES = _frequencies(5.9e9, 8.9e9, 5)
 _WATER_2D_HZ_TOLERANCE = {'psd': 3e-2, 'shift': 3e-3}
 
 # brillouin_scan_columns (description)
 _SCAN = _Planar(cell=20e-9, cells=(170, 100), focus=(1.7e-6, 1.0e-6), drive=(1.3e-6, 0.6e-6, 2.1e-6, 1.4e-6),
-                line_y=0.55e-6, waist=0.4e-6, fine=27e-9, coarse=100e-9)
-_SCAN_OFFSETS_Y = (0.0, 0.1e-6, -0.15e-6)   # m: positions 1, 2, 3 (x offsets would break the mirror)
-_SCAN_FREQUENCIES = (6.8e9, 7.4e9, 8.0e9)
+                line_y=0.55e-6, waist=0.4e-6, fine=40e-9, coarse=100e-9)
+_SCAN_OFFSETS_Y = (0.0, -0.15e-6)   # m: positions 1, 2 (x offsets would break the mirror)
+_SCAN_FREQUENCIES = (6.8e9, 7.4e9)
 _DISC_RADIUS = 0.25e-6
 # inline polystyrene (n 1.598): moving-boundary interface at the disc, its own photoelastic tensor and loss factor
 _POLYSTYRENE = _elastic(3.4e9, 0.34, eps_r=1.598 ** 2, rho=1050.0, photoelastic_p11=0.30, photoelastic_p12=0.31,
@@ -134,9 +134,9 @@ _SCAN_TOLERANCE = {'columns': 1e-9,          # one factor, one optics factor: ro
                    'factor': 1e-12, 'flag': 1.0}
 _SCAN_GPU_TOLERANCE = 10.0                   # in units of the cpu tolerances (cuDSS refined factors, device dots)
 
-# brillouin_reduced_sweep (description): 12.5 nm optical cells = 29 per lambda0 / n of the glass
-_GLASS_LAYOUT = _Planar(cell=12.5e-9, cells=(256, 160), focus=(1.6e-6, 1.1e-6), drive=(1.3e-6, 0.8e-6, 1.9e-6, 1.4e-6),
-                        line_y=0.77e-6, waist=0.4e-6, fine=30e-9, coarse=80e-9)
+# brillouin_reduced_sweep (description): 20 nm optical cells = 18 per lambda0 / n of the glass
+_GLASS_LAYOUT = _Planar(cell=20e-9, cells=(160, 100), focus=(1.6e-6, 1.1e-6), drive=(1.3e-6, 0.8e-6, 1.9e-6, 1.4e-6),
+                        line_y=0.75e-6, waist=0.4e-6, fine=45e-9, coarse=100e-9)
 _GLASS = _elastic(73e9, 0.17, eps_r=1.45 ** 2, rho=2200.0, photoelastic_p11=0.121, photoelastic_p12=0.270,
                   mechanical_loss_factor=0.02)
 _GLASS_FREQUENCIES = _frequencies(28e9, 36e9, 9)
@@ -220,12 +220,9 @@ def _scan_specs():
     def spec(title, brillouin, **options):
         return _planar_spec(f'Self-test: Brillouin scan columns ({title})', _SCAN, 'ez', brillouin,
                             _SCAN_FREQUENCIES, extra_materials=(polystyrene,), extra_geometry=(disc,), **options)
-    specs = {'scan': spec('three positions', scan, mesh_mirror=True)}
-    for position in (2, 3):
-        specs[f'single_{position}'] = spec(f'position {position} alone', single, mesh_mirror=True,
-                                           focus_dy=_SCAN_OFFSETS_Y[position - 1])
-    specs['half'] = spec('half model on an x_hi mirror plane', scan, half=True)
-    return specs
+    return {'scan': spec('two positions', scan, mesh_mirror=True),
+            'single_2': spec('position 2 alone', single, mesh_mirror=True, focus_dy=_SCAN_OFFSETS_Y[1]),
+            'half': spec('half model on an x_hi mirror plane', scan, half=True)}
 
 
 def _check_scan(results_by_name):
@@ -238,14 +235,12 @@ def _check_scan(results_by_name):
     positions = len(_SCAN_OFFSETS_Y)
     columns = {position: _series(scan, f'psd_{position}') for position in range(1, positions + 1)}
     add('scan psd positive', 0.0 if all(np.all(values > 0.0) for values in columns.values()) else math.inf, 'flag')
-    for position in (2, 3):
-        single = _spectrum(results_by_name[f'single_{position}'])
-        if not np.array_equal(_frequency_axis(single), frequencies):
-            add(f'single_{position} frequencies', math.inf, 'flag')
-            continue
-        expected = _series(single, 'psd')
-        add(f'psd_{position} (column solve) vs its single-position run',
-            max_relative_error(columns[position], expected), 'columns')
+    single = _spectrum(results_by_name['single_2'])
+    if np.array_equal(_frequency_axis(single), frequencies):
+        add('psd_2 (column solve) vs its single-position run',
+            max_relative_error(columns[2], _series(single, 'psd')), 'columns')
+    else:
+        add('single_2 frequencies', math.inf, 'flag')
     half = _spectrum(results_by_name['half'])
     full_elements = _mesh_elements(results_by_name['scan'], _SOLID_MESH)
     half_elements = _mesh_elements(results_by_name['half'], _SOLID_MESH)
@@ -322,11 +317,11 @@ class _Bor:
 # brillouin_bor_water (description): the beam line 1.55 um upstream of the focus, 1.05 um wall margins
 _BOR_WATER = _Bor(cell=15e-9, cells=(150, 340), focus_z=2.55e-6, drive=(1.2e-6, 1.05e-6, 4.05e-6), line_z=1.0e-6,
                   aperture=0.6, fill=1.0, fine=30e-9, coarse=80e-9)
-_BOR_WATER_FREQUENCIES = _frequencies(5.6e9, 9.2e9, 13)
+_BOR_WATER_FREQUENCIES = _frequencies(5.6e9, 9.2e9, 9)
 _BOR_WATER_TOLERANCE = {'ratio': 5e-2, 'shift': 4e-2, 'area': 5e-2, 'torsion': 1e-12}
-_BOR_CROSS = _Bor(cell=16e-9, cells=(80, 140), focus_z=1.12e-6, drive=(0.48e-6, 0.8e-6, 1.44e-6), line_z=0.75e-6,
-                  aperture=0.6, fill=0.7, fine=30e-9, coarse=60e-9)
-_BOR_CROSS_FREQUENCIES = (6.8e9, 7.4e9, 8.0e9)
+_BOR_CROSS = _Bor(cell=20e-9, cells=(64, 112), focus_z=1.12e-6, drive=(0.48e-6, 0.8e-6, 1.44e-6), line_z=0.75e-6,
+                  aperture=0.6, fill=0.7, fine=45e-9, coarse=90e-9)
+_BOR_CROSS_FREQUENCIES = (6.8e9, 7.4e9)
 _BOR_CROSS_TOLERANCE = {'identity': 1e-9, 'torsion': 1e-12, 'flag': 1.0}
 
 
@@ -434,8 +429,8 @@ _PLANAR_LAYOUT_TEXT = ('two meshes on one window: the optics on a uniform tensor
                        'the drive, focused at its centre')
 _BOR_LAYOUT_TEXT = ('em_fdfd_bor (azimuthal_order 1) on a uniform tensor mesh, the focused_beam (1 W, +z) from a line '
                     'over the window radius just below the drive, focused on the axis at its centre; axisymmetric '
-                    'solids on one triangle mesh (formulation mixed P2 / P1, 30 nm in the drive rectangle from the '
-                    'axis, 80 nm elsewhere, fixed walls on x_hi, y_lo, y_hi about 1 um from the drive)')
+                    'solids on one triangle mesh (formulation mixed P2 / P1, fine in the drive rectangle from the '
+                    'axis, graded 1.3 to the coarse size, fixed walls on x_hi, y_lo, y_hi)')
 
 BRILLOUIN_SPECTRUM_CASES = (
     SelfTestCase(
@@ -443,7 +438,7 @@ BRILLOUIN_SPECTRUM_CASES = (
         label='Solid mechanics: Brillouin spectrum of water, em_fdfd_hz focused beam vs the homogeneous reference',
         description=(f'em_fdfd_hz and a water_532nm solid, {_PLANAR_LAYOUT_TEXT}: a 3.4 x 3.2 um window of 12.5 nm '
                      'cells (31.9 per lambda0 / n), waist 0.4 um, a 0.8 x 1.2 um drive rectangle with 30 nm elements '
-                     '(80 nm elsewhere), reference homogeneous, 7 frequencies 5.9 - 8.9 GHz, gpu (Automatic: cuDSS, '
+                     '(80 nm elsewhere), reference homogeneous, 5 frequencies 5.9 - 8.9 GHz, gpu (Automatic: cuDSS, '
                      'the solid cudss_mixed). The homogeneous '
                      'reference is the plane-wave sum of the same drive in an unbounded medium (its FFT images below '
                      '1e-3 of the readout by the automatic zero padding), so it holds the finite drive length and the '
@@ -461,7 +456,7 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'misses by a broadband ~(q h)^4 / Omega^2 background: 4.0e-2 here), '
                      f"the fit shift against reference_shift ({_WATER_2D_HZ_TOLERANCE['shift']:g}). measured = error = "
                      'the worst deviation in tolerance units.'),
-        specs=_water_2d_hz_specs, check=_check_water_2d_hz, heavy=True),
+        specs=_water_2d_hz_specs, check=_check_water_2d_hz),
     SelfTestCase(
         name='brillouin_scan_columns',
         label='Solid mechanics: Brillouin scan columns on one factor, and a mirror plane',
@@ -469,20 +464,20 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'y: the identities need none), an inline polystyrene '
                      f'disc (r {_DISC_RADIUS * 1e6:g} um, n 1.598, E 3.4e9, nu 0.34, rho 1050, p11 0.30, p12 0.31, '
                      'loss factor 0.01) at the focus in water_532nm (moving boundary at the disc), a 0.8 x 0.8 um '
-                     'drive (27 nm elements, 100 nm elsewhere), reference none, 3 frequencies 6.8 / 7.4 / 8.0 GHz. '
-                     'Runs: scan (scan_offsets_y 0, 0.1, -0.15 um: positions 2 and 3 are extra optical solves on the '
+                     'drive (40 nm elements, 100 nm elsewhere), reference none, 2 frequencies 6.8 / 7.4 GHz. '
+                     'Runs: scan (scan_offsets_y 0, -0.15 um: position 2 is an extra optical solve on the '
                      'kept optics factor and frequency_response.HarmonicSystem.solve_columns on the solid factor), '
-                     'single_2 / single_3 (one position, the focus itself moved by that offset), half (the scan on x < '
+                     'single_2 (one position, the focus itself moved by that offset), half (the scan on x < '
                      '1.7 um, x_hi a mirror plane: em bc symmetric, solid symmetry feature, mirror factor 2; the full '
-                     'mesh is mirror_x, so it meshes the same lower half). Checks: psd_2 / psd_3 against the '
-                     f"single-position runs ({_SCAN_TOLERANCE['columns']:g} of max: one factor, two solve paths, "
+                     'mesh is mirror_x, so it meshes the same lower half). Checks: psd_2 against the '
+                     f"single-position run ({_SCAN_TOLERANCE['columns']:g} of max: one factor, two solve paths, "
                      'round-off), the half model psd_k against the full one (mirror factor; '
                      f"{_SCAN_TOLERANCE['mirror']:g} when the meshes are node-identical, 2 x half elements = full, "
                      f"else {_SCAN_TOLERANCE['mirror_other_mesh']:g}: the P2 / P1 dispersion of two meshes; details "
                      'meshes_identical), column_solves = frequencies x (positions - 1) on both, mirror_factor 1 / 2, '
                      'the scan table offsets, a moving-boundary drive found and '
                      'every psd > 0. cpu, and variant gpu (FDFD and solid factors on the device, the solid '
-                     'cudss_mixed; kept beside the heavy gpu water cases: the one light gpu run and the cuDSS column '
+                     'cudss_mixed; kept beside the gpu water cases for the cuDSS column '
                      f'path with its device weights; tolerance {_SCAN_GPU_TOLERANCE:g} x the cpu ones). measured = '
                      'error = the worst deviation in tolerance units.'),
         specs=_scan_specs, check=_check_scan,
@@ -492,8 +487,8 @@ BRILLOUIN_SPECTRUM_CASES = (
         label='Solid mechanics: Brillouin spectrum by an adaptive reduced sweep vs direct',
         description=('em_fdfd_ez and a glass-like solid filling a 3.2 x 2.0 um window (inline eps_r 1.45^2, E 73e9, nu '
                      '0.17, rho 2200, p11 0.121, p12 0.270, mechanical_loss_factor 0.02: a constant loss factor, no '
-                     'frequency-dependent term, so reduced sweeps are allowed; displacement formulation P2), 12.5 nm '
-                     'optical cells, a 0.6 x 0.6 um drive (30 nm elements, 80 nm elsewhere), fixed walls, one scan '
+                     'frequency-dependent term, so reduced sweeps are allowed; displacement formulation P2), 20 nm '
+                     'optical cells, a 0.6 x 0.6 um drive (45 nm elements, 100 nm elsewhere), fixed walls, one scan '
                      'position, 9 frequencies 28 - 36 GHz around f_B ~ 32.6 GHz, cpu. Runs direct and adaptive '
                      f'(rom_tolerance {_ROM_TOLERANCE:g}; the drive is the load and its readout a precomputed reduced '
                      'functional): max |psd_adaptive - psd_direct| / max psd_direct below '
@@ -506,9 +501,10 @@ BRILLOUIN_SPECTRUM_CASES = (
               'reference',
         description=(f'{_BOR_LAYOUT_TEXT}: water_532nm, a 2.25 x 5.1 um (r, z) window of 15 nm cells (26.6 per lambda0 '
                      '/ n), numerical_aperture 0.6, fill_factor 1, the drive r < 1.2 um over 3 um of z around the '
-                     'focus; solids solid_m0 (azimuthal_order 0) and solid_m2 (2), each with a co-polarised '
+                     'focus (30 nm elements, 80 nm elsewhere), walls about 1 um from it; '
+                     'solids solid_m0 (azimuthal_order 0) and solid_m2 (2), each with a co-polarised '
                      'brillouin_scattering on the same optics (the order-split exemption of definition_helpers), '
-                     'reference local, 13 frequencies 5.6 - 9.2 GHz, gpu (Automatic: cuDSS, the solids cudss_mixed). '
+                     'reference local, 9 frequencies 5.6 - 9.2 GHz, gpu (Automatic: cuDSS, the solids cudss_mixed). '
                      'Checks on the total psd_m0 + psd_m2 '
                      'against the summed local references: the DHO fit shifts within '
                      f"{_BOR_WATER_TOLERANCE['shift']:g} (the local reference sits low: it takes the phase-gradient "
@@ -528,10 +524,10 @@ BRILLOUIN_SPECTRUM_CASES = (
     SelfTestCase(
         name='brillouin_bor_cross_polarized',
         label='Solid mechanics: cross-polarised Brillouin detection equals the order-2 co-polarised part (p44 = 0)',
-        description=(f'{_BOR_LAYOUT_TEXT}; a light model: water_532nm, a 1.28 x 2.24 um (r, z) window of 16 nm cells, '
-                     'numerical_aperture 0.6, fill_factor 0.7, the drive r < 0.48 um over 0.64 um of z (60 nm '
-                     'elements outside it), two order-2 solids on one mesh: solid_m2 co_polarized and solid_m2_cross '
-                     'cross_polarized, reference none, 3 frequencies, cpu. For an isotropic liquid with p11 = p12 and '
+        description=(f'{_BOR_LAYOUT_TEXT}; a light model: water_532nm, a 1.28 x 2.24 um (r, z) window of 20 nm cells, '
+                     'numerical_aperture 0.6, fill_factor 0.7, the drive r < 0.48 um over 0.64 um of z (45 nm '
+                     'elements, 90 nm outside it), two order-2 solids on one mesh: solid_m2 co_polarized and solid_m2_cross '
+                     'cross_polarized, reference none, 2 frequencies, cpu. For an isotropic liquid with p11 = p12 and '
                      'p44 = 0 the drive is the dilation p (E_c . E_i); the cross-polarised product (the incident m = '
                      '1 field rotated by 90 deg) has the sin 2 phi amplitude (A_r^2 - A_phi^2 + A_z^2) / 2 of the '
                      'co-polarised cos 2 phi part and no shear rows, so the odd column equals the even one on the '

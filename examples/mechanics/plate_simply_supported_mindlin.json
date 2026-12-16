@@ -1,0 +1,62 @@
+{
+  "title": "Simply supported square plate under pressure (plate, Mindlin, analytic)",
+  "description": "A simply supported aluminium square plate under a uniform pressure: centre deflection, centre bending moment and support force against the Kirchhoff plate coefficients with the Mindlin shear term, swept from thin to thick plates.\n\n### Model\n- Plate type (Reissner-Mindlin, MITC3 triangles): a = 1 m square in the x, y plane, aluminium E = 70 GPa, nu = 0.3, shear correction 5/6; triangles of a / 32.\n- `edges` simply supported on all four outer faces (hard support: w and the rotation along the edge held).\n- `load` a downward pressure q = 1 kPa (pressure -q along +z); `w_probe` and `m_probe` record w and M_xx at the point `centre`.\n- Stationary study, sweep of the thickness `h_plate` from 5 mm (a / h = 200) to 200 mm (a / h = 5).\n\n### Analytic\n- Centre deflection w = 0.00406235 q a^4 / D + 0.0736713 q a^2 / (kappa G h), D = E h^3 / (12 (1 - nu^2)): the Kirchhoff plate plus the Mindlin shear term (for a hard simply supported polygonal plate the Mindlin deflection is the Kirchhoff one plus the moment sum over kappa G h; 0.0736713 a^2 is the centre value of the Poisson problem on the square).\n- Centre moment M_xx = -0.0479 q a^2 (nu = 0.3, the same for Kirchhoff and hard simply supported Mindlin plates; negative: M = -D (w_xx + nu w_yy) of a sagging plate).\n- Support force q a^2 (statically exact).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `w_centre` | centre deflection (negative, downward) | ~1 % (MITC3 on 32 x 32 cells) |\n| `M_centre` | centre bending moment M_xx (mean of the elements at the centre node) | ~3 % (constant moments per element) |\n| `F_edges` | total support force (column F_z) | ~1e-6 |\n\n### Sweep tab\n`w_centre` vs `h_plate` with the dashed Mindlin curve `deflection_vs_thickness`: the shear term is 0.01 % of the deflection at a / h = 200 and 17 % at a / h = 5 (shear / bending = 5.18 (h / a)^2 at nu = 0.3). The MITC3 elements do not lock: the thin plates follow the Kirchhoff limit on the same mesh.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_plate", "expression": 7e10, "description": "Young's modulus [Pa]"},
+    {"name": "nu_plate", "expression": 0.3, "description": "Poisson ratio"},
+    {"name": "a_plate", "expression": 1.0, "description": "side of the square plate [m]"},
+    {"name": "h_plate", "expression": "20*mm", "description": "plate thickness [m]; swept"},
+    {"name": "q_load", "expression": 1e3, "description": "downward pressure [Pa]"},
+    {"name": "kappa_plate", "expression": "5/6", "description": "shear correction factor"},
+    {"name": "D_plate", "expression": "E_plate*h_plate**3/(12*(1 - nu_plate**2))", "description": "bending stiffness [N m]"},
+    {"name": "S_plate", "expression": "kappa_plate*E_plate/(2*(1 + nu_plate))*h_plate", "description": "shear stiffness kappa G h [N/m]"},
+    {"name": "w_ref", "expression": "0.00406235*q_load*a_plate**4/D_plate + 0.0736713*q_load*a_plate**2/S_plate", "description": "centre deflection magnitude, bending plus shear [m]"},
+    {"name": "M_ref", "expression": "0.0479*q_load*a_plate**2", "description": "centre bending moment magnitude [N]"}
+  ],
+  "domain": {"size_x": "a_plate", "size_y": "a_plate"},
+  "geometry": [
+    {"name": "centre", "kind": "point", "params": {"x": "a_plate/2", "y": "a_plate/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "aluminium", "library": null,
+     "properties": {"youngs_modulus": "E_plate", "poisson_ratio": "nu_plate", "rho": 2700},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "plate",
+      "type": "plate",
+      "settings": {"thickness": "h_plate", "shear_correction": "kappa_plate"},
+      "features": [
+        {"name": "edges", "type": "simply_supported", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "load", "type": "pressure", "selection": ["all"], "params": {"pressure": "-q_load"}, "enabled": true},
+        {"name": "w_probe", "type": "plate_probe", "selection": ["centre"], "params": {"component": "w"},
+         "enabled": true},
+        {"name": "m_probe", "type": "plate_probe", "selection": ["centre"], "params": {"component": "moment_xx"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "a_plate/32", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["plate.w", "plate.moment_xx", "plate.moment_xy", "plate.shear_x"],
+            "sweep": {"parameter": "h_plate", "values": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2]}},
+  "derived_values": [
+    {"name": "w_centre", "expression": "values", "selection": [], "operation": "last", "source": "plate.w_probe",
+     "reference": "-w_ref", "tolerance": 2e-2},
+    {"name": "M_centre", "expression": "values", "selection": [], "operation": "last", "source": "plate.m_probe",
+     "reference": "-M_ref", "tolerance": 4e-2},
+    {"name": "F_edges", "expression": "F_z", "selection": [], "operation": "last", "source": "plate.edges",
+     "reference": "q_load*a_plate**2", "tolerance": 1e-5}
+  ],
+  "analytic_curves": [
+    {"name": "deflection_vs_thickness", "target": "sweep", "expression": "-w_ref", "tolerance": 2e-2, "series": "w_centre"}
+  ]
+}

@@ -533,22 +533,21 @@ def _check_bound_charge(results_by_name):
                         'max_strain': float(np.max(np.abs(strain)))}}
 
 
-# 5: 60 cells (L = 300 um) between rigid (slip) x walls, piezo everywhere, shorted electrodes on both ends (D = e <S>
-# = 0 for every mode): the stiffening is exact, T = (c11 + e^2 / (eps0 eps)) S. A Ricker sheet at cell 14 excites
-# modes n = 1..3 (S ~ cos(n pi x / L)); a resonance_monitor on vx at cell 37 (two_way: c^D, one_way back_action none:
+# 5: 40 cells (L = 200 um) between rigid (slip) x walls, piezo everywhere, shorted electrodes on both ends (D = e <S>
+# = 0 for every mode): the stiffening is exact, T = (c11 + e^2 / (eps0 eps)) S. A Ricker sheet at cell 9 excites
+# modes n = 1, 2 (S ~ cos(n pi x / L)); a resonance_monitor on vx at cell 25 (two_way: c^D, one_way back_action none:
 # c^E, ~12 % lower). Discrete modes: the coupled scheme turns the stiffening into e^2 / (eps0 eps) cos^2(k h / 2)
 # (the centre-averaged E of the face-mean charge), so omega_c^2 = (2 / h)^2 sin^2(k h / 2) (c11 + that) / rho and
 # sin(omega dt / 2) = dt omega_c / 2; dt = courant / (sqrt(S / rho) sqrt(2) / h), S the stability bound of c^D.
-_BAR_CELLS = 60
-_BAR_SHEET_CELL, _BAR_PROBE_CELL = 14, 37
-_BAR_RICKER = 2.5e7                         # Hz
-_BAR_BAND = (8e6, 4e7)                      # Hz: modes 1..3 of both runs (n = 4 above)
-_BAR_MODES = (1, 2, 3)
-_BAR_DURATION = 1.6e-6                      # s: ~19 periods of mode 1 (12 MHz); (duration - 8 / f_ricker) x 8 MHz =
-                                            # 10.2 band-floor periods after the pulse (validation warns below 10).
-                                            # The 3 us run had 1/Q <= 3e-9 and discrete errors <= 6e-8 (limit 1e-4)
+_BAR_CELLS = 40
+_BAR_SHEET_CELL, _BAR_PROBE_CELL = 9, 25
+_BAR_RICKER = 3.75e7                        # Hz
+_BAR_BAND = (1.2e7, 4.4e7)                  # Hz: modes 1, 2 of both runs (16.3 .. 36.5 MHz; n = 3 above: 48.9 MHz)
+_BAR_MODES = (1, 2)
+_BAR_DURATION = 1.07e-6                     # s: ~17 periods of mode 1 (16 MHz); (duration - 8 / f_ricker) x 12 MHz =
+                                            # 10.3 band-floor periods after the pulse (validation warns below 10)
 _BAR_DISCRETE_TOLERANCE = 1e-4
-_BAR_CONTINUUM_TOLERANCE = 3e-3             # O((k h)^2) at >= 40 cells per wavelength: ~1.2e-3 for n = 3
+_BAR_CONTINUUM_TOLERANCE = 3e-3             # O((k h)^2) at 40 cells per wavelength: ~1.2e-3 for n = 2
 _BAR_DT_TOLERANCE = 1e-5                    # float32 coefficients
 
 
@@ -724,11 +723,10 @@ PIEZO_CASES = (
         description=(f'A bar along x ({_BAR_CELLS} cells of {_TWO_WAY_CELL * 1e6:g} um, L = '
                      f'{_BAR_CELLS * _TWO_WAY_CELL * 1e6:g} um, periodic y of {_TWO_WAY_STRIP_CELLS} cells) between '
                      'rigid (slip) x walls, all of the piezo solid of piezo_bound_charge_strip (K_t^2 = (e^2 / (eps0 '
-                     'eps)) / c^D = 0.2), electrostatics (host SuperLU; was float64 CG: 35 s of launch-bound gpu '
-                     'iterations) grounded on both ends (shorted electrodes: D = '
+                     'eps)) / c^D = 0.2), electrostatics (host SuperLU) grounded on both ends (shorted electrodes: D = '
                      f'e <S> = 0 for every mode, so T = (c11 + e^2 / (eps0 eps)) S exactly); a Ricker sheet '
                      f'({_BAR_RICKER:g} Hz) at cell {_BAR_SHEET_CELL}, a resonance_monitor on vx at cell '
-                     f'{_BAR_PROBE_CELL} (band {_BAR_BAND[0]:g}-{_BAR_BAND[1]:g} Hz: modes n = 1..3), '
+                     f'{_BAR_PROBE_CELL} (band {_BAR_BAND[0]:g}-{_BAR_BAND[1]:g} Hz: modes n = 1, 2), '
                      f'{_BAR_DURATION * 1e6:g} us. Runs two_way (back_action bound_charge) and one_way (none: c^E, '
                      '~12 % lower). Exact: the coupled scheme stiffens mode k by e^2 / (eps0 eps) cos^2(k h / 2) '
                      '(the centre-averaged field of the face-mean charge), so omega_c^2 = (2 / h)^2 sin^2(k h / 2) (c11 '

@@ -55,7 +55,7 @@ _EQUIVALENCE_CORE = (0.4e-6, 0.3e-6, 0.8e-6, 0.55e-6)   # x0, y0, x1, y1
 _EQUIVALENCE_CORE_EPS = (3.0, 4.0, 5.0)                  # eps_xx, eps_yy, eps_zz
 _EQUIVALENCE_CORE_MU = 1.2
 _EQUIVALENCE_WAVELENGTH = 1.3e-6
-_EQUIVALENCE_H = 60e-9
+_EQUIVALENCE_H = 100e-9            # algebraic identity: any mesh will do
 _EQUIVALENCE_TOLERANCE = 1e-8      # relative omega of the conical resonance at k_z = beta to the em_modes omega
 
 # ---- Yee cuDSS: closed lossy dielectric box (pec / pmc / antisymmetric / pec faces, graded cells, a PEC block)
@@ -65,8 +65,9 @@ _YEE_CUDSS_KZ = 4.0e6
 _YEE_CUDSS_TARGET = 1.0e-6
 _YEE_CUDSS_RESONANCES = 6
 
-# ---- model run: vacuum circular PEC pipe (radius 0.5 um, pec_domain outside the circle) at k_z, triangles h = a / 16
+# ---- model run: vacuum circular PEC pipe (radius 0.5 um, pec_domain outside the circle) at k_z, quadratic triangles
 _PIPE_RADIUS = 0.5e-6
+_PIPE_CELLS = 8                    # h = a / 8: relative k0 ~ 5e-7 (2.8e-8 at a / 16, h^4)
 _PIPE_WINDOW = 1.1e-6
 _PIPE_KZ = 4.0e6
 _PIPE_TARGET = 1.0e-6
@@ -287,7 +288,7 @@ def _pipe_specs():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['pipe']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / 16.0)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / _PIPE_CELLS)],
         study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _PIPE_RESONANCES}))
     spec.solver_defaults.backend = 'cpu'
     return {'pipe': spec}
@@ -392,7 +393,7 @@ CONICAL_FEM_SELFTESTS = (
         label='EM conical k_z on triangles: PEC pipe model run',
         description=(
             'Model run of em_fdfd_conical on a triangles mesh (cpu backend, no gmsh): a vacuum PEC pipe of radius '
-            f'{_PIPE_RADIUS * 1e6:g} um as the circle inside a pec_domain (window box minus the circle), h = a / 16, '
+            f'{_PIPE_RADIUS * 1e6:g} um as the circle inside a pec_domain (window box minus the circle), h = a / {_PIPE_CELLS}, '
             f'quadratic, k_z = {_PIPE_KZ:g} rad/m, eigenfrequency study ({_PIPE_RESONANCES} resonances near '
             f'{_PIPE_TARGET * 1e6:g} um). Expected: every resonance_table row matches a pipe mode k0^2 = (x / a)^2 + '
             f'k_z^2 (x a zero of J_n or J_n\', n <= {_PIPE_MAX_ORDER}) within {_PIPE_TOLERANCE:g} relative k0, '

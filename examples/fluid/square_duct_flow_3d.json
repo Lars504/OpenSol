@@ -1,0 +1,57 @@
+{
+  "title": "Fully developed flow in a square duct (3D lattice Boltzmann, analytic)",
+  "description": "Steady pressure-gradient-driven flow through a square duct, checked against the Fourier-series solution of the rectangular duct.\n\n### Model\n- fluid_flow_3d (D3Q19 lattice Boltzmann) in a duct of square cross-section `W_d` x `W_d` (15 x 15 cubic cells of `dx_cell`), `L_d` long and periodic along x.\n- No-slip walls on the four y / z faces (the edge links between two walls take the wall rule).\n- Body force `drive` of density G = `G_drive` along x: an imposed pressure gradient -dp/dx = G.\n\n### Analytic\n- u_x(y, z) = G y (W - y) / (2 mu) - 16 G a^2 / (mu pi^3) sum_odd n (-1)^((n-1)/2) cos(n pi (y - a) / 2a) cosh(n pi (z - a) / 2a) / (n^3 cosh(n pi / 2)), a = W / 2\n- centre speed u_c = G a^2 / (2 mu) - 16 G a^2 / (mu pi^3) sum (-1)^((n-1)/2) / (n^3 cosh(n pi / 2))\n- mean speed u_m = G a^2 / (3 mu) (1 - 192 / pi^5 sum tanh(n pi / 2) / n^5)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_centre` | u_x at the duct axis (probe) | ~2e-3 |\n| `u_mean` | mean u_x over the duct | ~5e-3: second-order walls and corners at 15 cells |\n\n### Line profile tab\n`u_profile`: u_x across the duct at mid-height (z = W/2).",
+  "version": 2,
+  "parameters": [
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity of the liquid [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "liquid density [kg/m^3]"},
+    {"name": "dx_cell", "expression": "1*um", "description": "uniform cubic cell size [m]"},
+    {"name": "W_d", "expression": "15*dx_cell", "description": "duct side along y and z [m]; odd cell count, so the axis is a cell centre"},
+    {"name": "L_d", "expression": "2*dx_cell", "description": "length of the periodic duct cell along x [m]; any length, the flow is uniform in x"},
+    {"name": "a_d", "expression": "W_d/2", "description": "duct half side [m]"},
+    {"name": "G_drive", "expression": 3e5, "description": "body force density along x (= -dp/dx) [N/m^3]; centre speed ~5 mm/s"},
+    {"name": "u_centre_ref", "expression": "G_drive*a_d**2/(2*mu_f) - 16*G_drive*a_d**2/(mu_f*pi**3)*(1/cosh(pi/2) - 1/(27*cosh(3*pi/2)) + 1/(125*cosh(5*pi/2)))", "description": "analytic centre speed [m/s]"},
+    {"name": "u_mean_ref", "expression": "G_drive*a_d**2/(3*mu_f)*(1 - 192/pi**5*(tanh(pi/2) + tanh(3*pi/2)/243 + tanh(5*pi/2)/3125 + tanh(7*pi/2)/16807 + tanh(9*pi/2)/59049))", "description": "analytic mean speed [m/s]"}
+  ],
+  "domain": {"size_x": "L_d", "size_y": "W_d", "size_z": "W_d"},
+  "geometry": [
+    {"name": "axis_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "W_d/2", "z": "W_d/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "liquid", "library": null, "properties": {"viscosity": "mu_f", "rho": "rho_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "fluid_flow_3d",
+      "settings": {},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "wall", "selection": ["y_lo", "y_hi", "z_lo", "z_hi"],
+         "params": {"velocity_x": 0.0, "velocity_y": 0.0, "velocity_z": 0.0}, "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"],
+         "params": {"f_x": "G_drive", "f_y": 0.0, "f_z": 0.0}, "enabled": true},
+        {"name": "probe", "type": "flow_probe", "selection": ["axis_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["fluid.u_x", "fluid.u_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "u_centre", "expression": "values", "operation": "last", "source": "fluid.probe",
+     "reference": "u_centre_ref", "tolerance": 1e-2},
+    {"name": "u_mean", "expression": "fluid_u_x", "selection": [], "operation": "mean", "reference": "u_mean_ref",
+     "tolerance": 1.5e-2}
+  ],
+  "analytic_curves": [
+    {"name": "u_profile", "target": "line",
+     "expression": "G_drive*y*(W_d - y)/(2*mu_f) - 16*G_drive*a_d**2/(mu_f*pi**3)*(cos(pi*(y - a_d)/(2*a_d))/cosh(pi/2) - cos(3*pi*(y - a_d)/(2*a_d))/(27*cosh(3*pi/2)) + cos(5*pi*(y - a_d)/(2*a_d))/(125*cosh(5*pi/2)))",
+     "tolerance": 2e-2, "line": ["dx_cell/2", 0.0, "dx_cell/2", "W_d"], "field": "fluid.u_x", "plane": "W_d/2"}
+  ]
+}

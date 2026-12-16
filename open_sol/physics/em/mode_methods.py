@@ -5,10 +5,12 @@ GUI-thread safe)."""
 from dataclasses import replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...solvers.arpack_shift_invert import MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS
+from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, MIXED_EIGEN_MIN_UNKNOWNS,
+                                            MIXED_FACTORIZATIONS)
 from ...solvers.line_block import FACTORISATIONS_ITEM as LINE_BLOCK_FACTORISATIONS_ITEM
-from ...solvers.solve_steps import direct_solve_steps, shift_invert_steps
-from .solve_methods_fdfd import DUAL_AREAS, curl_curl_formulation, symmetrized_factorise, with_teaching
+from ...solvers.solve_steps import PencilNotation, direct_solve_steps, recycled_gmres_step, shift_invert_steps
+from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS
+from .solve_methods_fdfd import DUAL_AREAS, curl_curl_formulation, symmetrized_factorise
 
 # run-time item labels of the recipes (definition_modes, definition_conical) the solve methods name
 MODE_ASSEMBLY_ITEM = 'cross-section assemblies'
@@ -47,14 +49,18 @@ _FEM_MODE_MATRIX_SYMBOLS = (
     (r'S, T, K, M, G', 'integrals over the triangles of the curl, of the materials and of the gradients of the '
                        'element functions'),
     (r'\nu', '1 / mu'))
-MODE_ITERATION = {False: (r'\left( A - \sigma B \right)^{-1} B \, \mathbf{h} &= \theta \, \mathbf{h}, \qquad '
-                           r'\theta = \frac{1}{\beta^{2} - \sigma}, \qquad \sigma = '
-                           r'\left( k_{0} n_{\mathrm{guess}} \right)^{2}'),
-                   True: (r'\left( A + \sigma B \right)^{-1} B \, \mathbf{x} &= \theta \, \mathbf{x}, \qquad \beta^{2} '
-                          r'= \sigma - \frac{1}{\theta}, \qquad \sigma = \left( k_{0} n_{\mathrm{guess}} \right)^{2}')}
-MODE_ITERATION_SYMBOLS = (
-    (r'\sigma', 'the shift: beta^2 of the guess, the highest index of the materials unless set'),
-    (r'\theta', 'what the iteration sees: largest for the modes with beta^2 nearest the shift'))
+# how solve_steps.shift_invert_steps writes the mode search (its factorise and iterate equations): Yee
+# (cross_section_modes) factors A - sigma B, beta^2 = sigma + 1 / theta; triangles (fem_modes, pencil A x = -beta^2 B x)
+# factor A + sigma B, beta^2 = sigma - 1 / theta; sigma = (k0 n_guess)^2 (1 + a tiny offset) in both
+_MODE_SHIFT_TEXT = ('the shift: beta^2 of the index guess, (k_0 n_guess)^2, the highest index of the materials unless '
+                    'set; the modes with beta^2 nearest it are wanted')
+MODE_PENCILS = {
+    False: PencilNotation('A', 'B', 'the two matrices of the mode problem A h = beta^2 B h', r'\sigma',
+                          _MODE_SHIFT_TEXT, r'\beta^{2}', 'the squared propagation constant of the mode it gives',
+                          'sigma'),
+    True: PencilNotation('A', 'B', 'the two matrices of the mode problem A x = -beta^2 B x', r'\sigma',
+                         _MODE_SHIFT_TEXT, r'\beta^{2}', 'the squared propagation constant of the mode it gives',
+                         'sigma', sign='+')}
 _GROUP_EQUATION = (r'n_{g} &= c_{0} \frac{d \beta}{d \omega} \approx c_{0} \frac{\beta(\omega_{+}) - \beta(\omega_{-})}'
                    r'{\omega_{+} - \omega_{-}}')
 _FEM_GROUP_EQUATION = (r"\frac{d \beta^{2}}{d \omega} &= -\frac{\mathbf{x}^{T} \left( A' + \beta^{2} B' \right) "
@@ -124,7 +130,16 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     vectors, the mode candidates and the shown fields. group_index: targeted solves at omega (1 +- group_step), full
     ones under line_block (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per
     batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside it."""
-    per_wavelength = 3 if group_index and not triangles else 1
+    # factorisations per wavelength (cross_section_modes.mode_group_indices, as definition_modes._time_estimate prices
+    # them): the main search, then per frequency step one targeted shift per tracked mode (an upper figure: close modes
+    # share one) when group_targeted, else one full search; a line-block batch always runs the full searches
+    per_wavelength, upper = 1, False
+    if group_index and not triangles:
+        from .cross_section_modes import group_targeted
+        if line_block is None and group_targeted(int(n_modes), APPLICATIONS_PER_BASIS_GUESS * int(n_basis)):
+            per_wavelength, upper = 1 + 2 * int(n_modes), True
+        else:
+            per_wavelength = 3
     wavelength = wavelength_text(wavelengths)
     polished = triangles and eigen_back_end(factorization, unknowns) in MIXED_FACTORIZATIONS and symmetric
     assemble = MethodStep(
@@ -141,11 +156,14 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
         'eigen', factorization, unknowns=unknowns, symmetric=symmetric, wanted=f'the modes near {target}',
         n_wanted=n_wanted, n_basis=n_basis, lanczos=False, basis_on_device=basis_on_device,
         krylov_schur=krylov_schur, tolerance=tolerance, shifts=len(wavelengths) * per_wavelength, factor=factor,
-        applied=applied, basis=(basis,), until='select')
+        applied=applied, basis=(basis,), until='select', notation=MODE_PENCILS[bool(triangles)],
+        refined_once=polished)
+    if per_wavelength > 1:
+        factorise = replace(factorise, title=factorise.title.replace(
+            f'at each of the {len(wavelengths) * per_wavelength} targets',
+            ('up to ' if upper else '') + _how_often(len(wavelengths), per_wavelength)))
     iterate = replace(iterate, title=iterate.title.replace('the eigenvalues', 'the modes'),
                       terms=('shift_invert',) + iterate.terms)
-    iterate = with_teaching(iterate, equation=MODE_ITERATION[bool(triangles)], symbols=MODE_ITERATION_SYMBOLS,
-                            diagram='eigen_spectrum')
     if not triangles and len(wavelengths) > 1:   # ModePhysics._solve_once: the last solve's modes start the next
         iterate = replace(iterate, text=iterate.text.replace(
             'Start from a random field', 'Start from the modes of the last wavelength (a random field at the first)'))
@@ -183,8 +201,12 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
              'and follows each mode by its overlap. The group index comes from how its effective index changes.')
             if line_block is not None else
             (f'At frequencies {group_step:.1%} above and below, a short search centred on each mode finds it again '
-             '(close modes share one), followed by its overlap; a mode lost there, or a main search cheaper than '
-             'these, takes the full search. The group index comes from how its effective index changes.'),
+             '(close modes share one), followed by its overlap: one factorisation per centre, so up to '
+             f'{per_wavelength - 1} more per wavelength. A mode lost there takes the full search. The group index '
+             'comes from how its effective index changes.') if upper else
+            (f'The search repeats at frequencies {group_step:.1%} above and below, starting from the modes just found '
+             '(short searches centred on each mode would cost more here), and follows each mode by its overlap. The '
+             'group index comes from how its effective index changes.'),
         equation=_FEM_GROUP_EQUATION if triangles else _GROUP_EQUATION,
         symbols=((r'n_{g}', 'group index: how much slower than light in vacuum a pulse travels in the mode'),
                  (r'\omega_{\pm}', f'the angular frequencies {group_step:.1%} above and below')) + (
@@ -239,10 +261,13 @@ def conical_resonance_method(settings_values, context, *, unknowns, unknowns_tex
 
 
 def conical_driven_method(*, unknowns, row_entries, wavelengths, k_z, back_end, symmetric, assembled, assembly_work,
-                          factor, solve, shown) -> SolveMethod:
+                          factor, solve, shown, occasion='') -> SolveMethod:
     """SolveMethod of em_fdfd_conical's driven solves (ConicalPhysics._solve on the 'linear' role): the assembly per
     wavelength, the factor (back_end as the recipe resolves it; symmetric: an LDL^T of D A, no Bloch phase), one solve
-    per source set, the fields; the labels the estimate books for each."""
+    per source set, the fields; the labels the estimate books for each. occasion: when the matrix changes at an
+    unchanged wavelength (solve_methods_fdfd.rebuild_occasion; '' = never): a SuperLU / MUMPS / PARDISO factor is then
+    kept as a GMRES preconditioner (ConicalPhysics._refresh_system), a cuDSS one refactorised."""
+    recycled = bool(occasion) and back_end in HOST_FACTOR_BACK_ENDS
     wavelength = wavelength_text(wavelengths)
     formulation = _conical_formulation(k_z, False, 0)
     assemble = MethodStep(
@@ -255,14 +280,18 @@ def conical_driven_method(*, unknowns, row_entries, wavelengths, k_z, back_end, 
     factorise, solved = direct_solve_steps(
         'linear', back_end, symmetric=symmetric,
         solution='One solve gives the electric field of the sources in every cell.', factor=factor, solve=solve,
-        factorised=_how_often(len(wavelengths), 1))
+        factorised=(_how_often(len(wavelengths), 1) + (', later only where GMRES on it falls short' if recycled
+                                                        else f', again {occasion}' if occasion else '')))
     fields = MethodStep('fields', 'Write the fields back to the mesh',
                         'The solution becomes the six field components at the cell centres, with the absorbed power '
                         'and the monitors: the result you plot.', creates=tuple(shown), equation=formulation.fields,
                         symbols=formulation.fields_symbols)
     set_up = (f'The electric field is three numbers per cell (E_x, E_y, E_z): {int(unknowns):,} unknowns. No matrix '
               'is built yet: that is the first step of the study.')
-    return SolveMethod((assemble, symmetrized_factorise(factorise, DUAL_AREAS), solved, fields), set_up=set_up,
+    steps = (assemble, symmetrized_factorise(factorise, DUAL_AREAS), solved)
+    if recycled:
+        steps += (recycled_gmres_step('linear', occasion=occasion),)
+    return SolveMethod(steps + (fields,), set_up=set_up,
                        equation=formulation.equation,
                        symbols=formulation.symbols, diagram=formulation.diagram)
 

@@ -1,0 +1,80 @@
+{
+  "title": "Two-phase permanent-magnet machine: back-EMF and torque against rotor angle over one revolution (magnetic fields transient, moving band)",
+  "description": "A diametrically magnetised magnet rotor turns at 3000 rpm inside a slotless steel stator with two windings at right angles: one carries a DC current (the torque follows the rotor angle), the other is open (its voltage is the back-EMF).\n\n### Model\n- `magnetic_fields_transient` on uniform 1 mm triangles, planar, depth 50 mm, insulation on the outer faces of a 120 mm air box.\n- Rotor: an NdFeB disc r < 16 mm (remanence_x 1.2 T along the rotor's x, mu_dc 1.05) inside the rotor circle r = 18 mm.\n- `band` (moving_band): the air annulus 18 .. 20 mm between the rotor and the stator bore, turning at 3000 rpm (50 Hz) from 0 deg; the rotor fields and the magnet stay in the rotor frame.\n- Stator: a linear steel ring 32 .. 50 mm (mu_dc 1000, laminated: no conductivity); the windings sit in the air between the bore and the ring.\n- Phase A (`a_go` +z at +x, `a_ret` -z at -x): 50 turns, constant 5 A. Phase B (`b_go` at +y, `b_ret` at -y): 50 turns, 0 A (open).\n- One revolution in 200 steps (1.8 deg per step). No conductor and no hysteresis: each step is a static solve at its rotor angle, so the series are the static torque and flux curves against the angle.\n\n### What to look at\n- `band` torque: ~sinusoidal in the rotor angle (the magnet moment against the phase A field), period one revolution; with phase A at 0 A it would vanish (slotless stator: no cogging, up to mesh ripple).\n- `b_go` / `b_ret` voltage: the back-EMF of phase B, d(flux linkage)/dt, a 50 Hz sine whose amplitude grows with the speed.\n- `B_gap` probe: the air-gap flux density at the bore, a sine against time.\n\n### Torque against angle without turning\nSet speed_rpm 0 and t_end = dt_step, then sweep the parameter `theta0` (the band's initial_angle): each run is one static solve.\n\n### Derived values tab\n`T_end` (torque at the last step), `E_b` (phase B back-EMF at the last step), not checked.",
+  "version": 1,
+  "parameters": [
+    {"name": "speed_rpm", "expression": 3000.0, "description": "rotor speed [rpm]"},
+    {"name": "theta0", "expression": 0.0, "description": "initial rotor angle [deg] (sweep it with speed 0 for a static torque curve)"},
+    {"name": "I_a", "expression": 5.0, "description": "phase A DC current [A]"},
+    {"name": "N_turns", "expression": 50, "description": "turns per coil side"},
+    {"name": "depth", "expression": "50*mm", "description": "stack length (out-of-plane depth) [m]"},
+    {"name": "cx", "expression": "60*mm", "description": "rotation axis x [m]"},
+    {"name": "cy", "expression": "60*mm", "description": "rotation axis y [m]"},
+    {"name": "dt_step", "expression": 1e-4, "description": "time step [s]: 1.8 deg of rotation at 3000 rpm"},
+    {"name": "t_end", "expression": 0.02, "description": "run duration [s]: one revolution at 3000 rpm"}
+  ],
+  "domain": {"size_x": "120*mm", "size_y": "120*mm"},
+  "geometry": [
+    {"name": "stator_outer", "kind": "circle", "params": {"cx": "cx", "cy": "cy", "r": "50*mm"}},
+    {"name": "stator_inner", "kind": "circle", "params": {"cx": "cx", "cy": "cy", "r": "32*mm"}},
+    {"name": "stator", "kind": "difference", "params": {"base": "stator_outer", "subtract": ["stator_inner"]}},
+    {"name": "bore", "kind": "circle", "params": {"cx": "cx", "cy": "cy", "r": "20*mm"}},
+    {"name": "rotor", "kind": "circle", "params": {"cx": "cx", "cy": "cy", "r": "18*mm"}},
+    {"name": "magnet", "kind": "circle", "params": {"cx": "cx", "cy": "cy", "r": "16*mm"}},
+    {"name": "a_go", "kind": "rectangle", "params": {"x0": "cx + 22*mm", "y0": "cy - 4*mm", "x1": "cx + 30*mm",
+                                                       "y1": "cy + 4*mm"}},
+    {"name": "a_ret", "kind": "rectangle", "params": {"x0": "cx - 30*mm", "y0": "cy - 4*mm", "x1": "cx - 22*mm",
+                                                        "y1": "cy + 4*mm"}},
+    {"name": "b_go", "kind": "rectangle", "params": {"x0": "cx - 4*mm", "y0": "cy + 22*mm", "x1": "cx + 4*mm",
+                                                       "y1": "cy + 30*mm"}},
+    {"name": "b_ret", "kind": "rectangle", "params": {"x0": "cx - 4*mm", "y0": "cy - 30*mm", "x1": "cx + 4*mm",
+                                                        "y1": "cy - 22*mm"}},
+    {"name": "bore_point", "kind": "point", "params": {"x": "cx + 21*mm", "y": "cy + 0.3*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"mu_dc": 1000.0}, "dispersion": null, "selection": ["stator"]},
+    {"name": "ndfeb", "library": null, "properties": {"mu_dc": 1.05, "remanence_x": 1.2}, "dispersion": null,
+     "selection": ["magnet"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "thickness": "depth"},
+      "features": [
+        {"name": "band", "type": "moving_band", "selection": [],
+         "params": {"centre_x": "cx", "centre_y": "cy", "inner_radius": "18*mm", "outer_radius": "20*mm",
+                    "speed": "speed_rpm", "initial_angle": "theta0", "harmonics": 0}, "enabled": true},
+        {"name": "a_go", "type": "coil", "selection": ["a_go"],
+         "params": {"drive": "current", "current": "I_a", "waveform": "constant", "direction": "+z",
+                    "turns": 50}, "enabled": true},
+        {"name": "a_ret", "type": "coil", "selection": ["a_ret"],
+         "params": {"drive": "current", "current": "I_a", "waveform": "constant", "direction": "-z",
+                    "turns": 50}, "enabled": true},
+        {"name": "b_go", "type": "coil", "selection": ["b_go"],
+         "params": {"drive": "current", "current": 0.0, "waveform": "constant", "direction": "+z",
+                    "turns": 50}, "enabled": true},
+        {"name": "b_ret", "type": "coil", "selection": ["b_ret"],
+         "params": {"drive": "current", "current": 0.0, "waveform": "constant", "direction": "-z",
+                    "turns": 50}, "enabled": true},
+        {"name": "B_gap", "type": "probe", "selection": ["bore_point"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "1*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "T_end", "expression": "magnetic_band_torque", "selection": [], "operation": "mean"},
+    {"name": "E_b", "expression": "magnetic_b_go_voltage + magnetic_b_ret_voltage", "selection": [],
+     "operation": "mean"}
+  ],
+  "analytic_curves": []
+}

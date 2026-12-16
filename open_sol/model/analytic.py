@@ -1096,9 +1096,12 @@ def _float_array(value):
 
 
 # ---- analytic curves ----
+WAVELENGTH_X_LABELS = ('Wavelength', 'Pump wavelength')   # x labels of 'xy' results versus the study's wavelength
+
+
 def is_wavelength_xy(result):
-    """True for an 'xy' result versus vacuum wavelength (x_label 'Wavelength', x_unit 'm')."""
-    return (isinstance(result, dict) and result.get('kind') == 'xy' and result.get('x_label') == 'Wavelength'
+    """True for an 'xy' result versus vacuum wavelength (x_label in WAVELENGTH_X_LABELS, x_unit 'm')."""
+    return (isinstance(result, dict) and result.get('kind') == 'xy' and result.get('x_label') in WAVELENGTH_X_LABELS
             and result.get('x_unit') == 'm')
 
 

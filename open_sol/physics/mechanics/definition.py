@@ -12,7 +12,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
-                                     host_real_lu_bytes)
+                                     host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
 from ...coupling.coupling_term import CouplingTerm
@@ -30,19 +30,25 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
+from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
                              Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
-from . import definition3d
+from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid, definition_plate,
+               definition_shell)
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
 from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
                                 periodic_params_2d, solver_periodic_arguments, static_periodic_cell,
                                 trivial_bloch_phase_2d)
+from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
+                                  with_buckling_time)
+from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
+                                 follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
+                                 steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -55,9 +61,10 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
-                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
-                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
-                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
+                                pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
+                                resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
+                                support_holders, support_result, symmetry_issues, thermoelastic_damping_feature,
+                                union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
@@ -68,7 +75,8 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  KEPT_HARMONIC_ITEM, LOAD_OUTPUTS_ITEM, LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM,
                                  MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
                                  PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
-                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, cg_steps, coupled_solid, direct_static_steps,
+                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM,
+                                 cg_steps, coupled_solid, direct_static_steps,
                                  drive_step, formulation_of, item_labels, linear_back_end, modal_method,
                                  newton_factorizations, newton_steps, prestress_steps, private_static_steps,
                                  response_method, static_method, unpriced, with_method)
@@ -97,6 +105,7 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D
 
 SOLID_TYPE_NAME = 'solid_mechanics'                      # = selftests.SOLID_TYPE_NAME (selftests never import this)
 SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'                # = selftests_3d.SOLID_3D_TYPE_NAME
@@ -113,9 +122,12 @@ _HELD_DISPLACEMENTS = ('u_x', 'u_y', 'u_z')
 _AZIMUTHAL_LOAD_FEATURES = ('boundary_load', 'segment_load', 'body_force')   # refused in a frequency response at m >= 1
 _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
+# probe quantities: the outputs, the energy densities (triangles) and the rates of a dynamic solid (triangles)
+_PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
+_PROBE_FIELDS = OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
+                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -169,15 +181,22 @@ _TARGET_FREQUENCY_PARAM = Param(
         'frequency response too: set it near the lowest frequency of the sweep.')
 _AXIAL_WAVENUMBER_PARAM = Param(
     'axial_wavenumber', 'float', None, label='Axial wavenumber', unit='rad/m', min=0.0, optional=True,
-    help='Eigenfrequency study, tensor mesh. Empty: in-plane plane-strain modes (u_x, u_y). k_z: guided (2.5D) modes '
-         'of a structure long along z, u ~ exp(i (k_z z - omega t)), all three components coupled (isotropic cells '
-         'only: solved in the real form u_z -> -i u_z). Physical displacement (u_x cos phi, u_y cos phi, u_z sin '
+    help='Eigenfrequency study, planar plane strain. Empty: in-plane plane-strain modes (u_x, u_y). k_z: guided (2.5D) '
+         'modes of a structure long along z, u ~ exp(i (k_z z - omega t)), all three components coupled (isotropic '
+         'cells only: solved in the real form u_z -> -i u_z). Physical displacement (u_x cos phi, u_y cos phi, u_z sin '
          'phi), phi = k_z z - omega t: field u_z is the quadrature amplitude, strains / stresses the phi = 0 values '
          '(elastic_strain_zz = k_z u_z enters stress_* and von_mises; shears xz / yz not output). k_z > 0: no rigid '
          'motion, supports optional. k_z = 0: plane-strain plus antiplane (pure u_z) modes, which need u_z held on '
-         'every solid region (Fixed and Fixed (domain) hold it, Roller and Displacement do not). Backward Brillouin: '
-         'k_z = 2 beta = 4 pi n_eff / lambda (~2.5e7 rad/m, silicon wire at 1550 nm). Sweep it for a dispersion '
-         'f(k_z). The optomechanics and quantum_noise studies refuse it (scattering backward sets k_z itself).',
+         'every solid region (Fixed and Fixed (domain) hold it, Roller and Displacement do not; triangles: a free '
+         'body about target_frequency > 0 drops them). Triangle mesh (P1 / P2) also takes stress_stiffening (K_sigma '
+         'of the plane-strain static state: in-plane stress on every component + k_z^2 sigma_zz, sigma_zz = '
+         'initial_stress_zz + c13 eps_xx + c23 eps_yy - beta_z dT), mechanical_loss_factor and an elastic PML '
+         '(pml_faces: leaky modes, the PML modes filtered; tuned for the bulk wave at target_frequency, so a mode near '
+         'cutoff, small transverse wavenumber, wants a thicker layer); not with geometric_nonlinearity or periodic '
+         'axes. resonance_table adds group_velocity [m/s] (Hellmann-Feynman d omega / d k_z) and loss_db_per_cm '
+         '(propagation loss 20 log10(e) Im omega / |v_g|, of a damped mode). Backward Brillouin: k_z = 2 beta = 4 pi '
+         'n_eff / lambda (~2.5e7 rad/m, silicon wire at 1550 nm). Sweep it for a dispersion f(k_z). The optomechanics '
+         'and quantum_noise studies refuse it (scattering backward sets k_z itself; tensor mesh only).',
     tip="Used only by an 'Eigenfrequency' study. Empty finds the vibrations within the cross-section. A value finds "
         'the vibrations travelling along the structure with this wavenumber (2 pi divided by their wavelength), '
         'including motion along the structure.\n\nWith a value, the structure may be left without supports.')
@@ -381,11 +400,18 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x and / or u_y (None = free; u_z = U_phi of an azimuthal order m >= 1, validated) on the selected
-    outer faces; the held values follow a reused sweep build (triangle meshes)."""
+    outer faces; the held values follow a reused sweep build (triangle meshes), values of t the time steps."""
+    values, functions = time_values(ctx, values, _HELD_DISPLACEMENTS)
     held = union_masks([solver.hold_face(face, values['u_x'], values['u_y'], u_z=values['u_z'])
                         for face in selection.outer_faces])
-    follow_held_values(ctx, solver, feature_spec, values, _HELD_DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, held)
+
+
+def _follow_held(ctx, solver, feature_spec, values, functions, held):
+    """Values of t: the FEM solid re-sets them per step (definition_dynamics); else the reused-sweep follower."""
+    if not follow_time_held(solver, functions, _HELD_DISPLACEMENTS, held, f"feature '{feature_spec.name}'"):
+        follow_held_values(ctx, solver, feature_spec, values, _HELD_DISPLACEMENTS, held)
 
 
 def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
@@ -397,10 +423,11 @@ def _apply_prescribed_displacement_domain(ctx, solver, feature_spec, values, sel
     """Prescribed u_x / u_y (None = free) on every dof of the selected elements (triangle meshes; u_z = U_phi of an
     azimuthal order m >= 1, None = free); an x, y expression is evaluated at every held dof's point (P2 edge nodes
     included); uniform held values follow a reused sweep build (x, y ones never do: sweep_reuse refuses a live
-    parameter in them)."""
+    parameter in them); values of t follow the time steps."""
+    values, functions = time_values(ctx, values, _HELD_DISPLACEMENTS)
     held = solver.hold_cells(ctx.domain_mask(selection.entities),
                              **{name: _held_value(ctx.parameters, values[name]) for name in _HELD_DISPLACEMENTS})
-    follow_held_values(ctx, solver, feature_spec, values, _HELD_DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, held)
 
 
@@ -417,13 +444,21 @@ def _held_value(parameters, value):
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     """Traction on the selected outer faces; follows a reused sweep build (triangle meshes: the change merges into the
-    faces' traction entry)."""
+    faces' traction entry); values of t follow the time steps (triangles)."""
     def add_traction(t_x, t_y):
         for face in selection.outer_faces:
             solver.add_face_traction(face, t_x, t_y)
+    values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
     add_traction(values['t_x'], values['t_y'])
-    follow_load(ctx, solver, feature_spec, values, _PLANE_TRACTIONS, add_traction)
+    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
     return None
+
+
+def _follow_traction(ctx, solver, feature_spec, values, functions, add_traction):
+    """Values of t: the FEM solid adds their changes per step (definition_dynamics); else the reused-sweep follower."""
+    if not follow_time_loads(solver, functions, _PLANE_TRACTIONS, values, add_traction,
+                             f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, _PLANE_TRACTIONS, add_traction)
 
 
 def _apply_segment_load(ctx, solver, feature_spec, values, selection):
@@ -440,8 +475,9 @@ def _apply_segment_load(ctx, solver, feature_spec, values, selection):
         def add_traction(t_x, t_y):
             for x0, y0, x1, y1 in lines:
                 solver.add_segment_traction((x0, y0), (x1, y1), t_x, t_y)
+    values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
     add_traction(values['t_x'], values['t_y'])
-    follow_load(ctx, solver, feature_spec, values, _PLANE_TRACTIONS, add_traction)
+    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
     return None
 
 
@@ -497,7 +533,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
-    return probe_result(probe, unit=SolidRenderer.field_infos[probe.field_component].unit)
+    return probe_result(probe, unit=_PROBE_INFOS[probe.field_component].unit)
 
 
 def _apply_electrode(ctx, solver, feature_spec, values, selection):
@@ -697,9 +733,8 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
     # the in-plane directions no support holds (a held z = U_phi of an azimuthal order stops no in-plane translation)
     unheld = [component for component in _COMPONENT_NAMES if component not in held_directions]
     issues = []
-    if axial_wavenumber == 0.0 and not held_elsewhere and not any(feature.enabled and feature.type in
-                                                                  ('fixed', 'fixed_domain')
-                                                                  for feature in physics_spec.features):
+    if axial_wavenumber == 0.0 and not held_elsewhere and not free_body and not any(
+            feature.enabled and feature.type in ('fixed', 'fixed_domain') for feature in physics_spec.features):
         issues.append(Issue('error', path,
                             'axial_wavenumber 0: the antiplane (u_z) modes need u_z held, else the solid translates '
                             'freely along z: add a Fixed face or a Fixed (domain) region (Roller and Displacement leave '
@@ -812,9 +847,9 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
-    """A solid on a triangle mesh (solver_fem): errors for piezoelectric, guided modes, a study outside _FEM_STUDIES, a
-    planar optomechanics study, a strain-optic coupling from it and a 'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of
-    its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
+    """A solid on a triangle mesh (solver_fem): errors for piezoelectric, guided modes with geometric nonlinearity or
+    periodic axes, a study outside _FEM_STUDIES, a planar optomechanics study, a strain-optic coupling from it and a
+    'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
     or a cuDSS 'linear' back_end in the other studies)."""
     from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
@@ -822,8 +857,15 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
     if settings_values.get('piezoelectric'):
         issues.append(Issue('error', path, f'piezoelectric {refused}'))
-    if vctx.study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None:
-        issues.append(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) {refused}'))
+    if _guided_triangles(settings_values, vctx.study_type):
+        issues.extend(Issue('error', path, f'guided (2.5D) modes (axial_wavenumber) on a triangle mesh do not take '
+                                           f'{text}: {remedy}')
+                      for text, remedy, on in (
+                          ('geometric_nonlinearity', 'use stress_stiffening (the linear static state)',
+                           settings_values.get('geometric_nonlinearity')),
+                          ('periodic axes', 'use a tensor mesh for a guided Bloch cell',
+                           bool(periodic_axes_2d(settings_values))))
+                      if on)
     if vctx.study_type not in _FEM_STUDIES:
         issues.append(Issue('error', path, f'the {vctx.study_type} study of solid_mechanics {refused}; a triangle mesh '
                                            f"runs {', '.join(_FEM_STUDIES)}"))
@@ -851,7 +893,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
         per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
-        unknowns = _fem_components(settings_values) * per_component
+        unknowns = _fem_components(settings_values, vctx.study_type) * per_component
         if unknowns > SPLU_LIMIT_UNKNOWNS:
             remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                       else "linear solver back_end 'cudss' on a GPU, ")
@@ -865,9 +907,16 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
-def _fem_components(settings_values) -> int:
-    """Displacement components per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1, else 2."""
-    return 3 if _azimuthal_order(settings_values) else 2
+def _fem_components(settings_values, study_type=None) -> int:
+    """Displacement components per scalar dof on a triangle mesh: 3 for an azimuthal order m >= 1 and for guided modes
+    (the pencil; their plane static state has 2), else 2."""
+    return 3 if _azimuthal_order(settings_values) or _guided_triangles(settings_values, study_type) else 2
+
+
+def _guided_triangles(settings_values, study_type) -> bool:
+    """Guided (2.5D) modes of a triangle solid: axial_wavenumber set in an eigenfrequency study (the only one that
+    reads it)."""
+    return study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None
 
 
 def _tensor_probe_issues(physics_spec):
@@ -882,7 +931,8 @@ def _tensor_probe_issues(physics_spec):
 def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
     """Elastic PML faces: errors on a rectangular-cell mesh, outside the eigenfrequency / frequency_response studies, at
     target_frequency 0, with sweep_method modal, on x_lo of an axisymmetric solid, and per support / load on a PML face;
-    frequency_response: the reflection at the lowest swept frequency below the target (_pml_sweep_issues)."""
+    frequency_response: the reflection at the lowest swept frequency below the target
+    (definition_common.pml_sweep_issues)."""
     faces = _pml_faces(settings_values)
     if not faces:
         return []
@@ -901,7 +951,7 @@ def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
                                                ' (in a frequency response: set it at or just below the lowest swept '
                                                'frequency)' if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')))
     elif vctx.study_type == FREQUENCY_RESPONSE_STUDY:
-        issues.extend(_pml_sweep_issues(vctx, settings_values, path, names))
+        issues.extend(pml_sweep_issues(vctx, settings_values, path, names, DEFAULT_PML_REFLECTION))
     if is_axisymmetric(settings_values) and 'x_lo' in faces:
         issues.append(Issue('error', path, 'pml_x_lo: an axisymmetric solid has its axis (r = 0) on x_lo, which takes no '
                                            'PML: turn pml_x_lo off'))
@@ -913,43 +963,6 @@ def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f"{feature.type} on the PML face(s) {', '.join(held)}: that face is the inner side of "
                                 'the absorbing ring, a hold or load there would reflect the waves; select other faces'))
-    return issues
-
-
-# lowest-frequency reflection R^(f_min / target) of an elastic PML in a frequency sweep above which validation warns
-_PML_SWEEP_REFLECTION_WARNING = 1e-2
-
-
-def _pml_sweep_issues(vctx, settings_values, path, names):
-    """frequency_response with an elastic PML (target_frequency > 0): an error for sweep_method modal (complex stretched
-    K, M), an info when the lowest swept frequency f lies below target_frequency f_t (the theoretical round-trip
-    reflection R^(f / f_t) there), a warning above _PML_SWEEP_REFLECTION_WARNING; nothing when the study settings do
-    not resolve (validate reports them)."""
-    from ...model.definition_helpers import study_frequency_band
-    study = vctx.spec.study
-    settings = study.settings if isinstance(study.settings, dict) else {}
-    issues = []
-    if settings.get('sweep_method', 'direct') == 'modal':
-        issues.append(Issue('error', path, f"sweep_method 'modal' is not available with an elastic PML ({names}): the "
-                                           'stretched stiffness and mass are complex and their PML modes would fill '
-                                           "the modal basis; use sweep_method 'adaptive' or 'direct'"))
-    band = study_frequency_band(vctx.spec, vctx.registry, vctx.parameters)
-    if band is None:
-        return issues
-    lowest = band[0]
-    try:
-        target = float(settings_values['target_frequency'])
-        reflection = float(settings_values.get('pml_reflection') or DEFAULT_PML_REFLECTION)
-    except (KeyError, ValueError, TypeError):
-        return issues
-    if 0.0 < lowest < target:
-        effective = reflection ** (lowest / target)
-        level = 'warning' if effective > _PML_SWEEP_REFLECTION_WARNING else 'info'
-        issues.append(Issue(level, path, f'the lowest swept frequency {lowest:.6g} Hz lies below target_frequency '
-                                         f'{target:.6g} Hz, where the elastic PML strength is set: its theoretical '
-                                         f'round-trip reflection rises from pml_reflection {reflection:g} to '
-                                         f'{effective:.3g} there (R^(f / target)); lower target_frequency toward the '
-                                         'lowest swept frequency, or thicken the PML (pml_cells)'))
     return issues
 
 
@@ -1072,9 +1085,10 @@ def _validate_solid(vctx, physics_spec, settings_values):
     order = _azimuthal_order(settings_values) if triangles else 0
     pml = bool(_pml_faces(settings_values)) and triangles
     static_refused = ''
+    guided_free = triangles and _guided_triangles(settings_values, vctx.study_type)   # free rigid motions counted
     if order:
         static_refused = f'azimuthal order {order}'
-    elif free_body and not held and not pml:
+    elif (free_body or guided_free) and not held and not pml:
         static_refused = 'a free body'
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, triangles, refused_zz=refused_zz,
                                    static_refused=static_refused))
@@ -1135,10 +1149,12 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                                                 and settings_values.get('geometric_nonlinearity')))))
     issues.extend(_piezo_issues(vctx, physics_spec, settings_values, path))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric'))))
+    issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle'))
     issues.extend(anisotropy_issues(vctx, physics_spec, settings_values, path,
                                     guided=axial_wavenumber is not None or guided_by_study))
     issues.extend(frequency_response_issues(vctx, physics_spec, settings_values, path, THERMAL_STRAIN_COUPLING))
     issues.extend(viscoelastic_issues(vctx, physics_spec, settings_values, path, triangles, 2))
+    issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle', 2))
     return issues
 
 
@@ -1149,7 +1165,9 @@ def _create_solid(ctx, physics_spec, values):
     optomechanics study with backward scattering: guided, k_z set by the study; optomechanics_study: its own study
     evaluates its optomechanical couplings, else no om_integrand). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
-    PML faces and the geometric nonlinearity settings."""
+    PML faces, the geometric nonlinearity settings and the guided axial_wavenumber (eigenfrequency study)."""
+    study = solid_study(ctx.spec, physics_spec.name)   # a background solid of solved_physics: 'stationary'
+    guided = values['axial_wavenumber'] if study == EIGENFREQUENCY_STUDY else None
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
         return SolidMechanicsFEMPhysics(ctx.domain, linear_solver=runtimes.get('linear'),
@@ -1168,9 +1186,8 @@ def _create_solid(ctx, physics_spec, values):
                                         nonlinear_tolerance=values['nonlinear_tolerance'],
                                         nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                         tangent_update=values['tangent_update'], formulation=values['formulation'],
-                                        **solver_periodic_arguments(values))
-    study = solid_study(ctx.spec, physics_spec.name)   # a background solid of solved_physics: 'stationary'
-    guided = values['axial_wavenumber'] if study == EIGENFREQUENCY_STUDY else None
+                                        dynamics=dynamics_settings(ctx, physics_spec, values),
+                                        axial_wavenumber=guided, **solver_periodic_arguments(values))
     return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                  target_frequency=values['target_frequency'],
                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
@@ -1186,9 +1203,11 @@ def _create_solid(ctx, physics_spec, values):
 
 _INT64_BYTES = 8
 _STENCIL_ENTRIES_PER_DOF = 18   # 3 x 3 neighbour nodes x 2 components (system.ElasticPattern; boundary rows hold fewer)
-# direct factor of A_solve: fill and work of its 18-entry rows over the 5-point factor curves (the entries_per_row rule
-# of core.time_estimate.diffusion_time_estimate; uncalibrated: compare summary.json linear counters factor_seconds)
+# host direct factor of A_solve: fill and work of its 18-entry rows over the 5-point factor curves (the entries_per_row
+# rule of core.time_estimate.diffusion_time_estimate; uncalibrated: compare summary.json linear counters
+# factor_seconds); a cuDSS factor is priced from the entries (direct_estimates.cudss_2d_ops)
 _Q1_FILL_SCALE = _STENCIL_ENTRIES_PER_DOF / 5.0
+_CUDSS_PLAN_PHASE = 'cuDSS plan'   # transient phase of ElasticSystem's first solve
 _GUIDED_ENTRIES_PER_DOF = 27    # 3 x 3 neighbour nodes x 3 components (guided_modes)
 # guided host assembly per CSR entry: pattern (layout bool, column int64, position int64, index / row int32), one live
 # stencil (float64), the K and M data (float64)
@@ -1241,7 +1260,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)
-    components = _fem_components(settings_values)
+    components = _fem_components(settings_values, context.spec.study.type)   # guided: the 3-component pencil
     vector_dofs = components * scalar_dofs
     coo_entries = elements * (components * local) ** 2
     entries = int(coo_entries / _FEM_COO_PER_CSR_ENTRY)
@@ -1333,6 +1352,10 @@ def _fem_memory_estimate(settings_values, mesh, context):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)',
                                2 * csr_entry_bytes * entries))
             parts['stiffened'].append(host_items[-1])
+        if _guided_triangles(settings_values, study):   # finish: the group velocities after the solve
+            host_items.append(('guided dK / dk_z of the group velocities (CSR, complex with a loss or PML)',
+                               (2 if complex_pencil else 1) * csr_entry_bytes * entries))
+            parts['outputs'].append(host_items[-1])
     elif study == FREQUENCY_RESPONSE_STUDY:   # K factor never built; the kept HarmonicSystem on the 'linear' runtime
         # mixed u-p: the pencil over [u; p] (counts.unknowns / entries: + n_p, + 2 nnz(B) + the pressure blocks)
         unknowns, pencil_entries = viscoelastic.unknowns, viscoelastic.entries
@@ -1457,7 +1480,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     order = settings_values.get('discretization', 'quadratic')
     element = 'p2' if order == 'quadratic' else 'p1'   # the elastic_element picture
     ring = _azimuthal_order(settings_values) if is_axisymmetric(settings_values) else -1
-    formulation = formulation_of(ring=ring)
+    formulation = formulation_of(ring=ring, guided=_guided_triangles(settings_values, study))
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
              'unknowns. The build assembles the stiffness matrix on the processor.')
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
@@ -1465,12 +1488,19 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     back_end = linear_back_end(context, vector_dofs)
     nonlinear = bool(settings_values.get('geometric_nonlinearity'))
     before = ()
-    if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
-        before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
+    prestressed = bool(settings_values.get('stress_stiffening')) or nonlinear
+    if parts['static'] or parts['stiffened'] or (prestressed and not static):   # before the pencils
+        with_loads = study != FREQUENCY_RESPONSE_STUDY
+        before = prestress_steps(back_end, with_loads=with_loads,
                                  static=item_labels(parts['static']),
                                  static_work=(STATIC_UPLOAD_ITEM, STATIC_OUTPUTS_ITEM, TANGENT_ITEM),
                                  stiffened=item_labels(parts['stiffened']),
-                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring)
+                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM), ring=ring,
+                                 refused=_static_refusal(settings_values, context),
+                                 solved=_prestress_solved(settings_values, context, with_loads), nonlinear=nonlinear,
+                                 load_steps=int(settings_values.get('load_steps') or 1),
+                                 iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
+                                 tangent_update=settings_values.get('tangent_update', 'every_iteration'))
     if study == EIGENFREQUENCY_STUDY and eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
@@ -1711,6 +1741,13 @@ def _memory_estimate(settings_values, mesh, context):
         # vouched symmetric (ElasticSystem._bind_if_stale: no transpose map, no int64 key peak)
         cudss_part = cudss_diffusion_estimate(dofs, entries, 2, cudss, input_copy=False,
                                               refactorizes=stiffness_follows_state(context), symmetric_known=True)
+        # planned at the first solve (_bind_if_stale), not by the build: copies are run items, the plan's peak a phase
+        cudss_part = MemoryEstimate.from_items(
+            run_items=cudss_part.items, external_items=cudss_part.external_items,
+            external_extra=cudss_part.external_extra, transient_items=(
+                *cudss_part.transient_items,
+                (_CUDSS_PLAN_PHASE, solver_item('linear', 'cuDSS plan temporaries (equilibration)'),
+                 cudss_part.build_extra)))
         estimate_parts.append(cudss_part)
     method = _tensor_method(settings_values, context, parts, dofs=dofs, pencil_dofs=pencil_dofs,
                             pencil_entries=pencil_entries, guided=guided, cudss_part=cudss_part,
@@ -1794,7 +1831,9 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
     elif cudss_part is not None:   # the cuDSS DiffusionDirectSolver part (solver_item labels of the 'linear' job)
         solve_steps = direct_static_steps(
             cudss_back_end(context.solvers), refactorised=follows,
-            factor=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_REFACTOR_PHASE],
+            factor=item_labels(cudss_part.run_items,
+                               [item for item in cudss_part.transient_items
+                                if item[0] in (_CUDSS_PLAN_PHASE, CUDSS_REFACTOR_PHASE)],
                                cudss_part.external_items),
             solve=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_SOLVE_PHASE]))
     elif host_back_end:
@@ -1802,7 +1841,7 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
                                           refactorised=follows)
     else:
         resolved = (context.solvers or {}).get('linear')
-        solve_steps = cg_steps({} if resolved is None else resolved.values, unknowns=dofs)
+        solve_steps = cg_steps({} if resolved is None else resolved.values, unknowns=dofs, refreshed=follows)
     unit_terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
                   if settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN
                   and not is_axisymmetric(settings_values) else 0)
@@ -2042,6 +2081,8 @@ def _estimated_rigid_motions(settings_values, context) -> int:
         return 0
     if any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features):
         return 0
+    if _guided_triangles(settings_values, context.spec.study.type):   # k_z > 0: none; 0: plane + z translation
+        return 0 if settings_values['axial_wavenumber'] else 4
     if periodic_axes_2d(settings_values):   # a wrapping cell cannot rotate; a Bloch phase != 1 admits no motion
         return 2 if trivial_bloch_phase_2d(settings_values) else 0
     if is_axisymmetric(settings_values):
@@ -2062,7 +2103,7 @@ def _fem_time_estimate(settings_values, mesh, context):
     discretization = settings_values.get('discretization', 'quadratic')
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
-    components = _fem_components(settings_values)
+    components = _fem_components(settings_values, context.study.type)   # guided: the 3-component pencil
     unknowns = float(components * (int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)))
     coo_entries = float(elements * (components * local) ** 2)
     entries = coo_entries / _FEM_COO_PER_CSR_ENTRY
@@ -2090,7 +2131,10 @@ def _fem_time_estimate(settings_values, mesh, context):
         if not complex_pencil:
             scales = dict(scales, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, resonances = eigen_search_counts(context)   # one shift-invert per shift of the search
-        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 2.0 if pml else 1.0, 'exact', assembly_ops),
+        # guided: + dK / dk_z of the group velocities (+ its loss part)
+        slopes = 1.0 + float(bool(loss)) if _guided_triangles(settings_values, study) else 0.0
+        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', (2.0 if pml else 1.0) + slopes, 'exact',
+                             assembly_ops),
                  te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                  *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
                  te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', resonances, 'bounded', io_ops))
@@ -2194,15 +2238,23 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
     return tuple(items)
 
 
+def _static_refusal(settings_values, context) -> str:
+    """Why solve_static_state has no static solve on triangles (solver_fem._static_refused; '' when it has one): an
+    azimuthal order, or a free body (no enabled support, no PML ring)."""
+    order = _azimuthal_order(settings_values)
+    if order:
+        return f'azimuthal order {order}'
+    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
+    return '' if supported or _pml_faces(settings_values) else 'a free body'
+
+
 def _static_state_solved(settings_values, context, with_loads) -> bool:
     """stress_stiffening: solve_static_state factorises K by the 'linear' role (loads, or an initial stress to relax),
-    unless an azimuthal order or a free body (no enabled support, no PML ring) refuses it."""
+    unless _static_refusal refuses it."""
     if not settings_values.get('stress_stiffening'):
         return False
     initial = any(context.material_sets(name) for name in PRESTRESS_ARRAYS)
-    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    refused = bool(_azimuthal_order(settings_values)) or not (supported or bool(_pml_faces(settings_values)))
-    return (with_loads or initial) and not refused
+    return (with_loads or initial) and not _static_refusal(settings_values, context)
 
 
 def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_ops, io_ops, with_loads) -> tuple:
@@ -2241,9 +2293,9 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
 
 
 def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, solves, kind, per_step):
-    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force
-    assemblies (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure),
-    one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations
+    """Geometric nonlinearity on triangles: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations
+    of one host internal-force assembly (a held factor's iteration assembles the force alone: priced as a full tangent
+    pass, an upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations
     (count 'guess')."""
     discretization = settings_values.get('discretization', 'quadratic')
     load_steps = int(settings_values.get('load_steps') or 1)
@@ -2251,7 +2303,7 @@ def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, s
     factorizations = newton_factorizations(solves, load_steps, iterations,
                                            settings_values.get('tangent_update', 'when_slow'))
     count_kind = 'guess' if kind == 'exact' else kind
-    assembly = te.TimeItem(TANGENT_ITEM, 'iteration', iterations, count_kind,
+    assembly = te.TimeItem(TANGENT_ITEM, 'force pass', iterations, count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
                             te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
@@ -2299,8 +2351,10 @@ def _time_estimate(settings_values, mesh, context):
     # 2 x 2 node-block Jacobi: 2 residual + 3 inverse entries read, 2 written per node (mixed: in the float32 inner CG)
     precondition = (te.elementwise(nodes, 5, 2, FLOAT32_BYTES if linear_solver_mixed(context) else value_bytes),)
     # sparse_direct: one factor per assembly (cuDSS: of the device CSR A_solve, factorize_device_csr), exact solves
-    direct = {'device_values': cudss_back_end(context.solvers) is not None, 'factor_scale': _Q1_FILL_SCALE,
-              'solve_scale': _Q1_FILL_SCALE} if _linear_type(context) == 'sparse_direct' else {}
+    direct = {}
+    if _linear_type(context) == 'sparse_direct':
+        direct = {'device_values': cudss_back_end(context.solvers) is not None, 'factor_scale': _Q1_FILL_SCALE,
+                  'solve_scale': _Q1_FILL_SCALE}
     return te.combine((te.TimeEstimate(items), context.solver_work(
         'linear', unknowns=float(dofs), nnz=float(entries), value_bytes=value_bytes, dimensions=2, solves=solves,
         solves_kind=kind, factorizations=assemblies, factorizations_kind=assemblies_kind, per_step=per_step,
@@ -2385,7 +2439,8 @@ _FEATURES = (
                             + f' {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry, grids=_BOTH_GRIDS),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', allow_interior=False,
-                params=following((displacement_param('u_x', 'x'), displacement_param('u_y', 'y'), _U_PHI_PARAM)),
+                params=timed(following((displacement_param('u_x', 'x'), displacement_param('u_y', 'y'),
+                                        _U_PHI_PARAM))),
                 result_kind='table',
                 summary='Moves the selected domain edges by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x and / or u_y (and u_z = U_phi of an azimuthal_order m >= 1); an empty '
@@ -2401,10 +2456,12 @@ _FEATURES = (
                             f'around it, whatever its own stiffness. {_SUPPORT_RESULT_REF}',
                 apply=_apply_fixed_domain, result=_support_result, grids=_BOTH_GRIDS),
     FeatureType('prescribed_displacement_domain', 'Prescribed displacement (domain)', 'domain_condition', 'domain',
-                params=following(tuple(replace(displacement_param(f'u_{axis}', axis), field_dependent=True,
-                                               tip=f'Displacement along {axis} the selected domains are held at (it may '
-                                                   'vary with the position); empty leaves this direction free.')
-                                       for axis in _COMPONENT_NAMES) + (replace(_U_PHI_PARAM, field_dependent=True),)),
+                params=timed(following(tuple(replace(displacement_param(f'u_{axis}', axis), field_dependent=True,
+                                                     tip=f'Displacement along {axis} the selected domains are held at '
+                                                         '(it may vary with the position); empty leaves this '
+                                                         'direction free.')
+                                             for axis in _COMPONENT_NAMES)
+                                       + (replace(_U_PHI_PARAM, field_dependent=True),))),
                 result_kind='table',
                 summary='Holds chosen displacement components of the selected domains, for example the axial motion '
                         'of a strip while it may still deflect, or a rigid rotation of a bead.',
@@ -2424,27 +2481,27 @@ _FEATURES = (
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
                 grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary', allow_interior=False,
-                params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
+                params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
                               tip='Force per area along x on the face; on the right edge a negative value pushes '
                                   'into the domain.'),
                         Param('t_y', 'float', -1e6, label='Traction y', unit='Pa',
                               help='Along +y (a pressure p on y_hi: t_y = -p). Typical 1e5-1e8.',
                               tip='Force per area along y on the face; on the top edge a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.'))),
+                                  '\n\nTypical 0.1 to 100 MPa.')))),
                 summary='Applies a force per area on the selected domain edges.',
                 description='Traction (t_x, t_y) in model axes (not the face normal) on outer faces as consistent nodal '
                             'forces, per m of depth (axisymmetric: whole rings in N; x_hi the cylinder r = R, a y face '
                             'the annulus). Several add; on a held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_BOTH_GRIDS),
     FeatureType('segment_load', 'Boundary load (segment)', 'boundary_condition', 'line', object_kinds=('line',),
-                params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
+                params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (model axes).',
                               tip='Force per area along x on the segment.'),
                         Param('t_y', 'float', -1e6, label='Traction y', unit='Pa',
                               help='Along +y (a pressure p pressing down on a top face: t_y = -p). Typical 1e5-1e8.',
                               tip='Force per area along y on the segment; a negative value presses down.\n\n'
-                                  'Typical 0.1 to 100 MPa.'))),
+                                  'Typical 0.1 to 100 MPa.')))),
                 summary='Applies a force per area on part of a domain edge, or along a line inside the solid, drawn '
                         'as a horizontal or vertical line.',
                 description='Traction (t_x, t_y) on part of a boundary or along an interior line (a line force: a '
@@ -2456,12 +2513,13 @@ _FEATURES = (
                             'edges lie on it (int t N ds). Several add.',
                 apply=_apply_segment_load, validate=_validate_segment_load, grids=_BOTH_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
-                params=following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3', field_dependent=True,
+                params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',
+                              field_dependent=True,
                               help='Along +x.',
                               tip='Force per volume along x, for example from an acceleration.'),
                         Param('f_y', 'float', -2.16e4, label='Body force y', unit='N/m^3', field_dependent=True,
                               help='Along +y; gravity along -y is -rho g (silica -2.16e4).',
-                              tip='Force per volume along y; gravity is minus density times 9.81.'))),
+                              tip='Force per volume along y; gravity is minus density times 9.81.')))),
                 summary='Applies a force per volume throughout the selected domains, such as gravity.',
                 description='Body force density on the selected cells as consistent nodal forces (axisymmetric: '
                             'ring-weighted, f_x radial); void cells drop it. Several add; the coupled slots '
@@ -2478,10 +2536,11 @@ _FEATURES = (
                 apply=apply_temperature_change, grids=_BOTH_GRIDS),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity',
-                              choices=OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS,
-                              choice_labels=tuple((name, SolidRenderer.field_infos[name].label)
-                                                  for name in OUTPUT_ARRAYS + ENERGY_DENSITY_FIELDS),
-                              help='Sampled field (its unit); the energy densities on triangle meshes only.',
+                              choices=_PROBE_FIELDS,
+                              choice_labels=tuple((name, _PROBE_INFOS[name].label) for name in _PROBE_FIELDS),
+                              help='Sampled field (its unit); the energy densities on triangle meshes only, the '
+                                   'velocity v_* and acceleration a_* of time_integration newmark / generalized_alpha '
+                                   'only.',
                               tip='Quantity recorded at the point.'),),
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records a displacement, strain or stress at a point after every solve.',
@@ -2491,6 +2550,7 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
+    buckling_table_feature((TRIANGLE_MESH,)),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
@@ -2514,9 +2574,10 @@ _FEATURES = (
                             'stiffness and density, or none). Rules and result as electrode.',
                 apply=_apply_electrode_domain, result=partial(electrode_result, charge_unit='C/m')),
     ADMITTANCE_FEATURE,
+    initial_values_feature((TRIANGLE_MESH,), 'xy'),
 )
 
-_FIELD_INFOS = tuple(SolidRenderer.field_infos.values())
+_FIELD_INFOS = tuple(SolidRenderer.field_infos.values()) + tuple(DYNAMIC_FIELD_INFOS_2D.values())
 # om_integrand, the imaginary parts and the energy densities: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if not info.requires_study and info.name not in ENERGY_DENSITY_FIELDS)
@@ -2564,8 +2625,11 @@ SOLID_MECHANICS = PhysicsType(
                 "driven by focused-beam optics on a tensor mesh; planar on both meshes, a tensor solid on the optics' "
                 'own mesh with mechanical_loss_factor only); not there: piezoelectric (and admittance), guided '
                 f'modes, {STRAIN_OPTIC_COUPLING}, optomechanics except axisymmetric with em_fdfd_bor optics. Studies: '
-                'stationary (after the physics it reads); time_dependent quasi-static (re-solves when a material, '
-                'support, load or coupled input changed; no inertia); eigenfrequency: undamped modes K u = omega^2 M u '
+                'stationary (after the physics it reads); time_dependent quasi-static by default (re-solves when a '
+                'material, support, load or coupled input changed; no inertia), on triangles structural dynamics with '
+                'time_integration newmark / generalized_alpha (inertia, Rayleigh and viscous damping, initial_values, '
+                'loads and prescribed displacements of t; see time_integration); eigenfrequency: undamped modes K u '
+                '= omega^2 M u '
                 'nearest target_frequency (consistent mass of rho, needed in every solid cell; supports held at 0, '
                 'loads and thermal strain ignored without stress_stiffening), one snapshot per mode labelled '
                 '"resonance k: f = <Hz> Hz", shape scaled to a peak node |u| of 1 m (no thermal part, no support '
@@ -2595,7 +2659,7 @@ SOLID_MECHANICS = PhysicsType(
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
               _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
               STRESS_STIFFENING_PARAM, *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
-              _DISCRETIZATION_PARAM, FORMULATION_PARAM, *_pml_params(), *periodic_params_2d()),
+              _DISCRETIZATION_PARAM, FORMULATION_PARAM, *_pml_params(), *periodic_params_2d(), *DYNAMICS_PARAMS),
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + PIEZO_MATERIAL_PROPERTIES
                          + STIFFNESS_TENSOR_PROPERTIES + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
@@ -2607,17 +2671,21 @@ SOLID_MECHANICS = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES,
-                       FREQUENCY_RESPONSE_STUDY),
+                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
-    solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
+    solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
+                                                                mixed_factorization=True,
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
     create=_create_solid,
     validate=_validate_solid,
-    memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
+    time_estimate=with_dynamics_time(with_buckling_time(_time_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
+    steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
+    scalar_outputs=scalar_outputs,
+    scalar_outputs_help=SCALARS_HELP,
     domain_requirements=_domain_requirements,   # the elastic PML ring and the periodic sides (triangles)
     grids=_BOTH_GRIDS,   # triangles: solver_fem.SolidMechanicsFEMPhysics (create dispatches on the mesh kind)
     eigen_searches=('nearest', 'targets', 'band'),   # modal.MultiShiftModes (piezoelectric: band refused in validate)
@@ -2707,6 +2775,8 @@ def _selftest_cases(registry):
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
+    from .selftests_buckling import BUCKLING_CASES
+    from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
@@ -2714,18 +2784,25 @@ def _selftest_cases(registry):
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
             + REDUCED_SWEEP_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
-            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + optomechanics_cases(em_types)
+            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
+            + optomechanics_cases(em_types)
             + backend_cases(em_types))
 
 
 def register(registry):
-    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), the
-    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
+    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), nonlinear_solid,
+    beam, frame, plate and shell (definition_nonlinear_solid / _beam / _frame / _plate / _shell.register: type, selftest
+    loader), the heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
     'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
-    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics templates:
-    coupling/definitions_mechanics.py (registered after every physics package)."""
+    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics
+    templates: coupling/definitions_mechanics.py (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
+    definition_nonlinear_solid.register(registry)
+    definition_beam.register(registry)
+    definition_frame.register(registry)
+    definition_plate.register(registry)
+    definition_shell.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)
     registry.register_template(
         'heated_waveguide_stress', HEATED_WAVEGUIDE_STRESS_LABEL, HEATED_WAVEGUIDE_STRESS_DESCRIPTION,

@@ -13,15 +13,15 @@ UM = 1e-6
 _SOLID = 'solid'
 _TABLE = 'modes'
 _FILM_TYPE = 'squeeze_film_damping'
-# A column Lx x Ly x Lz (1 x 0.5 x 2 um, 0.125 um Kuhn cubes, P2), E 100 GPa, nu 0.25, rho 2000, fixed on z_lo, rollers
+# A column Lx x Ly x Lz (1 x 0.5 x 1.25 um, 0.125 um Kuhn cubes, P2), E 100 GPa, nu 0.25, rho 2000, fixed on z_lo, rollers
 # on the four side faces: u = (0, 0, sin(pi z / (2 Lz))) is an exact continuum mode (lateral strains 0, no shear), f1 =
-# c_L / (4 Lz), c_L = sqrt((lambda + 2 mu) / rho) (~968 MHz; the lowest: modes varying across the 1 um width start near
+# c_L / (4 Lz), c_L = sqrt((lambda + 2 mu) / rho) (~1.55 GHz; the lowest: modes varying across the 1 um width start near
 # c_T / (2 Lx) ~ 2.2 GHz). Its top face z_hi moves as a rigid piston of peak 1 m (w = -1), m_eff = rho Lx Ly Lz / 2.
-# The discrete mode is near-uniform on the top face (P2, k h ~ 0.1).
-_COLUMN_SIZE = (1.0 * UM, 0.5 * UM, 2.0 * UM)
+# The discrete mode is near-uniform on the top face (P2, k h ~ 0.16).
+_COLUMN_SIZE = (1.0 * UM, 0.5 * UM, 1.25 * UM)
 _CELL = 0.125 * UM
 _MATERIAL = (100e9, 0.25, 2000.0)      # E [Pa], nu, rho [kg/m^3]
-# films on z_hi: gap 2 um of air (mu, p_a, mean free path at p_a): squeeze number ~3 at f1 over the 1 um vent distance
+# films on z_hi: gap 2 um of air (mu, p_a, mean free path at p_a): squeeze number ~5 at f1 over the 1 um vent distance
 _GAP = 2.0 * UM
 _VISCOSITY = 1.81e-5
 _AMBIENT_PRESSURE = 101325.0
@@ -155,7 +155,7 @@ SQUEEZE_FILM_MODEL_CASES = (
         name='solid_fem3d_squeeze_film_column',
         label='Solid mechanics 3D on tetrahedra: squeeze-film damping of a piston column',
         description=('eigenfrequency study of solid_mechanics_3d (cpu, builtin Kuhn tetrahedra, P2, host SuperLU) on a 1 '
-                     'x 0.5 x 2 um column (E 100 GPa, nu 0.25, rho 2000) fixed on z_lo with rollers on the four sides, '
+                     'x 0.5 x 1.25 um column (E 100 GPa, nu 0.25, rho 2000) fixed on z_lo with rollers on the four sides, '
                      'whose lowest mode is the exact thickness mode sin(pi z / (2 Lz)) at c_L / (4 Lz) (within '
                      f'{_FREQUENCY_TOLERANCE:g}; m_eff = rho V / 2 within {_MASS_TOLERANCE:g}), so its top face is a '
                      'rigid piston of 1 m. Three squeeze_film_damping features on z_hi, gap 2 um: vents on the x rims '
