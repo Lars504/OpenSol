@@ -204,8 +204,9 @@ class MagnetLaw:
             field = np.where(done, field, proposal)
             polarization, slope = self.polarization(field, rows, cap)
             residual = MU0 * field + polarization - flux
+        largest = float(np.abs(residual).max())
         raise RuntimeError(f'{self.label}: the inversion H(B) of the magnet law did not converge in '
-                           f'{_INVERSION_ITERATIONS} iterations (largest residual {float(np.abs(residual).max()):.3g} T)')
+                           f'{_INVERSION_ITERATIONS} iterations (largest residual {largest:.3g} T)')
 
     # ---- vector law at rule points ----
     def evaluate(self, rows, flux, tangent=True, cap=None) -> tuple:
@@ -264,3 +265,31 @@ def magnet_law_from_arrays(remanence, recoil, coercivity, knee_width, saturation
         previous.set_parameters(remanence, recoil, coercivity, knee_width, saturation)
         return previous
     return MagnetLaw(remanence, recoil, coercivity, knee_width, saturation, label=label)
+
+
+def magnetize_ja(model, magnetization) -> None:
+    """Start a Jiles-Atherton model (hysteresis.JilesAtherton or vector_hysteresis.VectorJilesAtherton, already reset)
+    from the initial magnetisation M0 (n, components) [A/m] of its rows instead of the demagnetised state: H = 0, M =
+    Mirr = M0 (the reversible share taken as 0 there), B = mu0 M0; the last direction sign(M0) per component (0: +1)
+    for the component model, M0 / |M0| (0 for M0 = 0) for the vector model. ValueError unless |M0| < Ms (per
+    component for the component model, the norm for the vector model)."""
+    from .hysteresis import JAState
+    state = model.state
+    magnetization = np.asarray(magnetization, dtype=np.float64)
+    if magnetization.shape != state.M.shape:
+        raise ValueError(f'{model.label}: the initial magnetisation must be {state.M.shape}, got '
+                         f'{magnetization.shape}')
+    if not np.isfinite(magnetization).all():
+        raise ValueError(f'{model.label}: the initial magnetisation must be finite')
+    vector = not np.all(state.direction == 1.0)   # reset: the component model's directions are +1, the vector's 0
+    if vector:
+        norm = np.sqrt(np.einsum('nc,nc->n', magnetization, magnetization))
+        if not (norm < model.ms[:, 0]).all():
+            raise ValueError(f'{model.label}: the initial magnetisation |M0| must stay below ja_ms')
+        direction = magnetization / np.where(norm > 0.0, norm, 1.0)[:, None]
+    else:
+        if not (np.abs(magnetization) < model.ms).all():
+            raise ValueError(f'{model.label}: each initial magnetisation component must stay below ja_ms')
+        direction = np.where(magnetization < 0.0, -1.0, 1.0)
+    model.accept(JAState(MU0 * magnetization, np.zeros_like(magnetization), magnetization.copy(),
+                         magnetization.copy(), direction))

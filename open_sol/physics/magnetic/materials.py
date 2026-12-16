@@ -87,18 +87,14 @@ MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
 }
 
 # Nonlinear permanent magnets (magnet_law.py: knee, irreversible demagnetisation; an element follows it where
-# magnet_coercivity > 0, beside its remanence), the initial Jiles-Atherton magnetisation M0 [A/m] (hysteretic elements;
-# the model starts at H = 0, B = mu0 M0) and the E-J power-law superconductor of magnetic_fields_transient
-# (superconductor.py: an element superconducts where sc_critical_current > 0). Optional arrays, allocated only when a
+# magnet_coercivity > 0, beside its remanence) and the initial Jiles-Atherton magnetisation M0 [A/m] of the hysteretic
+# elements of both transient types (the model starts at H = 0, B = mu0 M0). Optional arrays, allocated only when a
 # material sets them; magnetostatics (triangles) and both transient types read the magnet set.
 JA_INITIAL_ARRAYS = ('ja_initial_m_x', 'ja_initial_m_y')
 JA_INITIAL_3D_ARRAYS = (*JA_INITIAL_ARRAYS, 'ja_initial_m_z')
-SUPERCONDUCTOR_ARRAYS = ('sc_critical_current', 'sc_power_index', 'sc_critical_field', 'sc_kim_field')
 OPTIONAL_MAGNETIC_SCHEMA.update({name: (0.0, (name,)) for name in MAGNET_ARRAYS})
 MAGNETIC_PROPERTY_ARRAYS.update({name: (name,) for name in MAGNET_ARRAYS})
-OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA.update({name: (0.0, (name,)) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS,
-                                                                            *SUPERCONDUCTOR_ARRAYS)})
-MAGNETIC_TRANSIENT_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS,
-                                                                      *SUPERCONDUCTOR_ARRAYS)})
+OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA.update({name: (0.0, (name,)) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS)})
+MAGNETIC_TRANSIENT_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS)})
 OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA.update({name: (0.0, (name,)) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
