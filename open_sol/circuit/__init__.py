@@ -1,10 +1,15 @@
 """Circuit package: classical coupled-mode circuit numerics on host numpy (Kerr / Duffing resonators, coupled-resonator
-networks with ports and delay lines, nonlinear Schrodinger envelopes along a guide) fed by plain numbers from the
-solid's port S-parameters, band dispersion, Kerr and Duffing tables; imports only core.constants and numpy at module
-level (scipy inside functions)."""
+networks with ports and delay lines, nonlinear Schrodinger envelopes along a guide, Lugiato-Lefever Kerr frequency
+combs of microrings) fed by plain numbers from the solid's port S-parameters, band dispersion, Kerr and Duffing tables
+or a mode solver's integrated dispersion; imports only core.constants and numpy at module level (scipy inside
+functions)."""
 from .envelope import (SECH_FWHM, attenuation_from_quality, beta2_from_curvature, dispersion_length,
                        fundamental_soliton, nonlinear_length, propagate, sech_pulse, soliton_order, soliton_period,
                        soliton_power, time_grid, wavenumber_kerr)
+from .lugiato_lefever import (SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES, MicroringComb, NormalisedLLE,
+                              dispersion_from_resonances, fft_mode_numbers, integrated_dispersion, kerr_from_gamma,
+                              kerr_from_nonlinear_index, kerr_from_photon_coefficient, raman_delay, raman_spectrum,
+                              soliton_approximation)
 from .network import CircuitNetwork, DelayLine, guide_line, line_from_s21
 from .resonators import (GEOMETRIES, KerrResonator, decay_rate, drive_rate_from_force, fit_resonance,
                          fold_scaled_detunings, fold_scaled_powers, force_from_drive_rate, input_rate,
@@ -18,4 +23,7 @@ __all__ = [
     'propagate', 'wavenumber_kerr', 'beta2_from_curvature', 'attenuation_from_quality', 'dispersion_length',
     'nonlinear_length', 'soliton_power', 'soliton_order', 'soliton_period', 'sech_pulse', 'fundamental_soliton',
     'time_grid', 'SECH_FWHM',
+    'MicroringComb', 'NormalisedLLE', 'fft_mode_numbers', 'integrated_dispersion', 'dispersion_from_resonances',
+    'raman_spectrum', 'raman_delay', 'kerr_from_nonlinear_index', 'kerr_from_gamma', 'kerr_from_photon_coefficient',
+    'soliton_approximation', 'SILICA_RAMAN_FRACTION', 'SILICA_RAMAN_TIMES',
 ]

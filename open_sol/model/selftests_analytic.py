@@ -319,6 +319,17 @@ def _circuit_check(name):
     return check
 
 
+def _circuit_lle_check(name):
+    """Case check running circuit.selftests_lle.<name> (the Lugiato-Lefever comb checks)."""
+    def check(results_by_name):
+        from ..circuit import selftests_lle
+        checks = SubChecks()
+        getattr(selftests_lle, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
 _COMPLEX_RTOL = 1e-12   # complex intermediates against Python / scipy on the same numbers: round-off only
 # a viscoelastic sphere drag reference (complex shear modulus G, complex wave number lam; SI values of order one)
 _VISCO_PARAMETERS = {'a': 0.7, 'G0': 2.0, 'eta': 0.3, 'w': 1.5, 'mu': 0.4, 'rho': 1.2, 'X': 0.9}
@@ -753,4 +764,39 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_thin_film_check('check_thin_film_incoherent'),
         max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_lle_steady',
+        label='Kerr frequency combs: Lugiato-Lefever homogeneous states, instability and soliton steady states',
+        description='CPU checks of circuit.lugiato_lefever (no model run): homogeneous roots of rho (1 + (zeta - '
+                    'rho)^2) = f^2 (f^2 = 3, both Kerr signs; cubic 1e-9, stationary 1e-12); modulational '
+                    'instability closed forms (threshold f^2 = 1 and line 8 at zeta = 1 for d2 = 1/32, line 6 at '
+                    'zeta = 1.5; 1e-12), the Jacobian stable / unstable at f^2 = 1 -+ 1e-4 and its whole spectrum '
+                    '-1 +- sqrt(rho^2 - k_mu^2) at rho = 1.5 (1e-9); the Newton soliton at zeta = 20, f = 4.5, d2 = 0.4 '
+                    '(256 lines): stable, at rest, photon balance sum |psi_mu|^2 = f Re psi_0 (1e-9), peak 2 zeta, '
+                    'FWHM 1.763 sqrt(d2 / (2 zeta)) and tail decay pi w of the sech approximation (15 %), the '
+                    'branch end of the detuning continuation at pi^2 f^2 / 8 (10 %); a 1 THz silicon nitride ring: '
+                    'Kerr conversions (n2, gamma, photon g; 1e-12), D_int from resonances, homogeneous states vs '
+                    'KerrResonator travelling (energy, amplitude, through power; with a thermal shift G = K / 2 vs K '
+                    '+ G; 1e-9), a physical soliton with P = through + drop + kappa_i E (1e-9); refusals. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_lle_check('check_circuit_lle_steady'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='circuit_lle_dynamics',
+        label='Kerr frequency combs: Lugiato-Lefever time integration, sweeps, thermal and Raman shifts',
+        description='CPU checks of circuit.lugiato_lefever (no model run): the ERK4(3) interaction-picture '
+                    'integrator settling on the homogeneous state from zero (a batch of two detunings, both Kerr '
+                    'signs, the physical ring vs KerrResonator; 1e-8), sideband growth at rho = 1.5, zeta = 1 between '
+                    'tau = 10 and 30 at -1 + sqrt(rho^2 - k_mu^2) (1e-3) with line 11 fastest, the photon number with '
+                    'Raman and self-steepening and the Hamiltonian of the lossless unpumped equation (1e-8 over tau = '
+                    '2), fourth order of fixed steps (3.3-4.7) and adaptive steps (1e-6), a linear detuning sweep '
+                    '(trace 1e-12, quasi-static energy 3 %), thermal equilibrium with G = K / 2 after 24 thermal '
+                    'times (1e-6), the Newton soliton as a fixed point (1e-6 over tau = 5), and silica Raman at a '
+                    '200 GHz FSR shifting it to negative lines by 0.5-2 x the first-moment estimate t_R mean((d|psi|^2'
+                    '/dtheta)^2) / 2 after tau = 12, polished by Newton in a moving frame (1e-4). error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_lle_check('check_circuit_lle_dynamics'),
+        max_wall_time=30.0),
 )

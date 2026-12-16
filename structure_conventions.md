@@ -56,7 +56,8 @@ open_sol/
 ├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
-│                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
+│                    # NLS envelopes, Lugiato-Lefever microring combs) fed by solved S / band / Kerr / Duffing / D_int
+│                    # tables; core only (core.circuit: netlists)
 ├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
 │                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
 ├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,
@@ -636,7 +637,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
-  numerics, stage inputs (provisional columns), self-tests.
+  numerics, stage inputs (provisional columns), Lugiato-Lefever combs (signs vs the literature, FFT order, D_int
+  tables, frame velocity, dense Newton, thermal), self-tests.
 - `open_sol/thin_film/`: layout and imports, conventions (exp(+j omega t), k_z branch, r_p sign, fluxes), numerics
   (bounded recursion), incoherent layers, library materials, self-tests.
 - `open_sol/rcwa/`: scope (scripting only, no cupy, rectangular isotropic), conventions (exp(+j omega t) at the API,
