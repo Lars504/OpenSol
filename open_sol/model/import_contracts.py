@@ -227,6 +227,12 @@ CONTRACTS = (
     Contract('circuit_importers', 'open_sol.circuit is imported by no package module but selftests modules (a seam '
              'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
              skip=tree('circuit') + SELFTEST_MODULES),
+    Contract('rcwa_pure', 'open_sol.rcwa (the Fourier modal method on plain numbers) imports only itself, core and '
+             'open_sol.materials (library media): never physics, model, api, gui or io', importers=tree('rcwa'),
+             only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES),
+    Contract('rcwa_module_level', 'open_sol.rcwa imports only core.constants and itself at module level (numpy there; '
+             'open_sol.materials, which imports physics.em, inside functions): the package imports light',
+             importers=tree('rcwa'), scope='module', only=('core.constants',) + tree('rcwa'), skip=SELFTEST_MODULES),
     Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
              importers=('model.quantum_seam', 'model.definition_quantum'),
