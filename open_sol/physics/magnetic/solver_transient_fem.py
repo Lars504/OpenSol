@@ -528,6 +528,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                               label=f'Harmonic analysis: phase of {base.label}')
         return FEMFieldRenderer(self, 'magnetic', infos, label)
 
+    def magnetic_stress_fields(self) -> tuple:
+        """model.solver_hooks.MagneticStressSolver: ((B_x, B_y), (H_x, H_y)) float32 (n_elements,) on the backend,
+        planar (x, y) or axisymmetric (r, z) element means of the latest step (the published state arrays, read only):
+        H the constitutive one (linear and remanent nu (B - B_r), the saturation curve per point, the Jiles-Atherton H
+        of the element-mean B; moving-band elements B / mu0), axisymmetric means r-weighted; zeros before the first
+        step and off the window."""
+        return (self._state['B_x'], self._state['B_y']), (self._state['H_x'], self._state['H_y'])
+
     @property
     def n_solves(self) -> int:
         return self.n_steps

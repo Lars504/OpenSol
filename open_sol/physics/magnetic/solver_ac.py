@@ -314,6 +314,25 @@ class MagneticACPhysics(MagneticPhysics):
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
+    def magnetic_stress_fields(self) -> tuple:
+        """model.solver_hooks.MagneticStressSolver: ((B_x, B_y), (H_x, H_y)) full-grid complex64 PEAK phasors (exp(+j
+        omega t)) on the backend, planar (x, y) or axisymmetric (r, z) cell values of the last solve, H = nu B with the
+        solve's complex window reluctivity (mu_dc_loss, effective_curve nu_eff), i.e. the face-flux H at the centres;
+        held cells 0; the PML ring edge-extended like B. RuntimeError before a solve."""
+        host = self._host
+        if self._n_harmonic_solves == 0 or host is None:
+            raise RuntimeError(f"magnetic_fields_ac '{self.name}': the magnetic stress fields need a solve first")
+        xp = self.xp
+        fields = self.fields
+        shape = fields.B_x_re.shape
+        pad = tuple((part.start, size - part.stop) for part, size in zip(self.system.window, shape))
+        flux, field = [], []
+        for axis, reluctivity in (('x', host.nu_xx), ('y', host.nu_yy)):
+            values = getattr(fields, f'B_{axis}_re').astype(np.complex64) + 1j * getattr(fields, f'B_{axis}_im')
+            flux.append(values.astype(np.complex64, copy=False))
+            field.append(xp.asarray(np.pad(reluctivity, pad, mode='edge'), dtype=np.complex64) * flux[-1])
+        return tuple(flux), tuple(field)
+
     def work_counters(self) -> dict:
         """Solves (summary 'solvers' physics counters); factorisations / recycled GMRES are the 'linear' role's record,
         or added here for a private (script) solver."""

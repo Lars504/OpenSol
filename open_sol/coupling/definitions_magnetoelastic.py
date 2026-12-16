@@ -157,8 +157,11 @@ _MAXWELL_TEXT = (
     '(|B - mu0 H| / |B| smaller; equal: the mean), so the force summed over a body surrounded by air equals the '
     'vacuum Maxwell stress over its outer faces: the total force is exact for the discrete field, while the interface '
     'force lands in the first layer of cells / elements of the body (resolve that layer for local stress). '
-    'magnetic_fields_ac takes the time average 1/2 Re (the 2 omega part dropped) with H = B / (mu0 (mu_dc - j '
-    'mu_dc_loss)). Handed to the body_force slots, additive (sums with other force couplings); void solid cells '
+    'B and H are the solver\'s own element / cell values of its last solve or step (H from its constitutive law: '
+    'saturation curves, Jiles-Atherton hysteresis, remanence; magnetic_fields_ac / _ac_3d the complex H = nu B with '
+    'mu_dc_loss, effective_curve or the small-signal tensor, and the time average 1/2 Re, the 2 omega part dropped; '
+    'the transient types the instantaneous force of the latest step). Handed to the body_force slots, additive '
+    '(sums with other force couplings); void solid cells '
     '(youngs_modulus 0) drop it, so the force on air is lost: a body\'s load needs it meshed as solid. Not beside '
     'the Lorentz coupling of the same pair (it would count J x B twice: validation error). Transfers after each '
     'magnetic solve (a transient: every step, or every N with the coupling\'s every). Magnetostriction: '
@@ -181,8 +184,7 @@ MAGNETIC_SOLID_MAXWELL_FORCE_3D = CouplingType(
     summary='Applies the full magnetic force (on currents, iron and magnets) of a 3D magnetic physics to the 3D solid '
             'mechanics, from the Maxwell stress of the field.',
     description=_MAXWELL_TEXT + ' magnetostatics_3d reads B / H of its fields; magnetic_fields_ac_3d and '
-                'magnetic_fields_transient_3d need their magnetic_stress_fields() (a source without it raises at the '
-                'first transfer).',
+                'magnetic_fields_transient_3d hand them through magnetic_stress_fields().',
     create=_create_maxwell(3),
     validate=_validate_maxwell,
     writes=_writes_maxwell(3),
@@ -195,15 +197,18 @@ MAGNETIC_SOLID_MAGNETOSTRICTION = CouplingType(
     summary='Makes a magnetostrictive material change shape with its magnetisation: the strain becomes a built-in '
             'stress of the solid.',
     description='Isotropic quadratic magnetostriction eps = 3/2 lambda_s (M M - |M|^2 / 3 I) / Ms^2 with M = B / mu0 - '
-                'H of the magnetic physics\' last solve, |M| clamped to Ms = J_s / mu0 (volume-preserving strain along '
+                'H of the magnetic physics\' last solve or step (its own constitutive H), |M| clamped to Ms = J_s / '
+                'mu0 (volume-preserving strain along '
                 'the magnetisation; 2D: no out-of-plane / hoop magnetisation, so eps_zz = -lambda_s (M / Ms)^2 / 2); '
-                'magnetic_fields_ac: the time average 1/2 Re(M M*) (the static part; the 2 omega vibration is not '
-                'represented). Written as the initial stress -C eps of the solid under entities (isotropic '
+                'magnetic_fields_ac / _ac_3d: the time average 1/2 Re(M M*) (the static part; the 2 omega vibration '
+                'is not represented). Written as the initial stress -C eps of the solid under entities (isotropic '
                 'youngs_modulus / poisson_ratio; plane stress with the reduced in-plane stiffness; a c_ij material, '
                 'generalized plane strain or a tensor mesh raise), added to the initial stress the material sets '
                 '(read once). Both physics on one triangle / tetrahedron mesh, both planar or both axisymmetric. A '
                 'static solve then relaxes it into the magnetostrictive deformation; stress_stiffening sees it. '
-                'Transfers after each magnetic solve (the solid re-assembles its load). The magnetic force: '
+                'Transfers after each magnetic solve or step (the solid re-assembles its load; a quasi-static solid '
+                'beside a transient magnetic physics re-solves at its next step and in the final flush). The '
+                'magnetic force: '
                 f'{MAXWELL_COUPLING_NAME}; the inverse effect: {VILLARI_COUPLING_NAME} (same lambda_s and J_s: one '
                 'magneto-elastic energy).',
     create=_create_magnetostriction,
@@ -230,9 +235,16 @@ SOLID_MAGNETIC_STRESS_PERMEABILITY = CouplingType(
     validate=_validate_villari)
 
 
+def _selftest_cases():
+    """The magneto-elastic SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from ..physics.magnetic.selftests_magnetoelastic import MAGNETOELASTIC_CASES
+    return MAGNETOELASTIC_CASES
+
+
 def register(registry, physics):
     """The Maxwell-force couplings when a magnetic type and the solid of its dimension are registered; the two
-    material writers when any magnetic type and a solid are (physics: definitions.RegisteredPhysics)."""
+    material writers when any magnetic type and a solid are (physics: definitions.RegisteredPhysics); the selftest
+    loader when every listed magnetic type and both solids are (its cases run each of them)."""
     names = physics.names
     if SOLID_TYPE_NAME in names and set(MAGNETIC_2D_TYPE_NAMES) & names:
         registry.register_coupling(MAGNETIC_SOLID_MAXWELL_FORCE)
@@ -241,3 +253,5 @@ def register(registry, physics):
     if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME} & names and set(MAGNETIC_2D_TYPE_NAMES + MAGNETIC_3D_TYPE_NAMES) & names:
         registry.register_coupling(MAGNETIC_SOLID_MAGNETOSTRICTION)
         registry.register_coupling(SOLID_MAGNETIC_STRESS_PERMEABILITY)
+    if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, *MAGNETIC_2D_TYPE_NAMES, *MAGNETIC_3D_TYPE_NAMES} <= names:
+        registry.register_selftests(_selftest_cases)

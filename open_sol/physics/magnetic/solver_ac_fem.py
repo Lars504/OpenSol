@@ -308,6 +308,23 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         return FEMFieldRenderer(self, 'magnetic', MAGNETIC_AC_FIELD_INFOS,
                                 lambda: f'f = {self.frequency:.4g} Hz, solve {self.n_solves}')
 
+    def magnetic_stress_fields(self) -> tuple:
+        """model.solver_hooks.MagneticStressSolver: ((B_x, B_y), (H_x, H_y)) complex64 PEAK phasors (exp(+j omega t))
+        on the backend, planar (x, y) or axisymmetric (r, z) element means (n_elements,) of the last solve, H = nu B
+        with the solve's complex reluctivity per element (mu_dc_loss, effective_curve nu_eff, the small-signal tensor
+        with its cross term nu_xy); 0 in held and non-window elements; RuntimeError before a solve."""
+        host = self._host
+        if self._n_harmonic_solves == 0 or host is None:
+            raise RuntimeError(f'{self._label()}: the magnetic stress fields need a solve first')
+        flux = [_host(getattr(self.fields, f'B_{axis}_re')) + 1j * _host(getattr(self.fields, f'B_{axis}_im'))
+                for axis in 'xy']
+        field = [host.nu_xx * flux[0], host.nu_yy * flux[1]]
+        if host.nu_xy is not None:
+            field = [field[0] + host.nu_xy * flux[1], field[1] + host.nu_xy * flux[0]]
+        xp = self.xp
+        return (tuple(xp.asarray(values, dtype=np.complex64) for values in flux),
+                tuple(xp.asarray(values, dtype=np.complex64) for values in field))
+
     # --- properties and records -------------------------------------------------
     @property
     def n_solves(self) -> int:
