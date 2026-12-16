@@ -6,6 +6,7 @@ template and selftests; registered through definition.py. On a 'tetrahedra' mesh
 import math
 from dataclasses import replace
 
+from .definition_homogenization import inductance_matrix_feature
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
@@ -617,6 +618,7 @@ _FEATURES = (
                         'solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
