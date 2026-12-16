@@ -25,7 +25,7 @@ _FRESNEL_DZ = 0.0625e-6           # z step [m] (lambda / 10.7 in the glass)
 _FRESNEL_LAYERS = ((1.0, 0.5e-6), (2.25, 0.5e-6))           # (eps_r, thickness) from z_lo: vacuum | glass
 _FRESNEL_ANGLES = (30.0, 20.0)    # (theta, phi) [deg] of the incidence from z_lo (in vacuum)
 _SLAB_LAYERS = ((1.0, 0.375e-6), (4.0, 0.25e-6), (1.0, 0.375e-6))   # from z_hi (the incident side) downward
-_S_ATOL = 3e-2                    # max |S - S_reference| over the 4 x 4 zero-order matrix (degree 2; not yet measured)
+_S_ATOL = 3e-2                    # max |S - S_reference| over the 4 x 4 zero-order matrix (degree 2)
 _BALANCE_ATOL = 1e-8              # |sum |b|^2 - 1| per column (lossless interior: exact to round-off)
 _RECORD_ATOL = 1e-12              # recorded (0, 0) amplitudes vs the S columns (the same projection)
 
@@ -348,7 +348,7 @@ _MODEL_DX = 0.05e-6
 _MODEL_SLAB = (4.0, 0.5e-6, 0.7e-6)          # eps_r, z0, z1 [m]
 _MODEL_ANGLES = (25.0, 40.0)                 # (theta, phi) [deg] from z_hi (vacuum)
 _MODEL_WAVELENGTHS = (0.95e-6, 1.0e-6, 1.05e-6)
-_EFFICIENCY_ATOL = 2e-2                      # |eff - |S_reference|^2| (degree 2 at lambda_slab / 10; not yet measured)
+_EFFICIENCY_ATOL = 2e-2                      # |eff - |S_reference|^2| (degree 2 at lambda_slab / 10)
 _LOSS_ATOL = 1e-8
 
 
@@ -414,7 +414,7 @@ FEM_FLOQUET_3D_CASES = (
                     'Kuhn cell, degree 2, host SuperLU general LU): vacuum | glass (eps 2.25) interface, 0.5 um each '
                     'side, incidence from z_lo at theta 30, phi 20 deg (only the (0, 0) order propagates): the 4 x 4 '
                     'zero-order S (s, p of both ports) within 3e-2 of the transmission-line (Fresnel) reference '
-                    'with the port-plane phases (not yet measured), sum of |b|^2 over both ports = 1 within 1e-8 per '
+                    'with the port-plane phases, sum of |b|^2 over both ports = 1 within 1e-8 per '
                     'column (lossless: exact to round-off), the recorded orders equal to the S columns (1e-12); '
                     'vacuum | eps 4 (0.25 um) | vacuum slab at normal incidence from z_hi with a fixed Bloch k = 0 '
                     '(no angles): S within 3e-2 of the reference, balance 1e-8; refusals (ValueError) of non-periodic '
@@ -445,7 +445,7 @@ FEM_FLOQUET_3D_CASES = (
                     'features, quadratic): a 0.4 um x / y periodic cell 1.2 um tall (dx 50 nm) with a 0.2 um eps 4 '
                     'slab between an incident port on z_hi (theta 25, phi 40 deg, polarization jones circular) and a '
                     'receiving one on z_lo at 0.95 / 1.0 / 1.05 um: reflected and transmitted eff_s_x0_y0 / '
-                    'eff_p_x0_y0 within 2e-2 of the transmission-line reference (not yet measured), loss_s / loss_p / '
+                    'eff_p_x0_y0 within 2e-2 of the transmission-line reference, loss_s / loss_p / '
                     'loss_jones within 1e-8 of 0 and the transmitted (0, 0) order at theta 25 deg (1e-9). error = '
                     'number of failed sub-checks, tolerance 0.',
         specs=_model_specs,
