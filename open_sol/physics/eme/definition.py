@@ -17,6 +17,7 @@ from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY,
                                     quasi_static_domain_requirements, shortest_solved_wavelength, source_slot_docs,
                                     unused_wavelength_issues, write_dispersive_materials)
 from ..em.definition_design import design_region_feature
+from ..em.definition_sparameters import EXPORT_PARAMS, SPARAMETERS
 from ..em.memory_estimates import pec_memory_estimate
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.mode_methods import study_wavelengths
@@ -28,8 +29,8 @@ from .eme_solve_methods import (ADJOINT_GRADIENTS_ITEM, EME_SOLVES_ITEM, FIELD_R
 from .renderer import EME_FIELD_INFOS
 from .selftests import EME_TEMPLATES
 from .solver import (LENGTH_SWEEP_LIVE_BLOCKS, MODE_CACHE_BYTES, EME_PERMITTIVITY_ARRAYS, EME_PERMITTIVITY_SLOTS,
-                     EMEPhysics, length_sweep_chunk, length_sweep_result, periodic_result, ports_result,
-                     section_table_result)
+                     EMEPhysics, length_sweep_chunk, length_sweep_result, periodic_result, ports_monitor,
+                     ports_result, ports_sparameters, section_table_result)
 
 TYPE_NAME = 'em_eme'
 PORTS_FEATURE = 'eme_ports'
@@ -154,6 +155,47 @@ def apply_ports(ctx, solver, feature_spec, values, selection):
 
 def apply_section_table(ctx, solver, feature_spec, values, selection):
     return solver.add_section_table()
+
+
+_SPARAMETERS_DESCRIPTION = (
+    'S-parameters of the eme_ports port modes over every solved wavelength in the shared core.sparameters format: '
+    "ports 'lo:k' / 'hi:k' = the first n_port_modes modes of each window face along the propagation axis that "
+    'propagate at every solved wavelength (evanescent and PML modes are left out, counted in sparameter_source), S '
+    'power-normalised from the bilinear amplitudes (S_ij sqrt(p_i / p_j), so |S_ij|^2 = power transfer; reference '
+    'planes = the window faces, each mode real > 0 at its peak cell), every column measured (the cascade gives the '
+    "whole matrix). Result 'table', one row per frequency (ascending): frequency [Hz], S<i>_<j>_re / _im; arrays "
+    'frequency, wavelength, s_re / s_im (f, n, n); labels, port_modes, reference_planes, normalization (power), '
+    "references (nominal 50 ohm), measured_ports, phase_reference; export_file / export_text ('<feature>.s<n>p', "
+    'with export on). Needs the eme_ports feature; its n_port_modes must not exceed the modes found at any '
+    'wavelength.')
+
+
+def apply_sparameters(ctx, solver, feature_spec, values, selection):
+    return dict(values)   # the result reads the eme_ports monitor's history
+
+
+def sparameters_result(session, solver, values, feature_spec, options) -> dict:
+    """sparameter_result of ports_sparameters (_SPARAMETERS_DESCRIPTION)."""
+    from ...core.sparameters import sparameter_result
+    network = ports_sparameters(ports_monitor(solver), f'em_eme {feature_spec.name}')
+    return sparameter_result(network, feature_spec.name if values['export'] else None, version=values['version'],
+                             data_format=values['data_format'], frequency_unit=values['frequency_unit'])
+
+
+def validate_sparameters(vctx, physics_spec, feature_spec, values):
+    """An enabled eme_ports feature is required (its monitor holds the port S-matrix)."""
+    if any(feature.enabled and feature.type == PORTS_FEATURE for feature in physics_spec.features):
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  'S-parameters read the port S-matrix of the eme_ports feature: add one')]
+
+
+SPARAMETERS_FEATURE = FeatureType(
+    SPARAMETERS, 'S-parameters', 'monitor', None, params=EXPORT_PARAMS, result_kind='table',
+    description=_SPARAMETERS_DESCRIPTION,
+    summary='Collects the scattering parameters between the guided modes of both ends at every solved wavelength and '
+            'writes them to a Touchstone file.',
+    apply=apply_sparameters, result=sparameters_result, validate=validate_sparameters)
 
 
 def validate_ports(vctx, physics_spec, feature_spec, values):
@@ -431,6 +473,7 @@ _FEATURES = (
                 summary='The input and output of the device: which mode comes in, and how much of it is reflected '
                         'and transmitted into each mode.',
                 apply=apply_ports, result=object_result(ports_result), validate=validate_ports),
+    SPARAMETERS_FEATURE,
     FeatureType('eme_section_table', 'Section table', 'monitor', None, result_kind='table',
                 description=SECTION_TABLE_DESCRIPTION,
                 summary='Lists the slices the device was cut into, with their length, effective indices and how '

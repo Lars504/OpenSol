@@ -1227,7 +1227,8 @@ _RESULTS_NOTES = (
         'decayed | max_duration | cancelled, final_energy_ratio (window field energy / its peak at the end), '
         'source_end [s]} of the harmonic FDTD pulse), files {summary, log, arrays (results.npz or null), meshes '
         '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], exports [file names written '
-        'from feature results, e.g. the Touchstone <feature>.sNp of an em_fdfd_3d touchstone feature]}.',
+        'from feature results, e.g. the Touchstone <feature>.sNp of an sparameters feature or of an em_fdfd_3d '
+        'touchstone feature]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
         'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '
@@ -1499,9 +1500,13 @@ _RESULTS_NOTES = (
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
         'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
-        'StudySpec.adaptation run (KeyError without one); network(physics, feature) -> {frequency [Hz], s, z [ohm], y '
-        '[S] (f, n, n) complex, references [ohm], labels} of an em_fdfd_3d touchstone feature (viz.network_figures '
-        's_parameter_figure / smith_chart_figure draw it); save(path, save_arrays=True); close(copy_to_host=True); '
+        'StudySpec.adaptation run (KeyError without one); sparameters(physics, feature) -> '
+        'core.sparameters.SParameters (frequency [Hz], s (f, n, n) complex, ports, modes, reference_planes, normalization power | power_wave, '
+        'measured columns; merge_columns joins a port sweep) of an sparameters feature (mode-port EM types, em_eme / '
+        'em_eme_3d) or an em_fdfd_3d touchstone feature; network(physics, feature) -> {frequency [Hz], s (f, n, n) '
+        'complex, references [ohm], labels, normalization, port_modes, reference_planes, measured_ports; touchstone: '
+        'z [ohm], y [S]} of the same results (viz.network_figures s_parameter_figure / smith_chart_figure draw it); '
+        'save(path, save_arrays=True); close(copy_to_host=True); '
         'Results.load(path).',
         'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
         '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '

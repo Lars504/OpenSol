@@ -937,10 +937,13 @@ class EMEPhysics(EMEBase):
 
 
 class EMEPortsMonitor:
-    """Port S-matrix of the last solve, restricted to n_port_modes per face, and the excitation."""
+    """Port S-matrix of the last solve, restricted to n_port_modes per face, and the excitation; `history` keeps the
+    port S-matrix, mode powers, propagation flags and counts per solved omega (a repeat replaces) for
+    ports_sparameters."""
 
     def __init__(self):
         self.record_data = None
+        self.history = {}   # omega [rad/s] -> (port_matrix, port_powers, port_propagating, (n_lo, n_hi))
 
     def record(self, physics):
         face, number, power = physics.excitation
@@ -959,6 +962,8 @@ class EMEPortsMonitor:
                             'input_modes': input_modes, 'output_modes': output_modes,
                             'n_report': physics.n_port_modes, 'port_matrix': port_matrix, 'port_counts': (n_lo, n_hi),
                             'port_powers': port_powers, 'port_propagating': port_propagating}
+        self.history[float(physics.solved_omega)] = (port_matrix.copy(), port_powers.copy(), port_propagating.copy(),
+                                                     (n_lo, n_hi))
 
 
 class EMESectionTableMonitor:
@@ -1114,6 +1119,45 @@ def ports_result(monitor) -> dict:
             's_matrix_modes': {'lo': data['port_counts'][0], 'hi': data['port_counts'][1]},
             's_matrix_power': [float(power) for power in data['port_powers']],
             's_matrix_propagating': [bool(flag) for flag in data['port_propagating']]}
+
+
+def ports_sparameters(monitor, source=''):
+    """core.sparameters.SParameters ('power') of an EMEPortsMonitor over every solved wavelength (ascending
+    frequency): ports 'lo:k' / 'hi:k' = the reported port modes propagating at every solved wavelength (the others
+    are left out: they carry no power normalisation), S power-normalised from the bilinear amplitudes (S_ij sqrt(p_i /
+    p_j)); every column is measured (the cascade gives the whole matrix). ValueError before a solve or when the
+    reported mode counts change between wavelengths."""
+    from ...core.sparameters import SParameters, power_normalized
+    if not monitor.history:
+        raise _not_solved('eme_ports')
+    omegas = sorted(monitor.history)
+    counts = {monitor.history[omega][3] for omega in omegas}
+    if len(counts) != 1:
+        raise ValueError(f'eme_ports: the reported port mode counts (lo, hi) change between wavelengths '
+                         f'({sorted(counts)}): set n_port_modes to at most the modes found at every wavelength')
+    n_lo, _ = counts.pop()
+    propagating = np.all(np.stack([monitor.history[omega][2] for omega in omegas]), axis=0)
+    keep = np.flatnonzero(propagating)
+    if keep.size == 0:
+        raise ValueError('eme_ports: no reported port mode propagates at every solved wavelength')
+    s = np.stack([monitor.history[omega][0][np.ix_(keep, keep)] for omega in omegas])
+    powers = np.stack([monitor.history[omega][1][keep] for omega in omegas])
+    faces = [('lo', int(k) + 1) if k < n_lo else ('hi', int(k) - n_lo + 1) for k in keep]
+    left_out = int(propagating.size - keep.size)
+    text = source + (f' ({left_out} evanescent or PML port modes left out)' if left_out else '')
+    return SParameters(np.array(omegas) / (2.0 * math.pi), power_normalized(s, powers),
+                       tuple(f'{face}:{mode}' for face, mode in faces), tuple(mode for _, mode in faces),
+                       tuple(f'window face {face} along the propagation axis' for face, _ in faces), 'power', None,
+                       None, 'each port mode real > 0 at its peak cell, at the window face (mode ranks per '
+                       'wavelength: crossings may swap port mode numbers)', text)
+
+
+def ports_monitor(physics):
+    """The EMEPortsMonitor of a physics; ValueError when it has none (no eme_ports feature)."""
+    for monitor in physics.monitors:
+        if isinstance(monitor, EMEPortsMonitor):
+            return monitor
+    raise ValueError('no eme_ports feature in this physics: S-parameters need its port S-matrix')
 
 
 def section_table_result(monitor) -> dict:

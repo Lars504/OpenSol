@@ -32,6 +32,7 @@ from .definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic
 from .definition_resonance import resonance_monitor_feature
 from .definition_bloch import bloch_active_axes, bloch_params, fdtd_domain_requirements, with_bloch_validation
 from .definition_effective_index import effective_index_feature
+from .definition_sparameters import sparameters_feature
 from .definition_nonlinear import gain_medium_feature, nonlinear_medium_feature
 from .fdtd_solve_methods import YEE_2D_RECIPE
 from .definition_phase_change import phase_change_medium_feature
@@ -427,6 +428,7 @@ def _fdtd_physics_type(polarization):
                     description=_mode_monitor_description(polarization), summary=summaries['mode_monitor'],
                     apply=apply_mode_monitor, result=mode_monitor_result_callback,
                     validate=make_validate_mode_monitor(polarization), memory_estimate=line_spectra_memory_estimate),
+        sparameters_feature(),
         FeatureType('dft_monitor', 'Field map monitor', 'monitor', 'domain', params=_DFT_PARAMS[polarization],
                     object_kinds=('rectangle',), max_entities=1, result_kind='dft_fields',
                     description=descriptions['dft_monitor'], summary=summaries['dft_monitor'],

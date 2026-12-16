@@ -276,13 +276,32 @@ def lossy_film_details(results, indices, lengths, polarization, model_tolerance,
             'section_lengths': float_list(sections), 'P_abs': float(derived['P_abs']), 'P_abs_reference': absorbed}
 
 
+_SPARAMETERS_FEATURE = 'network'   # the sparameters feature of the lossy film runs
+
+
+def _sparameter_error(results) -> float:
+    """Deviation of the sparameters feature (power-normalised, ports lo:1 / hi:1 only: the other port modes are
+    evanescent) from the run's own transmission_1 and |S11|^2, inf for a wrong layout or a missing Touchstone file."""
+    network = results.result(_PHYSICS, _SPARAMETERS_FEATURE)
+    s = np.asarray(network['s_re']) + 1j * np.asarray(network['s_im'])
+    if (list(network['labels']) != ['lo:1', 'hi:1'] or s.shape != (1, 2, 2) or network['normalization'] != 'power'
+            or network.get('export_file') != f'{_SPARAMETERS_FEATURE}.s2p' or not network.get('export_text')):
+        return math.inf
+    s11 = _port_entries(results)[0]
+    transmission = float(results.summary()['derived']['T1'])
+    return max(abs(abs(s[0, 1, 0]) ** 2 - transmission), abs(abs(s[0, 0, 0]) ** 2 - abs(s11) ** 2))
+
+
 def _check_lossy_film(results_by_name):
-    """lossy_film_details of the ez and hz runs (_MODEL_TOLERANCE, _LOSSY_TOLERANCE); error in tolerance units."""
+    """lossy_film_details of the ez and hz runs (_MODEL_TOLERANCE, _LOSSY_TOLERANCE) plus their sparameters feature
+    (_sparameter_error within _MODEL_TOLERANCE); error in tolerance units."""
     details, worst = {}, 0.0
     indices = _lossy_indices()
     for polarization in ('ez', 'hz'):
         details[polarization] = lossy_film_details(results_by_name[polarization], indices, _FILM_LENGTHS,
                                                    polarization, _MODEL_TOLERANCE, _LOSSY_TOLERANCE)
+        sparameters = _sparameter_error(results_by_name[polarization]) / _MODEL_TOLERANCE
+        details[polarization]['errors_in_tolerance_units']['sparameters'] = sparameters
         worst = max(worst, max(details[polarization]['errors_in_tolerance_units'].values()))
     return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0, 'details': details}
 
@@ -704,9 +723,13 @@ EME_SELFTEST_CASES = (
                     'materials path); the integral of absorbed_power over the layer (q = 1/2 omega eps0 (-Im eps) '
                     'times the 3-point Gauss cell mean of |E|^2 along x) must equal the absorbed fraction 1 - '
                     '|S11|^2 - |S21|^2 of the 1 W/m input (Poynting: the lossless ports carry the rest) within '
-                    f'{_LOSSY_TOLERANCE:g} (float32 q storage; the Gauss rule is exact to (k dx)^6). error = the '
-                    'largest item in its own tolerance units, tolerance 1.',
-        specs=lambda: {'ez': _film_model_spec('ez', lossy=True), 'hz': _film_model_spec('hz', lossy=True)},
+                    f'{_LOSSY_TOLERANCE:g} (float32 q storage; the Gauss rule is exact to (k dx)^6). The '
+                    'sparameters feature must give ports lo:1 / hi:1 (the evanescent modes left out), |S21|^2 = '
+                    f'transmission_1 and |S11|^2 of the extras after power normalisation (within {_MODEL_TOLERANCE:g}) '
+                    'and its network.s2p Touchstone text. error = the largest item in its own tolerance units, '
+                    'tolerance 1.',
+        specs=lambda: {polarization: _film_model_spec(polarization, lossy=True, features=(
+            FeatureSpec(_SPARAMETERS_FEATURE, 'sparameters'),)) for polarization in ('ez', 'hz')},
         check=_check_lossy_film),
     SelfTestCase(
         name='eme_periodic_bragg_stack',

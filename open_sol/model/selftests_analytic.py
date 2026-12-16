@@ -3,7 +3,8 @@ gradient / cumtrapz and references, windowed reductions, fits (two-term, Richard
 plus derived values of operation 'expression' over earlier ones (a 1D heat slab sweep on the CPU). Also the complex
 intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
 the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
-circuit.selftests) and of the thin-film solver (thin_film_*, run from thin_film.selftests)."""
+circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
+circuit.selftests_sparameter_network) and of the thin-film solver (thin_film_*, run from thin_film.selftests)."""
 import copy
 import math
 
@@ -307,13 +308,13 @@ def _thin_film_check(name):
     return check
 
 
-def _circuit_check(name):
-    """Case check running circuit.selftests.<name> (the checks live in circuit, which imports no model outside its
-    selftests module)."""
+def _circuit_check(name, module='selftests'):
+    """Case check running circuit.<module>.<name> (the checks live in circuit, which imports no model outside its
+    selftests modules)."""
     def check(results_by_name):
-        from ..circuit import selftests
+        import importlib
         checks = SubChecks()
-        getattr(selftests, name)(checks.add)
+        getattr(importlib.import_module(f'..circuit.{module}', __package__), name)(checks.add)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -799,4 +800,39 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_circuit_lle_check('check_circuit_lle_dynamics'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='sparameter_format',
+        label='S-parameters: shared result format, Touchstone round trips, port-sweep assembly',
+        description='CPU checks of core.sparameters (no model run) on a random 3-port over 7 frequencies: result '
+                    'entries read back exactly; Touchstone 1.0 / 2.0 in RI / MA / DB parsed back to 1e-11 (13 '
+                    'significant digits) with port names, modes, planes, normalisation and phase reference from the '
+                    'comment lines, a .s3p file and a power-wave 2-port at 50 / 75 ohm likewise; three single-column '
+                    'runs merged into the full matrix exactly (an incomplete merge gets an export note and no file; a '
+                    'column measured twice and other frequencies refused); a mode-monitor column from fractions and '
+                    'phases on descending frequencies with one NaN frequency dropped (1e-12); power normalisation '
+                    '|S_ij|^2 p_i / p_j (1e-12); unitarity, passivity and reciprocity measures of known matrices '
+                    '(1e-12). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_sparameter_format', 'selftests_sparameter_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_sparameter_network',
+        label='Photonic circuits: cascaded Touchstone guides, Mach-Zehnder, rings, Fabry-Perot',
+        description='CPU checks of circuit.sparameter_network (no model run), guides n_eff 2.4, n_g 4.2 at 1550 nm, 2 '
+                    'dB/cm: two guides (100, 250 um) written to Touchstone files, read back and cascaded equal one '
+                    'guide of 350 um on the table grid (1e-11) and between table points (polar interpolation, 1e-10), '
+                    'extrapolation refused; a Mach-Zehnder of two ideal 3 dB couplers, 100 / 110 um arms and a pi/3 '
+                    'shifter against 0.5 (e1 - e2), -0.5j (e1 + e2) and sin^2 of half the phase difference (1e-10), '
+                    'unitary and reciprocal; an all-pass ring (10 um radius, coupling 0.05) against (t - a e^-j phi) '
+                    '/ (1 - t a e^-j phi) over +-12 nm (1e-10), |S21|^2 at the resonances predicted from n_g equal '
+                    'to ((t - a) / (1 - t a))^2 and half an FSR away ((t + a) / (1 + t a))^2 (1e-9), minima there; '
+                    'an add-drop ring (couplings 0.05 / 0.08) against its through and drop closed forms (1e-10), '
+                    'unitary when lossless; a Fabry-Perot (R 0.7 / 0.5, 50 um lossy guide) against the Airy formula '
+                    '(1e-10), unitary when lossless; a nested lossy network (Y-splitter, the Mach-Zehnder as a '
+                    'sub-circuit, the ring, a lossy reflector before a mirror) passive and reciprocal (1e-12); '
+                    'refusals (loose port, port used twice, mixed normalisations, incomplete tables, an undamped '
+                    'lossless loop on resonance, bad values). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_sparameter_circuits', 'selftests_sparameter_network'),
+        max_wall_time=10.0),
 )

@@ -281,7 +281,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   there, (n_excitations,), or Touchstone exports refuse it. Touchstone references are real and fixed per port: wave
   ports (impedance varies with frequency) need the touchstone feature's reference_impedance (renormalisation through
   Z, `core.touchstone.renormalize`). The file reaches the run directory as the result's `export_file` /
-  `export_text` (io sub file).
+  `export_text` (io sub file); the result is built by `core.sparameters.sparameter_result` ('power_wave', the shared
+  format: core sub file "S-parameters") plus its z / y arrays.
 - Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
   waveguide walls, cavity Q on the eigen path, Touchstone round trip); example em/fem_lossy_waveguide_walls_3d.
 - Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
