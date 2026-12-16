@@ -1,6 +1,7 @@
 """Renderer of em_fdfd_3d on a 'tetrahedra' mesh: the FDFDRenderer3D field names sampled at points
 (sample(component, points): Re / Im / modulus of E and H, e_abs, e_intensity, h_abs, w_e, eps_r per element; NaN
-outside the mesh), the Session's tetrahedron reads; device_field = the values at the element centroids."""
+outside the mesh), the Session's tetrahedron reads; device_field = the values at the element centroids; the inverse
+design fields design_density / eps_sensitivity (DESIGN_FIELD_INFOS) per element."""
 import re
 from dataclasses import replace
 
@@ -8,11 +9,22 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import EPS0
-from ...core.renderer import PhysicsRenderer
+from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY
 from .mode_ports3d import axis_permittivity
 from .renderer_fdfd3d import FDFDRenderer3D
 
 _COMPONENT_INDEX = {'x': 0, 'y': 1, 'z': 2}
+# inverse design on tetrahedra (fem_solver3d.add_design_region / solve_design), per element: rho_bar of the design
+# regions (0 elsewhere), and dJ/d eps_r per element volume of the last design solve (J in the objectives' unit: W for
+# port power, so W/m^3; a field_intensity objective gives V^2/m^2 per m^3). Only the tetrahedral renderer reads them
+# (the Yee path solves no driven or optimization study); definition_fdfd3d lists them as output fields
+DESIGN_FIELD_INFOS = {
+    'design_density': FieldInfo('design_density', 'Design density', unit='1', cmap='YlOrBr',
+                                requires_study=(FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY)),
+    'eps_sensitivity': FieldInfo('eps_sensitivity', 'Objective sensitivity dJ/d eps_r', unit='W/m^3', signed=True,
+                                 cmap='RdBu_r', parity='even', requires_study=OPTIMIZATION_STUDY),
+}
 
 
 class FEMRenderer3D(PhysicsRenderer):
@@ -21,7 +33,7 @@ class FEMRenderer3D(PhysicsRenderer):
 
     name = 'em'
     field_infos = {name: replace(info, label=re.sub(r' \(\+[^)]*\)', '', info.label), staggered='')
-                   for name, info in FDFDRenderer3D.field_infos.items()}
+                   for name, info in FDFDRenderer3D.field_infos.items()} | DESIGN_FIELD_INFOS
 
     def __init__(self, physics):
         self.em = physics
@@ -40,6 +52,11 @@ class FEMRenderer3D(PhysicsRenderer):
         element = np.maximum(elements, 0)
         if component == 'eps_r':
             return np.where(inside, self._host('eps_r')[element], np.nan)
+        if component == 'design_density':
+            return np.where(inside, self.em.design_density()[element].astype(np.float64), np.nan)
+        if component == 'eps_sensitivity':
+            density = np.asarray(to_host(self.em.eps_sensitivity().density), dtype=np.float64)
+            return np.where(inside, density[element], np.nan)
         if not self.em.has_shown_field:
             return np.where(inside, 0.0, np.nan)
         fields = self.em.fem.fields_located(elements, reference)

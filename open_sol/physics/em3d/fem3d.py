@@ -255,6 +255,11 @@ class FEMPhysics3D:
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
         self._counters = {'assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0}
+        # inverse design (fem_design3d / fem_adjoint3d): driven assemblies refreshed on the design elements only, and
+        # the last driven factor kept for the adjoint solve while keep_driven_factor is set
+        self.design_systems = None
+        self.keep_driven_factor = False
+        self.driven_factor = None
 
     # ---- materials and walls ----
     def element_materials(self, omega):
@@ -316,12 +321,18 @@ class FEMPhysics3D:
 
     def driven_system(self, omega) -> FEMSystem3D:
         """FEMSystem3D (K, M, free, prolongation; no eigen extras) at omega [rad/s], kept until invalidate() or another
-        omega."""
+        omega; with design_systems set (inverse design) its kept systems, refreshed on the design elements."""
+        if self.design_systems is not None:
+            return self.design_systems.system(omega)
         system = self._driven_system
         if system is None or system.omega != float(omega):
             self._driven_system = None   # the old matrices go before the new ones are assembled
             self._driven_system = system = self._assemble(float(omega), eigen=False)
         return system
+
+    def assemble_driven(self, omega) -> FEMSystem3D:
+        """A fresh driven FEMSystem3D at omega [rad/s] (no cache: fem_design3d keeps its own)."""
+        return self._assemble(float(omega), eigen=False)
 
     def _assemble(self, omega, eigen=True) -> FEMSystem3D:
         """FEMSystem3D at omega (module header); eigen False skips the operator, energy matrix, window rows and
@@ -501,9 +512,16 @@ class FEMPhysics3D:
         cuDSS / MUMPS / PARDISO factor is kept and refactorised in place by the next frequency's), every column solved
         on it; shows column 0 (the sources, else the first excitation) -> DrivenSolve3D (also self.driven)."""
         self.driven = None
+        self.driven_factor = None
         warnings = []
 
         def factorize(operator, symmetric, row_scale):
+            factor = factorize_once(operator, symmetric, row_scale)
+            if self.keep_driven_factor:   # the adjoint solve of fem_adjoint3d reuses it
+                self.driven_factor = factor
+            return factor
+
+        def factorize_once(operator, symmetric, row_scale):
             if isinstance(self.linear_solver, NedelecKrylovSolver):   # iterative: a preconditioner, no full factor
                 return self._krylov_preconditioner(operator, symmetric, row_scale, omega)
             issue = self.driven_size_issue(operator.shape[0])
