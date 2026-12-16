@@ -523,6 +523,44 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 'flux_linkage_re': linkage.real, 'flux_linkage_im': linkage.imag,
                 'mirror_factor': coil.mirror_factor}
 
+    def impedance_matrix(self) -> tuple:
+        """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,
+        by superposition on the kept factor: device j alone at unit current of the UNFOLDED device (held dofs, faces,
+        the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R_dc delta_ij
+        + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
+        conductors refused (drive them by current)."""
+        if self._n_harmonic_solves == 0 or self._host_dirty:
+            raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
+        host = self._host
+        for conductor in self.conductors:
+            if conductor.drive == 'voltage':
+                raise ValueError(f"{self._label()}: the impedance matrix drives every device by its current; solid "
+                                 f"conductor '{conductor.name}' is voltage-driven: set its drive to current")
+        devices = [*self.coils, *host.bordered]
+        if not devices:
+            raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil or solid conductor')
+        n_free = host.free.size
+        rows = {id(conductor): n_free + position for position, conductor in enumerate(host.bordered)}
+        coil_ids = {id(coil) for coil in self.coils}
+        impedance = np.empty((len(devices), len(devices)), dtype=np.complex128)
+        for j, driven in enumerate(devices):
+            rhs = np.zeros(n_free + len(host.bordered), dtype=np.complex128)
+            if id(driven) in coil_ids:
+                rhs[:n_free] = driven.load[host.free]
+            else:
+                rhs[rows[id(driven)]] = 1.0 / driven.current_factor
+            solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
+            values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+            values[host.free] = solution[:n_free]
+            for i, device in enumerate(devices):
+                if id(device) in coil_ids:
+                    resistance = device.resistance if i == j else 0.0
+                    impedance[i, j] = device.mirror_factor * (resistance + 1j * self.omega
+                                                              * complex(device.load @ values))
+                else:
+                    impedance[i, j] = device.voltage_factor * 1j * self.omega * complex(solution[rows[id(device)]])
+        return tuple(device.name for device in devices), impedance
+
     def conductor_results(self, conductor: ACSolidConductor3D) -> dict:
         """Complex terminal current I and voltage V of the unfolded conductor, Z = V / I -> resistance, inductance,
         power Re(V I*) / 2 (COIL_RESULT_KEYS), loss [W] = int sigma |E|^2 / 2 over the conductor (unfolded; power =

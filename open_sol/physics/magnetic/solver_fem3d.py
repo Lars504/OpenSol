@@ -347,6 +347,52 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return {'current': coil.current, 'turns': coil.turns, 'flux_linkage': linkage, 'inductance': inductance,
                 'energy': self.field_energy(), 'mirror_factor': coil.mirror_factor}
 
+    def inductance_matrix(self) -> tuple:
+        """(coil names, L [n, n] in H) on the operator of the last solve (saturating: its secant mu, frozen): per coil
+        j one direct re-solve with the gradient load of unit current in j alone (held potentials and the external
+        field subtracted by one solve without drive; no remanence), L_ij = mirror_factor_i int T_i / I . B_j dV over the
+        free elements (coil_results' unfolding: a coil's images join it in series). Symmetric to the solver tolerance
+        when the coils share one mirror factor. The last solve's values, load and solve count are restored (one
+        factorisation, n + 1 solves on it)."""
+        system = self.system
+        if system.n_solves == 0 or system.operator_dirty or self._source_dirty:
+            raise RuntimeError(f"{self.type_label} '{self.name}': the inductance matrix needs a solve of the current "
+                               'model first')
+        if not self.coils:
+            raise ValueError(f"{self.type_label} '{self.name}': the inductance matrix needs at least one coil")
+        kept = (system.values.copy(), system._load, system.n_solves)
+        free = np.flatnonzero(system.active & ~self._held)
+        active = np.flatnonzero(system.active)
+        count = len(self.coils)
+        matrix = np.zeros((count, count))
+        try:
+            system.solve(None, extra_load=None)
+            base = system.values.copy()
+            for j, driven in enumerate(self.coils):
+                load = np.zeros(system.full.n_dofs)
+                for start in range(0, active.size, POST_CHUNK):
+                    chunk = active[start:start + POST_CHUNK]
+                    field, _, _ = rule_values_3d(self.edge_map, driven.per_ampere, chunk, RULE_DEGREE)
+                    load += assemble_lagrange_gradient_load_3d(
+                        system.full, MU0 * self._assembled[chunk][:, None, :] * field, elements=chunk,
+                        degree=RULE_DEGREE)
+                system.solve(None, extra_load=load)
+                response = system.values - base
+                for start in range(0, free.size, POST_CHUNK):
+                    chunk = free[start:start + POST_CHUNK]
+                    _, gradient, weights = rule_values_3d(system.full, response, chunk, RULE_DEGREE)
+                    field, _, _ = rule_values_3d(self.edge_map, driven.per_ampere, chunk, RULE_DEGREE)
+                    flux = self._assembled[chunk][:, None, :] * (MU0 * field - gradient)
+                    for i, coil in enumerate(self.coils):
+                        own = field if i == j else rule_values_3d(self.edge_map, coil.per_ampere, chunk,
+                                                                  RULE_DEGREE)[0]
+                        matrix[i, j] += float(np.einsum('mqc,mqc,mq->', own, flux, weights))
+        finally:
+            system.values[...] = kept[0]
+            system._load, system.n_solves = kept[1], kept[2]
+        factors = np.array([coil.mirror_factor for coil in self.coils])
+        return tuple(coil.name for coil in self.coils), factors[:, None] * matrix
+
     def field_energy(self, totals=None) -> float:
         """Energy [J] = int sum_c B_c^2 / (2 mu0 mu_c) dV over the free elements (held excluded; with remanence the
         energy of B alone; saturating: the secant value), times window_mirror_factor (the images on the model mirror
