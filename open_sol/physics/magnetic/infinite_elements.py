@@ -87,7 +87,8 @@ def _apply_3d(ctx, solver, feature_spec, values, selection):
 
 def _validate(vctx, physics_spec, feature_spec, values):
     """One per physics, never 'all'; planar 2D has no spherical layer; an axisymmetric spherical layer is centred on
-    the axis; with mirror planes the centre lies on them."""
+    the axis; with mirror planes the centre of a radial layer (and of any layer beside an external field: the origin
+    of the applied potential) lies on them."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     count = sum(1 for feature in physics_spec.features
@@ -117,16 +118,18 @@ def _validate(vctx, physics_spec, feature_spec, values):
     except ValueError:   # reported by the domain checks
         return issues
     window = (0.0, 0.0, 0.0, *size)
+    applied = any(feature.enabled and feature.type == 'external_field' for feature in physics_spec.features)
     for face in sorted(mirror_faces(vctx.spec)):
         axis = 'xyz'.index(face[0])
-        if axis >= vctx.spec.dimensions or kind == 'cartesian':
+        if axis >= vctx.spec.dimensions or (kind == 'cartesian' and not applied):
             continue
         edge = window[axis] if face.endswith('lo') else window[3 + axis]
         centre = values.get(f'center_{face[0]}', 0.0)
         if abs(centre - edge) > 1e-9 * max(abs(edge), 1e-30):
             issues.append(Issue('error', path, f'{face} is a model mirror plane at {face[0]} = {edge:g} m, but the '
                                                f'{kind} layer is centred at center_{face[0]} = {centre:g} m: a radial '
-                                               'layer cut by a mirror plane is centred on it'))
+                                               'layer cut by a mirror plane, or the origin of the applied potential of an '
+                                               'external field, is centred on it'))
     return issues
 
 

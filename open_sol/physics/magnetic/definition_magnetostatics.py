@@ -1115,8 +1115,9 @@ def _selftest_cases():
     from .selftests import SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_infinite import INFINITE_2D_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES
+    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
 
 
 def register(registry):

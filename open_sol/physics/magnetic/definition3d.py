@@ -649,7 +649,8 @@ def _selftest_cases():
     """The 3D (tensor and tetrahedra) magnetostatics SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
-    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES)
+    from .selftests_infinite import INFINITE_3D_CASES
+    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES)
 
 
 def register(registry):
