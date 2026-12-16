@@ -234,6 +234,15 @@ CONTRACTS = (
     Contract('physics_quantum_seam_lazy', 'physics modules import model.quantum_seam inside functions only (the seam '
              'imports open_sol.quantum: classical runs and get_registry never load it)', importers=tree('physics'),
              scope='module', never=('model.quantum_seam',)),
+    Contract('thin_film_pure', 'open_sol.thin_film (the transfer-matrix solver) imports only itself, core and '
+             'materials: never physics, model, api, gui or io', importers=tree('thin_film'),
+             only=tree('thin_film', 'core', 'materials'), skip=SELFTEST_MODULES),
+    Contract('thin_film_module_level', 'open_sol.thin_film imports only core.constants and itself at module level '
+             '(open_sol.materials inside functions: it imports physics.em)', importers=tree('thin_film'),
+             scope='module', only=('core.constants',) + tree('thin_film')),
+    Contract('thin_film_importers', 'open_sol.thin_film is imported by no package module but selftests modules (an '
+             'analytic reference of EM self-tests; a model seam feeding it would become its one caller here)',
+             importers=('*',), never=tree('thin_film'), skip=tree('thin_film') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

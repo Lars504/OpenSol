@@ -57,6 +57,8 @@ open_sol/
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
 │                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
+├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
+│                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -633,6 +635,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
   numerics, stage inputs (provisional columns), self-tests.
+- `open_sol/thin_film/`: layout and imports, conventions (exp(+j omega t), k_z branch, r_p sign, fluxes), numerics
+  (bounded recursion), incoherent layers, library materials, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations
