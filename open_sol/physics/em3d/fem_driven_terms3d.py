@@ -32,7 +32,12 @@ matrix of one frequency)."""
 # (r,) diagonal or (r, r) symmetric, invertible); then matrix(omega) is not called and the core factors the bordered
 # system [[A, U], [U^T, -D^-1]] (one factor, symmetric when A is; robust where A alone is singular, e.g. the closed
 # PMC cavity behind a port at its resonances, which Woodbury on A's factor is not). A port's dense rank-n_modes block
-# so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header).
+# so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header). A term
+# whose B is not complex symmetric returns (U, D, V) with B = U D V^T (V (n_dofs, r) like U; periodic ports: V =
+# conj(U)) and sets symmetric False; on Bloch meshes the border is P^H U and V^T P.
+# Bloch wave vector per frequency: bloch_k(fem, omega) may return (kx, ky, kz) [rad/m] the term needs at omega (a
+# periodic port at an incidence angle); FEMPhysics3D.solve_driven sets it (set_bloch_k: components of non-periodic axes
+# ignored) before the assembly, and terms read the current one as fem.bloch_k. Terms asking for different ones raise.
 # Warnings: take_warnings() of terms and monitors (texts raised since the last call, default none) are drained after
 # every frequency and logged by the study as runtime warnings of that frequency.
 from abc import ABC, abstractmethod
@@ -79,7 +84,13 @@ class DrivenBoundaryTerm3D(ABC):
 
     def low_rank(self, omega):
         """None (default: matrix() gives B), or (U, D) with B = U D U^T (module header "Low-rank terms"): U (n_dofs, r)
-        scipy sparse or ndarray on the full numbering, D (r,) diagonal or (r, r) symmetric, invertible."""
+        scipy sparse or ndarray on the full numbering, D (r,) diagonal or (r, r) symmetric, invertible; or (U, D, V)
+        with B = U D V^T (symmetric False)."""
+        return None
+
+    def bloch_k(self, fem, omega):
+        """None (default), or the (kx, ky, kz) Bloch wave vector [rad/m] this term needs at omega (module header);
+        called before prepare."""
         return None
 
     def take_warnings(self) -> list:
