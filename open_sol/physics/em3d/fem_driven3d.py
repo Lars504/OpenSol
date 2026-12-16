@@ -22,7 +22,8 @@ side; FEMPhysics3D.solve_driven calls it)."""
 # curl blocks gain the envelope terms (fem.envelope3d), loads of terms are scaled by e^{+j k.x0} of their face and
 # their wave_amplitudes read e e^{-j k.x0}, volume sources load by envelope_moments; info['wave_vector'] keeps k.
 # Low-rank terms (fem_driven_terms3d header): B = U D U^T enters as a border, [[S, U_f], [U_r, -D^-1]] [x; y] = [f; 0]
-# with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch), so y = D U_r x and S x + U_f D U_r x = f; one factor of
+# with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch; a term giving (U, D, V): U_r = V[free]^T / V^T P), so
+# y = D U_r x and S x + U_f D U_r x = f; one factor of
 # the bordered matrix (symmetric without a Bloch phase), its border rows equilibrated by |diag D^-1|^-1/2. Chosen over
 # Woodbury on the factor of S: S alone is singular at the resonances of the structure closed by the natural (PMC)
 # port faces, where the Woodbury capacitance matrix cancels to round-off; the bordered matrix is singular only where
@@ -262,18 +263,34 @@ def _term_matrix(term, omega, n_dofs):
     return matrix
 
 
-def _term_low_rank(term, omega, n_dofs):
-    """(U CSC complex128 (n_dofs, r), D (r, r) complex128) of a low-rank term, None for none; ValueError for a wrong
-    shape, a non-finite entry, an asymmetric or singular D."""
+def _low_rank_vectors(vectors):
     import scipy.sparse
+    return (scipy.sparse.csc_matrix(vectors, dtype=np.complex128) if scipy.sparse.issparse(vectors)
+            else scipy.sparse.csc_matrix(np.asarray(vectors, dtype=np.complex128)))
+
+
+def _term_low_rank(term, omega, n_dofs):
+    """(U CSC complex128 (n_dofs, r), D (r, r) complex128, V CSC like U or None (B = U D U^T)) of a low-rank term,
+    None for none; ValueError for a wrong shape, a non-finite entry, an asymmetric or singular D, or a V on a term
+    flagged symmetric."""
     factors = term.low_rank(omega)
     if factors is None:
         return None
-    vectors, middle = factors
-    vectors = (scipy.sparse.csc_matrix(vectors, dtype=np.complex128) if scipy.sparse.issparse(vectors)
-               else scipy.sparse.csc_matrix(np.asarray(vectors, dtype=np.complex128)))
+    if len(factors) not in (2, 3):
+        raise ValueError(f"boundary term '{term.label}': low_rank must give (U, D) or (U, D, V)")
+    vectors, middle = factors[:2]
+    vectors = _low_rank_vectors(vectors)
     if vectors.ndim != 2 or vectors.shape[0] != n_dofs or vectors.shape[1] < 1:
         raise ValueError(f"boundary term '{term.label}': low_rank U must be ({n_dofs}, r >= 1), got {vectors.shape}")
+    transposed = None
+    if len(factors) == 3:
+        if term.symmetric:
+            raise ValueError(f"boundary term '{term.label}': low_rank (U, D, V) gives a nonsymmetric B; set the term's "
+                             'symmetric to False')
+        transposed = _low_rank_vectors(factors[2])
+        if transposed.shape != vectors.shape or not np.all(np.isfinite(transposed.data)):
+            raise ValueError(f"boundary term '{term.label}': low_rank V must be finite {vectors.shape}, got "
+                             f'{transposed.shape}')
     middle = np.asarray(middle, dtype=np.complex128)
     rank = vectors.shape[1]
     middle = np.diag(middle) if middle.shape == (rank,) else middle
@@ -285,7 +302,7 @@ def _term_low_rank(term, omega, n_dofs):
     scale = float(np.max(np.abs(middle)))
     if not scale > 0.0 or float(np.max(np.abs(middle - middle.T))) > 1e-12 * scale:
         raise ValueError(f"boundary term '{term.label}': low_rank D must be symmetric and nonzero")
-    return vectors, middle
+    return vectors, middle, transposed
 
 
 class _Border:
@@ -332,12 +349,13 @@ class _BorderedOperator:
 
 
 def _restricted_border(factors, free, prolongation):
-    """(U_f CSC (n_free, r), U_r CSR (r, n_free), D) of one low-rank term."""
-    vectors, middle = factors
+    """(U_f CSC (n_free, r), U_r CSR (r, n_free), D) of one low-rank term (U_r from V when the term gives one)."""
+    vectors, middle, transposed = factors
+    rows_from = vectors if transposed is None else transposed
     if prolongation is not None:
-        return ((prolongation.conj().T @ vectors).tocsc(), (vectors.T @ prolongation).tocsr(), middle)
+        return ((prolongation.conj().T @ vectors).tocsc(), (rows_from.T @ prolongation).tocsr(), middle)
     columns = vectors[free].tocsc()
-    return columns, columns.T.tocsr(), middle
+    return columns, (columns.T if transposed is None else transposed[free].T).tocsr(), middle
 
 
 def _joined_border(borders) -> _Border:

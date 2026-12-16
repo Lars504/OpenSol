@@ -58,6 +58,7 @@ from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
+from .definition_fem_floquet3d import PERIODIC_PORT_FEATURES, periodic_port_count
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
@@ -929,12 +930,13 @@ def _enabled_count(context, feature_type) -> int:
 
 def _driven_columns(context) -> int:
     """Right-hand sides per frequency of the driven solve: one for all volume sources, one per other enabled source
-    feature (a port: its first excitation; further modes are the port feature's own estimate), at least 1."""
+    feature (a wave port: its first excitation; further modes are the port feature's own estimate; a periodic port:
+    its two, s and p), at least 1."""
     physics_type = context.registry.physics_type(context.physics_spec.type)
     sources = [feature for feature in context.physics_spec.features
                if feature.enabled and physics_type.feature_type(feature.type).category == 'source']
     volume = sum(1 for feature in sources if feature.type in _VOLUME_SOURCE_TYPES)
-    return max(1, int(volume > 0) + len(sources) - volume)
+    return max(1, int(volume > 0) + len(sources) - volume + periodic_port_count(context.physics_spec))
 
 
 def _driven_memory_estimate(settings_values, mesh, context):
@@ -952,8 +954,10 @@ def _driven_memory_estimate(settings_values, mesh, context):
     columns = _driven_columns(context)
     vector_bytes = COMPLEX128_BYTES * unknowns
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
-    # LDL^T of the complex symmetric operator; a beam envelope's is Hermitian-like (general LU, fem.envelope3d)
-    symmetric = not (_boundary_config(settings_values).has_bloch_phase or _enabled_count(context, BEAM_ENVELOPE))
+    # LDL^T of the complex symmetric operator; a beam envelope's is Hermitian-like (general LU, fem.envelope3d), a
+    # periodic port's B = U D conj(U)^T nonsymmetric (general LU)
+    symmetric = not (_boundary_config(settings_values).has_bloch_phase or _enabled_count(context, BEAM_ENVELOPE)
+                     or periodic_port_count(context.physics_spec))
     on_device = linear_solver_cudss(context.solvers)
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
@@ -1085,7 +1089,7 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
     else:
         solution = ('The dipoles and currents together give one right-hand side: one solve gives the electric field '
                     'everywhere.')
-    boundary_terms = {feature.name for feature in WAVE_PORT_FEATURES + SURFACE_FEATURES}
+    boundary_terms = {feature.name for feature in WAVE_PORT_FEATURES + SURFACE_FEATURES + PERIODIC_PORT_FEATURES}
     on_boundary = any(name in boundary_terms for name in enabled)
     lead = ("Maxwell's equations, with the terms of the ports and walls on the boundary, link" if on_boundary
             else "Maxwell's equations link")
@@ -1394,7 +1398,7 @@ EM_FDFD_3D = PhysicsType(
              'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
     settings=_settings(),
     features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
-              + NONLINEAR_FEATURES),
+              + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,

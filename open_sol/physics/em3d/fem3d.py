@@ -15,7 +15,8 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # for its lo-side master times e^{-j k L} per crossed period (fem.dofs3d.bloch_masters: F(x + L) = F(x) e^{-j k L}, L =
 # the node extent), u = P u_free, and the test space is the conjugate one, so A_free = P^H A P (likewise K, M, W):
 # Hermitian without loss / PML, not complex symmetric once a phase is complex (LU, no LDL^T or Rayleigh polish); k = 0
-# keeps P real and the system symmetric. A master is pinned with any dof it stands for. Elements hold the material of
+# keeps P real and the system symmetric. A master is pinned with any dof it stands for. set_bloch_k replaces the phases
+# on the kept dof pairs (a periodic port at an incidence angle sets k per frequency: fem_driven_terms3d `bloch_k`). Elements hold the material of
 # their region (fem.mesh3d: the last solid at the centroid clamped into the window, so the shell
 # extrudes the window-edge materials). PML share: the per-row energy of W = int W . |Re eps| W (no stretch), window
 # rows = dofs whose entity centre lies in the closed window. Equilibration of a cuDSS / MUMPS / PARDISO factor:
@@ -43,11 +44,12 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
 from ...fem.assembly3d import assemble_nedelec_parts_3d, nedelec_blocks_3d
-from ...fem.dofs import bloch_prolongation
-from ...fem.dofs3d import bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix
+from ...fem.dofs import bloch_master_map, bloch_prolongation
+from ...fem.dofs3d import (bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix,
+                           periodic_dof_partners)
 from ...fem.elements3d import tetrahedron_geometry
 from ...fem.envelope3d import envelope_blocks_3d
-from ...fem.mesh3d import OUTER_FACES_3D
+from ...fem.mesh3d import OUTER_FACES_3D, periodic_node_partners
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...fem.sheets3d import sheet_dofs
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
@@ -249,6 +251,9 @@ class FEMPhysics3D:
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
         self.pml = pml_shell_3d(mesh, boundary_config)
         self.bloch = bloch_identification(self.dofs, boundary_config)   # None without periodic faces
+        self._bloch_k = tuple(float(k) if boundary_config.periodic(name) else 0.0
+                              for name, k in zip('xyz', boundary_config.bloch_k))   # of self.bloch (set_bloch_k)
+        self._bloch_partners = None     # {axis: fem.dofs3d.periodic_dof_partners}, kept by set_bloch_k
         self.system = None             # FEMSystem3D of the last eigen assembly (at omega)
         self._driven_system = None      # FEMSystem3D of the last driven assembly (at its own omega)
         self.eigen_solve = None
@@ -322,6 +327,49 @@ class FEMPhysics3D:
                 pinned.append(dofs.face_dofs(self.mesh.face_tags[face]))
         pinned.append(sheet_dofs(dofs))
         return np.unique(np.concatenate(pinned))
+
+    @property
+    def bloch_k(self) -> tuple:
+        """(kx, ky, kz) [rad/m] of the current Bloch phases (the BoundaryConfig3D's until set_bloch_k; 0 on
+        non-periodic axes)."""
+        return self._bloch_k
+
+    def set_bloch_k(self, bloch_k) -> None:
+        """New Bloch wave vector (kx, ky, kz) [rad/m] of the periodic axes (other components ignored): the phases of the
+        kept dof pairs are recomputed and both systems re-assemble at their next use (a no-op for the current k);
+        ValueError without periodic faces or for a non-finite k."""
+        values = tuple(float(value) for value in bloch_k)
+        if len(values) != 3 or not all(math.isfinite(value) for value in values):
+            raise ValueError(f'set_bloch_k needs a finite (kx, ky, kz) [rad/m], got {bloch_k!r}')
+        axes = [axis for axis, name in enumerate('xyz') if self.boundary_config.periodic(name)]
+        if not axes:
+            raise ValueError('set_bloch_k: the boundary config has no periodic faces')
+        values = tuple(values[axis] if axis in axes else 0.0 for axis in range(3))
+        if values == self._bloch_k:
+            return
+        if self._bloch_partners is None:   # the node matching is mesh work: once
+            self._bloch_partners = {axis: periodic_dof_partners(self.dofs, periodic_node_partners(self.mesh, axis))
+                                    for axis in axes}
+        bounds = self.mesh.bounds
+        master, phase = bloch_master_map(self.dofs.n_dofs, [bounds[3 + axis] - bounds[axis] for axis in range(3)],
+                                         {axis: values[axis] for axis in axes}, self._bloch_partners.__getitem__)
+        self.bloch = BlochIdentification(master=master, phase=phase)
+        self._bloch_k = values
+        self.invalidate()
+
+    def _follow_bloch_k(self, omega) -> None:
+        """set_bloch_k from the boundary terms that need one at omega (fem_driven_terms3d `bloch_k`); ValueError when
+        they disagree."""
+        wanted = {}
+        for term in self.boundary_terms:
+            value = term.bloch_k(self, omega)
+            if value is not None:
+                wanted[term.label] = tuple(float(component) for component in value)
+        if not wanted:
+            return
+        if len(set(wanted.values())) > 1:
+            raise ValueError(f'driven solve: boundary terms need different Bloch wave vectors {wanted} [rad/m]')
+        self.set_bloch_k(next(iter(wanted.values())))
 
     # ---- assembly ----
     def invalidate(self):
@@ -561,6 +609,7 @@ class FEMPhysics3D:
         self.driven = None
         self.driven_channel = None
         warnings = []
+        self._follow_bloch_k(omega)   # periodic ports at an incidence angle: k_t of this omega
 
         def factorize(operator, symmetric, row_scale):
             return self._factorize(operator, symmetric, row_scale, omega, warnings)
