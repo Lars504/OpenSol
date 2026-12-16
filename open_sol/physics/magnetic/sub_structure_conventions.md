@@ -566,6 +566,36 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
   edge elements here), JA or solid conductors in moving material.
 
+## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
+- Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
+  traces, backed one-sided coth / tanh, gap d nu int B_n^2, Leontovich nu_c gamma; loss (omega / 2) Im(a^H K a),
+  energy Re / 4). The drawn material under a sheet or gap line is never reduced by d.
+- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs`: union-find of the elements
+  around each sheet node across non-sheet edges; > 2 groups raise; P2 mid nodes always split, on the side of a split
+  end node). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
+  (n_dofs = window dofs + copies, copies after them; `_potential` has that size, `values` = full_values of the first
+  n_original only, i.e. the window side). A new pass over `system.blocks` with `_potential` is wrong beside a sheet.
+  Copies follow their originals into the constraints (`extended_constraints`); sheets may not touch held regions or
+  impedance conductors (one side held only), gaps may not lie on a sheet.
+- Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
+  held at 0 (`_SurfaceLayout.inactive`); coils on them raise. Outer-face terms make the face natural (`_claim_faces`)
+  and refuse insulation / external_field there at build.
+- Sheet / impedance losses are NOT in eddy_loss (scalars `<feature>_loss`, table result) and are not passed to heat
+  couplings; their energies are in energy. Display: nodal A / B show the window side at split nodes; the element A
+  centroid uses each element's own side; the error indicator reads the window-side values (refinement at a sheet
+  sees its jump).
+- magnetostatics triangles: only thin_gap (`system_fem.set_surface_matrix`: a constant matrix added to K, R, W and
+  the Newton tangent through pattern_sum; no doubled dofs in the static solver: a magnetic sheet is
+  magnetic_fields_ac with sigma 0).
+- magnetostatics_3d tetrahedra: thin_layer = single-valued tangential stiffness mu_r d int grad_s u . grad_s v dA on
+  interface faces (`sheet_stiffness_3d`, flat faces) through `FEMDiffusionSystem3D.extra_terms`; a coil T on the
+  sheet's elements raises (the sheet's own T drive is not assembled). No 3D thin gap (needs a potential jump).
+- magnetic_fields_ac_3d: Robin face terms only (`SurfaceTerm3D`: impedance on outer faces / excluded conductor
+  objects, one-sided sheets on outer faces; `assemble_tangential_mass`, faces made PMC numerics, mirror faces
+  refused). Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil
+  whose T is nonzero inside one raises (its load would need the surface term). No interior 3D sheet (doubled edge
+  dofs) yet.
+
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
@@ -605,4 +635,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   JA cube (balance of the vector and component models, the vector model's loss over the second half turn read from the
   derived_series of each half turn; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
   ~5 ms even on this small mesh; the JA law stays on the host).
+- `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d and
+  definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their closed-form tolerance is 1e-5;
+  the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
+  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).

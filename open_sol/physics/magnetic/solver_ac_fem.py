@@ -982,8 +982,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         mean_flux = element_integrals(blocks, flux, count) / safe[:, None]
         mean_flux *= active[:, None]
         J_conduction = host.sigma_eddy * element_integrals(blocks, field_E, count) / safe
-        centroid = np.where(window, self.values[system.full.element_dofs] @ lagrange_basis(self.order, CENTROID)[0][0],
-                            0.0)
+        local_values = self.values[system.full.element_dofs]
+        split = None if self._surface is None else self._surface.split
+        if split is not None:   # each element's own side of a sheet (the full map shows the window side)
+            positions = split.dofs.element_position
+            rows = np.flatnonzero(positions >= 0)
+            local_values[rows] = self._potential[split.element_dofs[positions[rows]]]
+        centroid = np.where(window, local_values @ lagrange_basis(self.order, CENTROID)[0][0], 0.0)
         J_total = (_host(self.fields.J_coupled) + _host(self.fields.J_applied_re) + 1j * _host(self.fields.J_applied_im)
                    + J_conduction + self._circuit_density(count))
         values = {'A_re': centroid.real, 'A_im': centroid.imag, 'A_abs': np.abs(centroid),
@@ -1003,5 +1008,4 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for layer in self._layers:
             loss, energy = surface_loss_and_energy(self._surface_matrices[layer.name], self._potential, self.omega)
             self._surface_values[layer.name] = (None if isinstance(layer, ThinGap) else loss, energy)
-        split = None if self._surface is None else self._surface.split
         self._nodal_flux = system.nodal_flux_density(self._potential, None if split is None else split.dofs)
