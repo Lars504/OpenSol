@@ -238,9 +238,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
   (its annulus couples the full turn), axisymmetric models except a z translation, a PML ring on a cut face, Nedelec
   degree 2 (face dofs would map by 2 x 2 blocks), magnetic_fields_transient_3d (NotImplementedError, not registered).
+- Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
+  periodic / sector beside infinite elements (2D system, 3D scalar potential) or beside thin layers / gaps /
+  impedance boundaries on triangles; a periodic_steady_state study beside periodic ties, demagnetizing magnets or
+  superconductors (validation and `periodic_fem._refuse`); the coil impedance matrix beside thin layers or periodic
+  ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles).
+  Lifting one means wiring the solve numbering of both (split sheet dofs, reduced exterior, P^T .. P) through every
+  load, matrix and prolongation of the solver.
+- magnetic_fields_transient: the ties are `_periodic_ties`; `_periodic` is the harmonic-balance PeriodicSteadyState of
+  a periodic_steady_state study (reset to None by `_reset`): never reuse either name for the other.
 - 3D Nedelec ties edge dofs with sign x orientation (an image edge running high -> low flips); the cut faces become
   natural (PMC) first. Transient energy bookkeeping stays exact: P^T R = 0 makes dA . R = 0.
-- Self-tests (`selftests_periodic.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
+- Self-tests (`selftests_periodic_symmetry.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
   copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
   (1e-9) or the Newton stop (1e-6). Material arrays are float32: copied remanence must be turned exactly (snapped
   quarter / half turns), and a copied P2 element keeps its local dof order only while the copy keeps ccw orientation.
