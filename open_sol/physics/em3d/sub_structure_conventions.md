@@ -269,7 +269,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   no oblique cells (rectangular lattices only), no order-resolved Touchstone export.
 - Self-tests `selftests_fem_floquet3d` (interface at oblique incidence and slab at normal incidence vs the
   transmission-line / Fresnel S, power balance, refusals; binary grating energy balance for s / p / Jones, order sets
-  and directions from the grating equation, lossy ridge; model-level slab with efficiency and loss series).
+  and directions from the grating equation, loss through a lossy layer; model-level slab with efficiency and loss series).
 
 ## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the

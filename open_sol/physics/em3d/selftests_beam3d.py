@@ -31,10 +31,11 @@ _GB_SOURCE_Z = 0.3e-6                 # m: on a cell edge, the interface plane
 _GB_FOCUS_Z = 1.3e-6
 _GB_LAYERS = {'focal_layer': 1.3e-6, 'far_layer': 2.5e-6}      # DFT layers z [m] (containing cells)
 _GB_FLUX = {'upstream': 0.15e-6, 'downstream': 2.6e-6}         # flux planes z [m]
-_GB_TILT = 10.0                       # deg toward +x, s-polarised (E along y) in run 'tilted'
-_GB_FINE = (2.4e-6, 3.6e-6)           # m x band refined to _GB_FINE_CELL in run 'graded' (across the beam axis)
+_GB_TILT = 10.0                       # deg toward +x in run 'tilted_graded'
+_GB_POLARIZATION = 45.0               # deg in run 'tilted_graded': s and p parts (E_x, E_y, H_x, H_y all non-zero)
+_GB_FINE = (2.4e-6, 3.6e-6)           # m x band refined to _GB_FINE_CELL in run 'tilted_graded' (across the axis)
 _GB_FINE_CELL = 25e-9
-_GB_DURATION = 70e-15                 # s: pulse 2 t0 ~32 fs + transit; ~740 steps (graded ~1480)
+_GB_DURATION = 70e-15                 # s: pulse 2 t0 ~32 fs + transit; ~740 steps (tilted_graded ~1480)
 
 # ---- focused beam run (vacuum, 40 nm cells) ----
 _FB_CELL = 40e-9
@@ -209,9 +210,10 @@ def _beam_spec(title, profile, cell, half, length, source_z, focus_z, layers, fl
 
 
 _GB_RUNS = {   # run: (beam values beyond the waist, mirror, x refinement)
-    'normal': ({}, False, None),
-    'tilted': ({'tilt_angle': _GB_TILT, 'polarization_angle': 90.0}, False, None),
-    'graded': ({}, False, (_GB_FINE, _GB_FINE_CELL)),
+    # tilt, both polarisations and the x grading share one run (a fault in any shows in its power / pattern items);
+    # normal incidence, E_x, uniform cells is the mirror run's (its unfolded reference is the full window's)
+    'tilted_graded': ({'tilt_angle': _GB_TILT, 'polarization_angle': _GB_POLARIZATION}, False,
+                      (_GB_FINE, _GB_FINE_CELL)),
     'mirror': ({}, True, None),
 }
 
@@ -379,15 +381,15 @@ BEAM_3D_CASES = (
         max_wall_time=60.0),
     SelfTestCase(
         name='em3d_gaussian_beam',
-        label='EM 3D: Gaussian beam source power, leakage and field maps (normal, tilted, graded, mirrored)',
+        label='EM 3D: Gaussian beam source power, leakage and field maps (tilted and graded, mirrored)',
         description=(f'em_fdtd_3d vacuum box {2 * _GB_HALF * 1e6:g} x {2 * _GB_HALF * 1e6:g} x {_GB_LENGTH * 1e6:g} um '
                      f'({_GB_CELL * 1e9:g} nm cells, 10 CPML cells): gaussian_beam_source +z from z = '
                      f'{_GB_SOURCE_Z * 1e6:g} um, w0 {_GB_WAIST * 1e6:g} um (z_R 3.1 um), focus on the axis at z = '
                      f'{_GB_FOCUS_Z * 1e6:g} um, 1 W, gaussian 1 um, bandwidth 0.3, {_GB_DURATION * 1e15:g} fs. Runs: '
-                     f'normal (E_x), tilted ({_GB_TILT:g} deg toward +x, s-polarised E_y), graded (x refined to '
-                     f'{_GB_FINE_CELL * 1e9:g} nm in {_GB_FINE[0] * 1e6:g}-{_GB_FINE[1] * 1e6:g} um, across the beam '
-                     'on the source plane), mirror (the quarter x, y >= 0 with x_lo antisymmetric and y_lo symmetric, '
-                     'focus on their corner line). At 1 um per run: power_per_cw of a flux plane downstream (z 2.6 um) '
+                     f'tilted_graded ({_GB_TILT:g} deg toward +x, polarisation {_GB_POLARIZATION:g} deg: s and p parts, '
+                     f'x refined to {_GB_FINE_CELL * 1e9:g} nm in {_GB_FINE[0] * 1e6:g}-{_GB_FINE[1] * 1e6:g} um, '
+                     'across the beam on the source plane), mirror (normal incidence, E_x, the quarter x, y >= 0 with '
+                     'x_lo antisymmetric and y_lo symmetric, focus on their corner line). At 1 um per run: power_per_cw of a flux plane downstream (z 2.6 um) '
                      f'within {_POWER_TOLERANCE:g} of 1 W, of one upstream in the scattered field (z 0.15 um) below '
                      f'{_LEAKAGE_TOLERANCE:g} W, and the per-cw |E|^2 of DFT layers at the focus and z 2.5 um against '
                      f'the reference within {_PATTERN_TOLERANCE:g} relative L2 after one least-squares scale s per run '

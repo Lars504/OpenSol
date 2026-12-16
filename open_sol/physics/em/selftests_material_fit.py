@@ -15,10 +15,9 @@ _ROUND_TRIP_DRUDE = (1.3e16, 6.0e13)
 _ROUND_TRIP_LORENTZ = ((1.5, 5.5e15, 6.0e14), (0.8, 9.0e15, 2.0e15))
 _ROUND_TRIP_BAND = (300e-9, 900e-9, 61)   # start, stop [m], samples
 _ROUND_TRIP_TOLERANCE = 1e-3
-# library material, n_lorentz, fit range [m]
+# library material, n_lorentz, fit range [m]; n_bk7 stands for every formula-only (k = 0) library material
 _LIBRARY_FITS = (('silver', 2, 400e-9, 900e-9), ('gold', 3, 500e-9, 1000e-9), ('aluminum', 3, 400e-9, 1000e-9),
-                 ('silicon', 2, 400e-9, 1000e-9), ('n_bk7', 2, 400e-9, 2000e-9),
-                 ('gallium_arsenide', 2, 1000e-9, 2000e-9))
+                 ('silicon', 2, 400e-9, 1000e-9), ('n_bk7', 2, 400e-9, 2000e-9))
 _LIBRARY_ERROR_LIMIT = 0.1   # max |eps error| / |eps| a library fit must reach (validation warns above 0.02)
 _CONSISTENCY_TOLERANCE = 1e-5   # expanded poles (DrudePole / LorentzPole chi) vs the PoleFit's own error
 
@@ -206,8 +205,8 @@ MATERIAL_FIT_SELFTEST_CASES = (
                     'Drude + 2 Lorentz poles: the exact model is in the search space, so the max |eps error| / |eps| '
                     'must vanish up to the float32 rounding of the pole values and the solver tolerance. Library: '
                     'silver (2 Lorentz, 400-900 nm), gold (3, 500-1000 nm), aluminum (3, 400-1000 nm), silicon (2, '
-                    '400-1000 nm), n_bk7 (2, 400-2000 nm) and gallium_arsenide (2, 1000-2000 nm; both tables from '
-                    'their dispersion formulas, k = 0) expanded by materials.effective_material_data must give passive '
+                    '400-1000 nm) and n_bk7 (2, 400-2000 nm; the table from its dispersion formula, k = 0) '
+                    'expanded by materials.effective_material_data must give passive '
                     'poles (all values >= 0), eps_inf >= 1 (silicon: replacing the library eps_r), the PoleFit error '
                     'again through make_pole and dispersion.complex_permittivity (the FDFD / FDTD chi, to 1e-5) and a '
                     'max relative '

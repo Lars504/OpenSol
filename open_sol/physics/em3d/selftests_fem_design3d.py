@@ -70,10 +70,11 @@ def _set_design(eps, design, values):
     eps[design] = np.asarray(values, dtype=np.complex128)[:, None]
 
 
-def _objective_value(fem, objectives, omega):
-    """J = sum weight x value of one plain driven solve (no channel kept)."""
+def _objective_values(fem, objective_sets, omega):
+    """{name: J = sum weight x value} of every objective set on one plain driven solve (no channel kept)."""
     solve = fem.solve_driven(omega)
-    return float(sum(item.weight * item.evaluate(fem, solve)[0] for item in objectives))
+    return {name: float(sum(item.weight * item.evaluate(fem, solve)[0] for item in objectives))
+            for name, objectives in objective_sets.items()}
 
 
 def _adjoint(fem, systems, objectives, omega):
@@ -102,7 +103,8 @@ def _objectives():
 # ---- checks ----
 def _check_gradient(_):
     """Refreshed mass vs fresh assembly, then per objective set the adjoint dJ/d eps . d against the central
-    difference along two random directions (and the gradient being nonzero)."""
+    difference along two random directions (and the gradient being nonzero). The directions are shared: each +-
+    solve evaluates every objective set (4 difference solves, not 4 per set)."""
     checks = SubChecks()
     add = checks.add_bound
     fem, systems, eps, design = _model()
@@ -118,24 +120,26 @@ def _check_gradient(_):
                                                        scale=np.max(np.abs(fresh.data))), _REFRESH_TOLERANCE)
     add('one_assembly', float(systems.counters['design_assemblies']), 1.0)
     add('refreshed', float(systems.counters['design_refreshes']), 1.0, at_least=True)
-    details = {}
-    for name, objectives in _objectives().items():
-        _set_design(eps, design, base)
-        value, gradient = _adjoint(fem, systems, objectives, omega)
-        add(f'{name}_gradient_nonzero', float(np.max(np.abs(gradient))), 1e-300, at_least=True)
-        worst = 0.0
-        for _ in range(2):
-            direction = rng.standard_normal(design.size)
-            direction /= np.max(np.abs(direction))
-            _set_design(eps, design, base + _STEP * direction)
-            plus = _objective_value(fem, objectives, omega)
-            _set_design(eps, design, base - _STEP * direction)
-            minus = _objective_value(fem, objectives, omega)
-            finite = (plus - minus) / (2.0 * _STEP)
+    objective_sets = _objectives()
+    _set_design(eps, design, base)
+    adjoint = {name: _adjoint(fem, systems, objectives, omega) for name, objectives in objective_sets.items()}
+    worst = dict.fromkeys(objective_sets, 0.0)
+    for _ in range(2):
+        direction = rng.standard_normal(design.size)
+        direction /= np.max(np.abs(direction))
+        _set_design(eps, design, base + _STEP * direction)
+        plus = _objective_values(fem, objective_sets, omega)
+        _set_design(eps, design, base - _STEP * direction)
+        minus = _objective_values(fem, objective_sets, omega)
+        for name, (_, gradient) in adjoint.items():
+            finite = (plus[name] - minus[name]) / (2.0 * _STEP)
             analytic = float(gradient @ direction)
-            worst = max(worst, abs(finite - analytic) / max(abs(finite), abs(analytic), 1e-300))
-        details[name] = {'objective': value, 'relative_error': worst}
-        add(f'{name}_adjoint_vs_fd', worst, _GRADIENT_TOLERANCE)
+            worst[name] = max(worst[name], abs(finite - analytic) / max(abs(finite), abs(analytic), 1e-300))
+    details = {}
+    for name, (value, gradient) in adjoint.items():
+        add(f'{name}_gradient_nonzero', float(np.max(np.abs(gradient))), 1e-300, at_least=True)
+        add(f'{name}_adjoint_vs_fd', worst[name], _GRADIENT_TOLERANCE)
+        details[name] = {'objective': value, 'relative_error': worst[name]}
     add('assemblies_after_fd', float(systems.counters['design_assemblies']), 1.0)
     return checks.result(objectives=details)
 
@@ -206,7 +210,7 @@ FEM_DESIGN_3D_CASES = (
                     'with wave ports on x_lo / x_hi at k0 = 1.5 pi / a and a design block (x 7.5-22.5 mm, eps 1.5-3 '
                     "random - 0.1j): the design elements' refreshed mass = a fresh assembly (1e-12), one assembly for "
                     'every solve; dJ/d eps (fem_adjoint3d, one adjoint solve on the forward factor) . d vs central '
-                    'differences (step 1e-4) along two random directions, relative 1e-5, for |b2|^2, |b1|^2 (the '
+                    'differences (step 1e-4) along two random directions shared by every objective, relative 1e-5, for |b2|^2, |b1|^2 (the '
                     'incident-wave offset), |E|^2 and |Ey|^2 at a point and a weighted sum. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},

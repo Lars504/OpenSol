@@ -238,39 +238,56 @@ def _check_fresnel(_):
 # ---- em3d_fem_floquet_grating (script level, CPU) ----
 _GRATING_PERIODS = (1.6e-6, 0.4e-6)   # (Lx, Ly) [m]: orders m -1..1 propagate in the cover, -2..2 in the substrate
 _GRATING_DX = 0.1e-6
-_GRATING_HEIGHT = 1.6e-6
-_SUBSTRATE = (2.25, 0.6e-6)           # eps_r, top z [m] (z_lo port in it)
-_RIDGE = (2.25, 0.4e-6, 1.2e-6, 0.6e-6, 0.9e-6)   # eps_r, x0, x1, z0, z1 [m] of the binary grating ridge
-_LOSSY_RIDGE_EPS = 2.25 - 0.2j
+_GRATING_HEIGHT = 1.2e-6              # the omitted evanescent orders reflect losslessly: no check needs more room
+_SUBSTRATE = (2.25, 0.4e-6)           # eps_r, top z [m] (z_lo port in it)
+_RIDGE = (2.25, 0.4e-6, 1.2e-6, 0.4e-6, 0.7e-6)   # eps_r, x0, x1, z0, z1 [m] of the binary grating ridge
+_LOSSY_EPS = (2.25 - 0.2j, 0.1e-6, 0.3e-6)        # eps_r, z0, z1 [m] of the lossy layer inside a small vacuum cell
 _GRATING_ANGLES = (10.0, 30.0)        # (theta, phi) [deg] incidence from z_hi (vacuum cover)
 _JONES = (1.0, 1.0, 90.0)             # circular: |a_s| = |a_p|, p phase 90 deg
 _DIRECTION_ATOL = 1e-9                # grating equation: |n_out sin(theta) (cos phi, sin phi) - expected| [1]
 _ORDER_FLOOR = 1e-3                   # transmitted (+-1, 0) efficiencies above this (a working grating)
 
 
-def _grating_eps(ridge_eps):
+def _grating_eps(centroids):
     eps_s, top = _SUBSTRATE
-    _, x0, x1, z0, z1 = _RIDGE
-
-    def eps_of(centroids):
-        x, z = centroids[:, 0], centroids[:, 2]
-        values = np.where(z < top, eps_s, 1.0).astype(np.complex128)
-        return np.where((x > x0) & (x < x1) & (z > z0) & (z < z1), ridge_eps, values)
-    return eps_of
+    ridge_eps, x0, x1, z0, z1 = _RIDGE
+    x, z = centroids[:, 0], centroids[:, 2]
+    values = np.where(z < top, eps_s, 1.0)
+    return np.where((x > x0) & (x < x1) & (z > z0) & (z < z1), ridge_eps, values)
 
 
-def _grating_solve(ridge_eps):
+def _grating_solve():
     """(ports [top incident, bottom], solve) of the binary grating at _OMEGA, records made."""
     from .fem_floquet_ports3d import FloquetPort3D
 
     cells = tuple(int(round(period / _GRATING_DX)) for period in _GRATING_PERIODS)
-    physics = _cell_physics(_GRATING_PERIODS, cells, _z_edges(_GRATING_HEIGHT, _GRATING_DX), _grating_eps(ridge_eps))
+    physics = _cell_physics(_GRATING_PERIODS, cells, _z_edges(_GRATING_HEIGHT, _GRATING_DX), _grating_eps)
     ports = [FloquetPort3D('top', 'z_hi', incident=True, angles=_GRATING_ANGLES), FloquetPort3D('bottom', 'z_lo')]
     for port in ports:
         physics.add_boundary_term(port)
     solve = physics.solve_driven(_OMEGA)
     _record_all(physics, ports, solve)
     return ports, solve
+
+
+def _lossy_loss() -> float:
+    """1 - sum of |b|^2 over both ports for s incidence on a small vacuum cell (the refusal cell) holding the
+    _LOSSY_EPS layer: the energy accounting sees interior absorption (only (0, 0) propagates; the solve is tiny)."""
+    from .fem_floquet_ports3d import FloquetPort3D
+
+    eps, z0, z1 = _LOSSY_EPS
+
+    def eps_of(centroids):
+        z = centroids[:, 2]
+        return np.where((z > z0) & (z < z1), eps, 1.0 + 0.0j)
+
+    physics = _cell_physics((_FRESNEL_PERIOD,) * 2, (2, 2), _z_edges(0.4e-6, 0.1e-6), eps_of)
+    ports = [FloquetPort3D('bottom', 'z_lo', incident=True, angles=_GRATING_ANGLES), FloquetPort3D('top', 'z_hi')]
+    for port in ports:
+        physics.add_boundary_term(port)
+    solve = physics.solve_driven(_OMEGA)
+    _record_all(physics, ports, solve)
+    return 1.0 - float(_column_totals(ports, solve, [[(ports[0].excitation_labels()[0], 1.0)]])[0])
 
 
 def _expected_orders(n_medium) -> set:
@@ -306,11 +323,11 @@ def _direction_error(record) -> float:
 
 def _check_grating(_):
     """Lossless grating: total |b|^2 = 1 for s, p and the circular Jones incidence; propagating order sets and
-    directions from the grating equation; transmitted (+-1, 0) efficiencies above _ORDER_FLOOR for s; lossy ridge:
-    loss 1 - total above _ORDER_FLOOR."""
+    directions from the grating equation; transmitted (+-1, 0) efficiencies above _ORDER_FLOOR for s; a lossy layer
+    (small vacuum cell): loss 1 - total above _ORDER_FLOOR."""
     from .fem_floquet_ports3d import jones_amplitudes
 
-    ports, solve = _grating_solve(_RIDGE[0])
+    ports, solve = _grating_solve()
     label_s, label_p = ports[0].excitation_labels()
     a_s, a_p = jones_amplitudes(*_JONES)
     incidences = {'s': [(label_s, 1.0)], 'p': [(label_p, 1.0)], 'jones': [(label_s, a_s), (label_p, a_p)]}
@@ -323,8 +340,7 @@ def _check_grating(_):
     column = bottom.labels.index(label_s)
     first_orders = [float(np.sum(np.abs(bottom.amplitudes[column, bottom.orders.index(m, 0)]) ** 2))
                     if bottom.orders.index(m, 0) >= 0 else 0.0 for m in (-1, 1)]
-    lossy_ports, lossy_solve = _grating_solve(_LOSSY_RIDGE_EPS)
-    loss = 1.0 - float(_column_totals(lossy_ports, lossy_solve, [[(label_s, 1.0)]])[0])
+    loss = _lossy_loss()
     checks = {f'balance_{name}': (abs(float(total) - 1.0), _BALANCE_ATOL)
               for name, total in zip(incidences, totals)}
     checks.update({
@@ -343,11 +359,11 @@ def _check_grating(_):
 
 # ---- em3d_fem_floquet_model (model layer, CPU) ----
 _MODEL_PERIOD = 0.4e-6
-_MODEL_HEIGHT = 1.2e-6
+_MODEL_HEIGHT = 0.6e-6                       # a uniform slab couples no higher order: 0.2 um vacuum per side is enough
 _MODEL_DX = 0.05e-6
-_MODEL_SLAB = (4.0, 0.5e-6, 0.7e-6)          # eps_r, z0, z1 [m]
+_MODEL_SLAB = (4.0, 0.2e-6, 0.4e-6)          # eps_r, z0, z1 [m]
 _MODEL_ANGLES = (25.0, 40.0)                 # (theta, phi) [deg] from z_hi (vacuum)
-_MODEL_WAVELENGTHS = (0.95e-6, 1.0e-6, 1.05e-6)
+_MODEL_WAVELENGTHS = (0.95e-6, 1.05e-6)      # two: the sweep (per-wavelength refresh, series order) is exercised
 _EFFICIENCY_ATOL = 2e-2                      # |eff - |S_reference|^2| (degree 2 at lambda_slab / 10)
 _LOSS_ATOL = 1e-8
 
@@ -357,7 +373,7 @@ def _model_specs():
     an incident periodic_port on z_hi (theta 25, phi 40, Jones report) and a receiving one on z_lo; cpu backend."""
     eps, z0, z1 = _MODEL_SLAB
     settings = {'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic', 'bc_y_lo': 'periodic', 'bc_y_hi': 'periodic',
-                'bc_z_lo': 'pmc', 'bc_z_hi': 'pmc', 'wavelength': _MODEL_WAVELENGTHS[1], 'discretization': 'quadratic'}
+                'bc_z_lo': 'pmc', 'bc_z_hi': 'pmc', 'wavelength': _WAVELENGTH, 'discretization': 'quadratic'}
     theta, phi = _MODEL_ANGLES
     features = [FeatureSpec('top', 'periodic_port', params={'face': 'z_hi', 'role': 'incident', 'theta': theta,
                                                             'phi': phi, 'polarization': 'jones', 'jones_s': 1.0,
@@ -426,30 +442,31 @@ FEM_FLOQUET_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_floquet_grating',
         label='em3d FEM: periodic ports on a binary grating (orders, energy)',
-        description='CPU (script level, degree 2, host SuperLU): a 1.6 x 0.4 um cell (dx 0.1 um), glass substrate '
+        description='CPU (script level, degree 2, host SuperLU): a 1.6 x 0.4 x 1.2 um cell (dx 0.1 um), glass substrate '
                     '(z_lo port) and a 0.3 um glass ridge (duty 0.5) under vacuum (z_hi port, incidence theta 10, '
                     'phi 30 deg) at 1 um: sum of |b|^2 over every propagating order of both ports = 1 within 1e-8 for '
                     's, p and a circular Jones incidence (lossless: exact to round-off); the propagating order sets '
                     '(cover m -1..1, substrate m -2..2, n 0) and every direction n sin(theta) (cos phi, sin phi) from '
-                    'the grating equation (1e-9); the transmitted (+-1, 0) orders above 1e-3 (s); with a lossy ridge '
-                    '(eps 2.25 - 0.2j) the loss 1 - total exceeds 1e-3. error = number of failed sub-checks, '
+                    'the grating equation (1e-9); the transmitted (+-1, 0) orders above 1e-3 (s); a 0.4 um x / y '
+                    'periodic vacuum cell (2 x 2 x 4 cells) holding a 0.2 um eps 2.25 - 0.2j layer, s incidence from '
+                    'z_lo at the same angles: the loss 1 - total exceeds 1e-3. error = number of failed sub-checks, '
                     'tolerance 0.',
         specs=lambda: {},
         check=_check_grating,
-        heavy=True,   # two ~40k-unknown factorisations (estimate)
+        heavy=True,   # one ~30k-unknown factorisation (estimate)
         max_wall_time=600.0),
     SelfTestCase(
         name='em3d_fem_floquet_model',
         label='em3d FEM: periodic_port features on a slab (model layer)',
         description="CPU (model layer: em_fdfd_3d frequency_domain on a builtin tetrahedra cell, 'periodic_port' "
-                    'features, quadratic): a 0.4 um x / y periodic cell 1.2 um tall (dx 50 nm) with a 0.2 um eps 4 '
+                    'features, quadratic): a 0.4 um x / y periodic cell 0.6 um tall (dx 50 nm) with a 0.2 um eps 4 '
                     'slab between an incident port on z_hi (theta 25, phi 40 deg, polarization jones circular) and a '
-                    'receiving one on z_lo at 0.95 / 1.0 / 1.05 um: reflected and transmitted eff_s_x0_y0 / '
+                    'receiving one on z_lo at 0.95 / 1.05 um: reflected and transmitted eff_s_x0_y0 / '
                     'eff_p_x0_y0 within 2e-2 of the transmission-line reference, loss_s / loss_p / '
                     'loss_jones within 1e-8 of 0 and the transmitted (0, 0) order at theta 25 deg (1e-9). error = '
                     'number of failed sub-checks, tolerance 0.',
         specs=_model_specs,
         check=_check_model,
-        heavy=True,   # three ~60k-unknown factorisations (estimate)
+        heavy=True,   # two ~30k-unknown factorisations (estimate)
         max_wall_time=900.0),
 )
