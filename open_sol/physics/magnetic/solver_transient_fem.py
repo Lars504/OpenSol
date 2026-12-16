@@ -456,8 +456,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._ja = None   # rebuilt from the new arrays (demagnetised) at the next build
             self._hysteretic = np.zeros(0, dtype=np.int64)
             self._linear_dirty = True
-        if names & set(JA_INITIAL_ARRAYS) and self.n_steps:
-            raise ValueError(f'{self._label()}: the initial Jiles-Atherton magnetisation cannot change during a run')
+        if names & set(JA_INITIAL_ARRAYS):
+            if self.n_steps:
+                raise ValueError(f'{self._label()}: the initial Jiles-Atherton magnetisation cannot change during a '
+                                 'run')
+            self._ja = None   # rebuilt and magnetised from the new arrays at the next build
+            self._hysteretic = np.zeros(0, dtype=np.int64)
+            self._linear_dirty = True
         if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
             self._linear_dirty = True   # a magnet parameter change (temperature) keeps the caps
 
