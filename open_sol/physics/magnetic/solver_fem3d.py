@@ -22,7 +22,7 @@ from ...fem.mesh3d import sliver_warnings
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
-from .coils3d import coil_edge_drive_per_ampere
+from .coils_general3d import coil_per_ampere
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -301,17 +301,18 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._external_handle = system.add_fixed_dofs(*self._external)
         self._source_dirty = True
 
-    def add_coil(self, name: str, mask, axis: str, turns: int, current: float) -> CoilRegionFEM3D:
+    def add_coil(self, name: str, mask, axis: str, turns: int, current: float, path=None) -> CoilRegionFEM3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis): T = turns current / h * s along the axis as Nedelec-1 edge integrals (coils3d),
-        J = curl T per element."""
+        J = curl T per element. path: a coils_general3d.CoilPath (any winding shape, terminals inside the model;
+        axis then unused), None for the axis ramp."""
         if int(turns) < 1:
             raise ValueError(f"coil '{name}': turns must be >= 1, got {turns}")
         if axis not in _AXES:
             raise ValueError(f"coil '{name}': axis must be 'x', 'y' or 'z', got {axis!r}")
         winding = self.element_mask(mask) & self.system.window_elements
-        per_ampere, axial_length = coil_edge_drive_per_ampere(self.domain.mesh, winding, axis, int(turns),
-                                                              f"coil '{name}'", self.domain.locate)
+        per_ampere, axial_length = coil_per_ampere(self.domain.mesh, winding, axis, int(turns), f"coil '{name}'",
+                                                   self.domain.locate, path)
         owners = self.domain.mesh.face_elements
         touched = element_touched_faces(winding, {face: owners[self.system.face_faces(face)] for face in FACES_3D})
         coil = CoilRegionFEM3D(name, _AXES.index(axis), int(turns), float(current), axial_length, per_ampere,

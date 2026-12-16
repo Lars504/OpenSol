@@ -32,7 +32,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
-from .coils3d import coil_edge_drive_per_ampere
+from .coils_general3d import coil_per_ampere
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY
@@ -436,7 +436,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float = 1.0, phase: float = 0.0,
-                 fill_factor: float = 1.0, drive: str = 'current') -> ACCoil3D:
+                 fill_factor: float = 1.0, drive: str = 'current', path=None) -> ACCoil3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis, coils3d): J = turns I curl(T per ampere), no eddy current in the winding; I =
         current e^(j phase deg) (drive 'current') or set by an external circuit (drive 'circuit'). A winding reaching
@@ -449,8 +449,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f"coil '{name}': drive must be 'current' or 'circuit', got {drive!r}")
         self._refuse_duplicate(name)
         winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
-        per_ampere, _length = coil_edge_drive_per_ampere(self.domain.mesh, winding, axis, int(turns),
-                                                         f"coil '{name}'", self.domain.locate)
+        per_ampere, _length = coil_per_ampere(self.domain.mesh, winding, axis, int(turns), f"coil '{name}'",
+                                              self.domain.locate, path)   # path: coils_general3d.CoilPath or None
         value = complex(float(current) * np.exp(1j * math.radians(float(phase))))
         coil = ACCoil3D(name, AXES.index(axis), int(turns), value, float(fill_factor), winding, per_ampere,
                         self._curl_load(per_ampere), math.nan, drive,
