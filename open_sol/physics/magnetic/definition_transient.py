@@ -20,8 +20,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          numpy_calls, plain_number, possible_material_names, reports_model_checks,
                                          selected_material_data, validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             resolve_values)
+from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
@@ -29,6 +29,7 @@ from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
 from .definition_magnetostatics import (_BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES, _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
@@ -529,6 +530,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     f'{feature.type} feature sets a natural condition: remove it from the face (only '
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
+    if is_periodic_study(vctx.spec):
+        issues.extend(periodic_issues(vctx, physics_spec, enabled))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -684,6 +687,8 @@ def _memory_estimate(settings_values, mesh, context):
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
+    if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
+        built_items += periodic_memory_items(context, dofs, int(saturating * points), factor_items)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -1100,7 +1105,10 @@ _SCALARS_HELP = (
     'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
     'eddy_energy - numerical_dissipation, 0 up to the solve (Newton) residual. Energies, losses and core-loss totals '
     'count the images of the model mirror planes (x 2 per plane); planar for the thickness, axisymmetric whole rings; '
-    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window.')
+    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
+    'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
+    'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
+    'numerical_dissipation 0; coil / conductor values at the shown sample.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1364,7 +1372,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     # A_z (nodal) and the harmonic maps (window results, recomputed by fem_field) are output fields only
     state_fields=tuple(info for info in _FIELD_INFOS if info.name != 'A_z' and info.name not in HARMONIC_FIELDS),
     output_fields=_FIELD_INFOS,
-    supported_studies=(TIME_DEPENDENT_STUDY,),
+    supported_studies=(TIME_DEPENDENT_STUDY, PERIODIC_STEADY_STATE_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 0.04}},
     uses_dispersion=False,
     create=_create,
@@ -1385,7 +1393,8 @@ def _selftest_cases():
     """The magnetic_fields_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
-    return TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES
+    from .selftests_periodic import PERIODIC_SELFTEST_CASES
+    return TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
 
 
 def register(registry):

@@ -2436,9 +2436,10 @@ def register(registry):
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
     from . import (study_buckling, study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
                    study_optomechanics, study_quantum_noise, study_thermal_noise)   # they import this module's helpers
+    from . import study_periodic
     # in this order: the registry's study type order
     for module in (study_eigenfrequency, study_optimization, study_thermal_noise, study_nonlinear, study_optomechanics,
-                   study_quantum_noise, study_frequency_response, study_buckling):
+                   study_quantum_noise, study_frequency_response, study_buckling, study_periodic):
         module.register(registry)
     registry.register_selftests(_selftest_cases)
 
