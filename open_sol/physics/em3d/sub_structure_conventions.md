@@ -446,6 +446,27 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (field per watt ~ Z = omega mu0 / beta, concave dispersion), so a phase check at a few % needs a guide long against
   1 / beta (1 m: 1.2 %; 0.25 m gave 4.5 %), not a finer mesh.
 
+## Inverse design on tetrahedra (fem_design3d, fem_adjoint3d, definition_fem_design3d)
+- design_region (per element, `core.design_density.ElementDesignRegion`: conic filter over the element centroids by a
+  k-d tree, tanh projection) writes eps into every allocated permittivity array; the optimization study reaches
+  em_fdfd_3d through `DesignAdjointSolver.solve_design` (one forward + one adjoint solve per design wavelength, J and
+  dJ/d eps summed). Math, held-fixed quantities and refusals: `fem_adjoint3d` header; refresh: `fem_design3d` header.
+- While `fem.design_systems` is set, `fem.driven_system` is `DesignSystems3D.system`: a kept assembly per design
+  wavelength whose mass data are refreshed on the design entries only (slot map on the fixed CSR pattern, base values =
+  everything but sum eps_e M0_e); a change of any non-design material (eps outside the design, mu, PEC) is detected
+  by value and re-assembles. A new driven-matrix term that depends on eps of the design elements (beyond k0^2 eps M)
+  must refresh here too or be refused with a design, else the refreshed operator and the gradient are silently wrong.
+- The adjoint solve reuses the forward factor because A (and the bordered port form) is complex symmetric: anything
+  that breaks A^T = A (Bloch phase, beam envelope, a nonsymmetric boundary term: `channel.symmetric`) must stay refused,
+  and nedelec_krylov (no factor) is refused by validate. `solve_harmonic_adjoint` takes the gradient before
+  `_after_driven`: mixings / harmonic generations refactorise the 'driven' slot.
+- Port modes are held fixed: design elements with a face on a wave port are refused (`check_design_ports`); the
+  PortPowerObjective3D amplitude is re-derived from the port vectors and compared with `WavePort3D.wave_amplitudes`
+  (AssertionError on a port-formula change: update the cotangent with it).
+- Self-tests `selftests_fem_design3d` (refresh vs assembly, adjoint vs central differences for port power and field
+  intensity, filter chain rule, ascent, two kept wavelengths, refusals). Not built: em_eme_3d design regions, a Bloch-
+  phase design (needs the transposed solve), the beam-envelope adjoint, design of sigma_e / poles / mu.
+
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
 - DGTD would be a second solver (not a mesh-kind branch), L-XL (~6-10 kLOC; ~1 KB per tet at p = 3 vs Yee 26 B per

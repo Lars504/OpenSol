@@ -19,9 +19,10 @@ from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
-                                         linear_solver_cudss, parkable_material_arrays, resolved_back_end)
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, coupling_reads_absorbed_power, solver_backend)
+                                         linear_solver_cudss, optimization_evaluations, parkable_material_arrays,
+                                         resolved_back_end)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, DomainRequirements, FeatureType, Issue, Param,
+                             PhysicsType, SolverRole, coupling_reads_absorbed_power, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
@@ -56,6 +57,7 @@ from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_P
                          _validate_z_faces, write_dispersive_regions_3d)
 from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
+from .definition_fem_design3d import DESIGN_FEATURES, DRIVEN_STUDIES, design_wavelength_count
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
 from .definition_fem_floquet3d import PERIODIC_PORT_FEATURES, periodic_port_count
@@ -67,6 +69,7 @@ from .fem3d import YEE_EQUIVALENT_UNKNOWNS
 from .fem_absorption3d import ABSORPTION_CHUNK_ELEMENTS
 from .fem_solver3d import FEMResonancePhysics3D
 from .renderer_fdfd3d import FDFDRenderer3D
+from .renderer_fem3d import DESIGN_FIELD_INFOS
 
 TYPE_NAME = 'em_fdfd_3d'
 _ASSEMBLY_ITEM = 'curl-curl assembly'       # label of the eigen assembly's run-time item (the solve method names it)
@@ -82,7 +85,7 @@ _DRIVEN_GRIDS = (TETRAHEDRON_MESH,)        # the driven (frequency_domain) solve
 # opt-in nedelec_krylov (solvers.nedelec_krylov): GMRES with the degree-1 p-multigrid, for degree-2 models whose
 # direct factor does not fit
 KRYLOV_TYPE = 'nedelec_krylov'
-DRIVEN_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_DOMAIN_STUDY,), precisions=('double',),
+DRIVEN_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=DRIVEN_STUDIES, precisions=('double',),
                                 opt_in_types=(KRYLOV_TYPE,),
                                 setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                 auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'})
@@ -345,11 +348,11 @@ def _s_parameter_result(session, solver, marker, feature_spec, options):
 
 
 def _driven_feature_study_issues(vctx, physics_spec, feature_spec):
-    """Warning when the model's study is not frequency_domain (only it drives the physics)."""
-    if vctx.spec.study.type == FREQUENCY_DOMAIN_STUDY:
+    """Warning when the model's study is not frequency_domain or optimization (only they drive the physics)."""
+    if vctx.spec.study.type in DRIVEN_STUDIES:
         return []
     return [Issue('warning', ('feature', physics_spec.name, feature_spec.name),
-                  f"{feature_spec.type} acts only in a frequency_domain study (driven solve); the "
+                  f"{feature_spec.type} acts only in a frequency_domain or optimization study (driven solve); the "
                   f"{vctx.spec.study.type} study ignores it")]
 
 
@@ -505,7 +508,7 @@ def nedelec_unknowns(mesh, settings_values) -> int:
 def _study_factorization(solvers, study_type) -> tuple:
     """(factorization, role) of the study's direct factor: the eigen factorization, in a frequency_domain study the
     'linear' back end as a factorization name (a cuDSS back end -> 'cudss', MUMPS / PARDISO by name, else 'superlu')."""
-    if study_type != FREQUENCY_DOMAIN_STUDY:
+    if study_type not in DRIVEN_STUDIES:
         return eigen_factorization(solvers), 'eigen'
     if linear_solver_cudss(solvers):
         return 'cudss', 'linear'
@@ -515,7 +518,7 @@ def _study_factorization(solvers, study_type) -> tuple:
 def _linear_krylov(solvers, study_type):
     """The resolved 'linear' ResolvedSolver when it is nedelec_krylov in a frequency_domain study, else None."""
     resolved = (solvers or {}).get('linear')
-    if study_type != FREQUENCY_DOMAIN_STUDY or resolved is None or resolved.solver_type.name != KRYLOV_TYPE:
+    if study_type not in DRIVEN_STUDIES or resolved is None or resolved.solver_type.name != KRYLOV_TYPE:
         return None
     return resolved
 
@@ -622,7 +625,7 @@ def _cutoff_issues(vctx, physics_spec, settings_values, path):
     a frequency_domain study: its wavelengths replace the target)."""
     sizes = domain_sizes(vctx)
     wavelength = settings_values['wavelength']
-    if (sizes is None or vctx.spec.study.type == FREQUENCY_DOMAIN_STUDY
+    if (sizes is None or vctx.spec.study.type in DRIVEN_STUDIES
             or any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)):
         return []
     lengths = [size * (2.0 if any(settings_values[f'bc_{axis}_{side}'] in MIRROR_TYPES_3D for side in ('lo', 'hi'))
@@ -641,8 +644,9 @@ def _cutoff_issues(vctx, physics_spec, settings_values, path):
 
 
 def _driven_study_issues(vctx, physics_spec, path):
-    """frequency_domain: an error on a tensor (Yee) mesh (eigen-only there; the driven solve runs on tetrahedra)."""
-    if vctx.spec.study.type != FREQUENCY_DOMAIN_STUDY:
+    """frequency_domain / optimization: an error on a tensor (Yee) mesh (eigen-only there; the driven solve runs on
+    tetrahedra)."""
+    if vctx.spec.study.type not in DRIVEN_STUDIES:
         return []
     try:
         mesh_spec = vctx.spec.mesh_of(physics_spec)
@@ -681,6 +685,33 @@ def _absorbed_power_reader_issues(vctx, physics_spec, path):
                                  + '; '.join(problems))]
 
 
+def _optimization_issues(vctx, physics_spec, settings_values, path):
+    """optimization study (fem_adjoint3d: the adjoint solve reuses the forward factor of the complex symmetric
+    operator): errors with a Bloch phase, a beam_envelope, a periodic_port or a nedelec_krylov linear solver (no factor
+    to reuse); a missing design_region is the study's and the adjoint_objective's error."""
+    if vctx.spec.study.type != OPTIMIZATION_STUDY:
+        return []
+    issues = []
+    if _boundary_config(settings_values).has_bloch_phase:
+        issues.append(Issue('error', path, 'inverse design refuses a Bloch phase (bloch_k != 0): the operator is not '
+                                           'complex symmetric, so the forward factor cannot solve the adjoint system'))
+    if _enabled_count_spec(physics_spec, BEAM_ENVELOPE):
+        issues.append(Issue('error', path, 'inverse design refuses a beam_envelope (a nonsymmetric operator); disable '
+                                           'it in the optimization study'))
+    if periodic_port_count(physics_spec):
+        issues.append(Issue('error', path, 'inverse design refuses a periodic_port (its Floquet border makes the '
+                                           'operator nonsymmetric); disable it in the optimization study'))
+    if _linear_krylov(vctx.solvers(physics_spec), OPTIMIZATION_STUDY) is not None:
+        issues.append(Issue('error', path, 'inverse design needs a direct linear solver (sparse_direct: the adjoint '
+                                           'solve reuses the forward factor); nedelec_krylov keeps none'))
+    return issues
+
+
+def _enabled_count_spec(physics_spec, feature_type) -> int:
+    """Enabled features of one type on a physics spec."""
+    return sum(1 for feature in physics_spec.features if feature.enabled and feature.type == feature_type)
+
+
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path) + _driven_study_issues(vctx, physics_spec, path)
@@ -688,7 +719,8 @@ def _validate(vctx, physics_spec, settings_values):
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values)) + _ignored_bloch_issues(settings_values, path)
             + _size_issues(vctx, physics_spec, settings_values, path)
             + _tetrahedra_issues(vctx, physics_spec, settings_values, path)
-            + _cutoff_issues(vctx, physics_spec, settings_values, path))
+            + _cutoff_issues(vctx, physics_spec, settings_values, path)
+            + _optimization_issues(vctx, physics_spec, settings_values, path))
 
 
 # ---- memory and run time ----
@@ -1152,7 +1184,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     """Host (Nedelec unknowns, _NEDELEC_ROW_ENTRIES per row): SuperLU counted on the built mesh (nedelec_factor_entries;
     size-based counts: the 3D heuristic at the Yee-equivalent unknowns) or a cuDSS factor (external, copies EIGEN_PHASE
     items), assembly blocks, CSR matrices, Arnoldi work, vectors; a frequency_domain study: _driven_memory_estimate."""
-    if context.spec.study.type == FREQUENCY_DOMAIN_STUDY:
+    if context.spec.study.type in DRIVEN_STUDIES:
         return _driven_memory_estimate(settings_values, mesh, context)
     order = element_order(settings_values)
     unknowns = nedelec_unknowns(mesh, settings_values)
@@ -1251,7 +1283,7 @@ def _time_estimate(settings_values, mesh, context):
     Tetrahedra: the factor by _nedelec_factor_work, else the same recipe at the Yee-equivalent unknowns of the Nedelec
     unknowns (uncalibrated); the per-axis PML growth taken at the cube root of the elements; a frequency_domain study:
     _driven_time_estimate."""
-    if mesh.kind == TETRAHEDRON_MESH and context.study.type == FREQUENCY_DOMAIN_STUDY:
+    if mesh.kind == TETRAHEDRON_MESH and context.study.type in DRIVEN_STUDIES:
         return _driven_time_estimate(settings_values, mesh, context)
     config = _boundary_config(settings_values)
     # operator_rows: the rows the eigen runtime factors (its *_mixed size rule reads them), as the memory estimate
@@ -1306,9 +1338,13 @@ def _driven_time_estimate(settings_values, mesh, context):
     unknowns = float(nedelec_unknowns(mesh, settings_values) * YEE_EQUIVALENT_UNKNOWNS[element_order(settings_values)])
     nnz = _ROW_ENTRIES * unknowns
     points = float(context.count('harmonic_points', 1) or 1)
+    adjoint = context.study.type == OPTIMIZATION_STUDY
+    if adjoint:   # fem_adjoint3d: per evaluation and design wavelength one forward and one adjoint block on one factor
+        points = (optimization_evaluations(context)[0]
+                  * float(design_wavelength_count(context.physics_spec, context.parameters)))
     generations = float(_enabled_count(context, HARMONIC_GENERATION))
     mixing_factorizations, mixing_solves, _ = mixing_time_counts(context)
-    columns = float(_driven_columns(context))
+    columns = float(_driven_columns(context)) * (2.0 if adjoint else 1.0)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
     assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
@@ -1384,7 +1420,10 @@ _DESCRIPTION = (
     'absorbed_power_total sums it over a selection per wavelength and column; em_heat_joule (heat on the same '
     'tetrahedra mesh) takes it as the heat source, which makes every wavelength a coupled stationary fixed point (with '
     'heat_em_thermo_optic: the self-consistent photothermal shift); the conservation check em_power_balance compares '
-    'the source power with losses, PML out-flow and port powers.')
+    'the source power with losses, PML out-flow and port powers. Inverse design (tetrahedra): design_region '
+    'densities per element and adjoint_objective terms (wave-port mode power, field intensity at a point); the '
+    'optimization study refreshes only the design elements in the kept assembly of each design wavelength and takes '
+    'dJ/d eps from one adjoint solve on the forward factor (output fields design_density, eps_sensitivity).')
 
 EM_FDFD_3D = PhysicsType(
     name=TYPE_NAME,
@@ -1398,14 +1437,15 @@ EM_FDFD_3D = PhysicsType(
              'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
     settings=_settings(),
     features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
-              + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES),
+              + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES + DESIGN_FEATURES),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,
     state_fields=(FDFDRenderer3D.field_infos['eps_r'],),
-    output_fields=tuple(FDFDRenderer3D.field_infos.values()),
+    output_fields=tuple(FDFDRenderer3D.field_infos.values()) + tuple(DESIGN_FIELD_INFOS.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY),   # frequency_domain: tetrahedra only
+    # frequency_domain / optimization: tetrahedra only
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY),
     # sweep_method 'reduced': FEMResonancePhysics3D start_reduced_wavelengths (all columns of a wavelength at once)
     wavelength_sweep_methods=('direct', 'reduced'),
     wavelength_sweep_grids=(TETRAHEDRON_MESH,),

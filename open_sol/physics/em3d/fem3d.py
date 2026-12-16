@@ -280,6 +280,9 @@ class FEMPhysics3D:
                           'mixing_factorizations': 0}
         self.envelope = None            # fem_envelope3d.BeamEnvelope3D of the driven solves (set_envelope), None
         self._field_wave_vector = None  # beam-envelope k of the shown field (fields_at applies e^{-j k . x}), None
+        # inverse design: fem_design3d.DesignSystems3D, whose kept driven assemblies are refreshed on the design
+        # elements only (driven_system returns them while set), None
+        self.design_systems = None
 
     # ---- materials and walls ----
     def element_materials(self, omega):
@@ -386,11 +389,20 @@ class FEMPhysics3D:
         """FEMSystem3D (K, M, free, prolongation; no eigen extras) at omega [rad/s] and the beam-envelope wave vector
         (3,) [rad/m] (None: full field), kept until invalidate() or another omega / wave vector."""
         key = None if wave_vector is None else tuple(float(value) for value in np.asarray(wave_vector).reshape(3))
+        if self.design_systems is not None:
+            if key is not None:
+                raise ValueError('a design region does not combine with the beam envelope (its operator is not '
+                                 'complex symmetric: the adjoint cannot reuse the forward factor)')
+            return self.design_systems.system(omega)
         system = self._driven_system
         if system is None or system.omega != float(omega) or system.wave_vector != key:
             self._driven_system = None   # the old matrices go before the new ones are assembled
             self._driven_system = system = self._assemble(float(omega), eigen=False, wave_vector=key)
         return system
+
+    def assemble_driven(self, omega) -> FEMSystem3D:
+        """A fresh full-field driven FEMSystem3D at omega [rad/s] (no cache: fem_design3d keeps its own)."""
+        return self._assemble(float(omega), eigen=False)
 
     def set_envelope(self, envelope) -> None:
         """Solve every later driven frequency as a beam envelope (fem_envelope3d.BeamEnvelope3D; None = full field

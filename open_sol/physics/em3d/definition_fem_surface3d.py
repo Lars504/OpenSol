@@ -9,8 +9,8 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path,
-                             resolve_values)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue,
+                             Param, feature_path, resolve_values)
 from .boundaries3d import AXES
 from .definition_fem_ports3d import WAVE_PORT, _PARAMS as _WAVE_PORT_PARAMS
 from .fem_surface_terms3d import (IMPEDANCE_FACE_TYPE, ROUGHNESS_MODELS, LumpedPort3D, SurfaceImpedance3D,
@@ -318,9 +318,10 @@ def _settings(vctx, physics_spec):
 
 def _study_issues(vctx, path, feature_type, eigen_ok=False):
     study = vctx.spec.study.type
-    if study == FREQUENCY_DOMAIN_STUDY or (eigen_ok and study == EIGENFREQUENCY_STUDY):
+    if study in (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY) or (eigen_ok and study == EIGENFREQUENCY_STUDY):
         return []
-    return [Issue('warning', path, f"{feature_type} acts only in a {FREQUENCY_DOMAIN_STUDY} study"
+    return [Issue('warning', path, f"{feature_type} acts only in a {FREQUENCY_DOMAIN_STUDY} or {OPTIMIZATION_STUDY} "
+                                   "study"
                                    f"{' (or frozen at the target in an eigenfrequency study)' if eigen_ok else ''}; "
                                    f'the {study} study ignores it')]
 

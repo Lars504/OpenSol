@@ -512,6 +512,9 @@ A new accepted sync joins this list.
   eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`. Filter and fill fraction weigh
   planar cell areas unless the owner passes `cell_volumes` (an (r, z) diffusion physics: its ring volumes); a
   `CellObjective` re-reads the system's current `cell_area` (cut-cell fractions) before every evaluation.
+- `ElementDesignRegion` / `DesignMap.from_points` are the unstructured twins (per-element MaterialGrid, em_fdfd_3d on
+  tetrahedra): the filter pairs come from `point_filter_entries` (scipy cKDTree, ~24 B per pair), the box is one
+  element index range and `overlaps` only compares element regions (TypeError against a grid region).
 - `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
   s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
   faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).

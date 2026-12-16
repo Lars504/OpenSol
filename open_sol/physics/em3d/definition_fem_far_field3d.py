@@ -3,7 +3,8 @@ params, apply, the pattern / gain result per wavelength, validation (twins of th
 estimate; definition_fdfd3d appends FAR_FIELD_FEATURES."""
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
+                             resolve_values)
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
@@ -65,8 +66,9 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
     against the physics' excitations."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.spec.study.type != FREQUENCY_DOMAIN_STUDY:   # as definition_fdfd3d._driven_feature_study_issues
-        issues.append(Issue('warning', path, f'{feature_spec.type} acts only in a {FREQUENCY_DOMAIN_STUDY} study '
+    if vctx.spec.study.type not in (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY):   # as _driven_feature_study_issues
+        issues.append(Issue('warning', path, f'{feature_spec.type} acts only in a {FREQUENCY_DOMAIN_STUDY} or '
+                                             f'{OPTIMIZATION_STUDY} study '
                                              f'(driven solve); the {vctx.spec.study.type} study ignores it'))
     try:
         settings = resolve_values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings or {},
