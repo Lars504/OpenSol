@@ -105,8 +105,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   while over a budget or overridden. Built element counts (previews, built meshes, the meshes a failed build kept)
   reach the estimates through `document.set_element_counts` (mesh_preview); it and a > 5 % budget change drop the
   cached `model_estimates` (memory, plain roles and every time estimate with it) and emit `issues_invalidated`, which
-  SettingsPanel refreshes on. Compute stays refused on an over-budget error until the override
-  is ticked or the built counts fit.
+  SettingsPanel refreshes on. Over the budget on an element mesh not built yet is a warning (`Issue.awaits_mesh`):
+  Compute goes through and the build decides on the built counts; on tensor meshes and built counts it is an error and
+  Compute stays refused until the override is ticked or the model fits.
 - Meshes (it must always be clear which mesh a physics uses): `MESHES_NODE` between Couplings and Solvers, one
   ('mesh', name) child per ModelSpec.meshes entry (rename / delete / move are 'all' edits; meshes[0] is the default, so
   `set_physics_mesh` stores '' for it and a move names the default mesh in the physics on it). Every view names and

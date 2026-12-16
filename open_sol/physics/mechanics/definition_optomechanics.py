@@ -3,8 +3,8 @@ optomechanics study): params, validation, apply, result, templates and self-test
 templates by coupling/definitions_mechanics.py, per registered EM type). No cupy at module level."""
 import numpy as np
 
-from ...core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
+from ...core.constants import FACES, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, own_mirror_faces
 from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
 from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, held_faces, plain_value
@@ -15,28 +15,31 @@ from .selftests_optomechanics import (SILICON_DISK_COOLING_DESCRIPTION, SILICON_
                                       SILICON_RING_G0_LABEL, silicon_disk_sideband_cooling_spec,
                                       silicon_disk_wgm_g0_spec, silicon_ring_breathing_g0_spec)
 
-OPTICAL_TYPES = ('em_modes', 'em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_bor')
+OPTICAL_TYPES = ('em_modes', 'em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_bor', 'em_fdfd_3d')
 _FEATURE = 'optomechanical_coupling'
 _MODES_TYPE = 'em_modes'
 _FDFD_HZ_TYPE = 'em_fdfd_hz'
 _BOR_TYPE = 'em_fdfd_bor'
+_FDFD_3D_TYPE = 'em_fdfd_3d'            # = optomechanics.FDFD_3D_TYPE: 3D optics (optomechanics_3d)
 _SOLID_3D_TYPE = 'solid_mechanics_3d'   # = definition.SOLID_3D_TYPE_NAME
 _BOR_WALL_TYPES = ('pec', 'pmc')        # em_fdfd_bor z faces that may be mirror planes
 
 _PARAMS = (
     Param('optical_physics', 'ref', '', label='Optical physics', ref_kind='physics',
           help='The em_modes (cross-section mode, group_index on), em_fdfd_ez / em_fdfd_hz (in-plane resonance near its '
-               'wavelength) or em_fdfd_bor (BOR resonance on triangles; solid axisymmetric on triangles or '
-               'solid_mechanics_3d on tetrahedra) physics; the optomechanics (or quantum_noise) study solves it first.',
+               'wavelength), em_fdfd_bor (BOR resonance on triangles; solid axisymmetric on triangles or '
+               'solid_mechanics_3d on tetrahedra) or em_fdfd_3d (3D resonance on tetrahedra or a tensor grid, any '
+               'mesh; solid_mechanics_3d on tetrahedra) physics; the optomechanics (or quantum_noise) study solves it '
+               'first.',
           tip='The light physics whose mode is moved by the vibration.'),
     Param('optical_mode', 'int', 1, label='Optical mode', min=1,
-          help='em_modes mode number (descending Re beta^2) or resonance number of the em_fdfd_ez / _hz / _bor '
+          help='em_modes mode number (descending Re beta^2) or resonance number of the em_fdfd_ez / _hz / _bor / _3d '
                'eigen-solve (nearest its wavelength first).',
           tip='Which optical mode (1 = the first one found) is used.'),
     Param('length', 'float', 6.283185307e-5, label='Out-of-plane length', unit='m', min=0.0, min_exclusive=True,
           help='Length L along z turning the per-metre mass into kg: ring circumference 2 pi R or waveguide length '
                '(em_modes), device thickness (em_fdfd_ez / _hz). m_eff = L x the 2D modal mass; g_om independent, g0 ~ '
-               '1 / sqrt(L). Unused with em_fdfd_bor optics.',
+               '1 / sqrt(L). Unused with em_fdfd_bor and em_fdfd_3d optics.',
           tip='Ring circumference (or waveguide length) for a cross-section, device thickness for an in-plane model.'),
     Param('moving_boundary', 'bool', True, label='Moving boundary',
           help='Include the moving-boundary part (permittivity jumps carried by the mode shape).',
@@ -84,11 +87,11 @@ _PARAMS = (
               'along the guide reflect the light into the opposite direction (backward Brillouin scattering); waveguide '
               'mode only.'),
     Param('prescribed_normal_displacement', 'float', None, label='Prescribed boundary motion', unit='m', optional=True,
-          help='em_fdfd_bor optics: a uniform outward motion q . n of every optical permittivity interface bordering '
-               'the solid, without a mechanical mode; extra prescribed_g_om [rad/s/m] = its moving-boundary d omega / d '
-               'alpha (q . n = 1 on a sphere: -omega / R). Empty: prescribed_g_om None.',
-          tip='Body-of-revolution light only: a uniform outward motion of the solid surface, whose frequency shift is '
-              'reported besides the vibration modes (e.g. 1 m for the shift per metre of a sphere radius).'),
+          help='em_fdfd_bor or em_fdfd_3d optics: a uniform outward motion q . n of every optical permittivity '
+               'interface bordering the solid, without a mechanical mode; extra prescribed_g_om [rad/s/m] = its '
+               'moving-boundary d omega / d alpha (q . n = 1 on a sphere: -omega / R). Empty: prescribed_g_om None.',
+          tip='Body-of-revolution or 3D light only: a uniform outward motion of the solid surface, whose frequency '
+              'shift is reported besides the vibration modes (e.g. 1 m for the shift per metre of a sphere radius).'),
     Param('axis_x', 'float', 0.0, label='Axis x (3D solid)', unit='m',
           help='solid_mechanics_3d with em_fdfd_bor optics: x of the BOR axis point (axis_x, axis_y, 0), axis parallel '
                'to z; optical (r, z) = (x - its x_lo, y) maps to (axis_x + r cos phi, axis_y + r sin phi, z).',
@@ -143,7 +146,18 @@ _DESCRIPTION = (
     'on a pec / pmc z wall of the optics, extra mirror_factor; a pec / pmc z face the solid holds by a roller only '
     'counts the drawn half), normalisation point: the nearest solid dof (triangles only), no om_integrand, dn_eff_dx and brillouin_gain '
     'NaN; extras optical_azimuthal_order, optical_q_factor, solid_mesh, mechanical_azimuthal_order, '
-    'prescribed_normal_displacement, prescribed_g_om.')
+    'prescribed_normal_displacement, prescribed_g_om. em_fdfd_3d optics (3D resonance; solid_mechanics_3d on '
+    'tetrahedra, on the same or its own mesh: the solid is sampled by point location; no periodic optical faces): '
+    'Cartesian integrals over the window (PML and PEC left out), U = sum eps0 eps |E|^2 dV; moving boundary per '
+    'interface sample q . n [eps0 sum_c Delta eps_c |E_par,c|^2 - Delta(1/eps_nn) |D_n|^2 / eps0] dA (two-side means, '
+    'q . n of the solid side, exact for isotropic eps); on tetrahedra the interior faces between elements of '
+    'different eps (curved P2 faces), on a tensor grid the faces between cells of different staircase eps (normal E '
+    'and D on the face, tangential E from the two cell centres); photoelastic sum eps0 E* . d eps E dV with the full '
+    'Cartesian strain (isotropic p11 / p12 / p44 or a crystal region\'s rotated p), on a tensor grid the exact change '
+    'of the face mass plus the cell-centre shear terms. A Symmetry face of the solid (half / quarter models) needs a '
+    'symmetric or antisymmetric face of the optics on it: m_eff x 2 per model mirror plane, g_om of the drawn part '
+    '(odd vibration modes do not couple). normalisation point refused, no om_integrand, dn_eff_dx and brillouin_gain '
+    'NaN; extras optical_q_factor, optical_mesh, solid_mesh, prescribed_normal_displacement, prescribed_g_om.')
 
 
 def crystal_photoelastic_tensor(material):
@@ -163,11 +177,12 @@ def crystal_photoelastic_tensor(material):
 
 
 def _crystal_regions(ctx):
-    """(host full-grid bool mask, (6, 6) p) of every built material region with a crystal photoelastic tensor."""
+    """(host bool mask, (6, 6) p) of every built material region with a crystal photoelastic tensor: full-grid cells
+    on a tensor mesh, per element on tetrahedra."""
     from ...core.backend import to_host
     materials = {material.name: material for material in ctx.spec.materials}
     regions = []
-    for region in ctx.material_regions:   # 2D masks, alive until release_caches
+    for region in ctx.material_regions:   # cell / element masks, alive until release_caches
         tensor = crystal_photoelastic_tensor(materials[region.name])
         if tensor is not None:
             regions.append((np.array(to_host(region.mask), dtype=bool), tensor))
@@ -176,14 +191,16 @@ def _crystal_regions(ctx):
 
 def _apply(ctx, solver, feature_spec, values, selection):
     """OptomechanicalCoupling on the solid (the optomechanics study evaluates it), with the crystal regions (tensor
-    meshes), the prescribed q . n, the 3D axis point and the m_eff factor 2^(model mirror planes) (em_fdfd_bor optics:
-    the planar path counts the optics' own mirror faces)."""
+    meshes; tetrahedra with em_fdfd_3d optics), the prescribed q . n, the 3D axis point and the m_eff factor 2^(model
+    mirror planes) (em_fdfd_bor / em_fdfd_3d optics: the planar path counts the optics' own mirror faces)."""
     reference = ((values['reference_x'], values['reference_y']) if values['normalisation'] == 'point' else None)
-    tensor = ctx.domain.grid_kind == TENSOR_MESH
+    optical = next((physics for physics in ctx.spec.physics if physics.name == values['optical_physics']), None)
+    crystal_cells = ctx.domain.grid_kind == TENSOR_MESH or (
+        ctx.domain.grid_kind == TETRAHEDRON_MESH and optical is not None and optical.type == _FDFD_3D_TYPE)
     coupling = OptomechanicalCoupling(feature_spec.name, values['optical_physics'], values['optical_mode'],
                                       values['length'], values['moving_boundary'], values['photoelastic'], reference,
                                       values['mechanical_quality_factor'], values['scattering'],
-                                      _crystal_regions(ctx) if values['photoelastic'] and tensor else (),
+                                      _crystal_regions(ctx) if values['photoelastic'] and crystal_cells else (),
                                       prescribed_normal_displacement=values['prescribed_normal_displacement'],
                                       axis_point=(values['axis_x'], values['axis_y'], 0.0),
                                       quality_from=values['quality_from'] or None,
@@ -401,13 +418,16 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
     axisymmetric = raw.get('geometry') == 'axisymmetric'
     solid_mesh = None if vctx.mesh is None else vctx.mesh.kind
     name = optical.name
+    if optical.type == _FDFD_3D_TYPE:
+        return _fdfd_3d_pairing_issues(vctx, physics_spec, values, optical, settings, path)
     if optical.type != _BOR_TYPE:
         if solid_3d or axisymmetric:
             issues.append(Issue('error', path, f"optical physics '{name}' ({optical.type}) is a planar cut: it pairs with a "
                                                f"planar 2D solid; a{' 3D' if solid_3d else 'n axisymmetric'} solid needs "
-                                               'em_fdfd_bor optics'))
+                                               'em_fdfd_bor or em_fdfd_3d optics'))
         if values.get('prescribed_normal_displacement') is not None:
-            issues.append(Issue('error', path, 'prescribed_normal_displacement is read with em_fdfd_bor optics only'))
+            issues.append(Issue('error', path, 'prescribed_normal_displacement is read with em_fdfd_bor or em_fdfd_3d '
+                                               'optics only'))
         return issues
     try:
         optical_mesh = vctx.spec.mesh_of(optical).kind
@@ -446,6 +466,39 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
                                               'the solid holds it by a roller: if it is a mirror plane, m_eff is that of '
                                               'the drawn half (the whole body: twice it, g0 / sqrt(2)); a Symmetry '
                                               'feature there counts the whole body'))
+    return issues
+
+
+def _fdfd_3d_pairing_issues(vctx, physics_spec, values, optical, settings, path):
+    """em_fdfd_3d optics (optomechanics_3d): errors unless the solid is a solid_mechanics_3d on tetrahedra, for
+    normalisation 'point', periodic optical faces, and per model mirror plane (a symmetry face: m_eff x 2) that is no
+    symmetric / antisymmetric face of the optics (its resonance would not be the mirrored one)."""
+    issues = []
+    name = optical.name
+    if physics_spec.type != _SOLID_3D_TYPE:
+        issues.append(Issue('error', path, f"em_fdfd_3d '{name}' is a 3D resonance: it pairs with a {_SOLID_3D_TYPE} "
+                                           f"solid, not the 2D '{physics_spec.name}'"))
+        return issues
+    solid_mesh = None if vctx.mesh is None else vctx.mesh.kind
+    if solid_mesh not in (None, TETRAHEDRON_MESH):
+        issues.append(Issue('error', path, f'with em_fdfd_3d optics the {_SOLID_3D_TYPE} solid runs on a tetrahedra '
+                                           f'mesh (this one: {solid_mesh}); the optics may use any mesh'))
+    if values['normalisation'] == 'point':
+        issues.append(Issue('error', path, f"normalisation 'point' is not available for a {_SOLID_3D_TYPE} solid: use "
+                                           "'max'"))
+    periodic = sorted(face for face in FACES_3D if settings.get(f'bc_{face}') == 'periodic')
+    if periodic:
+        issues.append(Issue('error', path, f"em_fdfd_3d '{name}' has periodic faces ({', '.join(periodic)}): the g0 "
+                                           'overlap of a Bloch resonance is not modelled; close the cell (pec, pmc, '
+                                           'cpml or a mirror)'))
+    own = own_mirror_faces(optical)
+    for face in mirror_faces(vctx.spec):
+        if face not in own:
+            issues.append(Issue('error', path, f"{face} is a mirror plane of the model (a symmetry face), but "
+                                               f"em_fdfd_3d '{name}' has no symmetric / antisymmetric face there "
+                                               f"(bc_{face} = {settings.get(f'bc_{face}')!r}): its resonance is not the "
+                                               'mirrored one, and m_eff would count the image (x 2); make that optical '
+                                               'face a mirror, or remove the symmetry face'))
     return issues
 
 
@@ -507,6 +560,8 @@ def _validate(vctx, physics_spec, feature_spec, values):
     if physics_spec.type != _SOLID_3D_TYPE:   # the material preview is the 2D drawing
         issues.extend(_material_issues(vctx, path, values, optical))
         issues.extend(_crystal_mirror_issues(vctx, physics_spec, values, path))
+    elif optical.type == _FDFD_3D_TYPE:   # full crystal tensors are read (em_fdfd_bor: isotropic p only)
+        issues.extend(_crystal_mirror_issues(vctx, physics_spec, values, path))
     if name in subpixel_smoothing_physics(vctx.spec, vctx.registry)[0]:
         issues.append(Issue('info', path, f"subpixel smoothing averages the interface permittivity of '{name}', the g0 "
                                           'overlap keeps the staircase: its moving-boundary jumps and photoelastic '
@@ -514,8 +569,9 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                           'assignment), the fields, D_n and the mode energy those of the smoothed '
                                           'solve; the face sum is then not the exact first-order change of the smoothed '
                                           'operator (first order in the cell size, as without smoothing)'))
-    rollers = held_faces(vctx, physics_spec, FACES)   # roller / symmetry / fixed faces
-    for face in FACES:
+    faces = FACES_3D if physics_spec.type == _SOLID_3D_TYPE else FACES
+    rollers = held_faces(vctx, physics_spec, faces)   # roller / symmetry / fixed faces
+    for face in faces:
         if settings.get(f'bc_{face}') in MIRROR_SIGNS and face not in rollers:
             issues.append(Issue('warning', path, f"optical face {face} of '{name}' is a mirror, but no solid roller "
                                                  'or symmetry holds that face: the mirrored vibration modes are not '
@@ -529,7 +585,8 @@ OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
     summary="Computes how strongly each vibration mode shifts the frequency of a light mode (vacuum coupling rate "
             "g0) in an 'Optomechanics' study.",
     apply=_apply, result=_result, validate=_validate,
-    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))   # element solids: em_fdfd_bor optics (optomechanics_fem)
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # element solids: em_fdfd_bor / em_fdfd_3d optics
+    located_refs=(('optical_physics', (_FDFD_3D_TYPE,)),))   # optomechanics_3d locates the solid at the optical samples
 
 
 def register_optomechanics_templates(registry, em_types):
@@ -555,12 +612,15 @@ def register_optomechanics_templates(registry, em_types):
 
 def optomechanics_cases(em_types):
     """Self-test cases (imported here, called by definition's loader): the CPU overlap, crystal tensor and Brillouin
-    cases, plus the em_modes model chains when em_modes is registered and the em_fdfd_bor model runs when it is."""
+    cases, plus the em_modes model chains when em_modes is registered and the em_fdfd_bor / em_fdfd_3d model runs when
+    they are."""
     from .selftests_brillouin import BRILLOUIN_CASES, BRILLOUIN_CHAIN_CASES
     from .selftests_optomechanics import OPTOMECHANICS_CASES, OPTOMECHANICS_CHAIN_CASES
+    from .selftests_optomechanics_3d import OPTOMECHANICS_3D_CASES
     from .selftests_optomechanics_bor import OPTOMECHANICS_BOR_CASES
     from .selftests_optomechanics_crystal import CRYSTAL_CASES
     from .selftests_optomechanics_fem import OPTOMECHANICS_FEM_CASES
     return (OPTOMECHANICS_CASES + CRYSTAL_CASES + BRILLOUIN_CASES + OPTOMECHANICS_FEM_CASES
             + (OPTOMECHANICS_CHAIN_CASES + BRILLOUIN_CHAIN_CASES if _MODES_TYPE in em_types else ())
-            + (OPTOMECHANICS_BOR_CASES if _BOR_TYPE in em_types else ()))
+            + (OPTOMECHANICS_BOR_CASES if _BOR_TYPE in em_types else ())
+            + (OPTOMECHANICS_3D_CASES if _FDFD_3D_TYPE in em_types else ()))

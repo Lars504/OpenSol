@@ -331,7 +331,8 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)
             elif spec.study.adaptation is not None:   # mesh refinement levels (S7.7); validation refuses sweeps / sectors
                 from .study_adaptation import run_adaptation   # it imports this module's helpers
-                summary = run_adaptation(spec, registry, build, emit, control, service, track_session)
+                with element_meshes_kept():   # a level meshed for its memory judgement is built on that mesh
+                    summary = run_adaptation(spec, registry, build, emit, control, service, track_session)
             elif _parity_sectors_requested(spec, registry):
                 from .study_sectors import run_parity_sectors   # it imports this module's helpers
                 with element_meshes_kept():   # sectors (and their sweep values) with the same mesh mesh once

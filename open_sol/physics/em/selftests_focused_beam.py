@@ -47,10 +47,11 @@ _MOVED_TOLERANCE = 1e-10           # relative: identical operators and right-han
 # cell [m], window cells (r, z), CPML cells per face and the rows of the beam line (the TFSF interface is its lo face),
 # the focus 0.64 um downstream and the flux monitors (the upstream one in the scattered field). Both windows have a
 # radius of 1.92 um. Power: 16.6 cells per wavelength in water, 92 x 104 cells = 28,700 unknowns; Debye: 24.9 cells per
-# wavelength, 135 x 105 cells = 42,500 unknowns
+# wavelength, 140 x 160 cells = 67,200 unknowns. The Debye window is no larger than its check needs: 75 rows with 15 CPML
+# cells, the line in row 10 and the focus in row 50 took E_z / E_r from 0.6 % to 1.2 % off
 _BOR_POWER_LAYOUT = {'cell': 24e-9, 'cells': (80, 80), 'pml': 12, 'line_row': 13, 'focus_row': 40,
                      'downstream_row': 67, 'upstream_row': 5}
-_BOR_DEBYE_LAYOUT = {'cell': 16e-9, 'cells': (120, 75), 'pml': 15, 'line_row': 10, 'focus_row': 50}
+_BOR_DEBYE_LAYOUT = {'cell': 16e-9, 'cells': (120, 120), 'pml': 20, 'line_row': 20, 'focus_row': 60}
 _BOR_POWER = 1.0                  # W of the linearly polarised beam (the m = 1 standing wave)
 _BOR_POWER_BEAM = {'numerical_aperture': 0.8, 'fill_factor': 0.5}   # pupil edge at exp(-4) of its centre
 # high NA: a strong E_z; pupil edge exp(-4): the hard edge's side-lobe tail cut at the line end biases the focal E_z

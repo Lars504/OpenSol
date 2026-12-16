@@ -121,8 +121,9 @@ MEMORY_OVERRIDE = Param(
     tip='The check estimates the memory a model needs before it is built and refuses a model that would not fit.\n\n'
         'Ticked, the model is built and run anyway and the error becomes a warning: for a model whose estimate is '
         'known to be too high. The solvers still stop cleanly when the graphics card really runs out of memory.\n\n'
-        'The estimate of a triangle or tetrahedron mesh from its sizes is only approximate: Build mesh makes it '
-        'that of the real mesh.')
+        'The estimate of a triangle or tetrahedron mesh from its sizes is only approximate, so such a model is not '
+        'refused on it: Compute makes the mesh first and then decides on its real size. Build mesh shows the result '
+        'beforehand.')
 
 
 def time_estimate_text(estimate, message=''):

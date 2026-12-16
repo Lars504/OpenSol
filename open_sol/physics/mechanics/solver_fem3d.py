@@ -28,7 +28,7 @@ from ...core.constants import DTYPE, EPS0, FACES_3D, TETRAHEDRON_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import PhysicsSolver, ResultNotSolved, quasi_static_step
 from ...fem.assembly import pattern_sum
 from ...fem.dofs import bloch_prolongation
 from ...fem.dofs3d import lagrange_dofs_3d
@@ -831,11 +831,11 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         the u rows of A x - f, the coupling term included)."""
         if self._shows_mode or self._shows_harmonic:
             shown = 'a vibration mode' if self._shows_mode else 'a frequency response (complex reactions)'
-            raise RuntimeError(f'{self._label()}: support reactions need a static solve ({shown} is shown)')
+            raise ResultNotSolved(f'{self._label()}: support reactions need a static solve ({shown} is shown)')
         if not self.piezoelectric:
             return self.system.reaction(region.dof_mask)
         if self._piezo_reaction is None:
-            raise RuntimeError(f'{self._label()}: reactions need a static solve first')
+            raise ResultNotSolved(f'{self._label()}: reactions need a static solve first')
         system = self.system
         selected = np.asarray(region.dof_mask, dtype=bool) & system.held & system.active[:, None]
         totals = np.where(selected, self._piezo_reaction, 0.0).sum(axis=0)

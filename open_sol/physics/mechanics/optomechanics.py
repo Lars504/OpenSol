@@ -45,6 +45,7 @@ from ...core.constants import C0, EPS0, HBAR, TENSOR_MESH
 
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
+FDFD_3D_TYPE = 'em_fdfd_3d'   # type_label of 3D optics (FDFDPhysics3D / FEMResonancePhysics3D): optomechanics_3d
 SCATTERING = ('forward', 'backward')   # optomechanical_coupling: k_z = 0 plane strain, or k_z = 2 beta guided modes
 OPTOMECHANICS_TABLE_COLUMNS = ('mechanical_mode', 'frequency', 'effective_mass', 'zero_point_motion',
                                'g_om_moving_boundary', 'g_om_photoelastic', 'g_om', 'dn_eff_dx',
@@ -587,10 +588,15 @@ class OptomechanicalCoupling:
 
     def evaluate(self, optical, solid):
         """Table (and om_integrand densities) of every mode of solid's last eigenfrequency solve against the optical
-        mode of `optical` (backward: the solid's guided modes at k_z = 2 Re beta); em_fdfd_bor optics or a finite-element
-        solid: optomechanics_fem.axisymmetric_coupling_table (no om_integrand)."""
+        mode of `optical` (backward: the solid's guided modes at k_z = 2 Re beta); em_fdfd_3d optics:
+        optomechanics_3d.coupling_table_3d, em_fdfd_bor optics or another finite-element solid:
+        optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand)."""
         self.table = self.integrands = None
         data = solid.modal_overlap_data()
+        if getattr(optical, 'type_label', None) == FDFD_3D_TYPE:
+            from .optomechanics_3d import coupling_table_3d
+            self.table = coupling_table_3d(self, optical, solid, data)
+            return self.table
         if (getattr(optical, 'polarization', None) == BOR_POLARIZATION
                 or data.get('kind', TENSOR_MESH) != TENSOR_MESH):
             from .optomechanics_fem import axisymmetric_coupling_table

@@ -1,6 +1,6 @@
 """The 'optomechanics' StudyType: background physics to a stationary fixed point, the optical eigen-solve named by the
-solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _bor resonances), the solid vibration
-modes, the g0 tables, then one labelled snapshot per mechanical mode."""
+solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _bor / _3d resonances), the solid
+vibration modes, the g0 tables, then one labelled snapshot per mechanical mode."""
 
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OptomechanicalSolver
@@ -91,8 +91,8 @@ def _run_optomechanics(session, values, emit, control, service):
 
 
 def solve_optical_stage(session, optical, modes, values, emit, control, service):
-    """Mode solve (a ModeSolver: em_modes) or eigen-solve (n_optical_resonances: em_fdfd_ez / _hz, em_fdfd_bor per
-    azimuthal order) of every optical physics, then its mode modes[name] (optomechanics: coupled_optical_modes, the
+    """Mode solve (a ModeSolver: em_modes) or eigen-solve (n_optical_resonances: em_fdfd_ez / _hz / _3d, em_fdfd_bor
+    per azimuthal order) of every optical physics, then its mode modes[name] (optomechanics: coupled_optical_modes, the
     first coupling's) selected for display -> status."""
     runner = session.runner
     wall_start = run_clock()
@@ -169,9 +169,10 @@ MODE_COUNT_PARAMS = (
                'each. 4-20 typical.',
           tip='How many vibration modes are computed, starting closest to the target frequency of the solid.'),
     Param('n_optical_resonances', 'int', 4, label='Number of optical resonances', min=1, max=100,
-          help='em_fdfd_ez / _hz / _bor optics only: resonances near its wavelength setting (eigenfrequency study '
-               'rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes modes.',
-          tip='In-plane resonator only: how many light resonances are searched near the wavelength.'),
+          help='em_fdfd_ez / _hz / _bor / _3d optics only: resonances near its wavelength setting (eigenfrequency '
+               'study rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes '
+               'modes.',
+          tip='Resonator light (not a waveguide mode): how many light resonances are searched near the wavelength.'),
 )
 _PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'))
 _DESCRIPTION = (
@@ -179,7 +180,9 @@ _DESCRIPTION = (
     '(or solid_mechanics_3d) physics with an optomechanical_coupling feature is mechanical, the physics those features '
     'name are optical (em_modes: cross-section modes at its wavelength setting; em_fdfd_ez / _hz: n_optical_resonances '
     'in-plane resonances near its wavelength setting; em_fdfd_bor on triangles: resonances of its azimuthal order(s), '
-    'paired with an axisymmetric solid on triangles or a 3D solid on tetrahedra); every other physics runs as a '
+    'paired with an axisymmetric solid on triangles or a 3D solid on tetrahedra; em_fdfd_3d on tetrahedra or a tensor '
+    'grid: n_optical_resonances 3D resonances, paired with a solid_mechanics_3d on tetrahedra, which may run on its '
+    'own mesh); every other physics runs as a '
     'stationary background physics first (an FDFD physics no feature names too), its couplings into the solved '
     'physics applied once; couplings or material properties reading a solid_mechanics, em_modes or em_fdfd_* physics '
     "are a validation error. Order: background, optical solves (the first coupling's optical mode is shown), the "

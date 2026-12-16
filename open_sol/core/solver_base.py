@@ -1,7 +1,13 @@
 """PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements.
-quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf)."""
+quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf). ResultNotSolved: a feature result
+the last solve does not define."""
 import math
 from abc import ABC, abstractmethod
+
+
+class ResultNotSolved(RuntimeError):
+    """A feature result the last solve does not define (support reactions while a vibration mode is shown): the result
+    views show its text as a note, not as a failure."""
 
 
 def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:

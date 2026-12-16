@@ -11,6 +11,7 @@ from ...core.box_values import BoxValues
 from ...core.constants import DTYPE
 from ...core.fv_diffusion_3d import edge_extension_views_3d
 from ...core.monitors import FieldProbe
+from ...core.solver_base import ResultNotSolved
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields3d import INPUT_ARRAYS_3D, OUTPUT_ARRAYS_3D, SOURCE_SLOTS_3D, MechanicsFields3D
 from .materials import DENSITY_SCHEMA, MECHANICAL_SCHEMA
@@ -154,11 +155,11 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
             self.selected_resonance = None
 
     def reaction(self, region) -> tuple:
-        """Base reaction; RuntimeError after an eigenfrequency solve until the next static solve (its inner solves are
-        no static solve)."""
+        """Base reaction; ResultNotSolved after an eigenfrequency solve until the next static solve (its inner solves
+        are no static solve)."""
         if self._shows_mode:
-            raise RuntimeError(f'{self.system.label()}: support reactions need a static solve; an eigenfrequency '
-                               'study has none')
+            raise ResultNotSolved(f'{self.system.label()}: support reactions need a static solve; an eigenfrequency '
+                                  'study has none')
         return super().reaction(region)
 
     # --- outputs computed on read ---------------------------------------------

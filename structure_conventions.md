@@ -200,7 +200,10 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   `cell_centers`) checks the kind first (an element domain has none).
 - Build: one Domain + BuildContext per used mesh; creates / applies get `ctx.for_physics(name)`, so `ctx.domain` is
   the physics' own mesh, never assume it is the Session's (`sim.domain` = the first mesh; `sim.domain_of(name)`).
-  Cross-mesh couplings: coupling sub file "Couplings across meshes". Session reads of a physics (fields, snapshots,
+  Cross-mesh couplings: coupling sub file "Couplings across meshes". A feature ref param naming another physics
+  needs both on one mesh, and the one-mesh studies (validate `_ONE_MESH_STUDIES`) every physics, unless
+  `FeatureType.located_refs` lists that param and type: the feature then reads the other physics by point location
+  itself (optomechanical_coupling -> em_fdfd_3d). Session reads of a physics (fields, snapshots,
   feature-result callbacks) act on its own mesh (`Session` docstring): a result callback never assumes the first mesh.
   Per-kind behaviour lives in `session.access` (`model/field_access*.py`) and `ctx.masks` (`model/build_masks.py`): a
   new mesh kind or window map is a new subclass of each, never a `grid_kind` branch in Session or BuildContext.

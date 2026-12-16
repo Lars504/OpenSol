@@ -237,9 +237,9 @@ templates, describe. Current state, no changelog.
   estimate (`_triangle_estimate`) sets memory, run time and MAX_MESH_CELLS: recalibrate TRIANGLE_FILL /
   TRIANGLE_EDGE_FILL against selftest mesh_triangle_estimate when the mesher's refinement rule changes. Element meshes
   (triangles and tetrahedra) go through `meshing.element_mesh`, reused per mesh name while `element_mesh_key` matches.
-  Reuse is on in the GUI's BackendWorker, in `run_study` around sweeps and parity sectors and in `run_estimation`; off
-  elsewhere (single api / CLI runs, between selftest cases: a mesh made by another case would hide the mesher from the
-  selftest cache's tracer).
+  Reuse is on in the GUI's BackendWorker, in `run_study` around sweeps, refinement levels and parity sectors and in
+  `run_estimation`; off elsewhere (single api / CLI runs, between selftest cases: a mesh made by another case would
+  hide the mesher from the selftest cache's tracer).
 - Meshing (tensor): equal boundary configs of the physics on a mesh merge, different ones raise (`_requirements`).
   `MeshEstimate.uniform` judges the window widths, `ValidationContext.mesh_uniform` the full grid. nonuniform / auto
   fall back to `Domain.uniform` (`note` says why) when no refinement, band or custom axis is finer than the base size,
@@ -292,13 +292,19 @@ templates, describe. Current state, no changelog.
   80 % warnings, the 8 GiB host warning without a host budget), `_sweep_value_problem` (each sweep value, at
   ('study',)) and study_adaptation `_memory_problem` (each next level, stops the refinement). All judge
   `fitted_memory_estimate` (an over-budget study default resolves without its study: solvers sub file "Model path")
-  through `backend_memory` at `schema.memory_check_level`: a new budget check does the same. A refusal is final only
-  on built element meshes (`meshing.awaits_built_mesh`): build and api.check (`refused_on_estimated_counts`) validate
-  without budgets first, then mesh (`built_mesh_estimates`, kept for the build's domain stage) and judge the built
-  counts and `estimate.dissection` (the counted factor fill); per sweep value and refinement level the check stays on
-  the size-based estimate. Budgets: builder = `gpu_memory.budget_bytes()` minus the pool bytes of other live sessions
-  and `host_memory.available_bytes()`; GUI = the worker's last MemoryStatus; CLI check / show = host RAM; api.check
-  only its arguments.
+  through `backend_memory` at `schema.memory_check_level`: a new budget check does the same.
+  Budgets: builder = `gpu_memory.budget_bytes()` minus the pool bytes of other live sessions and
+  `host_memory.available_bytes()`; GUI = the worker's last MemoryStatus; CLI check / show = host RAM; api.check only
+  its arguments.
+- No refusal on estimated element counts: a memory or solver-size refusal is an error only on built element meshes
+  (`meshing.awaits_built_mesh`); before, validate reports it as a warning with `Issue.awaits_mesh`, so the GUIs let
+  Compute through. A type's validate callback just returns its size error: `_Validator._awaiting_mesh` asks it again on
+  `with_smallest_counts` and downgrades what vanishes (its text may vary with the counts in digits only, and it reads
+  the counts from `vctx.mesh` / `vctx.meshes`). The judgement on the built counts follows in builder `_build` (every
+  sweep value, sector and level goes through it), api.check and, over the budget, study_adaptation `_next_level`: a
+  caller of validate that acts on an awaits_mesh warning must mesh (`built_mesh_estimates`, kept for the domain stage)
+  and validate again. Refused on estimated counts: only a mesh that cannot be built (MAX_MESH_CELLS; its arrays alone
+  above the available RAM, `mesh_memory_problem`, checked again in `element_mesh`) and adaptation `max_cells`.
 - Memory estimate parts: `core.memory_estimate.MemoryEstimate` (its docstring and `device_peak` / `external_peak`);
   estimator rules: root "Physics definitions" ("Estimates mirror the solver"). A feature whose arrays depend on a
   solver setting (em_fdtd_3d spectra on the stepper's spectrum_precision) sets `FeatureType.memory_estimate_context`

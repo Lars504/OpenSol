@@ -19,7 +19,7 @@ from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.metric import ring_angle
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...core.solver_base import PhysicsSolver, ResultNotSolved, quasi_static_step
 from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.dofs import bloch_prolongation, lagrange_dofs
 from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, GUIDED_COMPONENTS, GUIDED_ROWS, StressField,
@@ -898,7 +898,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         thickness setting or axisymmetric)."""
         if self._shows_mode or self._shows_harmonic:
             shown = 'a vibration mode' if self._shows_mode else 'a frequency response (complex reactions)'
-            raise RuntimeError(f'{self._label()}: reactions need a static solve ({shown} is shown)')
+            raise ResultNotSolved(f'{self._label()}: reactions need a static solve ({shown} is shown)')
         force_x, force_y = self.system.reaction(region.dof_mask)
         depth = 1.0 if self.thickness is None else self.thickness
         return force_x * depth, force_y * depth

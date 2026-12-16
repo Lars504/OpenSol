@@ -1,0 +1,125 @@
+{
+  "title": "Optomechanical crystal: light and a 5 GHz vibration trapped in one silicon nanobeam (3D g0)",
+  "description": "A row of holes traps infrared light and a gigahertz vibration in the same spot of a silicon beam; the model computes both and how strongly they couple.\n\n### Model\n- A free-standing silicon beam (529 nm wide, 220 nm thick) in air with a row of oval holes along x. The unit cells are those of Chan et al., Appl. Phys. Lett. 101, 081115 (2012).\n- Far from the centre the holes are tall and 436 nm apart: a mirror for both the light and the vibration. Towards the centre the spacing shrinks to 327 nm and the holes become rounder. This raises the light frequency and lowers the vibration frequency of the cell, so that both end up inside the mirror's forbidden band and stay trapped.\n- The change is gradual, over 8 cells on each side of the central hole (smooth step 3 u^2 - 2 u^3), followed by 5 more mirror cells. A sudden change would scatter the light out of the beam.\n- Eighth model: the centre of the cavity is the domain corner and the three planes through it are symmetry planes. The light has E_y across the beam, strongest in the silicon bridges between the holes and zero in the central hole: `x_lo` and `y_lo` antisymmetric, `z_lo` symmetric. The vibration is symmetric about all three planes (the others do not couple to this light).\n- Light: `em_fdfd_3d` eigenmodes on tetrahedra with absorbing layers around the air. Vibration: `solid_mechanics_3d` eigenmodes of the silicon on the same mesh, the beam end held.\n- Silicon is a cubic crystal, its axes along x, y, z: stiffness c11 = 165.6, c12 = 63.9, c44 = 79.5 GPa, photoelastic coefficients p11 = -0.094, p12 = 0.017, p44 = -0.051.\n\n### What couples light and vibration\n- Moving boundary: the vibration moves the silicon surfaces, which changes where the light sees silicon.\n- Photoelastic effect: the vibration strains the silicon, which changes its refractive index. It dominates here.\n- The result is the vacuum coupling rate g0 / 2 pi: the shift of the light frequency by the quantum zero-point motion of the vibration.\n\n### Derived values tab\nThere is no closed form. The published simulation of the fully optimised device is the natural comparison; its hole-by-hole taper is not the one used here, so expect similar, not equal, values.\n\n| Value | Meaning | Published |\n|---|---|---|\n| `lambda_c`, `Q_c` | wavelength and quality factor of the trapped light | about 1545 nm |\n| `g0_peak` | largest coupling rate g0 / 2 pi of all vibrations [Hz] | about 800 kHz |\n| `f_breathing` | frequency of that vibration | 5.1 GHz |\n| `m_breathing` | its effective mass (whole beam) | 127 fg |\n| `g0_boundary`, `g0_strain` | moving-boundary and photoelastic parts (positive = same sign as the total) [Hz] | -90 and 880 kHz |\n\n### Field tab\nOne snapshot per vibration, labelled with its frequency and g0. Compare `u_abs` (the breathing of the central bridges) with `e_abs` (the light in the same bridges) on the mid-plane of the beam.\n\n### Curves & tables tab\n`solid.g0` lists every vibration: only the one trapped at the centre has a large g0, those spread along the beam hardly couple. `solid.shapes` plays the vibrations as a moving 3D surface.\n\n### Notes\n- Optical mode 1 is the resonance nearest `lambda_target`. The wanted one has the shortest wavelength of its family, so the target sits slightly below it; if `lambda_c` is more than about 40 nm away, move the target.\n- `Q_c` is a rough number here: the taper is not optimised and the absorbing layers are coarse. Coupling and frequencies converge much faster than Q.\n- Needs a GPU (cuDSS) and the gmsh program. For a quicker look raise `h_si` to 70 nm.",
+  "version": 2,
+  "parameters": [
+    {"name": "n_si", "expression": 3.48, "description": "refractive index of silicon"},
+    {"name": "w_beam", "expression": "529*nm", "description": "beam width, along y [m]"},
+    {"name": "t_beam", "expression": "220*nm", "description": "beam thickness, along z [m]"},
+    {"name": "a_mir", "expression": "436*nm", "description": "cell length in the mirror [m]"},
+    {"name": "hx_mir", "expression": "165*nm", "description": "hole length along the beam in the mirror (full axis) [m]"},
+    {"name": "hy_mir", "expression": "366*nm", "description": "hole width across the beam in the mirror (full axis) [m]"},
+    {"name": "a_def", "expression": "327*nm", "description": "cell length at the cavity centre [m]"},
+    {"name": "hx_def", "expression": "199*nm", "description": "hole length along the beam at the centre [m]"},
+    {"name": "hy_def", "expression": "170*nm", "description": "hole width across the beam at the centre [m]"},
+    {"name": "da", "expression": "a_mir - a_def", "description": "change of the cell length from centre to mirror [m]"},
+    {"name": "dhx", "expression": "hx_mir - hx_def", "description": "change of the hole length from centre to mirror [m]"},
+    {"name": "dhy", "expression": "hy_mir - hy_def", "description": "change of the hole width from centre to mirror [m]"},
+    {"name": "s1", "expression": "3*(1/8)**2 - 2*(1/8)**3", "description": "share of the mirror shape in hole 1 (0 = centre, 1 = mirror)"},
+    {"name": "s2", "expression": "3*(2/8)**2 - 2*(2/8)**3", "description": "share of the mirror shape in hole 2"},
+    {"name": "s3", "expression": "3*(3/8)**2 - 2*(3/8)**3", "description": "share of the mirror shape in hole 3"},
+    {"name": "s4", "expression": "3*(4/8)**2 - 2*(4/8)**3", "description": "share of the mirror shape in hole 4"},
+    {"name": "s5", "expression": "3*(5/8)**2 - 2*(5/8)**3", "description": "share of the mirror shape in hole 5"},
+    {"name": "s6", "expression": "3*(6/8)**2 - 2*(6/8)**3", "description": "share of the mirror shape in hole 6"},
+    {"name": "s7", "expression": "3*(7/8)**2 - 2*(7/8)**3", "description": "share of the mirror shape in hole 7"},
+    {"name": "x1", "expression": "a_def + da*s1/2", "description": "centre of hole 1: half of each neighbouring cell from the central hole [m]"},
+    {"name": "x2", "expression": "x1 + a_def + da*(s1 + s2)/2", "description": "centre of hole 2 [m]"},
+    {"name": "x3", "expression": "x2 + a_def + da*(s2 + s3)/2", "description": "centre of hole 3 [m]"},
+    {"name": "x4", "expression": "x3 + a_def + da*(s3 + s4)/2", "description": "centre of hole 4 [m]"},
+    {"name": "x5", "expression": "x4 + a_def + da*(s4 + s5)/2", "description": "centre of hole 5 [m]"},
+    {"name": "x6", "expression": "x5 + a_def + da*(s5 + s6)/2", "description": "centre of hole 6 [m]"},
+    {"name": "x7", "expression": "x6 + a_def + da*(s6 + s7)/2", "description": "centre of hole 7 [m]"},
+    {"name": "x8", "expression": "x7 + a_def + da*(s7 + 1)/2", "description": "centre of hole 8, the first full mirror hole [m] (3.05 um)"},
+    {"name": "L_beam", "expression": "x8 + 6*a_mir", "description": "drawn half length of the beam, one cell beyond the last hole [m] (5.67 um)"},
+    {"name": "pad", "expression": "600*nm", "description": "air between the beam and the absorbing layers along y and z [m]"},
+    {"name": "lambda_target", "expression": "1530*nm", "description": "wavelength the light solver searches around, slightly below the expected resonance [m]"},
+    {"name": "f_target", "expression": 5.1e9, "description": "frequency the vibration solver searches around [Hz]"},
+    {"name": "h_si", "expression": "50*nm", "description": "largest element size in the silicon [m]"},
+    {"name": "h_air", "expression": "150*nm", "description": "largest element size in the air and the absorbing layers [m]"}
+  ],
+  "domain": {"size_x": "L_beam", "size_y": "w_beam/2 + pad", "size_z": "t_beam/2 + pad"},
+  "geometry": [
+    {"name": "beam", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "L_beam", "y1": "w_beam/2", "z1": "t_beam/2"}},
+    {"name": "hole0", "kind": "ellipse", "params": {"cx": 0.0, "cy": 0.0, "a": "hx_def/2", "b": "hy_def/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole1", "kind": "ellipse", "params": {"cx": "x1", "cy": 0.0, "a": "(hx_def + s1*dhx)/2", "b": "(hy_def + s1*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole2", "kind": "ellipse", "params": {"cx": "x2", "cy": 0.0, "a": "(hx_def + s2*dhx)/2", "b": "(hy_def + s2*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole3", "kind": "ellipse", "params": {"cx": "x3", "cy": 0.0, "a": "(hx_def + s3*dhx)/2", "b": "(hy_def + s3*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole4", "kind": "ellipse", "params": {"cx": "x4", "cy": 0.0, "a": "(hx_def + s4*dhx)/2", "b": "(hy_def + s4*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole5", "kind": "ellipse", "params": {"cx": "x5", "cy": 0.0, "a": "(hx_def + s5*dhx)/2", "b": "(hy_def + s5*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole6", "kind": "ellipse", "params": {"cx": "x6", "cy": 0.0, "a": "(hx_def + s6*dhx)/2", "b": "(hy_def + s6*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole7", "kind": "ellipse", "params": {"cx": "x7", "cy": 0.0, "a": "(hx_def + s7*dhx)/2", "b": "(hy_def + s7*dhy)/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole8", "kind": "ellipse", "params": {"cx": "x8", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole9", "kind": "ellipse", "params": {"cx": "x8 + 1*a_mir", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole10", "kind": "ellipse", "params": {"cx": "x8 + 2*a_mir", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole11", "kind": "ellipse", "params": {"cx": "x8 + 3*a_mir", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole12", "kind": "ellipse", "params": {"cx": "x8 + 4*a_mir", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}},
+    {"name": "hole13", "kind": "ellipse", "params": {"cx": "x8 + 5*a_mir", "cy": 0.0, "a": "hx_mir/2", "b": "hy_mir/2", "angle": 0.0, "z0": 0.0, "z1": "t_beam/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": null,
+     "properties": {"eps_r": "n_si**2", "rho": 2329.0,
+                    "c11": 165.6e9, "c22": 165.6e9, "c33": 165.6e9, "c12": 63.9e9, "c13": 63.9e9, "c23": 63.9e9,
+                    "c44": 79.5e9, "c55": 79.5e9, "c66": 79.5e9,
+                    "photoelastic_p11": -0.094, "photoelastic_p12": 0.017, "photoelastic_p44": -0.051},
+     "dispersion": null, "selection": ["beam"]},
+    {"name": "air_holes", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null,
+     "selection": ["hole0", "hole1", "hole2", "hole3", "hole4", "hole5", "hole6", "hole7", "hole8", "hole9", "hole10",
+                   "hole11", "hole12", "hole13"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "settings": {"bc_x_lo": "antisymmetric", "bc_y_lo": "antisymmetric", "bc_z_lo": "symmetric",
+                   "bc_x_hi": "cpml", "bc_y_hi": "cpml", "bc_z_hi": "cpml", "pml_cells": 3,
+                   "wavelength": "lambda_target", "discretization": "quadratic"},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {"eigen": "eigen_gpu"}
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics_3d",
+      "settings": {"discretization": "quadratic", "target_frequency": "f_target"},
+      "features": [
+        {"name": "mirrors", "type": "symmetry", "selection": ["x_lo", "y_lo", "z_lo"], "params": {}, "enabled": true},
+        {"name": "beam_end", "type": "fixed", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1}, "enabled": true},
+        {"name": "shapes", "type": "mode_shapes", "selection": [], "params": {"fields": "stress"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "nonuniform", "dx": "h_air", "max_ratio": 1.3,
+     "mesher": "gmsh", "curvature_factor": 0.4, "refinements": [{"object": "beam", "dx": "h_si"}]}
+  ],
+  "solvers": [
+    {"name": "eigen_gpu", "type": "arpack_shift_invert", "settings": {"factorization": "cudss_mixed"}}
+  ],
+  "solver_defaults": {"backend": "gpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {"type": "optomechanics", "settings": {"n_mechanical_modes": 8, "n_optical_resonances": 2},
+            "stored_fields": ["solid.u_abs", "solid.u_y", "solid.von_mises", "em.e_abs", "em.ey_re"],
+            "stored_cuts": [["z", "1*nm"], ["y", "1*nm"]]},
+  "derived_values": [
+    {"name": "lambda_c", "expression": "wavelength", "selection": [], "operation": "at", "source": "em.resonances",
+     "at": 0},
+    {"name": "Q_c", "expression": "q_factor", "selection": [], "operation": "at", "source": "em.resonances", "at": 0},
+    {"name": "g0_peak", "expression": "abs(g0)", "selection": [], "operation": "max", "source": "solid.g0"},
+    {"name": "f_breathing", "expression": "where(abs(g0) > 0.999*g0_peak, frequency, 0)", "selection": [],
+     "operation": "max", "source": "solid.g0"},
+    {"name": "m_breathing", "expression": "where(abs(g0) > 0.999*g0_peak, effective_mass, 0)", "selection": [],
+     "operation": "max", "source": "solid.g0"},
+    {"name": "g0_boundary", "expression": "where(abs(g0) > 0.999*g0_peak, g0_moving_boundary*g0/g0_peak, -1e12)",
+     "selection": [], "operation": "max", "source": "solid.g0"},
+    {"name": "g0_strain", "expression": "where(abs(g0) > 0.999*g0_peak, g0_photoelastic*g0/g0_peak, -1e12)",
+     "selection": [], "operation": "max", "source": "solid.g0"}
+  ],
+  "analytic_curves": []
+}

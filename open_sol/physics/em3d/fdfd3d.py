@@ -241,6 +241,13 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
             self.fields[name][...] = component   # complex128 -> complex64 on assignment
         self.selected_resonance = number
 
+    def cell_permittivities(self) -> tuple:
+        """((3, nx, ny, nz) host complex128 staircase cell eps per component (xx, yy, zz) at the target omega: background
+        - j sigma_e / (omega eps0) + poles, no subpixel smoothing; host bool (nx, ny, nz) PEC cells with the pec wall
+        layers): the cell materials of the optomechanical overlap (mechanics.optomechanics_3d)."""
+        cell_eps, _, _ = complex_cell_materials(self.domain.materials, self._omega, self.dispersive_regions)
+        return np.stack(cell_eps), self._pec_cells()
+
     # ---- assembly ----
     def _refresh_system(self):
         if self._system_dirty or self.system is None:
